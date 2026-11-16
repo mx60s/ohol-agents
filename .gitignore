@@ -12,3 +12,4 @@ logs/
 # recorder output (published copy is committed explicitly)
 recordings/*
 !recordings/showcase.jsonl
+.claude/
