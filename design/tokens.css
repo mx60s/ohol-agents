@@ -330,7 +330,7 @@ h1, h2, h3, h4 { font-family: var(--font-display); font-weight: 600; margin: 0; 
 .photo .well { background: var(--grass); background-image: url(assets/world/ground-tile.png); background-size: 256px; border-radius: 2px; }
 .photo.tilt-l { transform: rotate(-2.2deg); }
 .photo.tilt-r { transform: rotate(1.8deg); }
-.photo.dead .well { filter: grayscale(.85) sepia(.25) brightness(1.05); }
+.photo.dead .well { filter: grayscale(.55) sepia(.2) brightness(1.04); }
 
 /* small round avatar for rosters and feeds */
 .avatar {
@@ -339,7 +339,7 @@ h1, h2, h3, h4 { font-family: var(--font-display); font-weight: 600; margin: 0; 
   box-shadow: 0 0 0 2px var(--paper-white), 0 0 0 3.5px var(--lin, var(--ink-3));
 }
 .avatar img { width: 100%; height: 100%; object-fit: cover; object-position: 50% 0; }
-.avatar.dead { filter: grayscale(.9) sepia(.3); }
+.avatar.dead { filter: grayscale(.6) sepia(.2); }
 
 /* ==========================================================================
    In-world text: speech bubbles and thought clouds
