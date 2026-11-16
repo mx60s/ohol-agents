@@ -6,6 +6,7 @@
 // GET  /api/events?since=N   -> { events: RunEvent[] } (events with seq > N, max 500)
 // GET  /api/stream           -> SSE, each message `data: <RunEvent JSON>`
 // GET  /api/objects          -> { names: Record<number, string> }  object id -> display name (all objects)
+// GET  /api/story/history?limit=N -> StoryHistoryResponse (past "story so far" versions, newest first; default 20, max 200)
 //
 // Coordinates are absolute OHOL world coords. y grows northward (up).
 
@@ -76,6 +77,38 @@ export interface StateResponse {
   agents: AgentView[];
   players: PlayerView[];
   stats: Stats;
+  /** stream camera: which living agent the single-character stream page should show (see Focus). Always set by /api/state. */
+  focus?: Focus;
+  /** rolling "story so far" of the whole world, across runs; null until the first summary. Always set by /api/state. */
+  story?: StorySoFar | null;
+}
+
+/**
+ * The director's pick for the stream camera. Changes are also sent as a
+ * "focus" RunEvent. agentId is null when nobody is alive. When the focused
+ * character dies the focus stays on them for ~8s (reason says they died), then
+ * moves on. Otherwise it holds for at least DIRECTOR_MIN_DWELL_MS.
+ */
+export interface Focus {
+  agentId: string | null;
+  /** which life of that slot: "<agentId>:<lifeIndex>", e.g. "a03:2" */
+  lifeId?: string | null;
+  since: number; // ms epoch when this focus started
+  reason: string | null; // short viewer-facing phrase, e.g. "Eve Hope is starving"
+}
+
+/** Rolling summary of the world's history (<=150 words), refreshed every few minutes. */
+export interface StorySoFar {
+  text: string;
+  updatedAt: number; // ms epoch
+}
+
+export interface StoryVersion extends StorySoFar {
+  runId: string | null; // run that was current when this version was written
+}
+
+export interface StoryHistoryResponse {
+  history: StoryVersion[]; // newest first
 }
 
 /** [x, y, biome, floorId, objectId] ; objectId/floorId 0 = empty */
@@ -95,6 +128,7 @@ export type RunEventKind =
   | "thought" // text = the agent's private reasoning summary / goal
   | "craft" // text = "made X from Y + Z"; data: { actor, target, newActor, newTarget }
   | "narration" // text = omniscient narrator's summary of recent plot (every ~30s); not seen by agents
+  | "focus" // stream camera moved. agentId/playerId/name = new focus (all null if no one is alive); text = reason; data: { lifeId, previous: agentId | null, cause: "initial" | "switch" | "death" | "disconnect" | "empty" }
   | "system"; // run start/stop, errors
 
 export interface RunEvent {

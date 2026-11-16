@@ -35,7 +35,23 @@ Seen in runs, unprompted: Eves name themselves ("I AM EVE HOPE") and their babie
 - `agent/observe.ts`: turns the world into the text observation. `agent/prompt.ts`: system prompt (game basics, broad objective, action JSON format).
 - `agent/agent.ts`: one slot. Loop: observe, ask LLM, run action, record result. One reflex: if starving, forage. Memory is a per-life notebook, wiped at death unless `MEMORY_MODE=persistent`.
 - `population.ts`: keeps N slots alive, enforces run limits, records who heard each spoken line, builds the viewer state. `narrator.ts`: broadcast narrator. `api.ts`: HTTP + SSE. Contract in `api-types.ts` (copied to `viewer/src/`).
-- Logs (JSONL, one dir per run under `LOG_DIR`): `events.jsonl`, `llm.jsonl` (every observation, reply, tokens, cost, latency), `lives.jsonl`.
+- `director.ts`: stream camera (which one character the stream page shows). `story.ts`: rolling "story so far". `safety.ts`: sanitizing model output and quoting agent text in prompts. See "Stream" below.
+- Logs (JSONL, one dir per run under `LOG_DIR`): `events.jsonl`, `llm.jsonl` (every observation, reply, tokens, cost, latency), `lives.jsonl`, `narration.jsonl`, `director.jsonl` (every director decision, prompt and reply). `LOG_DIR/story.jsonl` (outside the run dirs) holds every story version and is reloaded on startup.
+
+## Stream (one character at a time)
+
+For a 24/7 Twitch/X page that shows one character big.
+
+**Director** (`director.ts`). Picks the living character the camera follows: `focus` on `/api/state`, plus a `"focus"` event on each change. Every `DIRECTOR_INTERVAL_MS` it may ask `DIRECTOR_MODEL` (same client and cost accounting as the agents, so it counts toward `MAX_COST_USD`) with a digest of each living character (name, age, generation, family, goal, last thought/said/action, notable events in the last 30 s: births, deaths, starving, a baby left alone, first-time items, conversations). The model replies `{"focus": "<agentId>", "reason": "<short phrase>"}`. Rules enforced in code: no switch before `DIRECTOR_MIN_DWELL_MS` (no LLM call either); when the focused character dies the camera stays on them for `DIRECTOR_DEATH_HOLD_MS`, then moves; on disconnect it moves at once; replies that aren't one JSON object naming a living agent are ignored (focus kept); LLM errors, no key or over budget fall back to a deterministic heuristic (event salience + a stay bonus); one candidate = no LLM call; nobody alive = `agentId: null`. In-game text goes into the prompt as truncated, escaped JSON strings, and the reason is stripped of control chars, links, mentions and markup and capped at 80 chars.
+
+**Narrator persona.** The narrator and the story speak as **Dolores Pike**, an original character:
+
+> Dolores Pike presents "Humanity: The Whole Thing", a live documentary she has been told covers all of history, and she is taking that very seriously.
+> She is deadpan, earnest and a little baffled, frames gooseberries as turning points of civilisation, and is often confidently wrong about the wider world but never about what just happened on screen.
+
+Narration stays 1-3 sentences and grounded in the events (names, who did what); the comedy is in the framing. Prompts and hand-written sample outputs: `agents/docs/narrator-examples.md` (`npx tsx src/tools/narrator-examples.ts` re-renders the prompts).
+
+**Story so far** (`story.ts`). Every `STORY_INTERVAL_MS`, `STORY_MODEL` rewrites a <=150-word summary of the whole world's history (families, notable lives, deaths, firsts) from the previous summary plus narration and births/deaths/first-time items since. Skipped when nothing happened, and while no run is running. One story per process, continuing across runs and restarts (`LOG_DIR/story.jsonl`).
 
 ## Running locally
 
@@ -52,7 +68,11 @@ Logging in with the same email resumes the same body if it's still alive. Agent 
 
 ## Config (env)
 
-See `.env.example`. The main ones: `OPENROUTER_API_KEY`, `LLM_MODEL` (default `google/gemini-3.8-flash`), `AGENT_COUNT` (4), `MEMORY_MODE` (`per-life` | `persistent`), `RECIPE_HINTS` (1 = show what the held item/bare hands would do to nearby things), run limits (the run halts, every agent disconnects, and LLM calls stop at the first one hit): `MAX_GENERATION` (3: halts when a 4th-generation character is born), `MAX_LIVES` (40), `MAX_RUNTIME_MIN` (90), `MAX_COST_USD` (10). `CONTROL_TOKEN` enables `POST /api/halt?token=...` for a manual stop. Starting after a halt begins a fresh run in the same process (new run id, new log dir, new login emails). Characters from a stopped run stay in the world until they starve, so early babies of the next run may be born to an abandoned mother. `AUTOSTART=0` makes the process start idle; start/stop from the dashboard button (open to anyone if `OPEN_CONTROL=1`, otherwise password = `CONTROL_TOKEN`) or `curl -X POST "$API/api/start?token=$CONTROL_TOKEN"`. `MAX_TOTAL_COST_USD` caps spend across all runs in one process (0 = no cap). `NARRATOR_INTERVAL_MS` (30000, 0 = off) and `NARRATOR_MODEL` control the narrator, `OHOL_HOST`/`OHOL_PORT`, `RUN_ID`, `DECISION_INTERVAL_MS`.
+See `.env.example`. The main ones: `OPENROUTER_API_KEY`, `LLM_MODEL` (default `google/gemini-3.8-flash`), `AGENT_COUNT` (4), `MEMORY_MODE` (`per-life` | `persistent`), `RECIPE_HINTS` (1 = show what the held item/bare hands would do to nearby things), run limits (the run halts, every agent disconnects, and LLM calls stop at the first one hit): `MAX_GENERATION` (3: halts when a 4th-generation character is born), `MAX_LIVES` (40), `MAX_RUNTIME_MIN` (90), `MAX_COST_USD` (10). `CONTROL_TOKEN` enables `POST /api/halt?token=...` for a manual stop. Starting after a halt begins a fresh run in the same process (new run id, new log dir, new login emails). Characters from a stopped run stay in the world until they starve, so early babies of the next run may be born to an abandoned mother. `AUTOSTART=0` makes the process start idle; start/stop from the dashboard button (open to anyone if `OPEN_CONTROL=1`, otherwise password = `CONTROL_TOKEN`) or `curl -X POST "$API/api/start?token=$CONTROL_TOKEN"`. `MAX_TOTAL_COST_USD` caps spend across all runs in one process (0 = no cap). `NARRATOR_INTERVAL_MS` (30000, 0 = off) and `NARRATOR_MODEL` control the narrator. Stream director: `DIRECTOR_INTERVAL_MS` (10000, 0 = off, focus stays null), `DIRECTOR_MODEL` (default `LLM_MODEL`), `DIRECTOR_MIN_DWELL_MS` (45000), `DIRECTOR_DEATH_HOLD_MS` (8000). Story so far: `STORY_INTERVAL_MS` (300000, 0 = off), `STORY_MODEL` (default `NARRATOR_MODEL`, then `LLM_MODEL`). Others: `OHOL_HOST`/`OHOL_PORT`, `RUN_ID`, `DECISION_INTERVAL_MS`.
+
+## API
+
+Contract and docs: `agents/src/api-types.ts`. `GET /api/state` (includes `focus` and `story`), `/api/map`, `/api/events?since=N`, `/api/stream` (SSE), `/api/objects`, `/api/story/history?limit=N` (past story versions, newest first; default 20, max 200), `POST /api/start`, `POST /api/halt`.
 
 ## Recording and replay
 

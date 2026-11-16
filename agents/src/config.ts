@@ -46,6 +46,20 @@ export const config = {
   /** omniscient broadcast narrator; 0 disables */
   narratorIntervalMs: num("NARRATOR_INTERVAL_MS", 30000),
   narratorModel: env.NARRATOR_MODEL || undefined,
+  // --- stream director (picks the one character the stream camera follows); see director.ts
+  /** ms between director decisions; 0 disables the director (focus stays null) */
+  directorIntervalMs: num("DIRECTOR_INTERVAL_MS", 10000),
+  /** model for the director; default LLM_MODEL */
+  directorModel: env.DIRECTOR_MODEL || undefined,
+  /** min ms on one character before switching (not applied on death/disconnect) */
+  directorMinDwellMs: num("DIRECTOR_MIN_DWELL_MS", 45000),
+  /** ms to stay on a character after they die, so viewers see it */
+  directorDeathHoldMs: num("DIRECTOR_DEATH_HOLD_MS", 8000),
+  // --- "story so far" (rolling world summary, persisted in LOG_DIR/story.jsonl); see story.ts
+  /** ms between story refreshes; 0 disables */
+  storyIntervalMs: num("STORY_INTERVAL_MS", 300000),
+  /** model for the story; default NARRATOR_MODEL, then LLM_MODEL */
+  storyModel: env.STORY_MODEL || env.NARRATOR_MODEL || undefined,
   /** 0 = process starts idle; begin the run with POST /api/start?token=... */
   autostart: env.AUTOSTART !== "0",
   /** 1 = anyone can start/stop runs from the dashboard (no password) */

@@ -51,7 +51,9 @@ export function startApi(port: number, runs: RunController, gd: GameData, cfgTok
         case "/health":
           return json({ ok: true });
         case "/api/state":
-          return json({ ...runs.pop.state(), control: { open: runs.openControl, totalCostUsd: Math.round(runs.totalCost * 100) / 100, maxTotalCostUsd: runs.maxTotalCostUsd } });
+          return json({ ...runs.pop.state(), control: { open: runs.openControl, totalCostUsd: Math.round(runs.totalCost * 100) / 100, maxTotalCostUsd: runs.maxTotalCostUsd }, focus: runs.focus(), story: runs.story.current() });
+        case "/api/story/history":
+          return json({ history: runs.story.history(Number(url.searchParams.get("limit") ?? 20)) });
         case "/api/map":
           return json(runs.pop.map());
         case "/api/events":
