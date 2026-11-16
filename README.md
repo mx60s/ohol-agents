@@ -24,7 +24,7 @@ Seen in runs, unprompted: Eves name themselves ("I AM EVE HOPE") and their babie
 | `server/settings/` | Our overrides: no ticket/stats/lineage/etc. backend servers, no apocalypse, Eve naming allowed. (We tried forcing all Eves to spawn at (0,0); it turned the spawn into a famine zone once the berries were eaten, so Eve placement is back to stock.) |
 | `data/game-data.json.gz` | Output of the dump (11,401 objects incl. generated "use dummies", 53k transitions). Regenerate with `server/build.sh` when bumping upstream tags. |
 | `agents/` | TypeScript (Node 24, tsx). See below. |
-| `viewer/` | Vite + React static app. `?api=<url>` points it at an agents service, `?replay=<url>` plays a recording, `?mock` runs on fake data. |
+| `viewer/` | Vite + React static site ("Artificial Selection"): `index.html` home, `stream.html` 1920x1080 overlay, `agent.html?life=<lifeId>`, `study.html`, and the original dashboard at `replay.html`. `?api=<url>` points any page at an agents service, `?fixture=<name>` serves a captured snapshot from `viewer/fixtures/` (no API calls; `node scripts/capture-fixture.mjs <name>`), `?replay=<url>` / `?mock` (dashboard only). Shared code: `src/theme/`, `src/data/`, `src/shared/`. |
 | `recordings/showcase.jsonl` | The recorded run behind the hosted demo. |
 
 ### Agents code
