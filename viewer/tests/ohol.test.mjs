@@ -180,8 +180,11 @@ test("hair greys with age", () => {
   assert.equal(hairGreyAmount(20), 0);
   assert.ok(hairGreyAmount(45) > 0 && hairGreyAmount(45) < hairGreyAmount(60));
   assert.equal(hairTintAtAge("#ff0000", 25), "#ff0000");
+  // elders go silvery but keep a pastel of their personality colour
   const old = hexToRgb(hairTintAtAge("#ff0000", 70));
-  assert.ok(Math.max(...old) - Math.min(...old) < 0.15);
+  const chroma = Math.max(...old) - Math.min(...old);
+  assert.ok(chroma > 0.15 && chroma < 0.6, `chroma ${chroma}`);
+  assert.ok(old[0] > old[1] && old[0] > old[2], "still reddish");
 });
 
 // ------------------------------------------------------------------ appearance: lineage

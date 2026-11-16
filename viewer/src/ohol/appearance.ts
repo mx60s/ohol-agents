@@ -175,12 +175,15 @@ export function hairColorForTraits(traits: Record<string, number>, dims: string[
   return oklchToHex(P.lightness, P.maxChroma * sat, hue);
 }
 
-/** How far hair goes toward grey/white with age: 0 until 35, 0.55 at 50, 0.9 from 60. */
+/**
+ * How far hair goes toward grey/white with age: 0 until 35, 0.4 at 50, 0.6 from 60. Capped at 0.6 so
+ * elders stay "silvery" in their personality colour (personality must stay readable at every age).
+ */
 export function hairGreyAmount(age: number): number {
   if (age < 35) return 0;
-  if (age < 50) return (0.55 * (age - 35)) / 15;
-  if (age < 60) return 0.55 + (0.35 * (age - 50)) / 10;
-  return 0.9;
+  if (age < 50) return (0.4 * (age - 35)) / 15;
+  if (age < 60) return 0.4 + (0.2 * (age - 50)) / 10;
+  return 0.6;
 }
 
 export const ELDER_HAIR = "#e6e3dc";
