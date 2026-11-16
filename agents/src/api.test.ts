@@ -38,6 +38,8 @@ before(async () => {
     openControl: false,
     maxTotalCostUsd: 0,
     totalCost: 0,
+    focus: () => ({ agentId: null, lifeId: null, since: 0, reason: null }),
+    story: { current: () => null, history: () => [] },
   }) as unknown as RunController;
   const gd = { allNames: () => ({ 1: "Stone" }) } as unknown as GameData;
   server = startApi(0, runs, gd, "secret");

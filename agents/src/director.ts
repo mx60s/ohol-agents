@@ -334,8 +334,9 @@ export class Director {
   }
 }
 
-export function lifeIdOf(a: Pick<AgentView, "agentId" | "lifeIndex">): string {
-  return `${a.agentId}:${a.lifeIndex}`;
+export function lifeIdOf(a: Pick<AgentView, "agentId" | "lifeIndex" | "lifeId">): string {
+  // the research store's id (<runId>:<playerId>) when known, so focus.lifeId links to /api/lives/<lifeId>
+  return a.lifeId ?? `${a.agentId}:${a.lifeIndex}`;
 }
 
 function fallbackReason(a: AgentView): string {
