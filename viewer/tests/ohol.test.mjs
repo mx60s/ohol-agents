@@ -320,3 +320,25 @@ test("flip mirrors x; clothing and held objects are placed", { skip: !haveAssets
   const headY = (ops) => ops.find((o) => o.sprite === 54).y;
   assert.ok(headY(baby) < headY(r) - 50);
 });
+
+test("lineage hairstyle survives ageing (no donor balding); tint greys instead", { skip: !haveAssets }, () => {
+  for (const d of [...FEMALE_POOL, ...MALE_HAIR_POOL]) {
+    const recipient = d.female ? 2404 : 3078;
+    const ap = { hairDonorId: d.id, faceDonorId: recipient, hairColor: "#3366cc", lookSlot: 0 };
+    const hairAt = (age) => composePerson(M, { displayId: recipient, age, appearance: ap }).filter((o) => o.hairTint);
+    const sprites = (age) => hairAt(age).map((o) => o.sprite).sort().join(",");
+    assert.equal(sprites(45), sprites(30), `${d.id} at 45`);
+    assert.equal(sprites(60), sprites(30), `${d.id} at 60`);
+    assert.notEqual(hairAt(60)[0].hairTint, hairAt(30)[0].hairTint);
+  }
+});
+
+test("every hairstyle donor has normal-blend head hair at 25 (colour shows on dark skin)", { skip: !haveAssets }, () => {
+  for (const d of [...FEMALE_POOL, ...MALE_HAIR_POOL]) {
+    if (d.id === 2464) continue; // Hair018 line-art locks: recoloured as opaque strokes instead
+    const L = personLayers(M, d.id);
+    const head = L.findIndex((l) => (l.bp ?? 0) & 1);
+    const adult = L.filter((l) => l.hair && /hair/i.test(M.sprites[l.s].n) && l.p === head && (!l.a || (25 >= l.a[0] && 25 < l.a[1])));
+    assert.ok(adult.some((l) => !M.sprites[l.s].m), `${d.id} has no normal-blend adult hair`);
+  }
+});

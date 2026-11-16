@@ -1,6 +1,8 @@
 // Demo/test page for the OHOL art renderer: viewer/ohol-demo.html
 import {
+  FEMALE_POOL,
   HAIR_COLOR_PARAMS,
+  MALE_HAIR_POOL,
   SPAWNABLE_PEOPLE,
   appearanceFor,
   drawGround,
@@ -53,11 +55,36 @@ interface Item {
   label: string;
 }
 
-const sections: { title: string; note?: string; w: number; h: number; figures: Figure[]; items?: Item[]; ground?: number }[] = [];
+const sections: { title: string; note?: string; w: number; h: number; figures: Figure[]; items?: Item[]; ground?: number; scale?: number }[] = [];
 
-function section(title: string, note: string, figures: Figure[], opts: { items?: Item[]; ground?: number; h?: number } = {}) {
+function section(title: string, note: string, figures: Figure[], opts: { items?: Item[]; ground?: number; h?: number; scale?: number } = {}) {
   const w = Math.max(...figures.map((f) => f.x), ...(opts.items ?? []).map((i) => i.x), 0) + 90;
-  sections.push({ title, note, w, h: opts.h ?? 210, figures, items: opts.items, ground: opts.ground });
+  sections.push({ title, note, w, h: opts.h ?? 210, figures, items: opts.items, ground: opts.ground, scale: opts.scale });
+}
+
+/**
+ * ?donors=<recipientId>[,<colour hex>[,<face donor id>]]: every same-sex hairstyle donor, at ages 2..60, drawn as the
+ * game draws the donor (left of each pair) and grafted onto the recipient with a tint (right).
+ */
+function buildDonorGrid(recipient: number, color: string, faceDonor?: number) {
+  const m = getOholAssets()!.manifest;
+  const female = !m.objects[recipient]?.male;
+  const pool = female ? FEMALE_POOL : MALE_HAIR_POOL;
+  const ages = [2, 10, 15, 25, 45, 60];
+  for (const d of pool) {
+    section(
+      `${m.objects[d.id].n} hair${faceDonor ? ` + ${m.objects[faceDonor].n} face` : ""} -> ${m.objects[recipient].n}`,
+      "",
+      ages.flatMap((age, i) => [
+        { spec: { displayId: d.id, age }, x: 50 + i * 190, label: `age ${age}` },
+        {
+          spec: { displayId: recipient, age, appearance: { hairDonorId: d.id, faceDonorId: faceDonor ?? recipient, hairColor: `#${color}`, lookSlot: -1 } },
+          x: 120 + i * 190,
+        },
+      ]),
+      { h: 250, scale: 1 },
+    );
+  }
 }
 
 function build() {
@@ -224,8 +251,14 @@ async function main() {
     document.body.dataset.ready = "1";
     return;
   }
-  build();
-  hairLegend(root);
+  const donors = new URLSearchParams(location.search).get("donors");
+  if (donors) {
+    const [rid, col, face] = donors.split(",");
+    buildDonorGrid(Number(rid), col || "3a8fd0", face ? Number(face) : undefined);
+  } else {
+    build();
+    hairLegend(root);
+  }
   const canvases: { c: HTMLCanvasElement; s: (typeof sections)[number] }[] = [];
   for (const s of sections) {
     const h = document.createElement("h3");
@@ -257,7 +290,7 @@ async function main() {
         for (let cx = 0; cx * size < c.width; cx++) for (let cy = 0; cy * size < c.height; cy++) drawGround(g, s.ground, cx, -cy, cx * size, cy * size, size);
       }
       const base = s.h - 40;
-      for (const f of s.figures) drawPerson(g, f.spec, f.x, base, SCALE);
+      for (const f of s.figures) drawPerson(g, f.spec, f.x, base, s.scale ?? SCALE);
       for (const it of s.items ?? []) drawObject(g, it.id, it.x, base - 10, SCALE);
       g.globalCompositeOperation = "source-over";
       g.font = "11px sans-serif";

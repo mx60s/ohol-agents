@@ -72,20 +72,22 @@ export function recolorHairPixels(
   const hi = Math.max(lums[Math.floor(0.95 * (lums.length - 1))], 0.06);
   // How dark the sprite is overall: 0 for light hair, ->1 for near-black hair.
   const darkness = Math.min(1, Math.max(0, (0.6 - hi) / 0.55));
-  const floor = 0.55 * darkness;
-  const dist = floor > 0 ? edgeDistance(data, w, h) : null;
+  // Interior floor for every hair sprite (black strokes would otherwise eat the tint on dark
+  // skin), higher for dark sprites. Interior strokes stay visibly darker than the fill.
+  const floor = 0.32 + 0.33 * darkness;
+  const dist = edgeDistance(data, w, h);
 
   for (let i = 0; i < n; i++) {
     const o = i * 4;
     if (data[o + 3] === 0) continue;
     let v = Math.min(1, lum(data[o], data[o + 1], data[o + 2]) / hi);
-    if (dist) {
+    {
       // 0 at the silhouette edge, full floor from ~3 px in: keeps the outer outline dark.
       const k = Math.min(1, Math.max(0, (dist[i] - 1.2) / 2));
       v = Math.max(v, floor * k);
     }
-    // Slight gamma lift so mid shading reads as colour rather than mud.
-    v = v ** 0.85;
+    // Gamma lift so mid shading reads as colour rather than mud.
+    v = v ** 0.7;
     for (let c = 0; c < 3; c++) data[o + c] = Math.round(255 * tint[c] * v);
   }
 }

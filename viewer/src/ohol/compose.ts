@@ -28,6 +28,9 @@ export interface DrawOp {
 /** Genital/pubic sprites. Already removed by the asset build; filtered again here regardless. */
 export const NUDITY_SPRITES: ReadonlySet<number> = new Set([595, 596, 597, 598, 599, 600]);
 
+/** Lineage hairstyles keep the donor sprites of this age at older ages (see composePerson). Every male donor has a full head of hair at 15-35 (35-40 is already receding) and its 30-40 beard; female styles run 15-40. */
+export const HAIR_STYLE_MAX_AGE = 34.9;
+
 const HEAD = 1;
 const BODY = 2;
 const BACK_FOOT = 4;
@@ -360,9 +363,14 @@ export function composePerson(m: OholManifest, spec: PersonSpec): DrawOp[] {
     return composeObject(m, id, { flipH, worn: true }).map((o) => ({ ...o, x: o.x + cx, y: o.y + cy }));
   };
 
+  // With an agent appearance, hair/beard layers use the donor sprites for age 34.9 at every
+  // later age: many male donors recede from 35 and go bald at 40-55, which would erase the lineage hairstyle.
+  // Ageing is shown by the tint greying toward white instead (hairTintAtAge).
+  const hairAge = Math.min(age, HAIR_STYLE_MAX_AGE);
   const ops: DrawOp[] = [];
   layers.forEach((L, i) => {
-    if (!visibleAtAge(L, age) || NUDITY_SPRITES.has(L.s) || !m.sprites[L.s]) return;
+    const shownAt = ap && (L as PLayer).hair ? hairAge : age;
+    if (!visibleAtAge(L, shownAt) || NUDITY_SPRITES.has(L.s) || !m.sprites[L.s]) return;
     if (i === topBackArm) {
       // bottom, tunic, backpack go under the top of the back arm, positioned off the body
       const b = finalPos[body];

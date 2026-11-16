@@ -48,10 +48,11 @@ export const MALE_POOL: PoolPerson[] = [
 ];
 
 /**
- * Male hairstyle donors: MALE_POOL minus Male020 (3079), who is bald from 15 (beard only), so a
- * lineage with his style would never show its personality hair colour on adult men.
+ * Male hairstyle donors: MALE_POOL minus the styles that cannot carry a personality colour on
+ * every skin tone: Male020 (3079) is bald from 15 (beard only), Male008 (355) is a balding fringe
+ * at the back of the head, Male012 (1010) is multiply-blended stubble. 9 styles remain.
  */
-export const MALE_HAIR_POOL: PoolPerson[] = MALE_POOL.filter((p) => p.id !== 3079);
+export const MALE_HAIR_POOL: PoolPerson[] = MALE_POOL.filter((p) => ![3079, 355, 1010].includes(p.id));
 
 export const SPAWNABLE_PEOPLE: PoolPerson[] = [...FEMALE_POOL, ...MALE_POOL].sort((a, b) => a.id - b.id);
 
@@ -229,8 +230,8 @@ export interface LineageLook {
   faceDonor: number;
 }
 
-/** lcm(10 female, 11 male) = 110 slots; slot k uses female k%10, male k%11, face (7k)%22. */
-export const LOOK_TABLE: LineageLook[] = Array.from({ length: 110 }, (_, k) => ({
+/** lcm(10 female, 9 male) = 90 slots; slot k uses female k%10, male k%9, face (7k)%22. */
+export const LOOK_TABLE: LineageLook[] = Array.from({ length: 90 }, (_, k) => ({
   slot: k,
   femaleHairDonor: FEMALE_POOL[k % FEMALE_POOL.length].id,
   maleHairDonor: MALE_HAIR_POOL[k % MALE_HAIR_POOL.length].id,
@@ -264,8 +265,8 @@ const conflicts = (a: LineageLook, b: LineageLook) =>
  * Alone, a lineage gets the first slot of its hash-seeded preference order. With `lineageIds`
  * (the lineages to keep apart), lineages claim in ascending id order (older Eves first, so a new
  * lineage never changes an older one), each taking its first preference that shares no female
- * hairstyle, male hairstyle or face with an earlier claim; up to 10 lineages are fully distinct
- * (10 female hairstyles), and beyond that it falls back to any unclaimed slot.
+ * hairstyle, male hairstyle or face with an earlier claim; up to 9 lineages are fully distinct
+ * (9 male hairstyles), and beyond that it falls back to any unclaimed slot.
  *
  * Stability: pass every lineage seen this run (alive or dead) and a lineage's look never changes.
  * Pass only the living ones to maximise contrast among them; then a younger lineage's look can
