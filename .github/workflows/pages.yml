@@ -28,6 +28,14 @@ jobs:
           cache-dependency-path: viewer/package-lock.json
       - run: npm ci
         working-directory: viewer
+      - uses: actions/cache@v4
+        with:
+          path: viewer/.ohol-cache
+          key: ohol-data-OneLife_v437
+      - run: npm run assets
+        working-directory: viewer
+      - run: npm test
+        working-directory: viewer
       - run: npm run build
         working-directory: viewer
         env:
