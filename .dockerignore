@@ -16,3 +16,6 @@ viewer/dist
 # Logs
 logs
 **/logs
+
+# OHOL art data clone cache
+viewer/.ohol-cache

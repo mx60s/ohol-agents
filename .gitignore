@@ -13,3 +13,7 @@ logs/
 recordings/*
 !recordings/showcase.jsonl
 .claude/
+
+# OHOL art: data clone cache + generated assets (npm run assets in viewer/)
+viewer/.ohol-cache/
+viewer/public/ohol/
