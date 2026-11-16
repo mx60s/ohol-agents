@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { RunController } from "./runs.ts";
 import type { GameData } from "./game/gameData.ts";
+import { handleResearchApi } from "./research-api.ts";
 
 // Built viewer (viewer/dist), served at / when present, so one Railway URL
 // is both the dashboard and its API.
@@ -33,7 +34,7 @@ export function startApi(port: number, runs: RunController, gd: GameData, cfgTok
   });
   setInterval(() => {
     for (const c of sseClients) c.write(": ping\n\n");
-  }, 20000);
+  }, 20000).unref();
 
   let namesCache: string | null = null;
 
@@ -80,6 +81,8 @@ export function startApi(port: number, runs: RunController, gd: GameData, cfgTok
           req.on("close", () => sseClients.delete(res));
           return;
         default:
+          // research data: /api/lives*, /api/lineages, /api/deaths (research-api.ts)
+          if (req.method === "GET" && handleResearchApi(url, res, runs.lives)) return;
           if (!url.pathname.startsWith("/api/") && req.method === "GET" && serveStatic(url.pathname, res)) return;
           res.statusCode = 404;
           return json({ error: "not found" });

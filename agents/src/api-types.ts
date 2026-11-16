@@ -8,6 +8,15 @@
 // GET  /api/objects          -> { names: Record<number, string> }  object id -> display name (all objects)
 // GET  /api/story/history?limit=N -> StoryHistoryResponse (past "story so far" versions, newest first; default 20, max 200)
 //
+// Research endpoints (lives, lineages, traits; persisted across restarts and runs):
+// GET  /api/lives?since=<ms>&limit=<n>        -> LivesResponse    lives with updatedAt > since, oldest update first
+// GET  /api/lives/<lifeId>                    -> LifeRecord       (404 { error } if unknown)
+// GET  /api/lives/<lifeId>/log?before=<seq>&limit=<n> -> LifeLogResponse  newest first
+// GET  /api/lineages                          -> LineagesResponse
+// GET  /api/deaths?limit=<n>                  -> DeathsResponse   newest first
+// Errors are { error: string } with status 400 (bad query) or 404 (unknown id).
+// lifeIds contain ":"; URL-encode them in paths (encodeURIComponent).
+//
 // Coordinates are absolute OHOL world coords. y grows northward (up).
 
 export interface RunInfo {
@@ -17,9 +26,23 @@ export interface RunInfo {
   memoryMode: "per-life" | "persistent";
   recipeHints: boolean;
   targetPopulation: number;
-  status: "idle" | "running" | "halted"; // idle = waiting for POST /api/start
+  /**
+   * idle = waiting for POST /api/start; halted = run over (see haltReason);
+   * paused = running, but LLM calls are suspended by the rolling 24h spend cap
+   * (see pauseReason / resumesAt). Characters stay in the world (and may die) while paused.
+   */
+  status: "idle" | "running" | "paused" | "halted";
   haltReason: string | null;
+  /** maxCostUsd 0 = no per-run cap. In continuous mode the generation/lives/runtime limits are ignored. */
   limits: { maxGeneration: number; maxLives: number; maxRuntimeMin: number; maxCostUsd: number };
+  /** CONTINUOUS=1: always-on, no generation/lives/runtime halts */
+  continuous?: boolean;
+  /** why the run is paused (status "paused"), else null */
+  pauseReason?: string | null;
+  /** ms epoch when the 24h window will have room again (status "paused"), else null */
+  resumesAt?: number | null;
+  /** LLM spend over the last 24h, across all runs and restarts; capUsd 0 = no daily cap */
+  dailySpend?: { last24hUsd: number; capUsd: number };
 }
 
 export interface AgentView {
@@ -43,6 +66,11 @@ export interface AgentView {
   lastThought: string | null;
   lastAction: string | null;
   lastSaid: string | null;
+  /** current life (see LifeRecord); null between lives. Always sent by the agents service. */
+  lifeId?: string | null;
+  lineageId?: string | null;
+  /** MOCK traits of the current life (see StateResponse.traitSource); null between lives */
+  traits?: Traits | null;
 }
 
 export interface PlayerView {
@@ -57,6 +85,9 @@ export interface PlayerView {
   dying: boolean;
   moving: boolean; // walking right now
   displayId: number; // game "person" object id (encodes skin tone / gender in the real game)
+  /** set when this character is one of our agents' lives (this run or an earlier one), else null */
+  lifeId?: string | null;
+  lineageId?: string | null;
 }
 
 export interface Stats {
@@ -73,6 +104,10 @@ export interface StateResponse {
   run: RunInfo;
   /** dashboard controls: open = no password needed; spend across all runs in this process */
   control?: { open: boolean; totalCostUsd: number; maxTotalCostUsd: number };
+  /** trait dimension names, in order (config TRAIT_DIMS) */
+  traitDims?: string[];
+  /** "mock" = traits are assigned and inherited but do NOT affect behaviour or prompts */
+  traitSource?: TraitSource;
   now: number;
   agents: AgentView[];
   players: PlayerView[];
@@ -140,4 +175,206 @@ export interface RunEvent {
   name: string | null;
   text: string;
   data?: Record<string, unknown>;
+}
+
+// ---------------------------------------------------------------------------
+// Research data: lives, lineages, traits.
+//
+// TRAITS ARE MOCK DATA while traitSource is "mock": they are sampled and
+// inherited exactly as the study design says, but nothing steers the agents
+// with them. They have no effect on agent behaviour or prompts.
+//
+// Sampling: an Eve (or a child whose mother isn't one of our agents) gets each
+// dimension ~ N(0, 1), clipped to +-2.5. A child of one of our agents gets its
+// mother's vector + N(0, TRAIT_MUTATION_SD) per dimension, clipped to +-2.5.
+// ---------------------------------------------------------------------------
+
+export type TraitSource = "mock" | "steered";
+/** dimension name -> value (roughly N(0,1), clipped to +-2.5). Names come from StateResponse.traitDims. */
+export type Traits = Record<string, number>;
+
+/**
+ * Per-life behaviour tally, counted from the life's events, for "roles by
+ * trait" analysis. Groups:
+ * - exploring:   moves, tilesWalked, maxDistFromBirth
+ * - foraging:    forage, reflexForage, eat, pickUp
+ * - crafting:    craft, drop, wear
+ * - caregiving:  babyPickups, feeds
+ * - socialising: says, saysHeard
+ * - overall:     thoughts (about one per LLM decision), actions, failedActions
+ */
+export interface LifeActivity {
+  /** thought events, about one per LLM decision */
+  thoughts: number;
+  /** action events (waits excluded; reflex forages included) */
+  actions: number;
+  /** actions whose result was a failure or "nothing happened" */
+  failedActions: number;
+  /** "go" actions */
+  moves: number;
+  /** tiles moved, summed over actions (Chebyshev distance from position before to position after each action) */
+  tilesWalked: number;
+  /** furthest position reached from the birth tile (Chebyshev), sampled after each action */
+  maxDistFromBirth: number;
+  /** forage actions, chosen or reflex */
+  forage: number;
+  /** forage actions forced by the starvation reflex (not an LLM decision) */
+  reflexForage: number;
+  /** successful eats (via eat or forage) */
+  eat: number;
+  /** picked an object up into empty hands (use / pick_up) */
+  pickUp: number;
+  /** put a held object down */
+  drop: number;
+  /**
+   * Used a held object on a tile or on itself and something changed (tool use,
+   * combining items, fuelling a fire...), plus explicit "craft" events.
+   * Heuristic; excludes picking up, eating, wearing and putting down.
+   */
+  craft: number;
+  /** put on clothing */
+  wear: number;
+  /** picked up a baby (nursing = carrying) */
+  babyPickups: number;
+  /** fed / used a held item on another person, successfully */
+  feeds: number;
+  /** lines spoken */
+  says: number;
+  /** lines spoken that at least one other agent heard */
+  saysHeard: number;
+}
+
+/**
+ * One character's life, birth to death. Our agents' lives only (other players
+ * aren't recorded). lifeId = `${runId}:${playerId}`. Every rebirth of an agent
+ * slot is a new life with its own traits.
+ */
+export interface LifeRecord {
+  lifeId: string;
+  runId: string;
+  /** agent slot that played this life, e.g. "a03" */
+  agentId: string;
+  /** that slot's life count within the run (1-based) */
+  lifeIndex: number | null;
+  /** in-game player id (unique per game server process, not globally) */
+  playerId: number;
+  /** in-game name, updated when named; null if never named */
+  name: string | null;
+  female: boolean | null;
+  /** game "person" object id */
+  displayId: number | null;
+  /** = the founder's lifeId (see LineageRecord) */
+  lineageId: string;
+  /** mother's lifeId if she was one of our agents' lives, else null */
+  motherLifeId: string | null;
+  /** mother's in-game player id (null for an Eve) */
+  motherPlayerId: number | null;
+  /** in-game generation (1 = Eve), as counted by the game */
+  generation: number;
+  /** MOCK while traitSource is "mock" */
+  traits: Traits | null;
+  /** true = inherited from motherLifeId with mutation; false = sampled fresh (Eve or unknown mother) */
+  inherited: boolean;
+  traitSource: TraitSource;
+  /** ms epoch */
+  bornAt: number;
+  /** in-game age at birth (0 for babies, ~14 for Eves); null if unknown */
+  ageAtBirth: number | null;
+  birthX: number | null;
+  birthY: number | null;
+  /** observed death; null while alive or lost */
+  diedAt: number | null;
+  ageAtDeath: number | null;
+  /** server's death reason without "reason_", e.g. "hunger", "age", "killed_<objectId>" */
+  deathReason: string | null;
+  /**
+   * We stopped controlling the character without seeing it die (run stopped,
+   * service restarted, slot moved on). It may live on in the world, and can
+   * still become a mother, until presumedEndAt.
+   */
+  lostAt: number | null;
+  /** latest time a lost character can still be alive (birth + rest of a 60-year lifespan); null if not lost */
+  presumedEndAt: number | null;
+  /** alive = being played; dead = observed death; lost = see lostAt */
+  status: "alive" | "dead" | "lost";
+  childLifeIds: string[];
+  activity: LifeActivity;
+  /** ms epoch of the last change to this record (cursor for ?since=) */
+  updatedAt: number;
+}
+
+/**
+ * A family tree of our agents' lives, identified by its founder: an Eve, or
+ * (founderIsEve false) the first of our lives born to a mother who wasn't one
+ * of our agents.
+ */
+export interface LineageRecord {
+  lineageId: string;
+  eveLifeId: string;
+  eveName: string | null;
+  founderIsEve: boolean;
+  foundedAt: number;
+  /**
+   * when the last member died (or, if lost, was presumed dead); null while any
+   * member may still be alive anywhere, including lost characters before presumedEndAt
+   */
+  extinctAt: number | null;
+  /** members that may still be alive (status alive, or lost and before presumedEndAt) */
+  living: number;
+  livingLifeIds: string[];
+  totalLives: number;
+  maxGeneration: number;
+  /** mean of each trait over all lives in the lineage (MOCK while traitSource is "mock") */
+  meanTraits: Traits;
+}
+
+export interface LivesResponse {
+  now: number;
+  traitDims: string[];
+  traitSource: TraitSource;
+  /** sorted by updatedAt ascending */
+  lives: LifeRecord[];
+  /**
+   * true if more records match: request again with since = the last record's
+   * updatedAt. For polling, pass since = the largest updatedAt seen and dedupe by lifeId.
+   */
+  more: boolean;
+}
+
+export interface LineagesResponse {
+  now: number;
+  traitDims: string[];
+  traitSource: TraitSource;
+  /** newest founded first */
+  lineages: LineageRecord[];
+}
+
+export interface LifeLogResponse {
+  lifeId: string;
+  /** this life's birth/death/thought/say/action/craft events, newest first (seq is per run) */
+  events: RunEvent[];
+  /** pass as ?before= to get the next (older) page; null when there are no more */
+  nextBefore: number | null;
+}
+
+export interface DeathRecord {
+  lifeId: string;
+  lineageId: string;
+  agentId: string;
+  name: string | null;
+  female: boolean | null;
+  generation: number;
+  bornAt: number;
+  diedAt: number;
+  ageAtDeath: number | null;
+  deathReason: string | null;
+  traits: Traits | null;
+  inherited: boolean;
+}
+
+export interface DeathsResponse {
+  now: number;
+  traitSource: TraitSource;
+  /** observed deaths only, newest first */
+  deaths: DeathRecord[];
 }

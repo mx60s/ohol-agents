@@ -11,6 +11,10 @@ import { Narrator } from "./narrator.ts";
 import type { Focus, RunEvent } from "./api-types.ts";
 import { Director } from "./director.ts";
 import { StoryKeeper } from "./story.ts";
+import { LifeStore } from "./lifestore.ts";
+import { SpendLedger } from "./spend.ts";
+import { mkdirSync } from "node:fs";
+import path from "node:path";
 
 export class RunController extends EventEmitter {
   pop!: Population;
@@ -22,6 +26,20 @@ export class RunController extends EventEmitter {
   private runCount = 0;
   runId: string | null = null;
   private pastRunsCost = 0;
+  /** lives / lineages / traits, across runs and restarts (LOG_DIR/research) */
+  readonly lives: LifeStore;
+  /** LLM spend, rolling 24h, across runs and restarts (LOG_DIR/research/spend.jsonl) */
+  readonly spend: SpendLedger;
+
+  private spendGate() {
+    const cap = this.cfg.dailyCostUsd;
+    return {
+      onCost: (usd: number) => this.spend.add(usd),
+      pausedReason: () => (this.spend.blocked(cap) ? `daily spend cap: $${this.spend.spent().toFixed(2)} in the last 24h (cap $${cap})` : null),
+      last24hUsd: () => this.spend.spent(),
+      resumesAt: () => this.spend.resumesAt(cap),
+    };
+  }
 
   /** LLM spend across every run in this process */
   get totalCost() {
@@ -38,11 +56,20 @@ export class RunController extends EventEmitter {
 
   constructor(private cfg: Config, private gd: GameData) {
     super();
+    const researchDir = path.join(cfg.logDir, "research");
+    mkdirSync(researchDir, { recursive: true });
+    this.spend = new SpendLedger({ file: path.join(researchDir, "spend.jsonl") });
+    this.spend.load();
+    this.lives = new LifeStore({ logDir: cfg.logDir, dims: cfg.traitDims, mutationSd: cfg.traitMutationSd, traitSource: cfg.traitSource });
+    const n = this.lives.load();
+    this.lives.startTimers();
+    console.log(`research: ${n} lives loaded; $${this.spend.spent().toFixed(2)} spent in the last 24h${cfg.continuous ? "; CONTINUOUS mode" : ""}`);
     this.story = new StoryKeeper(
       {
         llm: () => (this.cfg.llmApiKey ? this.pop.llm : null),
         canSpend: () =>
-          this.pop.started && !this.pop.halted && !(this.cfg.maxTotalCostUsd > 0 && this.totalCost >= this.cfg.maxTotalCostUsd),
+          this.pop.started && !this.pop.halted && !(this.cfg.maxTotalCostUsd > 0 && this.totalCost >= this.cfg.maxTotalCostUsd) &&
+          !this.spend.blocked(this.cfg.dailyCostUsd),
         runId: () => this.runId,
         agents: () => this.pop.state().agents,
       },
@@ -62,7 +89,13 @@ export class RunController extends EventEmitter {
     const cfg: Config = { ...this.cfg, runId };
     this.log = new EventLog(cfg.logDir, runId);
     this.log.on("event", (e: RunEvent) => this.emit("event", e));
-    this.pop = new Population(cfg, this.gd, this.log);
+    this.lives.attach(this.log, runId);
+    this.pop = new Population(cfg, this.gd, this.log, {
+      lives: this.lives,
+      spend: this.spendGate(),
+      // the run's characters stay in the world, unplayed
+      onHalt: () => this.lives.markRunLost(runId),
+    });
     this.narrator = cfg.narratorIntervalMs > 0 ? new Narrator(this.pop, this.log, this.pop.llm, cfg.narratorIntervalMs, cfg.narratorModel) : null;
     this.narrator?.start();
     this.director?.stop();
@@ -120,5 +153,7 @@ export class RunController extends EventEmitter {
     this.narrator?.stop();
     this.director?.stop();
     this.story.stop();
+    if (this.runId) this.lives.markRunLost(this.runId);
+    this.lives.close();
   }
 }

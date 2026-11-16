@@ -17,18 +17,38 @@ export interface LlmResult {
   finishReason: string | null;
 }
 
+/** Optional spend hooks shared across runs (rolling daily cap, ledger). */
+export interface SpendGate {
+  /** called with the cost of every successful call */
+  onCost(usd: number): void;
+  /** non-null = LLM calls are paused, with the reason */
+  pausedReason(): string | null;
+}
+
 export class Llm {
   totalCost = 0;
   calls = 0;
   failures = 0;
 
-  constructor(private cfg: Config) {}
+  constructor(private cfg: Config, private gate?: SpendGate) {}
 
+  /** per-run cap (MAX_COST_USD) reached; 0 = no cap */
+  get overRunBudget() {
+    return this.cfg.maxCostUsd > 0 && this.totalCost >= this.cfg.maxCostUsd;
+  }
+
+  /** reason LLM calls are paused by the shared gate (rolling daily cap), else null */
+  get pausedReason(): string | null {
+    return this.gate?.pausedReason() ?? null;
+  }
+
+  /** true = make no LLM calls now (per-run cap reached, or paused) */
   get overBudget() {
-    return this.totalCost >= this.cfg.maxCostUsd;
+    return this.overRunBudget || this.pausedReason != null;
   }
 
   async chat(messages: ChatMessage[], opts: { maxTokens?: number; model?: string; json?: boolean } = {}): Promise<LlmResult> {
+    if (this.overBudget) throw new Error(`LLM calls stopped: ${this.pausedReason ?? "run spend cap reached"}`);
     const t0 = Date.now();
     const model = opts.model ?? this.cfg.llmModel;
     const body: Record<string, unknown> = {
@@ -71,6 +91,7 @@ export class Llm {
         const cost = typeof u.cost === "number" ? u.cost : 0;
         this.totalCost += cost;
         this.calls++;
+        this.gate?.onCost(cost);
         return {
           text,
           promptTokens: u.prompt_tokens ?? 0,

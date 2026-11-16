@@ -1,0 +1,158 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { LifeBook, classifyAction, computeLineages, presumedEndAt, toRecord } from "./lives.ts";
+import { seededRng } from "./traits.ts";
+import { FakeEvents } from "./test-helpers.ts";
+
+const DIMS = ["a", "b"];
+const book = () => new LifeBook({ dims: DIMS, mutationSd: 0.15, traitSource: "mock", rng: seededRng(1) });
+const R = "run1";
+
+test("Eve, child of our agent, child of an unknown mother", () => {
+  const b = book();
+  const f = new FakeEvents();
+  b.apply(R, f.eve("a01", 10));
+  const eve = b.get("run1:10")!;
+  assert.equal(eve.lineageId, "run1:10");
+  assert.equal(eve.generation, 1);
+  assert.equal(eve.inherited, false);
+  assert.equal(eve.traitSource, "mock");
+  assert.deepEqual(Object.keys(eve.traits!), DIMS);
+  assert.equal(eve.ageAtBirth, 14);
+
+  b.apply(R, f.child("a02", 11, 10));
+  const kid = b.get("run1:11")!;
+  assert.equal(kid.inherited, true);
+  assert.equal(kid.motherLifeId, "run1:10");
+  assert.equal(kid.lineageId, "run1:10");
+  assert.equal(kid.generation, 2);
+  assert.deepEqual(eve.childLifeIds, ["run1:11"]);
+  for (const d of DIMS) assert.ok(Math.abs(kid.traits![d] - eve.traits![d]) < 1);
+
+  b.apply(R, f.child("a03", 12, 999, 4));
+  const orphan = b.get("run1:12")!;
+  assert.equal(orphan.inherited, false);
+  assert.equal(orphan.motherLifeId, null);
+  assert.equal(orphan.motherPlayerId, 999);
+  assert.equal(orphan.lineageId, "run1:12");
+  assert.equal(orphan.generation, 4);
+
+  const lin = computeLineages(b.lives.values(), DIMS, f.t);
+  const founded = lin.find((l) => l.lineageId === "run1:12")!;
+  assert.equal(founded.founderIsEve, false);
+  assert.equal(lin.find((l) => l.lineageId === "run1:10")!.founderIsEve, true);
+});
+
+test("names, deaths, and non-agent events", () => {
+  const b = book();
+  const f = new FakeEvents();
+  b.apply(R, f.eve("a01", 10));
+  assert.equal(b.apply(R, f.ev("system", null, null)).life, null);
+  const r = b.apply(R, f.ev("thought", "a01", 10, undefined, { name: "HOPE STONE" }));
+  assert.equal(r.important, true);
+  assert.equal(b.get("run1:10")!.name, "HOPE STONE");
+  b.apply(R, f.death("a01", 10, 31.234, "reason_hunger"));
+  const l = toRecord(b.get("run1:10")!);
+  assert.equal(l.status, "dead");
+  assert.equal(l.ageAtDeath, 31.23);
+  assert.equal(l.deathReason, "hunger");
+  assert.equal(l.activity.thoughts, 1);
+});
+
+test("same body again (reconnect) keeps the life; a slot's new life marks the old one lost", () => {
+  const b = book();
+  const f = new FakeEvents();
+  b.apply(R, f.eve("a01", 10));
+  const traits = { ...b.get("run1:10")!.traits };
+  const again = b.apply(R, f.eve("a01", 10));
+  assert.equal(again.created, false);
+  assert.deepEqual(b.get("run1:10")!.traits, traits);
+  b.apply(R, f.eve("a01", 20));
+  assert.equal(toRecord(b.get("run1:10")!).status, "lost");
+  assert.equal(toRecord(b.get("run1:20")!).status, "alive");
+});
+
+test("activity classification", () => {
+  const c = (text: string, data: Record<string, unknown>) => classifyAction({ text, data });
+  assert.deepEqual(c("go (3, 4) -> arrived", { action: { type: "go" } }), { actions: 1, moves: 1 });
+  assert.deepEqual(c("reflex forage -> ate Gooseberry; food 2 -> 5/10", { reflex: true }), { actions: 1, eat: 1, forage: 1, reflexForage: 1 });
+  assert.equal(c("use (1, 1) -> use: tile (1,1) Bush -> Bush; holding nothing -> Gooseberry", { action: { type: "use" } }).pickUp, 1);
+  assert.equal(c("use (1, 1) -> x", { action: { type: "use" }, heldBefore: "Round Stone", heldAfter: "Sharp Stone" }).craft, 1);
+  assert.equal(c("use (1, 1) -> use: tile (1,1) nothing -> Stone; holding Stone -> nothing", { action: { type: "use" } }).drop, 1);
+  const fail = c("use (1, 1) -> use at (1,1): nothing happened", { action: { type: "use" }, heldBefore: "Stone", heldAfter: "Stone" });
+  assert.equal(fail.failedActions, 1);
+  assert.equal(fail.craft, undefined);
+  assert.equal(c("pick_up_baby #5 -> picked up baby EVA", { action: { type: "pick_up_baby" } }).babyPickups, 1);
+  assert.equal(c("feed #5 -> gave/used Berry on #5; now holding nothing", { action: { type: "feed" } }).feeds, 1);
+  assert.equal(c("wear -> use on self: holding Skirt -> nothing", { action: { type: "wear" } }).wear, 1);
+
+  const b = book();
+  const f = new FakeEvents();
+  b.apply(R, f.eve("a01", 10, 100, 100));
+  b.apply(R, f.action("a01", 10, "go (110, 95) -> arrived", { action: { type: "go" }, from: [100, 100], to: [110, 95] }));
+  b.apply(R, f.action("a01", 10, "go (104, 95) -> arrived", { action: { type: "go" }, from: [110, 95], to: [104, 95] }));
+  b.apply(R, f.ev("say", "a01", 10, { playerId: 10, heardBy: ["a02"] }));
+  b.apply(R, f.ev("say", "a01", 10, { playerId: 10, heardBy: [] }));
+  const a = b.get("run1:10")!.activity;
+  assert.equal(a.tilesWalked, 16);
+  assert.equal(a.maxDistFromBirth, 10);
+  assert.equal(a.moves, 2);
+  assert.equal(a.says, 2);
+  assert.equal(a.saysHeard, 1);
+});
+
+test("lineage extinction: living members, deaths, lost members", () => {
+  const b = book();
+  const f = new FakeEvents();
+  b.apply(R, f.eve("a01", 10));
+  b.apply(R, f.child("a02", 11, 10));
+  b.apply(R, f.death("a01", 10));
+  let lin = computeLineages(b.lives.values(), DIMS, f.t)[0];
+  assert.equal(lin.extinctAt, null);
+  assert.equal(lin.living, 1);
+  assert.deepEqual(lin.livingLifeIds, ["run1:11"]);
+  assert.equal(lin.totalLives, 2);
+  assert.equal(lin.maxGeneration, 2);
+  const eve = b.get("run1:10")!;
+  const kid = b.get("run1:11")!;
+  for (const d of DIMS) assert.equal(lin.meanTraits[d], Math.round(((eve.traits![d] + kid.traits![d]) / 2) * 1e4) / 1e4);
+
+  // the child is lost (run stopped): still possibly alive until its presumed end
+  b.markLost((l) => l.runId === R, f.t);
+  const end = presumedEndAt(kid);
+  assert.equal(toRecord(kid).presumedEndAt, end);
+  assert.equal(computeLineages(b.lives.values(), DIMS, end - 1)[0].extinctAt, null);
+  lin = computeLineages(b.lives.values(), DIMS, end + 1)[0];
+  assert.equal(lin.extinctAt, end);
+  assert.equal(lin.living, 0);
+});
+
+test("lineage extinct when every member died; extinctAt = last death", () => {
+  const b = book();
+  const f = new FakeEvents();
+  b.apply(R, f.eve("a01", 10));
+  b.apply(R, f.child("a02", 11, 10));
+  b.apply(R, f.death("a02", 11));
+  const kidDeath = f.t;
+  assert.equal(computeLineages(b.lives.values(), DIMS, f.t)[0].extinctAt, null);
+  b.apply(R, f.death("a01", 10));
+  assert.equal(computeLineages(b.lives.values(), DIMS, f.t)[0].extinctAt, f.t);
+  assert.ok(f.t > kidDeath);
+});
+
+test("a lost mother from an earlier run can still pass on traits", () => {
+  const b = book();
+  const f = new FakeEvents();
+  b.apply("old", f.eve("a01", 10));
+  b.markLost((l) => l.runId === "old", f.t);
+  f.wait(10 * 60_000);
+  b.apply("new", f.child("a01", 11, 10));
+  const kid = b.get("new:11")!;
+  assert.equal(kid.motherLifeId, "old:10");
+  assert.equal(kid.inherited, true);
+  assert.equal(kid.lineageId, "old:10");
+  // ...but not once she must be dead of old age
+  f.wait(2 * 60 * 60_000);
+  b.apply("new", f.child("a02", 12, 10));
+  assert.equal(b.get("new:12")!.inherited, false);
+});

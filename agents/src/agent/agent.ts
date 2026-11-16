@@ -156,6 +156,7 @@ export class Agent {
     const age = world.currentAge(me);
     this.ev("birth", isEve ? `${this.id} appeared as an Eve (age ${age.toFixed(0)})` : `${this.id} was born to mother #${me.ancestors[0]}`, {
       playerId: me.id, motherId: me.ancestors[0] ?? null, eve: isEve, generation: me.ancestors.length + 1, lifeIndex: this.lifeIndex, x: me.x, y: me.y,
+      age: Math.round(age * 100) / 100, female: me.female, displayId: me.displayId,
     });
     this.log.write("lives.jsonl", { t: Date.now(), agentId: this.id, lifeIndex: this.lifeIndex, playerId: me.id, eve: isEve, motherId: me.ancestors[0] ?? null, eveId: me.eveId, x: me.x, y: me.y });
 
@@ -206,9 +207,10 @@ export class Agent {
     // to travel; and don't retry the reflex more than every 20s.
     if (world.food <= 2 && world.currentAge(me) >= 3 && world.food < world.foodCapacity && Date.now() - this.lastReflexAt > 20000) {
       this.lastReflexAt = Date.now();
+      const before = this.actionContext();
       const r = await body.forage();
       this.record("forage (reflex: starving)", r);
-      this.ev("action", `reflex forage -> ${r}`, { reflex: true });
+      this.ev("action", `reflex forage -> ${r}`, { reflex: true, ...this.actionData(before) });
       if (!r.startsWith("no food")) return;
     }
 
@@ -266,10 +268,22 @@ export class Agent {
     if (action && typeof action.type === "string") {
       const desc = describeAction(action);
       this.lastAction = desc;
+      const before = this.actionContext();
       const result = await this.execute(action);
       this.record(desc, result);
-      if (action.type !== "wait") this.ev("action", `${desc} -> ${result}`, { action });
+      if (action.type !== "wait") this.ev("action", `${desc} -> ${result}`, { action, ...this.actionData(before) });
     }
+  }
+
+  // position and held item before/after an action, for the per-life activity tally (lives.ts)
+  private actionContext(): { from: [number, number] | null; heldBefore: string | null } {
+    const me = this.world?.self;
+    return { from: me ? this.world!.posOf(me) : null, heldBefore: me ? this.body?.heldName() ?? null : null };
+  }
+
+  private actionData(before: { from: [number, number] | null; heldBefore: string | null }) {
+    const me = this.world?.self;
+    return { ...before, to: me ? this.world!.posOf(me) : null, heldAfter: me ? this.body?.heldName() ?? null : null };
   }
 
   private record(action: string, result: string) {
@@ -331,7 +345,8 @@ export class Agent {
     }
   }
 
-  view(): AgentView {
+  /** life/lineage/trait fields are added by Population from the LifeStore */
+  view(): Omit<AgentView, "lifeId" | "lineageId" | "traits"> {
     const w = this.world;
     const me = w?.self;
     const alive = this.status === "alive" && !!me;
