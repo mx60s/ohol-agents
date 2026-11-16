@@ -36,7 +36,7 @@ Seen in runs, unprompted: Eves name themselves ("I AM EVE HOPE") and their babie
 - `agent/agent.ts`: one slot. Loop: observe, ask LLM, run action, record result. One reflex: if starving, forage. Memory is a per-life notebook, wiped at death unless `MEMORY_MODE=persistent`.
 - `population.ts`: keeps N slots alive, enforces run limits, records who heard each spoken line, builds the viewer state. `narrator.ts`: broadcast narrator. `api.ts`: HTTP + SSE. Contract in `api-types.ts` (copied to `viewer/src/`).
 - `director.ts`: stream camera (which one character the stream page shows). `story.ts`: rolling "story so far". `safety.ts`: sanitizing model output and quoting agent text in prompts. See "Stream" below.
-- Logs (JSONL, one dir per run under `LOG_DIR`): `events.jsonl`, `llm.jsonl` (every observation, reply, tokens, cost, latency), `lives.jsonl`, `narration.jsonl`, `director.jsonl` (every director decision, prompt and reply). `LOG_DIR/story.jsonl` (outside the run dirs) holds every story version and is reloaded on startup.
+- Logs (JSONL, one dir per run under `LOG_DIR`): `events.jsonl`, `llm.jsonl` (every observation, reply, tokens, cost, latency), `lives.jsonl`, `narration.jsonl`, `director.jsonl` (every director decision, prompt and reply), `lives/<playerId>.jsonl` (per-life events). Across runs: `LOG_DIR/research/` (life records, spend ledger; see "Research data"). `LOG_DIR/story.jsonl` (outside the run dirs) holds every story version and is reloaded on startup.
 
 ## Stream (one character at a time)
 
@@ -62,13 +62,44 @@ cd agents && npm install && npm run dev      # reads ../.env, API on :8787
 cd viewer && npm install && npm run dev -- --port 5179   # open http://localhost:5179/?api=http://localhost:8787
 ```
 
-Useful: `npm run probe` (log in once and print raw messages), `npx tsx src/tools/smoke.ts` (deterministic walk/pick/eat test), `npx tsx --test src/protocol/messages.test.ts`.
+Useful: `npm run probe` (log in once and print raw messages), `npx tsx src/tools/smoke.ts` (deterministic walk/pick/eat test), `npm test` (all unit/API tests, no game or LLM needed), `npm run typecheck`.
 
 Logging in with the same email resumes the same body if it's still alive. Agent emails are `<RUN_ID>-<slot>@mts.local`, so restarting the agents process reconnects to the same characters. Disconnected characters stay in the world until they die.
 
 ## Config (env)
 
 See `.env.example`. The main ones: `OPENROUTER_API_KEY`, `LLM_MODEL` (default `google/gemini-3.8-flash`), `AGENT_COUNT` (4), `MEMORY_MODE` (`per-life` | `persistent`), `RECIPE_HINTS` (1 = show what the held item/bare hands would do to nearby things), run limits (the run halts, every agent disconnects, and LLM calls stop at the first one hit): `MAX_GENERATION` (3: halts when a 4th-generation character is born), `MAX_LIVES` (40), `MAX_RUNTIME_MIN` (90), `MAX_COST_USD` (10). `CONTROL_TOKEN` enables `POST /api/halt?token=...` for a manual stop. Starting after a halt begins a fresh run in the same process (new run id, new log dir, new login emails). Characters from a stopped run stay in the world until they starve, so early babies of the next run may be born to an abandoned mother. `AUTOSTART=0` makes the process start idle; start/stop from the dashboard button (open to anyone if `OPEN_CONTROL=1`, otherwise password = `CONTROL_TOKEN`) or `curl -X POST "$API/api/start?token=$CONTROL_TOKEN"`. `MAX_TOTAL_COST_USD` caps spend across all runs in one process (0 = no cap). `NARRATOR_INTERVAL_MS` (30000, 0 = off) and `NARRATOR_MODEL` control the narrator. Stream director: `DIRECTOR_INTERVAL_MS` (10000, 0 = off, focus stays null), `DIRECTOR_MODEL` (default `LLM_MODEL`), `DIRECTOR_MIN_DWELL_MS` (45000), `DIRECTOR_DEATH_HOLD_MS` (8000). Story so far: `STORY_INTERVAL_MS` (300000, 0 = off), `STORY_MODEL` (default `NARRATOR_MODEL`, then `LLM_MODEL`). Others: `OHOL_HOST`/`OHOL_PORT`, `RUN_ID`, `DECISION_INTERVAL_MS`.
+
+`MAX_COST_USD=0` means no per-run cap.
+
+Always-on mode and research data:
+
+- `CONTINUOUS=1`: always-on. `MAX_GENERATION`, `MAX_LIVES` and `MAX_RUNTIME_MIN` are ignored and the population keeps going indefinitely. `MAX_COST_USD` defaults to 0 (no cap) in this mode unless set explicitly. Nothing halts the world on spend unless you opt in.
+- `DAILY_COST_USD` (0 = off): opt-in rolling-24h spend cap across runs and restarts. When it's reached, LLM calls stop (characters idle, the starvation reflex still runs, some die) and `/api/state` shows `run.status: "paused"` with `pauseReason` and `resumesAt`. Calls resume by themselves when the window has room. Spend is logged to `LOG_DIR/research/spend.jsonl`, so a restart doesn't reset the window. `run.dailySpend.last24hUsd` is always reported, with or without the cap.
+- `TRAIT_DIMS` (default `openness,conscientiousness,extraversion,agreeableness,neuroticism`): trait dimension names. Nothing else in the code depends on these names.
+- `TRAIT_MUTATION_SD` (0.15): mutation SD per dimension when a child inherits its mother's traits.
+- `TRAIT_SOURCE`: only `mock` exists for now.
+
+## Research data (lives, lineages, traits)
+
+**Traits are MOCK.** Every life gets a trait vector, sampled and inherited as the study design says, but nothing uses it yet. It does not affect prompts or behaviour (`traitSource: "mock"` everywhere). Steering with persona vectors comes later.
+
+- A **life** is one character, from birth to death: `lifeId = <runId>:<playerId>`. Each rebirth of an agent slot is a new life. An Eve gets each dimension from N(0,1), clipped to ±2.5. A child of one of our agents gets its mother's vector plus N(0, `TRAIT_MUTATION_SD`) per dimension, clipped (`inherited: true`). If the mother is unknown or isn't one of our agents, the child is sampled like an Eve (`inherited: false`). Each life also gets an `activity` tally (moves, tiles walked, forage, eat, craft, baby pickups, feeds, says, ...), counted from its events. See `LifeActivity` in `agents/src/api-types.ts`.
+- A **lineage** is identified by its founding Eve's lifeId (or, with `founderIsEve: false`, by the first of our lives born to a mother who isn't ours). It's extinct once no member may still be alive anywhere. Characters we stopped playing without seeing them die (run stopped, service restarted) are `lost`: they count as possibly alive until they would die of old age (`presumedEndAt`), and they can still pass traits to children.
+- Code: `traits.ts` (sampling), `lives.ts` (pure reducer over events, lineages), `lifestore.ts` (persistence), `spend.ts` (rolling spend ledger), `research-api.ts` (endpoints). Tests: `npm test` in `agents/`.
+- Persistence under `LOG_DIR`: `research/lives.snapshot.json` (rewritten every 10 min) plus `research/lives.journal.jsonl` (changed records appended as they change). On startup the service loads both, so history survives restarts and spans runs. Per-life event logs are written to `<run dir>/lives/<playerId>.jsonl` and read from disk on request.
+
+API (all GET, JSON, CORS `*`; types in `api-types.ts`):
+
+| Endpoint | Returns |
+| --- | --- |
+| `/api/lives?since=<ms>&limit=<n>` | `LivesResponse`: lives with `updatedAt > since`, oldest update first (limit default 1000, max 5000; `more: true` = page again from the last `updatedAt`) |
+| `/api/lives/<lifeId>` | `LifeRecord` (404 if unknown). URL-encode the id. |
+| `/api/lives/<lifeId>/log?before=<seq>&limit=<n>` | `LifeLogResponse`: the life's birth/death/thought/say/action/craft events, newest first (default 100, max 500; `nextBefore` for the next page) |
+| `/api/lineages` | `LineagesResponse` |
+| `/api/deaths?limit=<n>` | `DeathsResponse`: recent observed deaths with cause, age and traits (default 50, max 500) |
+
+`/api/state` also includes `traitDims`, `traitSource`, the `lifeId`/`lineageId`/`traits` of each agent's current life, `lifeId`/`lineageId` on players who are our lives, and `run.continuous`/`pauseReason`/`resumesAt`/`dailySpend`. Bad query params return 400 and unknown ids return 404, both as `{ error }`.
 
 ## API
 
