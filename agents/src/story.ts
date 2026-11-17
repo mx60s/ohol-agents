@@ -4,7 +4,7 @@
 // since. Lives for the whole process (across runs) and is persisted to
 // LOG_DIR/story.jsonl, so it also survives restarts.
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { AgentView, RunEvent, StorySoFar, StoryVersion } from "./api-types.ts";
 import type { ChatLlm } from "./director.ts";
@@ -22,6 +22,8 @@ const MAX_WORDS = 150;
 const MAX_CHARS = 1100;
 const MAX_PENDING = 400;
 const KEEP_HISTORY = 200;
+/** rewrite story.jsonl down to KEEP_HISTORY lines on load once it has this many */
+const COMPACT_AT = 2 * KEEP_HISTORY;
 
 export interface StoryDeps {
   /** LLM for the current run (its spend counts toward that run); null = no key */
@@ -51,17 +53,32 @@ export class StoryKeeper {
 
   private load() {
     if (!existsSync(this.file)) return;
-    for (const line of readFileSync(this.file, "utf8").split("\n")) {
+    const lines = readFileSync(this.file, "utf8").split("\n");
+    const kept: string[] = [];
+    for (const line of lines) {
       if (!line.trim()) continue;
       try {
         const r = JSON.parse(line);
         const text = cleanProse(r?.text, MAX_CHARS);
-        if (text && typeof r.updatedAt === "number") this.versions.push({ text, updatedAt: r.updatedAt, runId: typeof r.runId === "string" ? r.runId : null });
+        if (text && typeof r.updatedAt === "number") {
+          this.versions.push({ text, updatedAt: r.updatedAt, runId: typeof r.runId === "string" ? r.runId : null });
+          kept.push(line);
+        }
       } catch {
         // skip a torn last line
       }
     }
     this.versions = this.versions.slice(-KEEP_HISTORY);
+    // one line per refresh forever: keep the file to what we serve (atomic rewrite)
+    if (lines.length > COMPACT_AT) {
+      try {
+        const tmp = `${this.file}.tmp`;
+        writeFileSync(tmp, kept.slice(-KEEP_HISTORY).map((l) => l + "\n").join(""));
+        renameSync(tmp, this.file);
+      } catch (e) {
+        console.error("story compaction failed", e);
+      }
+    }
   }
 
   start() {

@@ -125,3 +125,17 @@ test("persistence: a new keeper on the same LOG_DIR reloads the story and histor
   assert.match(s2.llm.calls[0][1].content, /Your previous summary:\nVersion two\./);
   rmSync(dir, { recursive: true });
 });
+
+test("story.jsonl is compacted on load instead of growing forever", () => {
+  const dir = tmp();
+  const file = path.join(dir, "story.jsonl");
+  for (let i = 0; i < 1000; i++) appendFileSync(file, JSON.stringify({ text: `Version ${i}.`, updatedAt: i, runId: "r", costUsd: 0.001 }) + "\n");
+  const s = setup(dir);
+  assert.equal(s.k.current()!.text, "Version 999.");
+  const lines = readFileSync(file, "utf8").trim().split("\n");
+  assert.equal(lines.length, 200);
+  assert.equal(JSON.parse(lines[0]).text, "Version 800.");
+  assert.equal(JSON.parse(lines[0]).costUsd, 0.001, "raw lines kept as written");
+  assert.equal(setup(dir).k.history(200).length, 200);
+  rmSync(dir, { recursive: true });
+});
