@@ -19,3 +19,7 @@ logs
 
 # OHOL art data clone cache
 viewer/.ohol-cache
+
+# Not used by any image (Pages builds from the repo, not Docker)
+recordings
+design

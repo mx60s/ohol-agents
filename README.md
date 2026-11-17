@@ -115,7 +115,9 @@ The recorder polls `/api/state` (every 2 s), `/api/map` (every 6 s, stored as ce
 
 ## Deploying live
 
-Two long-running containers (not serverless): `server/Dockerfile` (game server, TCP 8005, private only, volume at `/data`) and `agents/Dockerfile` (agents service + built viewer at `/`, public on 8787, set `OHOL_HOST` to the server's private hostname). Any Docker host with private networking works; `*/railway.json` are configs for Railway. Set `MAX_TOTAL_COST_USD` or `OPEN_CONTROL=0` before exposing the Start button.
+**Fly.io (one machine, both processes):** `fly.toml` + `deploy/Dockerfile` + `deploy/start.sh`; commands, secrets, backups and costs in [deploy/README.md](deploy/README.md).
+
+Alternatively, two long-running containers (not serverless): `server/Dockerfile` (game server, TCP 8005, private only, volume at `/data`) and `agents/Dockerfile` (agents service + built viewer at `/`, public on 8787, set `OHOL_HOST` to the server's private hostname). Any Docker host with private networking works; `*/railway.json` are configs for Railway. Set `MAX_TOTAL_COST_USD` or `OPEN_CONTROL=0` before exposing the Start button.
 
 ## Interventions (what we add on top of the game)
 
