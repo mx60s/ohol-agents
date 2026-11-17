@@ -90,6 +90,24 @@ test("a marker far from the birth chunk centre isn't inherited (client: within 1
   assert.equal(g.world.home, null);
 });
 
+test("your own wound is a condition, not a held thing; others' wounds are shown too", async () => {
+  const g = new FakeGame(gd);
+  const HOG_CUT = id("Hog Cut");
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: HOG_CUT, female: true });
+  g.addPlayer({ id: 2, x: 2, y: 0, age: 30, held: id("Yellow Fever"), female: false });
+  g.start();
+  g.world.handle({ type: "DY", ids: [1] });
+  const obs = buildObservation(g.world, gd, { recipeHints: true, history: [], notebook: [], pastLifeNotes: [], goal: null, clock });
+  assert.match(obs, /You are WOUNDED: Hog Cut from a Wild Boar\. A wound fills your hands; it can't be dropped or eaten\. You are bleeding: you die within ~3 turns unless someone heals you\./);
+  assert.match(obs, /Holding: nothing \(hands taken by a wound: Hog Cut\)/);
+  assert.doesNotMatch(obs, /eat the Hog Cut/);
+  assert.match(obs, /#2 .*, SICK \(Yellow Fever\)/);
+  const body = new Body(g.conn, g.world, gd);
+  assert.match(await body.drop(), /can't drop: your hands are taken by your wound \(Hog Cut\); it can't be put down/);
+  assert.match(await body.self(), /can't: your hands are taken by your wound/);
+  assert.equal(body.heldName(), "Hog Cut (wound)");
+});
+
 test("direction text", () => {
   assert.equal(direction([0, 0], [0, 0]), "here");
   assert.equal(direction([0, 0], [3, 3]), "3 tiles NE");

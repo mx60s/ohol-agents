@@ -186,6 +186,46 @@ export class GameData {
   }
   private waterCache: Set<number> | null = null;
 
+  /**
+   * Things that sit in a player's hands but are a body condition, not an
+   * item: wounds an animal or weapon gives (the newTarget of an
+   * attacker -> person transition, e.g. Wild Boar -> Hog Cut), sicknesses
+   * ("sick" in the object's description, as server.cpp checks), and marks
+   * like tattoos. The client draws these on the body; they can't be dropped.
+   */
+  condition(id: number): { kind: "wound" | "sickness" | "mark"; from: string[] } | null {
+    if (!(id > 0)) return null;
+    if (!this.conditionCache) {
+      const m = new Map<number, { kind: "wound" | "sickness" | "mark"; from: string[] }>();
+      const kindOf = (o: GameObject) => (/#.*\bsick\b/i.test(o.name) ? "sickness" : /wound|bite|cut\b/i.test(cleanName(o.name)) ? "wound" : "mark");
+      for (const t of this.allTransitions()) {
+        if (t.target !== 0 || !(t.actor > 0) || !(t.newTarget > 0)) continue;
+        const actor = this.objects.get(t.actor), o = this.objects.get(t.newTarget);
+        if (!actor || !o || !(actor.deadlyDistance > 0) || !o.permanent || o.deathMarker || /grave/i.test(o.name)) continue;
+        const c = m.get(o.id) ?? { kind: kindOf(o), from: [] };
+        const src = cleanName(actor.name);
+        if (!c.from.includes(src)) c.from.push(src);
+        m.set(o.id, c);
+      }
+      for (const o of this.objects.values()) if (o.permanent && !o.parent && /#.*\bsick\b/i.test(o.name) && !m.has(o.id)) m.set(o.id, { kind: "sickness", from: [] });
+      // what a condition turns into while still on the body (Gushing -> Stable Knife Wound, Hog Cut -> Clean Hog Cut)
+      for (let changed = true; changed; ) {
+        changed = false;
+        for (const [id, c] of [...m]) {
+          for (const t of this.usesAsTarget(id)) {
+            const o = this.objects.get(t.newTarget);
+            if (!o || !o.permanent || m.has(o.id) || o.deathMarker) continue;
+            m.set(o.id, { kind: c.kind, from: c.from });
+            changed = true;
+          }
+        }
+      }
+      this.conditionCache = m;
+    }
+    return this.conditionCache.get(this.base(id)) ?? null;
+  }
+  private conditionCache: Map<number, { kind: "wound" | "sickness" | "mark"; from: string[] }> | null = null;
+
   /** Uses left on a multi-use object (a bush with 4 of 6 berries -> 4); 1 for ordinary objects. */
   usesLeft(id: number): number {
     const o = this.objects.get(id);

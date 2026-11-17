@@ -176,7 +176,17 @@ export class Body {
       const b = this.world.players.get(-s.held.id);
       return `baby ${b?.name ?? "#" + -s.held.id}`;
     }
+    const c = this.gd.condition(s.held.id);
+    if (c && c.kind !== "mark") return `${this.gd.name(s.held.id)} (${c.kind})`;
     return this.gd.describeStack(s.held);
+  }
+
+  /** A wound or sickness in hand can't be put down, eaten or swapped. */
+  private conditionBlock(): string | null {
+    const s = this.world.self;
+    const c = s ? this.gd.condition(s.held.id) : null;
+    if (!c) return null;
+    return c.kind === "mark" ? `your hands are taken by the ${this.gd.name(s!.held.id)} for now` : `your hands are taken by your ${c.kind} (${this.gd.name(s!.held.id)}); it can't be put down`;
   }
 
   private summarize(verb: string, x: number, y: number, r: { before: string; after: string; heldBefore: string; heldAfter: string }) {
@@ -201,6 +211,8 @@ export class Body {
     const p = this.pos;
     if (!p) return "no body";
     if (this.world.self?.held.id === 0) return "not holding anything";
+    const blocked = this.conditionBlock();
+    if (blocked) return `can't drop: ${blocked}`;
     if (x == null || y == null) {
       // nearest empty walkable neighbor, else own tile
       const spot = [p, ...DIRS4.map(([dx, dy]) => [p[0] + dx, p[1] + dy] as Pos)].find(([sx, sy]) => this.world.objAt(sx, sy).id === 0);
@@ -215,6 +227,8 @@ export class Body {
 
   /** Swap held item with the object on a tile. */
   async swap(x: number, y: number): Promise<string> {
+    const blocked = this.conditionBlock();
+    if (blocked) return `can't swap: ${blocked}`;
     const a = await this.approach(x, y);
     if (a !== "arrived") return `couldn't reach (${x},${y}): ${a}`;
     const r = await this.act(`SWAP ${x} ${y}`, x, y);
@@ -235,6 +249,8 @@ export class Body {
     if (!p) return "no body";
     const s = this.world.self!;
     if (s.held.id === 0) return "not holding anything";
+    const blocked = this.conditionBlock();
+    if (blocked) return `can't: ${blocked}`;
     const food0 = this.world.food;
     const r = await this.act(`SELF ${p[0]} ${p[1]} -1`, p[0], p[1]);
     if (this.world.food !== food0) return `ate ${r.heldBefore}; food ${food0} -> ${this.world.food}/${this.world.foodCapacity}`;
@@ -289,6 +305,8 @@ export class Body {
     if (!s) return "no body";
     if (this.world.currentAge(s) < 3) return `you're a baby: you can't feed yourself yet. Say "F" so a woman picks you up and nurses you`;
     if (this.world.food >= this.world.foodCapacity) return "you're full";
+    const blocked = this.conditionBlock();
+    if (blocked) return `can't pick food: ${blocked}`;
     if (s.held.id > 0 && this.gd.isFood(s.held.id)) return await this.self();
     // pick the food source before doing anything, so a bad target costs nothing
     const sources = this.foodSources(maxDist);

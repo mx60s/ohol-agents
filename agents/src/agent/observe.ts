@@ -131,6 +131,8 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
   L.push(foodLine(w, clock));
   L.push(`Heat ${w.heat.toFixed(2)} (0.5 ideal; ${w.heat < 0.35 ? "too cold" : w.heat > 0.65 ? "too hot" : "ok"}).`);
   const worn = me.clothing.map((c, i) => (c.id ? `${["hat", "tunic", "front shoe", "back shoe", "bottom", "backpack"][i]}: ${gd.describeStack(c)}` : null)).filter(Boolean);
+  const cond = conditionLine(w, gd, me, clock);
+  if (cond) L.push(cond);
   L.push(`Holding: ${heldText(w, gd, me)}. Wearing: ${worn.length ? worn.join(", ") : "nothing"}.`);
   if (w.craving) L.push(`Craving: ${gd.name(w.craving)} (bonus food if eaten).`);
   const under = w.objAt(pos[0], pos[1]);
@@ -147,10 +149,10 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
   if (!people.length) L.push(`Nobody in sight.`);
   for (const p of people.slice(0, 10)) {
     const rel = relation(w, p);
-    const held = p.held.id ? `, holding ${heldText(w, gd, p)}` : "";
+    const held = p.held.id && !gd.condition(p.held.id) ? `, holding ${heldText(w, gd, p)}` : "";
     const by = w.carrierOf(p);
     const pp = w.posOf(p);
-    L.push(`- ${playerLabel(w, gd, p)}${rel ? ` [${rel}]` : ""} at (${pp[0]}, ${pp[1]}), ${dist(pos, pp)} away${held}${by ? `, carried by #${by.id}` : ""}${p.dying ? ", WOUNDED/DYING" : ""}`);
+    L.push(`- ${playerLabel(w, gd, p)}${rel ? ` [${rel}]` : ""} at (${pp[0]}, ${pp[1]}), ${dist(pos, pp)} away${held}${by ? `, carried by #${by.id}` : ""}${othersCondition(gd, p)}`);
   }
   if (people.length > 10) L.push(`- ...and ${people.length - 10} more`);
   const myBabies = [...w.players.values()].filter((p) => p.ancestors[0] === me.id && w.currentAge(p) < 3);
@@ -284,7 +286,37 @@ function heldText(w: World, gd: GameData, p: Player): string {
     const b = w.players.get(-p.held.id);
     return b ? `baby ${playerLabel(w, gd, b)}` : `baby #${-p.held.id}`;
   }
+  const c = gd.condition(p.held.id);
+  if (c) return `nothing (hands taken by ${c.kind === "mark" ? "the" : "a"} ${c.kind === "mark" ? "" : `${c.kind}: `}${gd.name(p.held.id)})`;
   return gd.describeStack(p.held);
+}
+
+/** Server: deathStaggerTime (20 game s) from a wound to death unless healed. */
+const WOUND_DEATH_SECONDS = 20;
+
+/**
+ * Your own wound, sickness or dying state, as the client shows it on your
+ * body (the wound sprite in your hands, blood, the sick face).
+ */
+export function conditionLine(w: World, gd: GameData, me: Player, clock: TurnClock): string | null {
+  const c = gd.condition(me.held.id);
+  const name = gd.name(me.held.id);
+  const from = c?.from.length ? ` from a ${c.from[0]}` : "";
+  if (c?.kind === "sickness") return `You are SICK: ${name}. It passes with time if you survive; until then it fills your hands (it can't be dropped).`;
+  if (c?.kind === "wound") {
+    const dying = me.dying ? ` You are bleeding: you die within ~${turnsText(WOUND_DEATH_SECONDS, clock).replace("about ", "")} unless someone heals you.` : "";
+    return `You are WOUNDED: ${name}${from}. A wound fills your hands; it can't be dropped or eaten.${dying}`;
+  }
+  if (me.dying) return `You are DYING unless someone heals you (within ~${turnsText(WOUND_DEATH_SECONDS, clock).replace("about ", "")}).`;
+  return null;
+}
+
+/** "WOUNDED (Hog Cut)", "SICK (Yellow Fever)", "DYING" for someone else, or "" */
+function othersCondition(gd: GameData, p: Player): string {
+  const c = gd.condition(p.held.id);
+  if (c?.kind === "wound") return `, WOUNDED (${gd.name(p.held.id)})${p.dying ? ", bleeding" : ""}`;
+  if (c?.kind === "sickness") return `, SICK (${gd.name(p.held.id)})`;
+  return p.dying ? ", DYING" : "";
 }
 
 function dist(a: [number, number], b: [number, number]) {
@@ -294,6 +326,7 @@ function dist(a: [number, number], b: [number, number]) {
 /** Transitions available right now with the held item / bare hands on nearby things. */
 function recipeHints(w: World, gd: GameData, positions: [number, number][]): string[] {
   const me = w.self!;
+  if (gd.condition(me.held.id)) return []; // a wound or sickness fills the hands: nothing to use
   const held = me.held.id > 0 ? me.held.id : 0;
   const out: string[] = [];
   const seen = new Set<string>();
