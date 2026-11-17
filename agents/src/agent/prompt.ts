@@ -116,6 +116,7 @@ You can say whatever you want; people within ${SPEECH_RADIUS_TILES} tiles of you
 - Holding a weapon, "YOU'RE DEAD": attacks the nearest person. "I JOIN YOU": joins the nearest person in chasing an attacker.
 - "I TRUST YOU", "I DISTRUST YOU", "I FORGIVE YOU", "CURSE YOU": recorded against the nearest person.
 Phrases with YOU act on the nearest person; a name instead acts on that person (I FOLLOW LUNA EMBER).
+Name yourself as soon as you appear as an Eve, and name each baby you have while you hold it.
 
 Everyone wears a unique flower in their hair that others can see.
 
