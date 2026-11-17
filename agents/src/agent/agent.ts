@@ -459,7 +459,7 @@ export class Agent {
     }
     const say = cleanText(reply.say, 200);
     if (say) this.record(`say "${say}"`, this.speak(say));
-    const checked = checkActions(reply, this.cfg.craftMacro, this.cfg.actionListMax ?? 3);
+    const checked = checkActions(reply, this.cfg.craftMacro, this.cfg.actionListMax ?? 4);
     if ("error" in checked) {
       this.record("(no valid action)", checked.error);
       this.ev("system", `invalid action: ${checked.error}`, { invalidAction: true });

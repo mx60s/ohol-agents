@@ -118,7 +118,7 @@ const cache = new Map<string, string>();
 /** The system prompt for this config (cached: identical on every call). */
 export function systemPromptFor(cfg: object & { craftMacro?: boolean; actionListMax?: number; foodBonusS?: number }): string {
   const clock = turnClock(cfg);
-  const o: PromptOptions = { craft: cfg.craftMacro !== false, actionListMax: cfg.actionListMax ?? 3, foodBonusS: foodBonusOf(cfg) };
+  const o: PromptOptions = { craft: cfg.craftMacro !== false, actionListMax: cfg.actionListMax ?? 4, foodBonusS: foodBonusOf(cfg) };
   const key = `${clock.cycleMs}|${clock.timeScale}|${o.craft}|${o.actionListMax}|${o.foodBonusS}`;
   let p = cache.get(key);
   if (!p) cache.set(key, (p = buildSystemPrompt(clock, o)));

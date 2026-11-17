@@ -196,7 +196,7 @@ export const config = {
    * clicks; the list stops at the first failed step or salient event. 1 = one
    * action per turn. Human-UI equivalent (see README "Interventions").
    */
-  actionListMax: Math.max(1, Math.floor(num("ACTION_LIST_MAX", 3))),
+  actionListMax: Math.max(1, Math.floor(num("ACTION_LIST_MAX", 4))),
 };
 
 export type Config = typeof config;

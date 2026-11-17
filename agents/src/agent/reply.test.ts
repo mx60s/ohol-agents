@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { parseReply, checkAction, checkActions, validActionTypes } from "./reply.ts";
 import { stepFailed } from "./steps.ts";
-import { buildSystemPrompt } from "./prompt.ts";
+import { buildSystemPrompt, systemPromptFor } from "./prompt.ts";
 import { parseJsonReply } from "./llm.ts";
 import { actionList } from "./prompt.ts";
 
@@ -183,4 +183,5 @@ test("the prompt explains actions lists only when they are on", () => {
   const clock = { cycleMs: 8000, timeScale: 1 };
   assert.match(buildSystemPrompt(clock, { craft: true, actionListMax: 3 }), /"actions": a list of up to 3 actions done back to back/);
   assert.doesNotMatch(buildSystemPrompt(clock, { craft: true, actionListMax: 1 }), /"actions"/);
+  assert.match(systemPromptFor({}), /"actions": a list of up to 4 actions/, "default ACTION_LIST_MAX is 4 (the ember chain fits one list)");
 });
