@@ -35,6 +35,7 @@ import type { AgentView, Focus, PlayerView, RunEvent } from "./api-types.ts";
 import type { ChatMessage, LlmResult } from "./agent/llm.ts";
 import { JEV_DEFAULT_MODEL, type DecisionsClient, type DecisionsRequest } from "./jev.ts";
 import { cleanPhrase, cleanText, parseJsonObjectStrict, quoteData } from "./safety.ts";
+import { surnameOf } from "./agent/naming.ts";
 
 /** The part of Llm the director needs (lets tests inject a fake). */
 export interface ChatLlm {
@@ -574,11 +575,12 @@ export function lifeIdOf(a: Pick<AgentView, "agentId" | "lifeIndex" | "lifeId">)
 
 /** Family = surname from the name, else the Eve's player id. */
 function familyOf(a: AgentView, all: AgentView[]): string {
-  const parts = (a.name ?? "").trim().split(/\s+/);
-  if (parts.length >= 2) return parts[parts.length - 1];
+  // last word, ignoring a numeral: "AURORA II DAWN" -> DAWN; a lone "AURORA II" has none
+  const own = surnameOf(a.name);
+  if (own) return own;
   const eve = all.find((x) => x.playerId != null && x.playerId === a.eveId);
-  const ep = (eve?.name ?? "").trim().split(/\s+/);
-  if (ep.length >= 2) return ep[ep.length - 1];
+  const eves = surnameOf(eve?.name);
+  if (eves) return eves;
   return a.eveId != null ? `line of #${a.eveId}` : "unknown";
 }
 

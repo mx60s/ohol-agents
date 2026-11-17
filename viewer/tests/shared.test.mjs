@@ -68,6 +68,21 @@ test("lineageColor is stable and keeps visible lineages apart", () => {
   assert.equal(lineageName({ eveName: null, lineageId: "x:4" }), "Family 4");
 });
 
+test("numbered repeat first names: 'AURORA II DAWN' is family Dawn, shown as Aurora II", async () => {
+  const { firstNameOf, surnameOf } = await import("../src/shared/format.ts");
+  assert.equal(displayName("AURORA II DAWN"), "Aurora II Dawn");
+  assert.equal(displayName("AURORA IX"), "Aurora IX");
+  assert.equal(displayName("IVY VI HOPE"), "Ivy VI Hope");
+  assert.equal(displayName("VI HOPE"), "Vi Hope", "a first name is never a numeral");
+  assert.equal(surnameOf("Aurora II Dawn"), "Dawn");
+  assert.equal(surnameOf("Aurora II"), null);
+  assert.equal(surnameOf("Aurora"), null);
+  assert.equal(firstNameOf("Aurora II Dawn"), "Aurora II");
+  assert.equal(firstNameOf("Joy Hope"), "Joy");
+  assert.equal(lineageName({ eveName: "AURORA II DAWN", lineageId: "x:4" }), "Dawn");
+  assert.equal(lineageName({ eveName: "AURORA II", lineageId: "x:4" }), "Aurora");
+});
+
 test("personalityBlurb is tentative, prefers a backend summary", () => {
   const b = personalityBlurb({ openness: 1.3, agreeableness: -1.2, extraversion: 0.1 }, DIMS);
   assert.match(b, /^Seems curious about new things, and perhaps blunt and independent\.$/);

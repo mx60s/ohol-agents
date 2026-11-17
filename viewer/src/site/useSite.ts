@@ -5,7 +5,7 @@ import { useMemo, useRef } from "react";
 import type { AgentView, Flower, LifeRecord, LineageRecord, PlayerView } from "../api-types.ts";
 import { flowersForLives } from "../ohol/flower.ts";
 import { getClient, useLineages, useLives, useWorldState } from "../data/index.ts";
-import { displayName, lineageName, lineageOrder } from "../shared/index.ts";
+import { displayName, lineageName, lineageOrder, surnameOf } from "../shared/index.ts";
 import { lifeAge, settleStaleLives } from "./logic.ts";
 
 export interface SiteData {
@@ -70,8 +70,9 @@ export function useSite(): SiteData {
     const m = new Map<string, string>();
     for (const l of [...lv.lives].sort((a, b) => a.bornAt - b.bornAt)) {
       if (m.has(l.lineageId)) continue;
-      const parts = displayName(l.name, "").split(/\s+/).filter(Boolean);
-      if (parts.length >= 2) m.set(l.lineageId, parts[parts.length - 1]);
+      // "Aurora II Dawn" -> "Dawn"; a lone "Aurora II" has no surname
+      const surname = surnameOf(displayName(l.name, ""));
+      if (surname) m.set(l.lineageId, surname);
     }
     return m;
   }, [lv.lives]);

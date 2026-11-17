@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MapCellTuple, PlayerView } from "../api-types.ts";
 import { pageHref, useMap, useWorldState } from "../data/index.ts";
 import { appearanceFor, drawGround, drawObject, drawPerson, getOholAssets, loadOholAssets, onOholSpriteLoaded } from "../ohol/index.ts";
-import { displayName } from "../shared/index.ts";
+import { displayName, firstNameOf } from "../shared/index.ts";
 import type { SiteData } from "./useSite.ts";
 
 import { BIOME_FILL, UNKNOWN_FILL } from "./logic.ts";
@@ -339,6 +339,6 @@ function zoomAt(v: View, f: number, mx: number, my: number, W: number, H: number
 function shortName(live: string | null, rec: string | null | undefined): string {
   const n = displayName(rec ?? live, "");
   if (!n) return "";
-  const first = Array.from(n.split(/\s+/)[0] ?? n);
+  const first = Array.from(firstNameOf(n));
   return first.length > 12 ? `${first.slice(0, 11).join("")}…` : first.join("");
 }

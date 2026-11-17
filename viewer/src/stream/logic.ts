@@ -3,7 +3,7 @@
 // selection. Tested in tests/stream.test.mjs.
 
 import type { RunEvent, Traits } from "../api-types.ts";
-import { cleanText, deathReasonText, displayName, truncate } from "../shared/format.ts";
+import { NAME_NUMERAL, cleanText, deathReasonText, displayName, truncate } from "../shared/format.ts";
 
 // ================================================================== trait tags
 
@@ -262,7 +262,9 @@ export function tickerItem(e: RunEvent, ctx: TickerContext = {}): TickerItem | n
       return { key, kind: "naming", text: `${name} has founded the ${displayName(words[1])} family` };
     }
     if (ctx.knownFirstNames && !ctx.knownFirstNames.has(words[0])) return null;
-    return { key, kind: "naming", text: `${who(e, ctx)} has named a baby ${displayName(words[0])}` };
+    // "YOU ARE AURORA II": a repeated first name in the family keeps its numeral
+    const first = words[1] && NAME_NUMERAL.test(words[1]) ? `${words[0]} ${words[1]}` : words[0];
+    return { key, kind: "naming", text: `${who(e, ctx)} has named a baby ${displayName(first)}` };
   }
   if (e.kind === "craft") {
     return { key, kind: "craft", text: `${who(e, ctx)} ${e.text}` };

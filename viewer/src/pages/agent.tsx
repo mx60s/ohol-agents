@@ -2,7 +2,7 @@
 import { useMemo, useState } from "react";
 import type { LifeRecord, RunEvent } from "../api-types.ts";
 import { pageHref, queryParam, useLife, useLifeLog, useNow, useWorldState, type LifeLogState } from "../data/index.ts";
-import { deathReasonText, displayName, formatAge, formatClock, formatCount, formatDuration, formatTrait, personalityText } from "../shared/index.ts";
+import { deathReasonText, displayName, firstNameOf, formatAge, formatClock, formatCount, formatDuration, formatTrait, personalityText } from "../shared/index.ts";
 import { DEATH_ICON } from "../site/Deaths.tsx";
 import { FamilyTree, TreeScroll } from "../site/FamilyTree.tsx";
 import {
@@ -31,7 +31,7 @@ const MOCK_TITLE = "Mock: traits are assigned and inherited as designed, but not
 
 function firstName(n: string | null) {
   const d = displayName(n);
-  return d.split(/\s+/)[0] || d;
+  return firstNameOf(d) || d;
 }
 
 // ------------------------------------------------------------------ profile

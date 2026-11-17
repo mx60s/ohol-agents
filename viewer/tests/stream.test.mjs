@@ -195,6 +195,12 @@ test("tickerItem: very long names are cut short", () => {
   assert.ok(it.text.includes("…"));
 });
 
+test("tickerItem: a numbered repeat first name keeps its numeral", () => {
+  const ctx = { knownFirstNames: new Set(["AURORA"]) };
+  assert.equal(tickerItem(ev("say", { name: "MIRA DAWN", text: "YOU ARE AURORA II" }), ctx).text, "Mira Dawn has named a baby Aurora II");
+  assert.equal(tickerItem(ev("say", { name: "MIRA DAWN", text: "YOU ARE AURORA" }), ctx).text, "Mira Dawn has named a baby Aurora");
+});
+
 test("occluders: objects in front of the focus that cover enough of them are faded, nothing else", async () => {
   const { coverShare, occluderAlpha, OCCLUDER_ALPHA, OCCLUDE_MIN_SHARE } = await import("../src/stream/logic.ts");
   const focus = { x0: 100, y0: 100, x1: 150, y1: 220 }; // 50 x 120

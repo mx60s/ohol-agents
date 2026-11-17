@@ -89,11 +89,32 @@ export function cleanText(s: string): string {
   return s.replace(INVISIBLE, "");
 }
 
-/** Game names arrive upper-case ("EVE DAWN"): -> "Eve Dawn". Unnamed (or nothing visible) -> fallback. */
+/** II..X: the numeral of a repeated first name in a family ("AURORA II DAWN"). */
+export const NAME_NUMERAL = /^(II|III|IV|V|VI|VII|VIII|IX|X)$/i;
+
+/**
+ * Game names arrive upper-case ("EVE DAWN"): -> "Eve Dawn"; a numeral after
+ * the first name stays upper-case ("Aurora II Dawn"). Unnamed (or nothing visible) -> fallback.
+ */
 export function displayName(name: string | null | undefined, fallback = "Unnamed"): string {
   const n = cleanText(name ?? "").trim();
   if (!n) return fallback;
-  return n.toLowerCase().replace(/(^|[\s\-'])(\p{L})/gu, (_m, pre: string, ch: string) => pre + ch.toUpperCase());
+  const titled = n.toLowerCase().replace(/(^|[\s\-'])(\p{L})/gu, (_m, pre: string, ch: string) => pre + ch.toUpperCase());
+  return titled.split(" ").map((w, i) => (i > 0 && NAME_NUMERAL.test(w) ? w.toUpperCase() : w)).join(" ");
+}
+
+/** First name with its numeral, from a display name: "Aurora II Dawn" -> "Aurora II", "Joy Hope" -> "Joy". */
+export function firstNameOf(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return name;
+  return parts[1] && NAME_NUMERAL.test(parts[1]) ? `${parts[0]} ${parts[1]}` : parts[0];
+}
+
+/** Family surname of a name: the last word, ignoring a numeral ("Aurora II Dawn" -> "Dawn"); null for a lone first name. */
+export function surnameOf(name: string | null | undefined): string | null {
+  const parts = (name ?? "").trim().split(/\s+/).filter(Boolean);
+  if (parts.length < 2 || NAME_NUMERAL.test(parts[parts.length - 1])) return null;
+  return parts[parts.length - 1];
 }
 
 /** Truncate to n characters (by code point, so emoji are not split), adding an ellipsis. */
