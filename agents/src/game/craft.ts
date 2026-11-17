@@ -313,6 +313,22 @@ export async function runCraft(body: CraftBody, w: World, gd: GameData, planner:
   if (w.currentAge(me) < 3) return "you're too young to craft";
   if (me.held.id < 0) return `can't craft ${name} while carrying a baby: crafting needs your hands. Put the baby down first (drop), or craft later.`;
   const t0 = Date.now();
+  const startPos = w.posOf(me);
+  const startHeld = me.held.id;
+  // where crafting took us, and where what we were holding ended up
+  const aftermath = () => {
+    const notes: string[] = [];
+    const self = w.self;
+    if (!self) return "";
+    const p = w.posOf(self);
+    const d = Math.max(Math.abs(p[0] - startPos[0]), Math.abs(p[1] - startPos[1]));
+    if (d > 3) notes.push(`you are now at (${p[0]}, ${p[1]}), ${d} tiles from where you started`);
+    if (startHeld > 0 && self.held.id !== startHeld) {
+      const at = nearest(w, startHeld);
+      notes.push(at ? `your ${gd.name(startHeld)} is at (${at[0]}, ${at[1]})` : `your ${gd.name(startHeld)} was used up`);
+    }
+    return notes.length ? `. Note: ${notes.join("; ")}` : "";
+  };
   const done: string[] = [];
   let failures = 0;
   let stopped = "";
@@ -343,7 +359,7 @@ export async function runCraft(body: CraftBody, w: World, gd: GameData, planner:
       const onTile = res.pos ? gd.base(w.objAt(res.pos[0], res.pos[1]).id) === goal : false;
       if (made && (gd.base(heldNow) === goal || onTile)) {
         const where = gd.base(heldNow) === goal ? "it's in your hands" : `it's at (${res.pos![0]}, ${res.pos![1]})`;
-        return `crafted ${name} in ${done.length} step${done.length === 1 ? "" : "s"} (${done.join("; ")}); ${where}`;
+        return `crafted ${name} in ${done.length} step${done.length === 1 ? "" : "s"} (${done.join("; ")}); ${where}${aftermath()}`;
       }
     } else {
       failures++;
@@ -357,7 +373,7 @@ export async function runCraft(body: CraftBody, w: World, gd: GameData, planner:
   const left = planner.plan(goal, inventoryOf(w));
   const next = left.ok ? ` ${left.plan.steps.length} step${left.plan.steps.length === 1 ? "" : "s"} left; next: ${planner.describeStep(left.plan.steps[0])}. Use craft again to continue.` : "";
   const did = done.length ? `did ${done.length}: ${done.slice(-6).join("; ")}${done.length > 6 ? " (and earlier steps)" : ""}. ` : "made no progress. ";
-  return `craft ${name}: ${did}Stopped (${stopped}).${next}`;
+  return `craft ${name}: ${did}Stopped (${stopped}).${next}${aftermath()}`;
 }
 
 type StepResult = { ok: true; pos: Pos | null } | { ok: false; why: string };

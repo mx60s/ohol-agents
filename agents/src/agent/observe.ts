@@ -96,6 +96,8 @@ export function foodLine(w: World, clock: TurnClock): string {
   const label = w.food <= 3 ? ", STARVING - EAT NOW" : w.food <= w.foodCapacity * 0.4 ? ", hungry" : "";
   const nurse = nursedBy(w, me);
   if (nurse && w.currentAge(me) < 3) return `Food: ${w.food}/${w.foodCapacity}${label}. You are being nursed by #${nurse.id}: your food doesn't drain while she holds you.`;
+  // right after birth the server hasn't sent our drain time yet; don't guess optimistically
+  if (!(w.foodTime > 0)) return `Food: ${w.food}/${w.foodCapacity}${label}. Drain rate not known yet.`;
   const per = drainSeconds(w);
   const perTurns = turnsFor(per, clock);
   const rate = perTurns >= 1.5 ? `1 pip every ${turnsText(per, clock).replace("about ", "~")}` : `${Math.max(1, Math.round(1 / perTurns))} pip${Math.round(1 / perTurns) > 1 ? "s" : ""} per turn`;

@@ -287,6 +287,7 @@ export class Body {
   async forage(tx?: number, ty?: number, maxDist = 20): Promise<string> {
     const s = this.world.self;
     if (!s) return "no body";
+    if (this.world.currentAge(s) < 3) return `you're a baby: you can't feed yourself yet. Say "F" so a woman picks you up and nurses you`;
     if (this.world.food >= this.world.foodCapacity) return "you're full";
     if (s.held.id > 0 && this.gd.isFood(s.held.id)) return await this.self();
     // pick the food source before doing anything, so a bad target costs nothing
