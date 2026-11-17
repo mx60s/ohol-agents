@@ -15,8 +15,8 @@ export const BIOMES: Record<number, string> = {
 
 const VIEW_RADIUS = 12;
 const RESOURCE_RADIUS = 20;
-const MAX_KINDS = 25;
-const MAX_HINTS = 10;
+const MAX_KINDS = 20;
+const MAX_HINTS = 8;
 const FERTILE_MIN = 14, FERTILE_MAX = 40;
 
 export interface FoodSource {
@@ -125,7 +125,7 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
   // --- body state
   if (age < 3) L.push(`You are a baby: you can't feed yourself or walk far, and can barely talk. A woman must carry you.`);
   const carrier = w.carrierOf(me);
-  L.push(`Age ${age.toFixed(1)} (a year passes every ${turnsText(60, clock).replace("about ", "~")}; 60 is the end). At (${pos[0]}, ${pos[1]})${carrier ? `, carried by #${carrier.id}` : ""}, ${here ? BIOMES[here.biome] ?? `biome ${here.biome}` : "unknown biome"}${here && here.floor ? `, on ${gd.name(here.floor)}` : ""}.`);
+  L.push(`Age ${age.toFixed(1)} of at most 60. At (${pos[0]}, ${pos[1]})${carrier ? `, carried by #${carrier.id}` : ""}, ${here ? BIOMES[here.biome] ?? `biome ${here.biome}` : "unknown biome"}${here && here.floor ? `, on ${gd.name(here.floor)}` : ""}.`);
   L.push(foodLine(w, clock));
   L.push(`Heat ${w.heat.toFixed(2)} (0.5 ideal; ${w.heat < 0.35 ? "too cold" : w.heat > 0.65 ? "too hot" : "ok"}).`);
   const worn = me.clothing.map((c, i) => (c.id ? `${["hat", "tunic", "front shoe", "back shoe", "bottom", "backpack"][i]}: ${gd.describeStack(c)}` : null)).filter(Boolean);
@@ -307,7 +307,8 @@ function recipeHints(w: World, gd: GameData, positions: [number, number][]): str
     seen.add(key);
     const results: string[] = [];
     if (t.newActor !== held) results.push(t.newActor ? `get ${gd.name(t.newActor)}` : held ? `uses up ${gd.name(held)}` : "");
-    if (t.newTarget !== target) results.push(t.newTarget ? `it becomes ${gd.name(t.newTarget)}` : "it's gone");
+    // "it becomes Maple Tree" (same name, branch gone) says nothing; skip it
+    if (t.newTarget !== target && gd.name(t.newTarget) !== gd.name(target)) results.push(t.newTarget ? `it becomes ${gd.name(t.newTarget)}` : "it's gone");
     const r = results.filter(Boolean).join(", ") || "something happens";
     out.push(`- ${held ? "use on" : "bare hands on"} ${gd.name(target)} (${pos[0]}, ${pos[1]}): ${r}`);
     if (out.length >= MAX_HINTS) break;

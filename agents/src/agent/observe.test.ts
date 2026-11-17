@@ -65,7 +65,7 @@ test("observation shows home marker, water, heat and food left, in turns, no sec
   assert.match(obs, /Water: Pond at \(5, 10\), 5 tiles W/);
   assert.match(obs, /Fire\/heat: Fire at \(10, 16\), 6 tiles N/);
   assert.match(obs, /Food by hand within 20: 12 Gooseberry \(2 spots\)/);
-  assert.match(obs, /a year passes every ~8 turns/);
+  assert.match(obs, /Age 20.0 of at most 60/);
   assert.doesNotMatch(obs, /\d+s ago|seconds/);
 });
 
