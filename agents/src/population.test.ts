@@ -74,7 +74,7 @@ test("LLM provider failures: llmStatus in /api/state, one announcement each way,
     const health = new LlmHealth();
     const log = new EventLog(dir, "t");
     const pop = new Population(cfg, gd, log, { llmHealth: health });
-    assert.deepEqual(pop.state().run.llmStatus, { ok: true, lastError: null, since: null, consecutiveFailures: 0, retryAt: null });
+    assert.deepEqual(pop.state().run.llmStatus, { ok: true, lastError: null, since: null, consecutiveFailures: 0, retryAt: null, outageSince: null });
     const sys = () => log.recent.filter((e) => e.kind === "system").map((e) => e.text);
     health.failure(new LlmHttpError(402, "Insufficient credits"));
     health.failure(new LlmHttpError(402, "Insufficient credits"));

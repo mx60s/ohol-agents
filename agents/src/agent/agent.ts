@@ -9,7 +9,7 @@ import type { GameData } from "../game/gameData.ts";
 import type { Config } from "../config.ts";
 import type { EventLog } from "../events.ts";
 import type { AgentView } from "../api-types.ts";
-import { Llm, type ChatMessage, type LlmResult } from "./llm.ts";
+import { Llm, llmLogFields, type ChatMessage, type LlmResult } from "./llm.ts";
 import { buildObservation } from "./observe.ts";
 import { systemPromptFor } from "./prompt.ts";
 import { parseReply, checkAction, sanitizeAction, type Action } from "./reply.ts";
@@ -34,6 +34,12 @@ function plannerFor(gd: GameData): CraftPlanner {
   let p = planners.get(gd);
   if (!p) planners.set(gd, (p = new CraftPlanner(gd)));
   return p;
+}
+
+/** Optional hooks from Population (see logins.ts). */
+export interface AgentHooks {
+  /** awaited before every login: starting setup, respawn delay, run paused */
+  beforeLogin?(agent: Agent): Promise<void>;
 }
 
 /** models that ran out of tokens under the reasoning cap; they get the full budget from then on */
@@ -75,6 +81,7 @@ export class Agent {
     private llm: Llm,
     private log: EventLog,
     private speech?: SpeechSink,
+    private hooks: AgentHooks = {},
   ) {}
 
   get email() {
@@ -90,6 +97,10 @@ export class Agent {
   /** Runs lives forever. */
   async run() {
     while (!this.stopped) {
+      if (this.hooks.beforeLogin) {
+        await this.hooks.beforeLogin(this);
+        if (this.stopped) break;
+      }
       try {
         await this.live();
       } catch (e) {
@@ -315,8 +326,7 @@ export class Agent {
     }
     this.log.write("llm.jsonl", {
       t: Date.now(), agentId: this.id, playerId: world.selfId, lifeIndex: this.lifeIndex,
-      observation: obs, reply: llmRes.text, latencyMs: llmRes.latencyMs, promptTokens: llmRes.promptTokens,
-      completionTokens: llmRes.completionTokens, costUsd: llmRes.costUsd, model: llmRes.model, finishReason: llmRes.finishReason,
+      observation: obs, reply: llmRes.text, ...llmLogFields(llmRes), finishReason: llmRes.finishReason,
     });
     const parsed = parseReply(llmRes.text);
     if (!parsed.ok) {

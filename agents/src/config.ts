@@ -19,6 +19,15 @@ const env = process.env;
 const num = (k: string, d: number) => (env[k] ? Number(env[k]) : d);
 /** CONTINUOUS=1: always-on; generation/lives/runtime limits are ignored */
 const continuous = env.CONTINUOUS === "1";
+const decisionCycleMs = num("DECISION_CYCLE_MS", num("DECISION_INTERVAL_MS", 8000));
+const llmBaseUrl = env.LLM_BASE_URL ?? "https://openrouter.ai/api/v1";
+const llmModel = env.LLM_MODEL ?? "google/gemini-3.8-flash";
+/**
+ * Default model for the narrator, director and story (overhead, not agents).
+ * On OpenRouter a cheap fast model (verified in /api/v1/models on 2026-11-16);
+ * on any other endpoint the agents' model, since ids differ per provider.
+ */
+const overheadModel = env.OVERHEAD_MODEL || (/openrouter\.ai/.test(llmBaseUrl) ? "google/gemini-3.1-flash-lite" : llmModel);
 if (env.TRAIT_SOURCE && env.TRAIT_SOURCE !== "mock") console.warn(`TRAIT_SOURCE=${env.TRAIT_SOURCE} is not supported yet (no steering); using "mock"`);
 
 export const config = {
@@ -29,9 +38,9 @@ export const config = {
   runId: env.RUN_ID ?? "pilot1",
   memoryMode: (env.MEMORY_MODE === "persistent" ? "persistent" : "per-life") as "per-life" | "persistent",
   recipeHints: env.RECIPE_HINTS !== "0",
-  llmBaseUrl: env.LLM_BASE_URL ?? "https://openrouter.ai/api/v1",
+  llmBaseUrl,
   llmApiKey: env.LLM_API_KEY ?? env.OPENROUTER_API_KEY ?? "",
-  llmModel: env.LLM_MODEL ?? "google/gemini-3.8-flash",
+  llmModel,
   llmMaxTokens: num("LLM_MAX_TOKENS", 2000),
   /**
    * Game clock slowdown k (TIME_SCALE, default 1 = stock). The server runs its
@@ -41,8 +50,14 @@ export const config = {
    * 3.75 tiles/s, ...) and for expressing waits in turns. Must match the server.
    */
   timeScale: num("TIME_SCALE", 1) > 0 ? num("TIME_SCALE", 1) : 1,
-  /** min ms between decisions for one agent */
-  decisionIntervalMs: num("DECISION_INTERVAL_MS", 2500),
+  /**
+   * Fixed decision cadence (comparability across models): at least this many ms
+   * from the start of one decision to the start of the next, whatever the
+   * provider latency. See cadence.ts. Default 8000.
+   */
+  decisionCycleMs,
+  /** legacy name for the adult cycle; equals decisionCycleMs (DECISION_INTERVAL_MS is read only as a fallback for DECISION_CYCLE_MS) */
+  decisionIntervalMs: decisionCycleMs,
   /** decisions while age < 2 (babies can do very little) */
   babyDecisionIntervalMs: num("BABY_DECISION_INTERVAL_MS", 15000),
   /**
@@ -60,12 +75,13 @@ export const config = {
   maxRuntimeMin: num("MAX_RUNTIME_MIN", 90),
   /** omniscient broadcast narrator; 0 disables */
   narratorIntervalMs: num("NARRATOR_INTERVAL_MS", 30000),
-  narratorModel: env.NARRATOR_MODEL || undefined,
+  /** model for the narrator; default OVERHEAD_MODEL (see above) */
+  narratorModel: env.NARRATOR_MODEL || overheadModel,
   // --- stream director (picks the one character the stream camera follows); see director.ts
   /** ms between director decisions; 0 disables the director (focus stays null) */
   directorIntervalMs: num("DIRECTOR_INTERVAL_MS", 10000),
-  /** model for the director; default LLM_MODEL */
-  directorModel: env.DIRECTOR_MODEL || undefined,
+  /** model for the director; default OVERHEAD_MODEL */
+  directorModel: env.DIRECTOR_MODEL || overheadModel,
   /** min ms on one character before switching (not applied on death/disconnect) */
   directorMinDwellMs: num("DIRECTOR_MIN_DWELL_MS", 45000),
   /** ms to stay on a character after they die, so viewers see it */
@@ -73,8 +89,8 @@ export const config = {
   // --- "story so far" (rolling world summary, persisted in LOG_DIR/story.jsonl); see story.ts
   /** ms between story refreshes; 0 disables */
   storyIntervalMs: num("STORY_INTERVAL_MS", 300000),
-  /** model for the story; default NARRATOR_MODEL, then LLM_MODEL */
-  storyModel: env.STORY_MODEL || env.NARRATOR_MODEL || undefined,
+  /** model for the story; default NARRATOR_MODEL, then OVERHEAD_MODEL */
+  storyModel: env.STORY_MODEL || env.NARRATOR_MODEL || overheadModel,
   /** 0 = process starts idle; begin the run with POST /api/start?token=... */
   autostart: env.AUTOSTART !== "0",
   /** 1 = anyone can start/stop runs from the dashboard (no password) */
@@ -89,8 +105,23 @@ export const config = {
   logDir: env.LOG_DIR ?? path.join(root, "agents/logs"),
   /** raw per-run log files (llm.jsonl, events.jsonl, ...) rotate to <file>.1 past this many MB; 0 = never */
   logMaxFileMb: num("LOG_MAX_FILE_MB", 32),
-  /** ms between agent logins, so the first one becomes Eve and others are born to her */
-  loginStaggerMs: num("LOGIN_STAGGER_MS", 20000),
+  // --- starting setup and rejoins (see logins.ts and README "Run setup")
+  /** Eves to start the run with: logins go in one at a time until this many have appeared as Eves */
+  initialEves: num("INITIAL_EVES", 2),
+  /** after the Eves, the other first logins join one every JOIN_STAGGER_S (+- JOIN_JITTER of it), born as babies */
+  joinStaggerMs: env.JOIN_STAGGER_S ? Number(env.JOIN_STAGGER_S) * 1000 : num("LOGIN_STAGGER_MS", 90_000),
+  /** relative jitter on the join stagger, 0..1 (0.3 = +-30%) */
+  joinJitter: num("JOIN_JITTER", 0.3),
+  /** a slot whose character died logs in again after a uniform random delay in [min, max] s */
+  respawnDelayMinMs: num("RESPAWN_DELAY_MIN_S", 30) * 1000,
+  respawnDelayMaxMs: num("RESPAWN_DELAY_MAX_S", 90) * 1000,
+  // --- LLM provider outage handling and request options
+  /** provider failing (401/402/403, 5xx, timeouts) for longer than this many s -> run paused, lives flagged; 0 = never pause */
+  llmOutagePauseMs: num("LLM_OUTAGE_PAUSE_S", 60) * 1000,
+  /** 1 = mark the static system prompt cacheable (cache_control) for models that need explicit breakpoints (Anthropic, Gemini) */
+  llmPromptCache: env.LLM_PROMPT_CACHE !== "0",
+  /** 1 = record the model's reasoning text when the provider returns it (never changes the request) */
+  llmCaptureReasoning: env.LLM_CAPTURE_REASONING !== "0",
   // --- always-on mode and research data (see README "Research data")
   continuous,
   /** rolling-24h LLM spend cap across runs and restarts; past it LLM calls pause until the window has room. 0 = off */

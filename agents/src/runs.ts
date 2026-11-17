@@ -71,7 +71,7 @@ export class RunController extends EventEmitter {
       {
         llm: () => (this.cfg.llmApiKey ? this.pop.llm : null),
         canSpend: () =>
-          this.pop.started && !this.pop.halted && !(this.cfg.maxTotalCostUsd > 0 && this.totalCost >= this.cfg.maxTotalCostUsd) &&
+          this.pop.started && !this.pop.halted && !this.pop.outage && !(this.cfg.maxTotalCostUsd > 0 && this.totalCost >= this.cfg.maxTotalCostUsd) &&
           !this.spend.blocked(this.cfg.dailyCostUsd),
         runId: () => this.runId,
         agents: () => this.pop.state().agents,
@@ -99,6 +99,8 @@ export class RunController extends EventEmitter {
       llmHealth: this.llmHealth,
       // the run's characters stay in the world, unplayed
       onHalt: () => this.lives.markRunLost(runId),
+      // lives alive during an LLM outage that paused the run are not valid for study
+      onOutage: (from, to) => this.lives.markOutage(runId, from, to),
     });
     this.narrator = cfg.narratorIntervalMs > 0 ? new Narrator(this.pop, this.log, this.pop.llm, cfg.narratorIntervalMs, cfg.narratorModel) : null;
     this.narrator?.start();
@@ -123,7 +125,7 @@ export class RunController extends EventEmitter {
         emitFocus: (e) => log.emitEvent("focus", e),
         record: (r) => log.write("director.jsonl", r),
       },
-      { intervalMs: cfg.directorIntervalMs, minDwellMs: cfg.directorMinDwellMs, deathHoldMs: cfg.directorDeathHoldMs, model: cfg.directorModel ?? cfg.llmModel },
+      { intervalMs: cfg.directorIntervalMs, minDwellMs: cfg.directorMinDwellMs, deathHoldMs: cfg.directorDeathHoldMs, model: cfg.directorModel },
     );
     log.on("event", (e: RunEvent) => d.observe(e));
     d.start();

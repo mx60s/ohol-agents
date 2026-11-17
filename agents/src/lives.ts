@@ -60,13 +60,21 @@ export function toRecord(l: LifeCore): LifeRecord {
     ...rest,
     status: l.diedAt != null ? "dead" : l.lostAt != null ? "lost" : "alive",
     presumedEndAt: l.diedAt == null && l.lostAt != null ? presumedEndAt(l) : null,
+    outage: l.outage === true,
+    validForStudy: validForStudy(l),
   };
+}
+
+/** false = exclude from study analyses (alive during an LLM outage that paused the run) */
+export function validForStudy(l: Pick<LifeCore, "outage" | "validForStudy">): boolean {
+  return l.validForStudy ?? l.outage !== true;
 }
 
 export function toDeath(l: LifeCore): DeathRecord {
   return {
     lifeId: l.lifeId, lineageId: l.lineageId, agentId: l.agentId, name: l.name, female: l.female, generation: l.generation,
     bornAt: l.bornAt, diedAt: l.diedAt!, ageAtDeath: l.ageAtDeath, deathReason: l.deathReason, traits: l.traits, inherited: l.inherited,
+    validForStudy: validForStudy(l),
   };
 }
 
@@ -369,6 +377,24 @@ export class LifeBook {
       changed.push(mother);
     }
     return { life, changed, important: true, loggable: true, created: true };
+  }
+
+  /**
+   * Flag every life of `runId` that was alive at some point in [from, to]
+   * (born by `to`, not dead or lost before `from`) as outage / not valid for
+   * study. Returns the newly flagged lives.
+   */
+  markOutage(runId: string, from: number, to: number): LifeCore[] {
+    const out: LifeCore[] = [];
+    for (const l of this.lives.values()) {
+      if (l.runId !== runId || l.outage === true || l.bornAt > to) continue;
+      if ((l.diedAt ?? Infinity) < from || (l.lostAt ?? Infinity) < from) continue;
+      l.outage = true;
+      l.validForStudy = false;
+      l.updatedAt = Math.max(l.updatedAt, to);
+      out.push(l);
+    }
+    return out;
   }
 
   /** Mark open lives matching `pred` as lost at time t (or at their last update if t is null). */

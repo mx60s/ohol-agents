@@ -159,6 +159,18 @@ export class LifeStore {
     this.flush();
   }
 
+  /**
+   * An LLM outage paused the run: flag the run's lives that were alive at any
+   * point from `from` (outage start) to `to` (now). Idempotent. Returns how
+   * many lives were newly flagged.
+   */
+  markOutage(runId: string, from: number, to = this.now()): number {
+    const flagged = this.book.markOutage(runId, from, to);
+    for (const l of flagged) this.dirty.add(l.lifeId);
+    this.flush();
+    return flagged.length;
+  }
+
   /** Append changed records to the journal. */
   flush() {
     if (!this.dirty.size) return;

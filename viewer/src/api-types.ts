@@ -29,10 +29,22 @@ export interface RunInfo {
   targetPopulation: number;
   /**
    * idle = waiting for POST /api/start; halted = run over (see haltReason);
-   * paused = running, but LLM calls are suspended by the rolling 24h spend cap
-   * (see pauseReason / resumesAt). Characters stay in the world (and may die) while paused.
+   * paused = running, but LLM calls are suspended (see pauseKind, pauseReason,
+   * resumesAt): by the rolling 24h spend cap, or because the LLM provider has
+   * been down longer than LLM_OUTAGE_PAUSE_S. Characters stay in the world
+   * (and may die) while paused.
    */
   status: "idle" | "running" | "paused" | "halted";
+  /**
+   * why the run is paused (status "paused"), else null:
+   * - "daily-cap": rolling 24h spend cap; LLM calls resume when the window has room.
+   * - "llm-outage": provider failing (401/402/403, 5xx, timeouts) for longer than
+   *   LLM_OUTAGE_PAUSE_S. Every agent is disconnected and no one logs in; lives
+   *   alive during the outage get outage: true / validForStudy: false. The run
+   *   resumes by itself once a probe call succeeds (resumesAt = next probe);
+   *   agents log back in with the same emails, so living characters are resumed.
+   */
+  pauseKind?: "daily-cap" | "llm-outage" | null;
   haltReason: string | null;
   /** maxCostUsd 0 = no per-run cap. In continuous mode the generation/lives/runtime limits are ignored. */
   limits: { maxGeneration: number; maxLives: number; maxRuntimeMin: number; maxCostUsd: number };
@@ -40,7 +52,7 @@ export interface RunInfo {
   continuous?: boolean;
   /** why the run is paused (status "paused"), else null */
   pauseReason?: string | null;
-  /** ms epoch when the 24h window will have room again (status "paused"), else null */
+  /** ms epoch when the 24h window will have room again (daily cap) or of the next provider probe (outage), else null */
   resumesAt?: number | null;
   /** LLM spend over the last 24h, across all runs and restarts; capUsd 0 = no daily cap */
   dailySpend?: { last24hUsd: number; capUsd: number };
@@ -65,6 +77,12 @@ export interface LlmStatus {
   consecutiveFailures: number;
   /** ms epoch of the next probe call while failing, else null */
   retryAt: number | null;
+  /**
+   * ms epoch of the first outage-class failure (401/402/403, 5xx, timeout,
+   * network error) in the current failing streak; null while ok or when only
+   * rate-limited (429) / bad requests. Past LLM_OUTAGE_PAUSE_S the run pauses.
+   */
+  outageSince?: number | null;
 }
 
 export interface AgentView {
@@ -321,6 +339,17 @@ export interface LifeRecord {
   status: "alive" | "dead" | "lost";
   childLifeIds: string[];
   activity: LifeActivity;
+  /**
+   * true = this character was alive while the LLM provider was down long enough
+   * to pause the run (LLM_OUTAGE_PAUSE_S): for part of its life it couldn't
+   * think, so it isn't comparable. Always sent by the agents service (false if not).
+   */
+  outage?: boolean;
+  /**
+   * false = exclude from study analyses (currently: outage). Always sent by the
+   * agents service; older records without it are valid.
+   */
+  validForStudy?: boolean;
   /** ms epoch of the last change to this record (cursor for ?since=) */
   updatedAt: number;
 }
@@ -392,6 +421,8 @@ export interface DeathRecord {
   deathReason: string | null;
   traits: Traits | null;
   inherited: boolean;
+  /** as LifeRecord.validForStudy (false = alive during an LLM outage). Always sent by the agents service. */
+  validForStudy?: boolean;
 }
 
 export interface DeathsResponse {
