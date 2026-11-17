@@ -245,3 +245,23 @@ test("birth wake-up: the server sends the newborn's PU before its LN; the mother
   A.checkWorld(g.world);
   assert.equal(A.pending.filter((p: { reason: string }) => /gave birth/.test(p.reason)).length, 1, "only once");
 });
+
+test("eat while holding clothing puts it on even when full (as the real client does); food when full is still refused", async () => {
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: id("Reed Skirt"), female: true });
+  g.food = 20;
+  g.start();
+  const { A } = agentFor(g, ['{"action":{"type":"eat"}}']);
+  await A.turn();
+  assert.match(results(A)[0], /^eat -> you put on the Reed Skirt \(bottom\)/);
+  assert.ok(g.sent.some((c) => c.startsWith("SELF ")));
+
+  const g2 = new FakeGame(gd);
+  g2.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: id("Gooseberry"), female: true });
+  g2.food = 20;
+  g2.start();
+  const b = agentFor(g2, ['{"action":{"type":"eat"}}']);
+  await b.A.turn();
+  assert.equal(results(b.A)[0], "eat -> you're full, can't eat now");
+  assert.ok(!g2.sent.some((c) => c.startsWith("SELF ")));
+});

@@ -54,9 +54,56 @@ export interface AgentHooks {
   speechScrambled?(speakerId: number, text: string): boolean | null;
 }
 
-/** models that ran out of tokens under the reasoning cap; they get the full budget from then on */
-const uncappedModels = new Set<string>();
-const capStrikes = new Map<string, number>();
+/** Per-process memory of models that ignore the reasoning cap (see cappedDecision). */
+export interface CapState {
+  /** models that ran out of tokens under the reasoning cap; they get the full budget from then on */
+  uncapped: Set<string>;
+  /** times each model ran out of tokens under the cap */
+  strikes: Map<string, number>;
+}
+const capState: CapState = { uncapped: new Set(), strikes: new Map() };
+
+/**
+ * The call ran out of tokens: finish_reason "length" (OpenAI/OpenRouter;
+ * "max_tokens" from Anthropic-style APIs), or nothing visible came back after
+ * using the whole budget (some providers don't report the reason).
+ */
+export function ranOutOfTokens(r: LlmResult, maxTokens: number): boolean {
+  if (r.finishReason === "length" || r.finishReason === "max_tokens") return true;
+  return !r.text.trim() && r.completionTokens >= maxTokens;
+}
+
+/**
+ * One decision call. With LLM_REASONING_CAP=1 the model keeps some
+ * reasoning, mildly capped: a reasoning budget of LLM_REASONING_MAX_TOKENS
+ * (OpenRouter reasoning.max_tokens; 0 = effort "low") inside a total of
+ * LLM_DECISION_MAX_TOKENS, leaving room for the visible JSON. Models that
+ * ignore the cap can burn the whole budget on reasoning and return nothing
+ * (an empty reply with finish_reason "length") or a cut-off reply: then the
+ * call is retried once with the full budget, and after two such failures that
+ * model stays uncapped. A cut-off reply that still parses is used as is.
+ */
+export async function cappedDecision(
+  llm: Pick<Llm, "chat">,
+  messages: ChatMessage[],
+  cfg: Pick<Config, "llmModel" | "llmReasoningCap" | "llmReasoningMaxTokens" | "llmDecisionMaxTokens">,
+  state: CapState = capState,
+  onUncapped?: (model: string) => void,
+): Promise<LlmResult> {
+  const model = cfg.llmModel;
+  if (!cfg.llmReasoningCap || state.uncapped.has(model)) return llm.chat(messages);
+  const reasoning = cfg.llmReasoningMaxTokens > 0 ? { max_tokens: cfg.llmReasoningMaxTokens } : { effort: "low" };
+  const r = await llm.chat(messages, { maxTokens: cfg.llmDecisionMaxTokens, extra: { reasoning } });
+  if (!ranOutOfTokens(r, cfg.llmDecisionMaxTokens) || parseReply(r.text).ok) return r;
+  const strikes = (state.strikes.get(model) ?? 0) + 1;
+  state.strikes.set(model, strikes);
+  if (strikes >= 2 && !state.uncapped.has(model)) {
+    state.uncapped.add(model);
+    onUncapped?.(model);
+  }
+  const r2 = await llm.chat(messages);
+  return { ...r2, costUsd: r.costUsd + r2.costUsd, latencyMs: r.latencyMs + r2.latencyMs };
+}
 
 const BABY_AGE = 3;
 
@@ -459,31 +506,17 @@ export class Agent {
     for (const note of notes) this.record("(actions list)", note);
   }
 
-  /**
-   * One decision call. With LLM_REASONING_CAP=1 the model keeps some
-   * reasoning, mildly capped: a reasoning budget of LLM_REASONING_MAX_TOKENS
-   * (OpenRouter reasoning.max_tokens; 0 = effort "low") inside a total of
-   * LLM_DECISION_MAX_TOKENS, leaving room for the visible JSON. Models that
-   * ignore the cap can burn the whole budget on reasoning and return nothing:
-   * then the call is retried once with the full budget, and after two such
-   * failures that model stays uncapped.
-   */
-  private async decide(messages: ChatMessage[]): Promise<LlmResult> {
-    const model = this.cfg.llmModel;
-    if (!this.cfg.llmReasoningCap || uncappedModels.has(model)) return this.llm.chat(messages);
-    const reasoning = this.cfg.llmReasoningMaxTokens > 0 ? { max_tokens: this.cfg.llmReasoningMaxTokens } : { effort: "low" };
-    const r = await this.llm.chat(messages, { maxTokens: this.cfg.llmDecisionMaxTokens, extra: { reasoning } });
-    if (r.finishReason === "length" && !parseReply(r.text).ok) {
-      const strikes = (capStrikes.get(model) ?? 0) + 1;
-      capStrikes.set(model, strikes);
-      if (strikes >= 2) {
-        uncappedModels.add(model);
-        this.log.emitEvent("system", { agentId: this.id, text: `model ${model} keeps running out of tokens under the reasoning cap; using the full budget for it from now on` });
-      }
-      const r2 = await this.llm.chat(messages);
-      return { ...r2, costUsd: r.costUsd + r2.costUsd, latencyMs: r.latencyMs + r2.latencyMs };
-    }
-    return r;
+  /** One decision call, under the mild reasoning cap (see cappedDecision). */
+  private decide(messages: ChatMessage[]): Promise<LlmResult> {
+    return cappedDecision(this.llm, messages, this.cfg, capState, (model) =>
+      this.log.emitEvent("system", { agentId: this.id, text: `model ${model} keeps running out of tokens under the reasoning cap; using the full budget for it from now on` }),
+    );
+  }
+
+  private holdingClothing(): boolean {
+    const id = this.world?.self?.held.id ?? 0;
+    const c = id > 0 ? this.gd.get(id)?.clothing : undefined;
+    return !!c && c !== "n";
   }
 
   // position and held item before/after an action, for the per-life activity tally (lives.ts)
@@ -527,7 +560,8 @@ export class Agent {
         case "wear":
         case "use_on_self": {
           const w = this.world!;
-          if (a.type === "eat" && w.food >= w.foodCapacity) return "you're full, can't eat now";
+          // the real client puts clothing on when you "eat" it, full or not
+          if (a.type === "eat" && w.food >= w.foodCapacity && !this.holdingClothing()) return "you're full, can't eat now";
           return await b.self();
         }
         case "forage":
