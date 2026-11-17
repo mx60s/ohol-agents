@@ -71,12 +71,26 @@ export function seenSnapshot(w: World, now = Date.now()): Seen {
 
 const TILE_ACTIONS = new Set(["use", "swap", "take_out", "forage"]);
 
+/** true if `from` turns into `to` on its own (a chain of up to 4 timed transitions) */
+function decaysInto(gd: GameData, from: number, to: number): boolean {
+  let cur = from;
+  for (let i = 0; i < 4 && cur > 0; i++) {
+    const t = gd.transition(-1, cur);
+    if (!t) return false;
+    cur = t.newTarget;
+    if (gd.base(cur) === gd.base(to)) return true;
+  }
+  return false;
+}
+
 /**
  * Compare an action's target with what the model saw. A target tile whose
- * object is now a different thing (or gone), changed by someone else or by
- * time, means the model decided on outdated information: the step is not
- * run (skip) and it is told what changed. Changes our own earlier steps made
- * don't count. A person who moved is only noted.
+ * object is now a different thing or gone, changed by someone else, means
+ * the model decided on outdated information: the step is not run (skip) and
+ * it is told what changed. A thing that merely turned into its own next
+ * stage (Smoldering Tinder -> Burning Tinder) is acted on, with a note: a
+ * model that knows the timing may be counting on it. Changes our own
+ * earlier steps made don't count. A person who moved is only noted.
  */
 export function staleness(w: World, gd: GameData, seen: Seen, a: Action): { skip: boolean; text: string } | null {
   if (TILE_ACTIONS.has(a.type) && Number.isFinite(a.x) && Number.isFinite(a.y)) {
@@ -87,6 +101,7 @@ export function staleness(w: World, gd: GameData, seen: Seen, a: Action): { skip
     const now = cell?.obj.id ?? 0;
     if (gd.base(was) === gd.base(now) || (cell?.by != null && cell.by === w.selfId)) return null;
     if (!was) return null; // was empty: nothing the model could have meant there changed
+    if (now && decaysInto(gd, was, now)) return { skip: false, text: `(the ${gd.name(was)} at (${x},${y}) had become ${gd.name(now)}) ` };
     const text = now
       ? `the ${gd.name(was)} at (${x},${y}) changed since you looked: it is now ${gd.name(now)}; you did nothing`
       : `the ${gd.name(was)} at (${x},${y}) is gone since you looked; you did nothing`;

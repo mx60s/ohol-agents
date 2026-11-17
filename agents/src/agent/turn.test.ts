@@ -149,6 +149,21 @@ test("staleness: a target that changed while the model was thinking is not acted
   assert.match(A.history[1].result, /the Big Hard Rock at \(4,0\) changed since you looked: it is now Stone; you did nothing/);
 });
 
+test("staleness: a thing that turned into its own next stage (tinder catching fire) is acted on, with a note", async () => {
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: id("Kindling"), female: true });
+  g.setTile(1, 0, id("Smoldering Tinder"));
+  g.start();
+  const { A } = agentFor(g, [
+    () => {
+      changeTile(g, 1, 0, id("Burning Tinder"));
+      return '{"action":{"type":"use","x":1,"y":0}}';
+    },
+  ]);
+  await A.turn();
+  assert.match(A.history[0].result, /^\(the Smoldering Tinder at \(1,0\) had become Burning Tinder\) use: tile \(1,0\) Burning Tinder -> Fire/);
+});
+
 test("staleness: changes made by our own earlier steps don't count; a person who moved is noted", async () => {
   const g = camp();
   const { A } = agentFor(g, ['{"actions":[{"type":"use","x":2,"y":0},{"type":"drop","x":2,"y":0},{"type":"use","x":2,"y":0}]}']);
