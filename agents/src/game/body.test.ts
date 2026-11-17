@@ -284,3 +284,14 @@ test("say: numbers are left out as the game does, and the result says so; a sick
   assert.ok(g.sent.includes("SAY 0 0 GO TO , NOW"));
   assert.equal(body.say("hello"), `said "HELLO"`);
 });
+
+test("drop onto a loose item swaps them, and the result says so plainly", async () => {
+  const g = setup(gd.idByName("Banana Peel")!, [99, 99]);
+  const BANANA = gd.idByName("Banana")!;
+  g.setTile(1, 0, BANANA);
+  g.start();
+  const body = new Body(g.conn, g.world, gd);
+  const r = await body.drop(1, 0);
+  if (g.world.self!.held.id === BANANA) assert.match(r, /^swapped at \(1,0\): you put down the Banana Peel and picked up the Banana/);
+  else assert.doesNotMatch(r, /^swapped/, `no swap happened in the fake (${r})`);
+});

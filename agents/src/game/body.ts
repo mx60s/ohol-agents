@@ -374,6 +374,10 @@ export class Body {
     const o = this.gd.get(there);
     if (/nothing happened$/.test(out) && heldId > 0 && o && !(o.numSlots > 0)) return `${out} (the tile has a ${this.gd.name(there)}; an item can only be put on an empty tile)`;
     if (/nothing happened$/.test(out) && heldId < 0 && o) return `${out} (the baby wasn't set down on the ${this.gd.name(there)}; drop without x,y sets it down where you stand)`;
+    // dropping onto a loose item swaps them (the game's rule): say it plainly, the raw "tile A -> B; holding B -> A" was missed
+    const nowHeld = this.world.self?.held.id ?? 0;
+    if (heldId > 0 && there > 0 && nowHeld > 0 && nowHeld !== heldId && this.world.objAt(x, y).id === heldId)
+      return `swapped at (${x},${y}): you put down the ${this.gd.name(heldId)} and picked up the ${this.gd.name(nowHeld)} that was lying there (dropping onto an item swaps them; drop without x,y finds an empty tile)`;
     return out;
   }
 
