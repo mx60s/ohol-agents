@@ -322,6 +322,37 @@ export function checkAction(reply: Record<string, unknown>, craft: boolean): { a
   return checkOne(raw, craft);
 }
 
+/**
+ * The reply's steps: one "action", or an "actions" list (also accepted as an
+ * array under "action") of up to `max` steps, run in order. Steps past `max`
+ * and everything from the first invalid step on are not run; notes say so.
+ */
+export function checkActions(reply: Record<string, unknown>, craft: boolean, max: number): { steps: Action[]; notes: string[] } | { error: string } {
+  const listed = Array.isArray(reply.actions) ? reply.actions : Array.isArray(reply.action) ? reply.action : null;
+  if (!listed) {
+    const c = checkAction(reply, craft);
+    return "error" in c ? c : { steps: [c.action], notes: [] };
+  }
+  if (!listed.length) return { error: `your "actions" list was empty, so you did nothing. ${FORMAT}` };
+  const notes: string[] = [];
+  let list = listed;
+  if (list.length > max) {
+    notes.push(max === 1 ? `only one action runs per turn; the other ${list.length - 1} were not done` : `only ${max} steps run per turn; the last ${list.length - max} were not done`);
+    list = list.slice(0, max);
+  }
+  const steps: Action[] = [];
+  for (let i = 0; i < list.length; i++) {
+    const c = checkOne(list[i], craft);
+    if ("error" in c) {
+      if (i === 0) return { error: list.length > 1 ? `step 1: ${c.error}` : c.error };
+      notes.push(`step ${i + 1} and later not done: ${c.error.replace(/; you did nothing$|\. You did nothing$/, "")}`);
+      break;
+    }
+    steps.push(c.action);
+  }
+  return { steps, notes };
+}
+
 function checkOne(raw: unknown, craft: boolean): { action: Action } | { error: string } {
   const types = validActionTypes(craft);
   if (Array.isArray(raw)) return { error: `"action" must be one object like {"type":"go",...}, not a list; you did nothing` };

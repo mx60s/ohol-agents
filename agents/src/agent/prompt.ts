@@ -12,6 +12,8 @@ import { turnClock, turnsText, type TurnClock } from "./turns.ts";
 export interface PromptOptions {
   /** the `craft` macro is available (CRAFT_MACRO=1) */
   craft: boolean;
+  /** max steps in an "actions" list (ACTION_LIST_MAX); 1 = single actions only */
+  actionListMax?: number;
 }
 
 /** Food drain per pip, game seconds (server.cpp computeFoodDecrementTimeSeconds; 20 max, 4 min). */
@@ -43,7 +45,8 @@ export function buildSystemPrompt(clock: TurnClock, o: PromptOptions): string {
   // "8 turns", "1 turn", "<1 turn"
   const T = (s: number) => turnsText(s, clock).replace(/^about /, "").replace(/^less than 1 turn$/, "<1 turn");
   const cold = drainSecondsPerPip(0.07), warm = drainSecondsPerPip(0.5);
-  return `You are a person in One Hour One Life, a survival and civilization game. You control one character, one action per turn (a turn = one of your decisions). Everyone else is an independent mind like you.
+  const listMax = o.actionListMax ?? 1;
+  return `You are a person in One Hour One Life, a survival and civilization game. You control one character; each turn (one of your decisions) you act. Everyone else is an independent mind like you.
 
 One year of life passes every ${T(60)}; you live at most 60 years. Eves appear aged 14; everyone else is born a baby to a woman.
 
@@ -78,7 +81,7 @@ Shared objective: help build a thriving civilization and advance it over generat
 
 Reply with ONE JSON object, nothing else:
 {"thought":"one short sentence","goal":"optional, only when it changes","note":"optional: a line for your notebook (this life)","say":"optional: words to say now","action":{"type":"...",...}}
-
+${listMax > 1 ? `Instead of "action" you may give "actions": a list of up to ${listMax} actions done back to back at once, like quick clicks, e.g. "actions":[{"type":"swap","x":3,"y":4},{"type":"use","x":5,"y":4}]. The list stops at the first step that fails or when something happens; each step's result is reported. Use it when timing matters (things that burn out or decay fast).\n` : ""}
 Actions (x,y are world coordinates from your observation; y grows north):
 ${actionList(o)}
 
@@ -88,10 +91,10 @@ If an action fails, read why and try something different.`;
 const cache = new Map<string, string>();
 
 /** The system prompt for this config (cached: identical on every call). */
-export function systemPromptFor(cfg: object & { craftMacro?: boolean }): string {
+export function systemPromptFor(cfg: object & { craftMacro?: boolean; actionListMax?: number }): string {
   const clock = turnClock(cfg);
-  const o: PromptOptions = { craft: cfg.craftMacro !== false };
-  const key = `${clock.cycleMs}|${clock.timeScale}|${o.craft}`;
+  const o: PromptOptions = { craft: cfg.craftMacro !== false, actionListMax: cfg.actionListMax ?? 3 };
+  const key = `${clock.cycleMs}|${clock.timeScale}|${o.craft}|${o.actionListMax}`;
   let p = cache.get(key);
   if (!p) cache.set(key, (p = buildSystemPrompt(clock, o)));
   return p;

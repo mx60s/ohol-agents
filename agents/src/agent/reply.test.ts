@@ -4,7 +4,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { parseReply, checkAction, validActionTypes } from "./reply.ts";
+import { parseReply, checkAction, checkActions, validActionTypes } from "./reply.ts";
+import { stepFailed } from "./steps.ts";
+import { buildSystemPrompt } from "./prompt.ts";
 import { parseJsonReply } from "./llm.ts";
 import { actionList } from "./prompt.ts";
 
@@ -151,4 +153,34 @@ test("actions: case, spacing and aliases are accepted; intent is never guessed b
   assert.ok("error" in bad && /unknown action type "dance"/.test(bad.error));
   const fly = checkAction({ action: "teleport home" }, true);
   assert.ok("error" in fly && /unknown action type "teleport home"/.test(fly.error));
+});
+
+test("actions lists: an \"actions\" array (or an array under \"action\"), bare strings inside, capped", () => {
+  const ok = checkActions({ actions: [{ type: "swap", x: 1, y: 2 }, "eat", { type: "Use", x: 3, y: 4 }] }, true, 3);
+  assert.ok("steps" in ok);
+  assert.deepEqual(ok.steps.map((s) => s.type), ["swap", "eat", "use"]);
+  assert.deepEqual(ok.notes, []);
+  const arr = checkActions({ action: [{ type: "drop" }, { type: "go", x: 1, y: 1 }] }, true, 3);
+  assert.ok("steps" in arr && arr.steps.length === 2);
+  const capped = checkActions({ actions: ["eat", "eat", "eat", "eat"] }, true, 3);
+  assert.ok("steps" in capped && capped.steps.length === 3 && /only 3 steps/.test(capped.notes[0]));
+  const one = checkActions({ actions: ["eat", "drop"] }, true, 1);
+  assert.ok("steps" in one && one.steps.length === 1 && /only one action runs per turn/.test(one.notes[0]));
+  const empty = checkActions({ actions: [] }, true, 3);
+  assert.ok("error" in empty && /empty/.test(empty.error));
+  const bad1 = checkActions({ actions: [{ type: "go" }, "eat"] }, true, 3);
+  assert.ok("error" in bad1 && /^step 1: "go" needs numeric/.test(bad1.error));
+});
+
+test("step results: failures stop an actions list, successes don't", () => {
+  for (const r of ["use at (3,4): nothing happened", "couldn't reach (1,2): no path found", "no path found", "stopped walking at (1,2): baby", "tried to pick up #4: your hands are full (holding Stone); drop it first", "not holding anything", "Ember Shaft at (3,4) is gone since you looked (now Long Straight Shaft); you did nothing", "error: boom"])
+    assert.ok(stepFailed(r), r);
+  for (const r of ["arrived", "use: tile (3,4) Stone -> nothing; holding nothing -> Stone", "ate Gooseberry; food 3 -> 8/20", "picked up baby #5", 'said "HI"', "waited 1 turn", "drop: tile (1,1) nothing -> Wild Gooseberry Bush (3/6 left)"])
+    assert.ok(!stepFailed(r), r);
+});
+
+test("the prompt explains actions lists only when they are on", () => {
+  const clock = { cycleMs: 8000, timeScale: 1 };
+  assert.match(buildSystemPrompt(clock, { craft: true, actionListMax: 3 }), /"actions": a list of up to 3 actions done back to back/);
+  assert.doesNotMatch(buildSystemPrompt(clock, { craft: true, actionListMax: 1 }), /"actions"/);
 });

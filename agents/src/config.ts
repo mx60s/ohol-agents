@@ -158,6 +158,12 @@ export const config = {
   llmDecisionMaxTokens: num("LLM_DECISION_MAX_TOKENS", 800),
   /** a baby with nothing new happening is re-asked at most this often (ms); salient events wake it sooner */
   babyIdleMaxMs: num("BABY_IDLE_MAX_MS", 60000),
+  /**
+   * max steps in one reply's "actions" list, run back to back like quick
+   * clicks; the list stops at the first failed step or salient event. 1 = one
+   * action per turn. Human-UI equivalent (see README "Interventions").
+   */
+  actionListMax: Math.max(1, Math.floor(num("ACTION_LIST_MAX", 3))),
 };
 
 export type Config = typeof config;

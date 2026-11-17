@@ -66,3 +66,59 @@ test("provider errors never reach the model: logged only, nothing in the next ob
   await A.turn();
   assert.doesNotMatch(seen[1], /402|credits|HTTP|didn't arrive/i);
 });
+
+const results = (A: Record<string, any>) => A.history.map((h: { action: string; result: string }) => `${h.action} -> ${h.result}`);
+
+test("actions list: steps run back to back in order, each result reported", async () => {
+  const g = camp();
+  const { A } = agentFor(g, ['{"thought":"make a sharp stone","actions":[{"type":"use","x":2,"y":0},{"type":"use","x":4,"y":0},{"type":"drop"}]}']);
+  const t0 = Date.now();
+  await A.turn();
+  const r = results(A);
+  assert.equal(r.length, 3, r.join("\n"));
+  assert.match(r[0], /^use \(2, 0\) \[step 1\/3\] -> use: .*holding nothing -> Stone/);
+  assert.match(r[1], /^use \(4, 0\) \[step 2\/3\] -> use: .*holding Stone -> Sharp Stone/);
+  assert.match(r[2], /^drop \[step 3\/3\] -> drop: /);
+  assert.ok(Date.now() - t0 < 3000, "no waiting between steps");
+});
+
+test("actions list: a failed step stops the rest, and the skip says why", async () => {
+  const g = camp();
+  const { A } = agentFor(g, ['{"actions":[{"type":"use","x":9,"y":9},{"type":"use","x":4,"y":0},{"type":"drop"}]}']);
+  await A.turn();
+  const r = results(A);
+  assert.equal(r.length, 2, r.join("\n"));
+  assert.match(r[0], /nothing happened/);
+  assert.match(r[1], /^\(not done: use \(4, 0\), drop\) -> skipped because step 1 didn't work/);
+});
+
+test("actions list: a salient event stops the rest", async () => {
+  const g = camp();
+  const { A } = agentFor(g, ['{"actions":[{"type":"use","x":2,"y":0},{"type":"use","x":4,"y":0}]}']);
+  const exec = A.execute.bind(A);
+  A.execute = async (a: unknown) => {
+    const r = await exec(a);
+    A.noteSalient({ reason: 'your baby #2 says "F" (hungry)', urgent: true, t: Date.now() });
+    return r;
+  };
+  await A.turn();
+  const r = results(A);
+  assert.equal(r.length, 2, r.join("\n"));
+  assert.match(r[1], /skipped because something happened: your baby #2 says "F"/);
+});
+
+test("actions list: capped at ACTION_LIST_MAX; invalid later steps are not run and the model is told", async () => {
+  const g = camp();
+  const { A } = agentFor(g, ['{"actions":[{"type":"use","x":2,"y":0},{"type":"drop"},{"type":"use","x":2,"y":0},{"type":"drop"}]}'], { actionListMax: 2 });
+  await A.turn();
+  let r = results(A);
+  assert.equal(r.filter((l: string) => /\[step/.test(l)).length, 2);
+  assert.match(r.at(-1), /only 2 steps run per turn; the last 2 were not done/);
+
+  const g2 = camp();
+  const { A: B } = agentFor(g2, ['{"actions":[{"type":"use","x":2,"y":0},{"type":"fly"}]}']);
+  await B.turn();
+  r = results(B);
+  assert.match(r[0], /use \(2, 0\) -> use:/, "the valid first step ran (as a single action)");
+  assert.match(r.at(-1), /step 2 and later not done: unknown action type "fly"/);
+});

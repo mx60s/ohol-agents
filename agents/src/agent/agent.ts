@@ -12,7 +12,8 @@ import type { AgentView } from "../api-types.ts";
 import { Llm, llmLogFields, type ChatMessage, type LlmResult } from "./llm.ts";
 import { buildObservation } from "./observe.ts";
 import { systemPromptFor } from "./prompt.ts";
-import { parseReply, checkAction, sanitizeAction, type Action } from "./reply.ts";
+import { parseReply, checkActions, sanitizeAction, type Action } from "./reply.ts";
+import { stepFailed, stepLabel } from "./steps.ts";
 import { snapshot, bodyEvents, speechEvent, deathEvent, birthEvent, type Salient, type BodySnapshot } from "./salience.ts";
 import { turnClock, realMs } from "./turns.ts";
 import { CraftPlanner, runCraft } from "../game/craft.ts";
@@ -357,25 +358,50 @@ export class Agent {
       const r = body.say(say);
       this.record(`say "${say}"`, r);
     }
-    const checked = checkAction(reply, this.cfg.craftMacro);
+    const checked = checkActions(reply, this.cfg.craftMacro, this.cfg.actionListMax ?? 3);
     if ("error" in checked) {
       this.record("(no valid action)", checked.error);
       this.ev("system", `invalid action: ${checked.error}`, { invalidAction: true });
       return;
     }
-    const action = checked.action;
-    const desc = describeAction(action);
-    this.lastAction = desc;
-    const before = this.actionContext();
-    this.actionStartedAt = Date.now();
-    let result: string;
-    try {
-      result = await this.execute(action);
-    } finally {
-      this.actionStartedAt = Infinity;
+    await this.runSteps(checked.steps, checked.notes, obsBuiltAt);
+  }
+
+  /**
+   * Run the reply's steps back to back (one step = a plain single action).
+   * Each step's result goes to history. The rest of the list is skipped when
+   * a step fails or a salient event arrives (it is listed under JUST
+   * HAPPENED next turn), and the skip is recorded with its reason.
+   */
+  private async runSteps(steps: Action[], notes: string[] = [], obsBuiltAt = Date.now()) {
+    const listStart = Date.now();
+    const n = steps.length;
+    for (let i = 0; i < n; i++) {
+      const action = steps[i];
+      const desc = describeAction(action);
+      this.lastAction = desc;
+      const before = this.actionContext();
+      const startedAt = (this.actionStartedAt = Date.now());
+      let result: string;
+      try {
+        result = await this.execute(action);
+      } finally {
+        this.actionStartedAt = Infinity;
+      }
+      this.record(stepLabel(desc, i, n), result);
+      // turnMs (calibration): observation built -> the reply's first action dispatched
+      const timing = i === 0 ? { turnMs: startedAt - obsBuiltAt } : {};
+      if (action.type !== "wait") this.ev("action", `${desc} -> ${result}`, { action, step: n > 1 ? i + 1 : undefined, steps: n > 1 ? n : undefined, ...timing, ...this.actionData(before) });
+      if (i === n - 1 || !this.alive) break;
+      const rest = steps.slice(i + 1).map(describeAction).join(", ");
+      const event = this.pending.find((p) => p.t >= listStart);
+      const why = stepFailed(result) ? `step ${i + 1} didn't work` : event ? `something happened: ${event.reason}` : null;
+      if (why) {
+        this.record(`(not done: ${rest})`, `skipped because ${why}`);
+        break;
+      }
     }
-    this.record(desc, result);
-    if (action.type !== "wait") this.ev("action", `${desc} -> ${result}`, { action, turnMs: this.actionStartedAt - obsBuiltAt, ...this.actionData(before) });
+    for (const note of notes) this.record("(actions list)", note);
   }
 
   /**
