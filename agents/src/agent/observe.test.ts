@@ -108,6 +108,25 @@ test("your own wound is a condition, not a held thing; others' wounds are shown 
   assert.equal(body.heldName(), "Hog Cut (wound)");
 });
 
+test("a plant and the food it gives never share a name in the observation", () => {
+  assert.equal(gd.name(404), "Wild Carrot (plant)");
+  assert.equal(gd.name(40), "Wild Carrot");
+  assert.equal(gd.name(805), "Wild Onion (plant)");
+  assert.equal(gd.name(808), "Wild Onion");
+  assert.equal(gd.name(4251), "Wild Garlic (plant)");
+  assert.equal(gd.name(517), "Cooked Goose (not edible yet)");
+  assert.equal(gd.name(518), "Cooked Goose");
+  assert.equal(gd.name(id("Wild Gooseberry Bush")), "Wild Gooseberry Bush", "no clash, no suffix");
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
+  g.setTile(2, 0, 404);
+  g.setTile(3, 0, 40);
+  g.start();
+  const obs = buildObservation(g.world, gd, { recipeHints: false, history: [], notebook: [], pastLifeNotes: [], goal: null, clock });
+  assert.match(obs, /- Wild Carrot \(plant\): \(2, 0\)/);
+  assert.match(obs, /- Wild Carrot: \(3, 0\)/);
+});
+
 test("direction text", () => {
   assert.equal(direction([0, 0], [0, 0]), "here");
   assert.equal(direction([0, 0], [3, 3]), "3 tiles NE");

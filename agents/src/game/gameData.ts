@@ -81,18 +81,43 @@ export class GameData {
     const cached = this.nameCache.get(id);
     if (cached) return cached;
     const o = this.objects.get(id);
-    let n = o ? cleanName(o.name) : `object ${id}`;
+    let n = o ? cleanName(o.name) + this.clashSuffix(id) : `object ${id}`;
     if (o && o.parent && o.useIndex >= 0 && o.numUses <= 1) {
       // use dummy: name comes from parent; show uses left
       const p = this.objects.get(o.parent);
       if (p) {
-        n = cleanName(p.name);
+        n = cleanName(p.name) + this.clashSuffix(p.id);
         if (p.numUses > 1) n += ` (${o.useIndex + 1}/${p.numUses} left)`;
       }
     }
     this.nameCache.set(id, n);
     return n;
   }
+
+  /**
+   * Some food shares its name with a non-food object: the Wild Carrot plant
+   * (dig it with a Sharp Stone) vs the Wild Carrot you eat, a Cooked Goose
+   * still on its skewer vs the edible one. The client shows different
+   * sprites; we add a suffix to the non-food one: " (plant)" if it is fixed
+   * in place, " (not edible yet)" otherwise. The edible one keeps its name.
+   */
+  private clashSuffix(id: number): string {
+    if (!this.clashCache) {
+      const groups = new Map<string, GameObject[]>();
+      for (const o of this.objects.values()) {
+        if (o.person || (o.parent && o.useIndex >= 0) || this.isPlaceholder(o.id)) continue;
+        const k = cleanName(o.name).toLowerCase();
+        groups.set(k, [...(groups.get(k) ?? []), o]);
+      }
+      this.clashCache = new Map();
+      for (const g of groups.values()) {
+        if (g.length < 2 || !g.some((o) => o.food > 0)) continue;
+        for (const o of g) if (!(o.food > 0)) this.clashCache.set(o.id, o.permanent ? " (plant)" : " (not edible yet)");
+      }
+    }
+    return this.clashCache.get(id) ?? "";
+  }
+  private clashCache: Map<number, string> | null = null;
 
   /** "Basket containing 3 Gooseberry, Wild Carrot" */
   describeStack(s: ObjStack): string {
