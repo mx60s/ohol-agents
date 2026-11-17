@@ -134,6 +134,8 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
   if (age < 3) L.push(`You are a baby: you can't feed yourself or walk far, and can barely talk. A woman must carry you.`);
   const carrier = w.carrierOf(me);
   L.push(`Age ${age.toFixed(1)} of at most 60. At (${pos[0]}, ${pos[1]})${carrier ? `, carried by #${carrier.id}` : ""}, ${here ? BIOMES[here.biome] ?? `biome ${here.biome}` : "unknown biome"}${here && here.floor ? `, on ${gd.name(here.floor)}` : ""}.`);
+  // a human feels time passing; give the model the remaining lifespan in turns once it matters
+  if (age >= 45) L.push(`Old age: about ${turnsText(Math.max(0, 60 - age) * 60, clock).replace(/^about /, "")} left before you die of old age${age >= 55 ? " (your life is nearly over)" : ""}.`);
   L.push(foodLine(w, clock));
   L.push(`Heat ${w.heat.toFixed(2)} (0.5 ideal; ${w.heat < 0.35 ? "too cold" : w.heat > 0.65 ? "too hot" : "ok"}).`);
   const worn = me.clothing.map((c, i) => (c.id ? `${["hat", "tunic", "front shoe", "back shoe", "bottom", "backpack"][i]}: ${gd.describeStack(c)}` : null)).filter(Boolean);
