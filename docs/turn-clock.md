@@ -64,7 +64,7 @@ A `TurnCoordinator` in the Population replaces each agent's independent loop tim
 
 - **Decide phase:** every connected, alive agent that is not still busy executing a
   previous action list (e.g. mid-walk) and is not deliberately waiting gets one model
-  call. The phase ends when all replies are in, or at `TURN_DECIDE_TIMEOUT_S` (default 60);
+  call. The phase ends when all replies are in, or at `TURN_DECIDE_TIMEOUT_S` (default 20);
   late replies are dropped and that agent does nothing this turn ("you were too slow
   to act this turn" in its next observation history).
 - **Act phase:** the coordinator raises the target by `TURN_GAME_S` and the agents start
@@ -128,3 +128,50 @@ time-scale.patch); local check: `server/tools/turn-clock-test.sh` (use a fresh r
 - With `TURN_CLOCK` off, `server/run.sh` moves `mtsClockGame.txt` aside, so turning it
   back on starts from the normal game clock (no jump backwards). Turning it off jumps
   game time forward to the normal clock (pending decays fire), as with time-scale.
+
+## Agents half (as built)
+
+`agents/src/turnclock.ts` (`TurnCoordinator`, `FileClockPort`); the agents' side in
+`agent/agent.ts` (`decideTurn` / `actTurn`), wired in `population.ts`. Settings:
+`TURN_CLOCK=1`, `TURN_GAME_S` (2.4), `TURN_DECIDE_TIMEOUT_S` (20), `BABY_IDLE_TURNS` (10),
+`MTS_CLOCK_DIR` (default `$WORLD_DIR`, else `.ohol-run`; deploy/start.sh exports it).
+
+- **Turn loop.** With someone in the world and the run playing: read `mtsClockNow.txt`
+  (none yet: wait, one system event); if it says running, wait until it pauses; decide;
+  then write `target = g + TURN_GAME_S` from a fresh read (never from the last target, so
+  a server restart mid-window is fine) and poll every 50 ms until
+  `paused == 1 && g >= target - 0.001`. Act timeout: 4x the window + 5 s, then a system
+  event and the next turn (whose target again comes from the server's `g`, so the clock
+  never runs ahead). Nobody in the world, outage pause, daily cap, halt: no turns, no writes.
+- **Eligible** to decide: alive, connected, not still running an earlier action list (a
+  walk, a `wait`), not still thinking from a timed-out decide phase. Babies (< 3): only
+  with a salient event since their last decision, else every `BABY_IDLE_TURNS`. An agent
+  that dies or disconnects mid-decide stops being waited for at once. Work from an earlier
+  life never blocks a new one.
+- **Act.** Every step of an action list waits for an open act window; lists that need
+  more game time (long walks, craft) continue in later windows and the agent skips
+  decide phases meanwhile. `wait N` = the agent skips the next N decide phases (a salient
+  event ends it at the next decide phase, as the prompt says). Speech is spaced 1.1 wall s
+  apart (the server's SAY flood gap). The starving reflex is that turn's plan.
+- **Game-paced clock.** Each agent's `World` runs on `TurnCoordinator.now()`: anchored to
+  the server's reported game time (x k x 1000 ms), extrapolated while a window runs, and
+  standing still while paused (it creeps at 0.1% so timestamps stay ordered). So `PM`
+  etas, ages, decay timers, walk deadlines, the craft budget and "N turns ago" all count
+  game time, and a turn is exactly `TURN_GAME_S * k` s of it. Arrival still uses
+  done_moving.
+- **Stop** (halt, SIGTERM, hot update): the loop ends and writes nothing; the server runs to
+  the last target and holds there. A decide phase cut short by a stop drops the replies
+  without telling the agents they were slow.
+- **State.** `/api/state` `run.turn = { n, phase: idle|decide|act, decided, total,
+  gameTime, target, busy, turnGameS }` (absent when off). No per-turn event (it would
+  flood events.jsonl).
+- **Local check without a server:** `npx tsx agents/src/tools/turnclock-sim.ts` (real
+  agents on FakeGame worlds, fake LLM over HTTP, fake server clock).
+- **Known gaps (not fixed yet):** `lives.ts` `sameBody` expects a resumed character's age
+  to be `ageAtBirth + wall time / year` within 3 years, and `presumedEndAt` /
+  `possiblyAlive` assume a wall-time lifespan. Under the turn clock ages lag wall time
+  (decide phases), so after an agents-service restart (hot update) a character that has
+  lived more than ~3 years' worth of wall time fails the check: the agent gets it back,
+  but it is recorded as a new life and the old one as lost. This needs game-time birth
+  stamps in the LifeStore. The login scheduler's respawn delays and join stagger are
+  still wall time (fine: logins happen whenever they happen).
