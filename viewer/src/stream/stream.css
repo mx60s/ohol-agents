@@ -101,18 +101,18 @@ body.stream { background: var(--grain), var(--parchment); }
 .who .photo .well { width: 150px; height: 150px; display: grid; place-items: center; overflow: hidden; }
 .who h2 { font-size: 34px; line-height: 1.05; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-transform: uppercase; font-weight: 400; }
 .facts { margin: 8px 0 0; display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 12px; row-gap: 3px; font-size: 18px; }
-.facts dt { font-weight: 900; font-size: 14px; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); padding-top: 3px; }
+.facts dt { font-weight: 900; font-size: 15px; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); padding-top: 3px; }
 .facts dd { margin: 0; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .meters { display: flex; gap: 14px; margin-top: 10px; }
 .meter { flex: 1; min-width: 0; }
-.meter .k { font-weight: 900; font-size: 14px; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-2); display: flex; justify-content: space-between; }
+.meter .k { font-weight: 900; font-size: 15px; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-2); display: flex; justify-content: space-between; }
 .meter .bar-track { height: 14px; }
 .sec { padding: 8px 16px 0; min-height: 0; }
 .sec .label { font-size: 15px; margin-bottom: 6px; display: flex; align-items: center; gap: 8px; }
 .traitrow { display: flex; gap: 6px; flex-wrap: wrap; max-height: 64px; overflow: hidden; }
 .traitrow .pill { font-size: 16px; }
 .thinking { font-size: 22px; line-height: 1.28; padding: 8px 14px 10px; }
-.thinking .t { display: block; font-family: var(--font-body); font-size: 13px; font-weight: 800; color: var(--ink-3); letter-spacing: .06em; text-transform: uppercase; margin-bottom: 2px; }
+.thinking .t { display: block; font-family: var(--font-body); font-size: 15px; font-weight: 800; color: var(--ink-3); letter-spacing: .06em; text-transform: uppercase; margin-bottom: 2px; }
 .thinking .tx { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
 .said-sec { padding-bottom: 12px; overflow: hidden; }
 .said { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
