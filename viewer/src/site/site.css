@@ -49,9 +49,9 @@ th.sortable.on { color: var(--ink); }
 td.clip { display: table-cell; max-width: 160px; }
 td.when { white-space: nowrap; font-size: 12.5px; }
 .st { font-weight: 800; font-size: 12.5px; white-space: nowrap; }
-.st.alive { color: var(--alive); }
+.st.alive { color: var(--alive-ink); }
 .st.dead { color: var(--ink-3); }
-.st.lost { color: var(--warn); }
+.st.lost { color: var(--warn-ink); }
 tr.is-dead .name-cell a { color: var(--ink-2); }
 .people-table td.trait { font-size: 12px; min-width: 52px; }
 .people-table th.trait { min-width: 52px; }
