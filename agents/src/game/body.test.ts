@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { GameData } from "./gameData.ts";
-import { Body } from "./body.ts";
+import { Body, sayLimit } from "./body.ts";
 import { FakeGame } from "./fakeGame.ts";
 
 const gd = new GameData();
@@ -148,4 +148,14 @@ test("forage with a tool: a peel left in hand is dropped and the tool picked bac
   const r = await body.forage();
   assert.equal(g.world.self!.held.id, SHARP_STONE, r);
   assert.match(r, /dropped the Banana Peel.*picked Sharp Stone back up/);
+});
+
+test("say limit follows the server's getSayLimit: adults are not told they were cut off", () => {
+  assert.deepEqual([0.5, 3, 7.9, 8, 9, 12, 14, 16, 20, 60].map(sayLimit), [1, 4, 8, 9, 11, 37, 59, 66, 68, 88]);
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 14, held: 0, female: true });
+  g.start();
+  const body = new Body(g.conn, g.world, gd);
+  assert.equal(body.say("I AM EVE AND THIS IS OUR CAMP"), 'said "I AM EVE AND THIS IS OUR CAMP"');
+  assert.match(body.say("X".repeat(70)), /cut off: at your age you can only say 59 letters/);
 });

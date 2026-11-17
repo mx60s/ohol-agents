@@ -468,7 +468,7 @@ export class Body {
     const clean = text.toUpperCase().replace(/[^\x20-\x22\x24-\x7E]/g, " ").replace(/\s+/g, " ").trim();
     if (!clean) return "said nothing";
     const s = this.world.self;
-    const limit = s ? Math.floor(this.world.currentAge(s)) + 1 : 10;
+    const limit = s ? sayLimit(this.world.currentAge(s)) : 10;
     this.send(`SAY 0 0 ${clean}`);
     return clean.length > limit ? `said "${clean.slice(0, limit)}" (cut off: at your age you can only say ${limit} letters)` : `said "${clean}"`;
   }
@@ -497,4 +497,23 @@ function ring(x: number, y: number, r: number): Pos[] {
   const out: Pos[] = [];
   for (let dx = -r; dx <= r; dx++) for (let dy = -r; dy <= r; dy++) out.push([x + dx, y + dy]);
   return out;
+}
+
+/**
+ * Max characters a player of this age can say: a port of the server's
+ * getSayLimit (OneLife/commonSource/sayLimit.cpp:3-38; server.cpp ~24626
+ * truncates SAY text to it). age+1 under 8, a sigmoid from 9 to 66 between 8
+ * and 16, then 66 plus one per two years.
+ */
+export function sayLimit(age: number): number {
+  const floorAge = Math.floor(age);
+  const adultBase = 50;
+  if (floorAge >= 16) return 16 + Math.trunc((floorAge - 16) / 2) + adultBase;
+  if (floorAge > 8) {
+    const fullIncrease = adultBase + 16 - 9;
+    const fraction = (floorAge - 8) / 8;
+    const curved = 1 / (1 + Math.pow(2, -12 * (fraction - 0.5)));
+    return 9 + Math.floor(fullIncrease * curved);
+  }
+  return floorAge + 1;
 }
