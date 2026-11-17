@@ -61,6 +61,8 @@ export const config = {
     ? env.LLM_REASONING_STYLE
     : isOpenRouter(llmBaseUrl) ? "openrouter" : "vllm") as "openrouter" | "vllm",
   llmModel,
+  /** the agents' model as shown on the site and in records, when LLM_MODEL is a short served id (vLLM "m") */
+  llmModelName: env.LLM_MODEL_NAME || llmModel,
   llmMaxTokens: num("LLM_MAX_TOKENS", 2000),
   /**
    * Game clock slowdown k (TIME_SCALE, default 1 = stock). The server runs its

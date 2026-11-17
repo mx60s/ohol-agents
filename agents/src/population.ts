@@ -132,10 +132,10 @@ export class Population implements SpeechSink {
     this.startedAt = this.extras.resume?.startedAt ?? Date.now();
     const c = this.cfg;
     this.log.emitEvent("system", {
-      text: `${this.extras.resume ? "run resumed after a restart" : "run started"}: ${c.agentCount} agents, model ${c.llmModel}, memory ${c.memoryMode}, recipe hints ${c.recipeHints ? "on" : "off"}, ` +
+      text: `${this.extras.resume ? "run resumed after a restart" : "run started"}: ${c.agentCount} agents, model ${c.llmModelName}, memory ${c.memoryMode}, recipe hints ${c.recipeHints ? "on" : "off"}, ` +
         `decision cycle ${c.decisionCycleMs / 1000}s, ${c.initialEves} starting Eves, joins every ~${Math.round(c.joinStaggerMs / 1000)}s`,
       data: {
-        agentCount: c.agentCount, model: c.llmModel, decisionCycleMs: c.decisionCycleMs, babyDecisionIntervalMs: c.babyDecisionIntervalMs,
+        agentCount: c.agentCount, model: c.llmModelName, decisionCycleMs: c.decisionCycleMs, babyDecisionIntervalMs: c.babyDecisionIntervalMs,
         initialEves: c.initialEves, joinStaggerMs: c.joinStaggerMs, joinJitter: c.joinJitter,
         respawnDelayMs: [c.respawnDelayMinMs, c.respawnDelayMaxMs], llmOutagePauseMs: c.llmOutagePauseMs,
         llmMaxTokens: c.llmMaxTokens, llmReasoningEffort: c.llmReasoningEffort || null, llmProviderSort: c.llmProviderSort || null,
@@ -412,7 +412,7 @@ export class Population implements SpeechSink {
     const pauseKind = !this.started ? null : outage ? "llm-outage" : dailyPause ? "daily-cap" : null;
     return {
       run: {
-        id: this.cfg.runId, startedAt: this.startedAt, model: this.cfg.llmModel, memoryMode: this.cfg.memoryMode,
+        id: this.cfg.runId, startedAt: this.startedAt, model: this.cfg.llmModelName, memoryMode: this.cfg.memoryMode,
         recipeHints: this.cfg.recipeHints, targetPopulation: this.cfg.agentCount,
         status: this.halted ? "halted" : !this.started ? "idle" : pauseReason ? "paused" : "running", haltReason: this.haltReason,
         limits: { maxGeneration: this.cfg.maxGeneration, maxLives: this.cfg.maxLives, maxRuntimeMin: this.cfg.maxRuntimeMin, maxCostUsd: this.cfg.maxCostUsd },

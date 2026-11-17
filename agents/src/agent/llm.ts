@@ -328,7 +328,8 @@ export class Llm {
           completionTokens: u.completion_tokens ?? 0,
           costUsd: cost,
           latencyMs: Date.now() - t0,
-          model: j.model ?? model,
+          // the served id ("m") is reported under its real name (LLM_MODEL_NAME)
+          model: (j.model ?? model) === this.cfg.llmModel && this.cfg.llmModelName ? this.cfg.llmModelName : j.model ?? model,
           finishReason: j.choices?.[0]?.finish_reason ?? null,
           cachedTokens: Number(u.prompt_tokens_details?.cached_tokens) || 0,
           cacheWriteTokens: Number(u.prompt_tokens_details?.cache_write_tokens) || 0,

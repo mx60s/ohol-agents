@@ -114,7 +114,7 @@ export function sayLimits(): { age: number; letters: number }[] {
 export function specSettings(cfg: Config, env: NodeJS.ProcessEnv = process.env): AgentSpecSettings {
   const clock = turnClock(cfg);
   return {
-    model: cfg.llmModel,
+    model: cfg.llmModelName,
     overheadModels: { narrator: cfg.narratorModel, director: cfg.directorEngine === "jev" ? cfg.directorJevModel : cfg.directorEngine === "llm" ? cfg.directorModel : null, story: cfg.storyModel },
     decisionCycleMs: clock.cycleMs,
     babyDecisionIntervalMs: cfg.babyDecisionIntervalMs,
