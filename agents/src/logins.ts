@@ -91,11 +91,24 @@ export class LoginScheduler {
   private closed = false;
   private deps: LoginDeps;
 
-  constructor(private plan: LoginPlanConfig, deps: Partial<LoginDeps> = {}) {
+  /** slots of a resumed run that still have a living character: they log in at once to reconnect */
+  private resumeSlots: Set<string>;
+  /** constructed for a resumed run: even the first new login waits its stagger and family room */
+  private readonly resuming: boolean;
+
+  /**
+   * resumeSlots: a resumed run (CONTINUOUS restart, see runstate.ts). Those
+   * slots log in immediately (the server hands back their bodies), and there
+   * is no starting burst: the world already has our families, so any other
+   * slot joins on the stagger.
+   */
+  constructor(private plan: LoginPlanConfig, deps: Partial<LoginDeps> = {}, resumeSlots: Iterable<string> = []) {
     this.deps = { ...realDeps, ...deps };
+    this.resumeSlots = new Set(resumeSlots);
+    this.resuming = this.resumeSlots.size > 0;
     const n = Math.max(0, Math.floor(plan.initialEves));
     this.maxBurst = Math.min(plan.agentCount, n > 0 ? 2 * n + 1 : 0);
-    this.phase = n > 0 ? "burst" : "join";
+    this.phase = n > 0 && this.resumeSlots.size === 0 ? "burst" : "join";
   }
 
   /** a slot's character was born (first life or later) */
@@ -116,6 +129,11 @@ export class LoginScheduler {
 
   /** Resolves when this slot may log in. firstLife = the slot has never been born. */
   async beforeLogin(agentId: string, firstLife: boolean): Promise<void> {
+    if (firstLife && this.resumeSlots.delete(agentId)) {
+      this.admitted.add(agentId);
+      this.admissions.push({ agentId, phase: this.phase, at: this.deps.now() });
+      return this.whilePaused();
+    }
     if (firstLife && !this.admitted.has(agentId)) {
       const turn = this.chain.then(() => this.firstLoginTurn(agentId));
       this.chain = turn.catch(() => {});
@@ -153,9 +171,9 @@ export class LoginScheduler {
 
   private async firstLoginTurn(agentId: string) {
     const prev = this.lastAdmitted;
-    if (prev != null && !this.closed) {
+    if ((prev != null || this.resuming) && !this.closed) {
       if (this.phase === "burst") {
-        await this.waitBorn(prev, BURST_BORN_TIMEOUT_MS);
+        if (prev != null) await this.waitBorn(prev, BURST_BORN_TIMEOUT_MS);
         if (this.eves < this.plan.initialEves && this.burstLogins < this.maxBurst) await this.sleep(BURST_GAP_MS);
         else {
           this.phase = "join";

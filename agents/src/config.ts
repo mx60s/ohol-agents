@@ -151,6 +151,15 @@ export const config = {
   llmStream: env.LLM_STREAM === "1",
   // --- always-on mode and research data (see README "Research data")
   continuous,
+  /**
+   * CONTINUOUS only: 1 = start a fresh run (new run id, new login emails) instead
+   * of resuming the one in LOG_DIR/research/current-run.json. See runstate.ts.
+   */
+  newRun: env.NEW_RUN === "1",
+  /** set by deploy/start.sh when it launches the game server; a different value = the server restarted */
+  gameServerEpoch: env.GAME_SERVER_EPOCH ?? "",
+  /** 1 = resume the run even after a game-server restart (only if bodies survive one, e.g. a save patch) */
+  resumeAcrossServerRestart: env.RESUME_ACROSS_SERVER_RESTART === "1",
   /** rolling-24h LLM spend cap across runs and restarts; past it LLM calls pause until the window has room. 0 = off */
   dailyCostUsd: num("DAILY_COST_USD", 0),
   /** trait dimension names (comma-separated) */

@@ -262,9 +262,37 @@ export class LifeBook {
     return best;
   }
 
+  /**
+   * Would a login of `agentId` that landed in `playerId` at age `age` be the
+   * run's still-open life again (a reconnect, e.g. after an agents-service
+   * restart) rather than a new character? Same test as birth().
+   */
+  reconnectOf(runId: string, agentId: string, playerId: number, t: number, age: number | null): LifeCore | null {
+    const l = this.byRunPlayer(runId, playerId);
+    if (!l || l.bornAt < this.epochStart || !sameBody(l, agentId, t, age)) return null;
+    return l;
+  }
+
+  /**
+   * Resume a run after a restart: its open lives become their slots' current
+   * lives again (so a slot that gets a new body marks the old one lost).
+   * Returns the agent ids that have an open life.
+   */
+  resumeRun(runId: string): string[] {
+    const latest = new Map<string, LifeCore>();
+    for (const l of this.lives.values()) {
+      if (l.runId !== runId || l.diedAt != null || l.lostAt != null) continue;
+      const cur = latest.get(l.agentId);
+      if (!cur || cur.bornAt < l.bornAt) latest.set(l.agentId, l);
+    }
+    for (const [agentId, l] of latest) this.slotLife.set(`${runId}|${agentId}`, l.lifeId);
+    return [...latest.keys()].sort();
+  }
+
   apply(runId: string, ev: RunEvent): ApplyResult {
     if (!ev.agentId) return NOTHING;
-    if (ev.kind === "birth") return this.birth(runId, ev);
+    // a reconnect (system event with data.reconnect) goes through birth(), which resumes the open life
+    if (ev.kind === "birth" || (ev.kind === "system" && ev.data?.reconnect === true)) return this.birth(runId, ev);
 
     const pid = Number(ev.data?.playerId ?? ev.playerId);
     const life = (Number.isFinite(pid) ? this.byRunPlayer(runId, pid) : null) ?? this.current(runId, ev.agentId);

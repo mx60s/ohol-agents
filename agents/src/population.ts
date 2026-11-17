@@ -23,6 +23,12 @@ export interface PopulationExtras {
   llmHealth?: LlmHealth;
   /** test hook: timing for the login scheduler (default real timers) */
   loginDeps?: Partial<LoginDeps>;
+  /**
+   * CONTINUOUS: this run is being resumed after a restart (runstate.ts). Its
+   * first start keeps startedAt, and the slots with an open life log in right
+   * away to reconnect to their bodies instead of going through the starting setup.
+   */
+  resume?: { startedAt: number | null; slots: string[] };
 }
 
 /** An LLM outage that paused the run (see checkOutage). */
@@ -33,6 +39,9 @@ export interface OutagePause {
   pausedAt: number;
   reason: string;
 }
+
+/** agent slot ids: a01, a02, ... (login emails derive from them) */
+export const agentIdOf = (i: number) => `a${String(i + 1).padStart(2, "0")}`;
 
 /** cells kept in the run's merged map (~100 bytes each) */
 export const MAP_MAX_CELLS = 200_000;
@@ -75,8 +84,14 @@ export class Population implements SpeechSink {
 
   constructor(private cfg: Config, private gd: GameData, private log: EventLog, private extras: PopulationExtras = {}) {
     this.llm = new Llm(cfg, extras.spend, extras.llmHealth);
-    this.logins = new LoginScheduler(cfg, { paused: () => this.outage != null, familyRoom: () => this.familyRoom(), ...extras.loginDeps });
+    this.logins = new LoginScheduler(
+      cfg,
+      { paused: () => this.outage != null, familyRoom: () => this.familyRoom(), ...extras.loginDeps },
+      extras.resume?.slots ?? [],
+    );
     log.on("event", (e) => {
+      // a reconnect to a still-open life (agent.ts): the slot is in the world, but nobody was born
+      if (e.kind === "system" && e.data?.reconnect === true && e.agentId) return this.logins.onBorn(e.agentId, false);
       if (e.kind === "birth" && e.agentId) this.logins.onBorn(e.agentId, e.data?.eve === true);
       if (e.kind === "death" && e.agentId) this.logins.onDied(e.agentId, e.t);
       const pid = Number(e.data?.playerId ?? e.playerId);
@@ -101,10 +116,10 @@ export class Population implements SpeechSink {
   async start() {
     if (this.started || this.halted) return;
     this.started = true;
-    this.startedAt = Date.now();
+    this.startedAt = this.extras.resume?.startedAt ?? Date.now();
     const c = this.cfg;
     this.log.emitEvent("system", {
-      text: `run started: ${c.agentCount} agents, model ${c.llmModel}, memory ${c.memoryMode}, recipe hints ${c.recipeHints ? "on" : "off"}, ` +
+      text: `${this.extras.resume ? "run resumed after a restart" : "run started"}: ${c.agentCount} agents, model ${c.llmModel}, memory ${c.memoryMode}, recipe hints ${c.recipeHints ? "on" : "off"}, ` +
         `decision cycle ${c.decisionCycleMs / 1000}s, ${c.initialEves} starting Eves, joins every ~${Math.round(c.joinStaggerMs / 1000)}s`,
       data: {
         agentCount: c.agentCount, model: c.llmModel, decisionCycleMs: c.decisionCycleMs, babyDecisionIntervalMs: c.babyDecisionIntervalMs,
@@ -120,9 +135,15 @@ export class Population implements SpeechSink {
     const hooks = {
       beforeLogin: (a: Agent) => this.logins.beforeLogin(a.id, a.lifeIndex === 0),
       flowerOf: (pid: number) => this.extras.lives?.flowerLabel(pid) ?? null,
+      reconnect: (a: Agent, playerId: number, age: number) => {
+        const lives = this.extras.lives;
+        if (!lives) return undefined;
+        const l = lives.book.reconnectOf(this.cfg.runId, a.id, playerId, Date.now(), age);
+        return l ? { lifeIndex: l.lifeIndex } : null;
+      },
     };
     for (let i = 0; i < c.agentCount && !this.halted; i++) {
-      const a = new Agent(`a${String(i + 1).padStart(2, "0")}`, c, this.gd, this.llm, this.log, this, hooks);
+      const a = new Agent(agentIdOf(i), c, this.gd, this.llm, this.log, this, hooks);
       this.agents.push(a);
       void a.run();
     }

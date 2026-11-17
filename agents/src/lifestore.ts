@@ -7,7 +7,8 @@
 //   <run dir>/lives/<playerId>.jsonl  per-life event log (birth/death/thought/say/action/craft),
 //                                  read from disk on request, never held in memory
 // Startup: snapshot + journal replay, then lives that were still open are
-// marked lost (we can't reconnect to them after a restart), then compaction.
+// marked lost, except those of a resumed continuous run (load(keepOpen)),
+// whose agents log back into the same bodies; then compaction.
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -67,8 +68,12 @@ export class LifeStore {
     return path.join(this.dir, "lives.journal.jsonl");
   }
 
-  /** Rebuild from disk. Returns the number of lives loaded. */
-  load(): number {
+  /**
+   * Rebuild from disk. Returns the number of lives loaded. Open lives are
+   * marked lost unless keepOpen says they will be reconnected (a resumed
+   * continuous run, see runstate.ts).
+   */
+  load(keepOpen: (l: LifeCore) => boolean = () => false): number {
     if (!this.loadSnapshot(this.snapshotFile, true)) this.loadSnapshot(this.prevSnapshotFile, false);
     if (existsSync(this.journalFile)) {
       for (const line of readFileSync(this.journalFile, "utf8").split("\n")) {
@@ -83,8 +88,8 @@ export class LifeStore {
     this.book.rebuildEpochs();
     // records from before per-person flowers get one (persisted by the snapshot below)
     this.book.assignMissingFlowers();
-    // nothing from before this process is still being played
-    this.book.markLost(() => true, null);
+    // nothing from before this process is still being played, unless its run is being resumed
+    this.book.markLost((l) => !keepOpen(l), null);
     this.snapshot(true);
     return this.book.lives.size;
   }

@@ -43,6 +43,13 @@ export interface AgentHooks {
   beforeLogin?(agent: Agent): Promise<void>;
   /** label of the flower a player wears ("blue daisy"), shown in observations */
   flowerOf?: (playerId: number) => string | null;
+  /**
+   * After login: is this body our still-open life again (the server resumed it
+   * for our email, e.g. after an agents-service restart or an outage pause)?
+   * Returns that life's lifeIndex, null = a new character, undefined = unknown
+   * (then only a same-process reconnect to the same player id counts).
+   */
+  reconnect?(agent: Agent, playerId: number, age: number): { lifeIndex: number | null } | null | undefined;
 }
 
 /** models that ran out of tokens under the reasoning cap; they get the full budget from then on */
@@ -67,6 +74,9 @@ export class Agent {
   private wake: (() => void) | null = null;
   private lastReflexAt = 0;
   private stopped = false;
+  /** player id of this slot's previous login in this process, and whether it died */
+  private lastPlayerId: number | null = null;
+  private lastDied = false;
   /** salient events since the last decision (see salience.ts) */
   private pending: Salient[] = [];
   private lastSnap: BodySnapshot | null = null;
@@ -180,6 +190,32 @@ export class Agent {
     if (!me) throw new Error("no self PU after login");
     await sleep(500); // let lineage/name messages land
 
+    const isEve = me.ancestors.length === 0;
+    const age = world.currentAge(me);
+    // the server resumed a still-living body for our email: a reconnect, not a birth
+    const sameAsBefore = this.lastPlayerId === me.id && !this.lastDied;
+    const hinted = this.hooks.reconnect?.(this, me.id, age);
+    const resumed = hinted === undefined ? (sameAsBefore ? { lifeIndex: this.lifeIndex } : null) : hinted;
+    this.lastPlayerId = me.id;
+    this.lastDied = false;
+    if (resumed) {
+      this.lifeIndex = resumed.lifeIndex ?? Math.max(1, this.lifeIndex);
+      this.status = "alive";
+      if (!sameAsBefore) {
+        // a new process: this life's earlier turns are gone from memory
+        this.notebook = [];
+        this.history = [];
+        this.goal = null;
+      }
+      this.ev("system", `${this.id} reconnected to ${this.nameOf() ?? `#${me.id}`} (age ${age.toFixed(0)})`, {
+        reconnect: true, playerId: me.id, motherId: me.ancestors[0] ?? null, eve: isEve, generation: me.ancestors.length + 1, lifeIndex: this.lifeIndex,
+        x: me.x, y: me.y, age: Math.round(age * 100) / 100, female: me.female, displayId: me.displayId,
+      });
+      this.log.write("lives.jsonl", { t: Date.now(), agentId: this.id, lifeIndex: this.lifeIndex, playerId: me.id, reconnect: true, x: me.x, y: me.y });
+      await this.playLife(world, conn);
+      return;
+    }
+
     this.lifeIndex++;
     this.status = "alive";
     if (this.cfg.memoryMode === "persistent" && this.notebook.length) {
@@ -190,19 +226,22 @@ export class Agent {
     this.history = [];
     this.goal = null;
     this.lastThought = this.lastAction = this.lastSaid = null;
-    const isEve = me.ancestors.length === 0;
-    const age = world.currentAge(me);
     this.ev("birth", isEve ? `${this.id} appeared as an Eve (age ${age.toFixed(0)})` : `${this.id} was born to mother #${me.ancestors[0]}`, {
       playerId: me.id, motherId: me.ancestors[0] ?? null, eve: isEve, generation: me.ancestors.length + 1, lifeIndex: this.lifeIndex, x: me.x, y: me.y,
       age: Math.round(age * 100) / 100, female: me.female, displayId: me.displayId,
     });
     this.log.write("lives.jsonl", { t: Date.now(), agentId: this.id, lifeIndex: this.lifeIndex, playerId: me.id, eve: isEve, motherId: me.ancestors[0] ?? null, eveId: me.eveId, x: me.x, y: me.y });
+    await this.playLife(world, conn);
+  }
 
+  /** decide/act until the character dies or the connection drops */
+  private async playLife(world: World, conn: Connection) {
     while (!this.stopped && !world.dead && !conn.closed) {
       const t0 = Date.now();
       await this.turn();
       await this.betweenTurns(t0);
     }
+    this.lastDied = world.dead;
     if (!world.dead && !this.stopped) this.ev("system", `${this.id} lost connection`);
     conn.close();
     this.status = "dead";
