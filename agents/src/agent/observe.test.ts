@@ -1,0 +1,111 @@
+// Observation formatting: food drain in turns, home, water/heat/food summary.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { GameData } from "../game/gameData.ts";
+import { FakeGame } from "../game/fakeGame.ts";
+import { Body } from "../game/body.ts";
+import { buildObservation, direction, foodLine } from "./observe.ts";
+import { turnsFor, turnsText, turnClock, turnsAgo } from "./turns.ts";
+import { buildSystemPrompt, systemPromptFor } from "./prompt.ts";
+
+const gd = new GameData();
+const id = (n: string) => gd.idByName(n)!;
+
+function camp() {
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 10, y: 10, age: 20, held: 0, female: true });
+  g.setTile(13, 10, id("Wild Gooseberry Bush"));
+  g.setTile(14, 12, id("Wild Gooseberry Bush"));
+  g.setTile(5, 10, id("Pond"));
+  g.setTile(10, 16, id("Fire"));
+  g.setTile(12, 14, id("Home Marker"));
+  g.food = 9;
+  g.start();
+  g.world.handle({ type: "HX", heat: { heat: 0.07, foodTime: 6.8, indoorBonus: 0 } });
+  return g;
+}
+
+const clock = { cycleMs: 8000, timeScale: 1 };
+
+test("turns: one helper converts game seconds using the decision cycle and the time scale", () => {
+  assert.equal(turnsFor(8, clock), 1);
+  assert.equal(turnsFor(8, { cycleMs: 8000, timeScale: 2 }), 2, "a 2x slower server clock doubles the turns");
+  assert.equal(turnsText(48, clock), "about 6 turns");
+  assert.equal(turnsText(8, clock), "1 turn");
+  assert.equal(turnsText(2, clock), "less than 1 turn");
+  assert.deepEqual(turnClock({}), { cycleMs: 8000, timeScale: 1 }, "safe defaults before DECISION_CYCLE_MS / TIME_SCALE exist");
+  assert.deepEqual(turnClock({ decisionCycleMs: 5000, timeScale: 3 }), { cycleMs: 5000, timeScale: 3 });
+  assert.equal(turnsAgo(1000, 1000 + 16000, clock), "2 turns ago");
+});
+
+test("food line uses the server's drain time and speaks in turns", () => {
+  const g = camp();
+  const line = foodLine(g.world, clock);
+  assert.match(line, /^Food: 9\/20\. Drains 1 pip per turn because you are cold \(warm it would be 1 per ~3 turns\); it runs out in about 8 turns\.$/);
+  assert.doesNotMatch(line, /\d+ ?s\b|second/, "no seconds");
+  // at 2x time dilation the same game drain is twice the turns
+  assert.match(foodLine(g.world, { cycleMs: 8000, timeScale: 2 }), /1 pip every ~2 turns.*about 15 turns/);
+});
+
+test("a nursed baby is told its food isn't draining", () => {
+  const g = new FakeGame(gd, 2);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: -2, female: true });
+  g.addPlayer({ id: 2, x: 0, y: 0, age: 0.5, held: 0, female: true, motherId: 1 });
+  g.food = 4;
+  g.cap = 4;
+  g.start();
+  assert.match(foodLine(g.world, clock), /being nursed by #1: your food doesn't drain/);
+});
+
+test("observation shows home marker, water, heat and food left, in turns, no seconds", () => {
+  const g = camp();
+  const body = new Body(g.conn, g.world, gd);
+  const obs = buildObservation(g.world, gd, { recipeHints: true, history: [], notebook: [], pastLifeNotes: [], goal: null, foodSources: body.foodSources(), clock });
+  assert.match(obs, /Home \(your family's Home Marker\): \(12, 14\), 4 tiles N/);
+  assert.match(obs, /Water: Pond at \(5, 10\), 5 tiles W/);
+  assert.match(obs, /Fire\/heat: Fire at \(10, 16\), 6 tiles N/);
+  assert.match(obs, /Food by hand within 20: 12 Gooseberry \(2 spots\)/);
+  assert.match(obs, /a year passes every ~8 turns/);
+  assert.doesNotMatch(obs, /\d+s ago|seconds/);
+});
+
+test("without a marker: the birth spot; home follows a marker we place", () => {
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
+  g.start();
+  const o = () => buildObservation(g.world, gd, { recipeHints: false, history: [], notebook: [], pastLifeNotes: [], goal: null, clock });
+  assert.match(o(), /No Home Marker known\. You appeared at \(0, 0\), here/);
+  g.world.handle({ type: "MX", changes: [{ x: 2, y: 1, floor: 0, obj: { id: id("Home Marker"), contained: [] }, responsibleId: 1 }] });
+  assert.match(o(), /Home \(your family's Home Marker\): \(2, 1\)/);
+  // someone else's marker doesn't move our home
+  g.world.handle({ type: "MX", changes: [{ x: -5, y: -5, floor: 0, obj: { id: id("Home Marker"), contained: [] }, responsibleId: 7 }] });
+  assert.match(o(), /Home \(your family's Home Marker\): \(2, 1\)/);
+});
+
+test("a marker far from the birth chunk centre isn't inherited (client: within 16 tiles)", () => {
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 0, held: 0, female: true });
+  g.setTile(20, 20, id("Home Marker"));
+  g.start();
+  assert.equal(g.world.home, null);
+});
+
+test("direction text", () => {
+  assert.equal(direction([0, 0], [0, 0]), "here");
+  assert.equal(direction([0, 0], [3, 3]), "3 tiles NE");
+  assert.equal(direction([0, 0], [-1, 0]), "1 tile W");
+  assert.equal(direction([0, 0], [1, -6]), "6 tiles S");
+});
+
+test("system prompt: static per config, durations in turns, the corrected baby facts", () => {
+  const p = systemPromptFor({});
+  assert.equal(p, systemPromptFor({}), "identical on every call (cacheable)");
+  assert.match(p, /unheld it dies within ~4 turns/);
+  assert.match(p, /1 pip per 1 turn when naked and cold/);
+  assert.match(p, /every pickup costs her 1 food/);
+  assert.match(p, /Never stand idle holding a baby while you are hungry/);
+  assert.doesNotMatch(p, /few minutes|\d+ ?s\b|seconds/);
+  assert.match(p, /"type":"craft"/);
+  assert.doesNotMatch(systemPromptFor({ craftMacro: false }), /craft/);
+  assert.match(buildSystemPrompt({ cycleMs: 8000, timeScale: 4 }, { craft: true }), /unheld it dies within ~15 turns/);
+});
