@@ -74,7 +74,8 @@ export class Poller<T> {
       this.timer = setTimeout(() => void this.tick(true), Math.min(60_000, 2000 * 2 ** Math.min(5, this.fails - 1)));
       return;
     }
-    this.timer = setTimeout(() => void this.tick(), this.intervalMs);
+    // after an error retry sooner than a slow poll (the 30 s story) so pages recover quickly
+    this.timer = setTimeout(() => void this.tick(), this.snap.error ? Math.min(this.intervalMs, 5000) : this.intervalMs);
   }
 
   private async tick(force = false) {
