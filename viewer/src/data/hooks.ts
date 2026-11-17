@@ -277,7 +277,9 @@ export function useLifeLog(lifeId: string | null | undefined, opts: { pageSize?:
     const c = getClient();
     let timer: ReturnType<typeof setTimeout> | null = null;
     let first = true;
+    let failed = false;
     const head = async () => {
+      failed = false;
       try {
         const r = await c.lifeLog(lifeId, { limit: pageSize });
         if (gen.current !== my) return;
@@ -291,11 +293,14 @@ export function useLifeLog(lifeId: string | null | undefined, opts: { pageSize?:
         first = false;
         setError(null);
       } catch (e) {
+        failed = true;
         if (gen.current === my) setError(e instanceof Error ? e : new Error(String(e)));
       } finally {
         if (gen.current === my) {
           setLoading(false);
-          if (pollMs > 0 && !c.isStatic) timer = setTimeout(head, pollMs);
+          // a failed first load is retried even when polling is off (a dead life's log)
+          const wait = pollMs > 0 ? pollMs : failed && first ? 5000 : 0;
+          if (wait > 0 && !c.isStatic) timer = setTimeout(head, wait);
         }
       }
     };
