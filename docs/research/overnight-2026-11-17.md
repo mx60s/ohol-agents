@@ -1,0 +1,54 @@
+# Overnight watchdog log, 2026-11-16/17 (run pilot1-r1-mwkdnbvz)
+
+Settings: TIME_SCALE 3, DECISION_CYCLE_MS 8000, ACTION_LIST_MAX 4, CRAFT_MACRO 1, AGENT_COUNT 10, INITIAL_EVES 2. Agents on self-hosted Qwen3.8-27B-FP8 (RunPod H200 `oiiihblxzrzz8l`, $5.29/h). Times are PT.
+
+## 23:40 check 0 (baseline)
+- Run started 23:34 (07:34Z). Status running, llmStatus ok. Alive: a01 Eve AURORA WILLOW 14.3, a02 baby AURORA II 0.3 (gen 2), a03 Eve LUMEN ASH 14.3; the other 7 slots join ~every 90 s.
+- vLLM: /v1/models ok (`m` = Qwen3.8-27B-FP8, max_model_len 16384); pod running, uptime 17 min. RunPod balance $112.56, spend $5.32/h.
+- LLM: 24 calls, latency p50 2.6 s / p90 3.1 s, 0 errors, 0 empty, all finish=stop. Reasoning tokens pinned at 299 (the vLLM thinking budget), so most reasoning is truncated by design.
+- Inventions: Sharp Stone (23:35, LUMEN ASH).
+- Notes: run limits read `maxRuntimeMin 90, maxGeneration 3, maxLives 40` with `continuous: true`. Checked `population.ts`: continuous mode skips all three, so no halt.
+
+## 00:08 check 1
+- Run running, llm ok. 10/10 alive: Eves a01 AURORA WILLOW 25, a03 LUMEN ASH 24.9; gen-2 children 1.3–10.9 (a02 10.9, a04 NEMA ASH 10.3). Births 7 (a04–a10), deaths 0. All heat 0.07 (no fire yet).
+- vLLM ok, pod uptime 48 min, GPU 100%. Balance $109.45.
+- Inventions (16): Sharp Stone 23:35; Thread, Rope, Bow Drill Bow, Long Straight Shaft, Short Shaft 23:43; Fire Bow Drill 23:44; Reed Bundle 23:52; Reed Skirt, Pile of Yew Branches 23:55; Stone Hatchet 23:56; Kindling, Small Curved Shaft 23:57; Stakes 23:58; Tied Short Shaft 23:59; Kindling Pile 00:00.
+- LLM: 1097 calls, p50 2.8 s / p90 3.4 s / max 7.3 s, 0 errors, 0 empty, all stop; reasoning tokens 299 (budget). Narration 20 lines, focus switched 3 times.
+- Actions 849, ~32% failed (use 159/247 "nothing happened", feed 56/57).
+- Issues:
+  1. **Fire chain misstated in the prompt** ("Kindling ... on tinder lit with a Fire Bow Drill"). Agents use the drill directly on tinder/kindling: a04 used (-278,58) 16x holding the drill on Juniper Tinder ("Stand on tinder tile and use the drill on it." -> nothing happened); a02 18x on (-446,-99); a01 "use drill on kindling from my tile". Real chain (game data): drill on Long Straight Shaft -> Ember Shaft (10 s); Leaf on it -> Ember Leaf (10 s); Ember Leaf on Juniper Tinder -> Smoldering (5 s) -> Burning Tinder (10 s); Kindling on Burning Tinder -> Fire. Nobody tried `craft Fire`. F (knowledge parity).
+  2. **"I GIVE YOU THIS" misstated** as handing over the held item. Server: youGivingPhrases transfer property ownership only. Children tried to hand tinder/stones to mothers via `feed` ~40x (a05 11x tinder on #2, a06 9x on #4) and said GIVE/I GIVE ~45x. F.
+  3. **`{"action":{"type":"actions","actions":[...]}}`** rejected as unknown type: 13 turns lost, all clear lists (a03 "drop the branch so I can pick her up"). F (parser).
+  4. Children under 10 pick_up_baby -> bare "nothing happened" (a06 6x on #9). Server minPickupBabyAge=10. F (explain).
+- Action: commit 63506c2 (parser unwrap; prompt fire chain + give phrase facts; pickup-age and use-on-person failure reasons; tests 312/312). Hot update 00:11, all 10 reconnected.
+
+## 00:42 check 2
+- NOTE: the 00:11 hot update opened a new log dir for the same run: `/data/logs/pilot1-r1-mwkdnbvz-2026-11-17T08-11-13-834Z/` (each agents restart does this). Narration also lives in `narration.jsonl`.
+- Run running, llm ok, appVersion 20261117T081058Z-63506c2. 10/10 alive. Eves 36.2. Gen 3 now born (CYPRESS WILLOW, LUNA WILLOW). Heat up to 0.73 by the fire.
+- **FIRE at 00:22** (AURORA II WILLOW, gen 2): Ember Shaft 00:19, Ember Leaf + Smoldering Tinder 00:21, Fire 00:22, Large Fast Fire 00:23. Also Pile of Straight Branches 00:15, Pile of Sharp Stones 00:16, Sugarcane Bundle 00:18. (Fire came 11 min after the prompt fix.)
+- Births 3, deaths 3, all animals: ZAYAH ASH 12.0 (Wolf, 00:21), ZAYAH II ASH 9.2 (Wolf, 00:22), AURORA III WILLOW 17.6 (Wild Boar, 00:36).
+- LLM 1917 calls, p50 2.9 s / p90 3.5 s / max 6.2 s, 0 errors/empty. vLLM ok, balance $106.35. Narration 20, focus 11 changes.
+- Actions 1094, 39% failed; 286 "use ... nothing happened" (hatchet 39, Short Shaft 31, tinder 30, kindling 26, leaf 23). The `actions` wrapper error appeared once more (00:14, before reconnect finished?), then none.
+- Issues:
+  1. **Branch trees indistinguishable.** `Maple Tree#Branch` (63) and `Maple Tree` (48, branch taken; regrows by epoch decay) both display as "Maple Tree"; same for Poplar and Yew. The macro said "missing (none in view): Maple Tree (branch)" while a04 stood next to a "Maple Tree" and used a hatchet on it 16x. The hatchet use was also poor play (branches are bare-hand), but the agent could not tell the tree had no branch, which a human sees. F.
+  2. **Healing myth.** The wound line said "unless someone heals you" with no means. Dying kids and mothers spent 86 replies on "Milkweed bandage" (LUMEN ASH left camp to find milkweed; ZAYAH: "Bleeding; crawl north to find mom LUMEN or her milkweed"). Only a Sterile Wool Pad treats Bite Wound/Hog Cut (unreachable this early, so the deaths are game, not harness). F (fact).
+  - Poor play, not harness: Short Shaft used on tinder/rocks (a07 14x), Leaf on Juniper Tinder (a01).
+- Action: commit c8b7afb (wound healer names + branch suffix; tests 314/314). Hot update waits until after 01:11 (1/h rule).
+
+## 01:03 check 3
+- Run running, llm ok. 10/10 alive; Eves AURORA WILLOW and LUMEN ASH 43.4. Births 0, deaths 0 since 00:42. Ash family keeps a fire at (-345,4) (heat 0.22–0.86 near it); Willow camp (-450,-117) is still cold (0.07).
+- Inventions: Yew Shaft 00:46; Flint Arrowhead, Flint-tipped Bow Drill, Wheat Sheaf 00:51; Firebrand 00:59; Home Marker, Skewer 01:02.
+- LLM 1152 calls, p50 2.9 s / p90 3.5 s; one outlier 16.7 s with 1599 reasoning tokens (budget overshoot, a01 00:5x), 0 errors/empty. vLLM ok; balance $104.58.
+- Actions 869, 49% failed; "use ... nothing happened" 322.
+  - a04 NEMA ASH is still stuck on the branchless Maple (-264,58): 36 more uses plus 31 `craft Long Straight Shaft` ("missing (none in view): Maple Tree (branch)"). The branch regrows only on epoch decay. This is issue 1 of check 2; fix c8b7afb is pending deploy.
+  - a03/a07: Kindling on Large Fast Fire 40x, "nothing happened" (no transition; only Butt Log/Firewood upgrade a Large Fast Fire). The prompt says kindling on Fire/Hot Coals, which is correct. Poor play, not harness.
+- Action: hot update 01:12, c8b7afb live, all 10 reconnected.
+
+## 01:43 check 4
+- Third log dir after the 01:12 restart: `...T09-12-26-896Z`. Run running, llm ok, 10/10 alive. Eves 56.6 (both die of age at 60, ~01:55). No births/deaths since 01:12 (population at the 10 cap).
+- Both camps now have fire: Willow fire (-430,-92) from 01:2x (heat 0.39–0.5); Ash fire at (-345,4), now Hot Coals.
+- Inventions: Basket 01:19, Goose Feather 01:31 (LINETH ASH).
+- LLM 1912 calls, p50 3.0 s / p90 3.7 s / max 8.2 s, 0 errors/empty, reasoning 299. vLLM ok; balance $101.03 (~$3.5/h burn observed).
+- Branch fix works: macro steps now read "bare hands on Maple Tree (with branch)"; a04 left the bare Maple.
+- Actions 1263, 50% failed; "use ... nothing happened" 492/687 uses. Biggest: Kindling on the Willow fire (-430,-92). Timeline: 8 successes ("Fire -> Large Fast Fire") vs ~70 failures by a02/a09/a10/a05, all Kindling on an already Large Fast Fire (no transition). The fire never died, so this is not impossible-world, just a bare "nothing happened" with no reason. Same for a04 Ember Leaf on a Juniper *Tree* (20x) and drill on (-190,69).
+- Action: commit f0ad2ec: `use` failures with no game transition for held+target now say "(a Kindling does nothing on a Large Fast Fire)"; tests 315/315. Deploy after 02:12 (1/h).
