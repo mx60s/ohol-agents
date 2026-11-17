@@ -157,6 +157,66 @@ test("a lost mother from an earlier run can still pass on traits", () => {
   assert.equal(b.get("new:12")!.inherited, false);
 });
 
+test("game-server restart mid-run: recycled player ids become new lives, not merged into old records", () => {
+  // live run dev1-r1: after the game server restarted, ids 2..70 were handed out again and every new
+  // character was merged into the dead record with the same id (e.g. :2, Eve Dawn, died at 26.4)
+  const b = book();
+  const f = new FakeEvents();
+  b.apply(R, f.eve("a01", 2));
+  b.apply(R, f.child("a02", 3, 2));
+  b.apply(R, f.death("a01", 2, 26.4));
+  b.apply(R, f.ev("thought", "a02", 3));
+  for (let p = 4; p <= 70; p++) b.apply(R, f.eve("a03", p));
+  f.wait(60_000);
+  // server restarted: a04 is born as a new Eve with id 2, a02 gets id 3 as her baby
+  b.apply(R, f.eve("a04", 2));
+  b.apply(R, f.child("a02", 3, 2));
+  const oldEve = b.get("run1:2")!;
+  assert.equal(oldEve.agentId, "a01", "old record untouched");
+  assert.equal(oldEve.ageAtDeath, 26.4);
+  assert.deepEqual(oldEve.childLifeIds, ["run1:3"]);
+  const newEve = b.get("run1.2:2")!;
+  assert.ok(newEve, "new life gets its own id");
+  assert.equal(newEve.agentId, "a04");
+  assert.equal(newEve.diedAt, null);
+  const kid = b.get("run1.2:3")!;
+  assert.equal(kid.motherLifeId, "run1.2:2", "baby attached to the new Eve, not the dead one");
+  assert.equal(kid.lineageId, "run1.2:2");
+  assert.equal(b.get("run1:3")!.lostAt != null, true, "a02's previous life (never seen dying) is marked lost");
+  // later events for id 2 land on the new life; its death is recorded
+  b.apply(R, f.death("a04", 2, 30));
+  assert.equal(b.get("run1.2:2")!.ageAtDeath, 30);
+  assert.equal(b.get("run1:2")!.ageAtDeath, 26.4);
+});
+
+test("after a game-server restart, a pre-restart life can't be a mother or a live player's identity", () => {
+  const b = book();
+  const f = new FakeEvents();
+  b.apply("old", f.eve("a01", 50)); // alive when the old process stopped
+  b.markLost((l) => l.runId === "old", f.t);
+  f.wait(60_000);
+  // new process, restarted game server: ids start low again
+  b.apply("new", f.eve("a02", 10));
+  f.wait(1000);
+  // id 50 now belongs to someone else in the new world (not one of ours)
+  b.apply("new", f.child("a03", 51, 50));
+  const kid = b.get("new:51")!;
+  assert.equal(kid.motherLifeId, null, "the old lost Eve #50 is not this baby's mother");
+  assert.equal(kid.inherited, false);
+  assert.equal(b.findByPlayer(50, f.t), null);
+});
+
+test("reconnect with the same login is still the same life", () => {
+  const b = book();
+  const f = new FakeEvents();
+  b.apply(R, f.eve("a01", 10));
+  b.apply(R, f.child("a02", 11, 10)); // other births in between: ids moved on
+  f.wait(5 * 60_000);
+  b.apply(R, f.ev("birth", "a01", 10, { playerId: 10, motherId: null, eve: true, generation: 1, age: 14 + 5.1 }));
+  assert.equal(b.lives.size, 2);
+  assert.equal(b.get("run1:10")!.lostAt, null);
+});
+
 test("age at death is capped at 60 (live data had 82 and 84 after a server stall); old records are repaired on load", () => {
   const b = book();
   const f = new FakeEvents();

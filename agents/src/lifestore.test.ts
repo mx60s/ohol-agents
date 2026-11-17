@@ -118,6 +118,30 @@ test("readLog paginates newest first", () => {
   }
 });
 
+test("recycled player id after a game-server restart: own log file, epoch survives a reload", () => {
+  const { dir, f, mk, cleanup } = setup();
+  try {
+    const runDir = path.join(dir, "r-1");
+    const a = mk();
+    a.load();
+    a.handle("r", runDir, f.eve("a01", 5));
+    a.handle("r", runDir, f.death("a01", 5));
+    a.handle("r", runDir, f.eve("a02", 9));
+    a.handle("r", runDir, f.eve("a01", 5)); // restart: id 5 again
+    a.handle("r", runDir, f.ev("thought", "a01", 5, undefined, { text: "new life" }));
+    assert.equal(a.readLog("r:5", null, 10)!.events.length, 2, "old life: birth + death only");
+    assert.deepEqual(a.readLog("r.2:5", null, 10)!.events.map((e) => e.text), ["new life", "birth"]);
+    assert.ok(readdirSync(path.join(runDir, "lives")).includes("5-2.jsonl"));
+    assert.equal(a.agentFields("r", "a01", 5).lifeId, "r.2:5");
+    a.close();
+    const b = mk();
+    b.load();
+    assert.equal(b.book.findByPlayer(9, f.t)?.lifeId ?? null, null, "#9 was born before the restart");
+  } finally {
+    cleanup();
+  }
+});
+
 test("a corrupt snapshot is kept aside and the previous one used, instead of being overwritten", () => {
   const { dir, f, mk, cleanup } = setup();
   try {

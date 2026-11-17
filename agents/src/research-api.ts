@@ -12,7 +12,7 @@ export const LOG_MAX_LIMIT = 500;
 export const DEATHS_DEFAULT_LIMIT = 50;
 export const DEATHS_MAX_LIMIT = 500;
 
-/** lifeId = `${runId}:${playerId}`; runIds come from RUN_ID + "-r<n>-<base36>" */
+/** lifeId = `${runId}:${playerId}` (or `${runId}.<n>:${playerId}` for a recycled id); runIds come from RUN_ID + "-r<n>-<base36>" */
 const LIFE_ID_RE = /^[A-Za-z0-9_.-]{1,120}:\d{1,12}$/;
 
 class BadRequest extends Error {}

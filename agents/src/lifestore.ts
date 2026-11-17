@@ -78,6 +78,7 @@ export class LifeStore {
         }
       }
     }
+    this.book.rebuildEpochs();
     // nothing from before this process is still being played
     this.book.markLost(() => true, null);
     this.snapshot(true);
@@ -130,7 +131,9 @@ export class LifeStore {
     const r = this.book.apply(runId, ev);
     if (!r.life) return;
     if (r.created) {
-      const rel = path.join(path.basename(runDir), "lives", `${r.life.playerId}.jsonl`);
+      // "<runId>.<n>:<pid>" (a recycled player id) gets its own file: "<pid>-<n>.jsonl"
+      const n = /^.*\.(\d+):\d+$/.exec(r.life.lifeId.slice(runId.length))?.[1];
+      const rel = path.join(path.basename(runDir), "lives", `${r.life.playerId}${n ? `-${n}` : ""}.jsonl`);
       try {
         mkdirSync(path.join(this.logDir, path.dirname(rel)), { recursive: true });
         r.life.logPath = rel;
@@ -251,7 +254,7 @@ export class LifeStore {
 
   /** Fields for AgentView. */
   agentFields(runId: string, agentId: string, playerId: number | null) {
-    const l = playerId != null ? this.book.get(`${runId}:${playerId}`) ?? this.book.current(runId, agentId) : null;
+    const l = playerId != null ? this.book.byRunPlayer(runId, playerId) ?? this.book.current(runId, agentId) : null;
     return { lifeId: l?.lifeId ?? null, lineageId: l?.lineageId ?? null, traits: l?.traits ?? null };
   }
 

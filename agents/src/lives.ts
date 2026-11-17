@@ -1,7 +1,8 @@
 // Lives and lineages: a pure, in-memory reducer over RunEvents (no I/O).
 // Persistence lives in lifestore.ts. Contract types are in api-types.ts.
 //
-// A life = one character, birth to death; lifeId = `${runId}:${playerId}`.
+// A life = one character, birth to death; lifeId = `${runId}:${playerId}`, or
+// `${runId}.<n>:${playerId}` when the game server restarted and recycled the id.
 // Traits attach to a life (not to an agent slot). They are MOCK: assigned and
 // inherited per the study design but never used to steer behaviour.
 
@@ -164,6 +165,12 @@ const NOTHING: ApplyResult = { life: null, changed: [], important: false, loggab
 export class LifeBook {
   readonly lives = new Map<string, LifeCore>();
   private byPlayer = new Map<number, string[]>();
+  /** `${runId}|${playerId}` -> that run's latest life with this player id (ids repeat after a game-server restart) */
+  private runPid = new Map<string, string>();
+  /** highest player id born so far (the game server hands out increasing ids until it restarts) */
+  private maxPid = -Infinity;
+  /** bornAt of the first birth after the latest detected game-server restart; older lives can't be alive after it */
+  epochStart = -Infinity;
   /** `${runId}|${agentId}` -> current lifeId */
   private slotLife = new Map<string, string>();
 
@@ -180,6 +187,33 @@ export class LifeBook {
       ids.push(l.lifeId);
       this.byPlayer.set(l.playerId, ids);
     }
+    const k = `${l.runId}|${l.playerId}`;
+    const cur = this.lives.get(this.runPid.get(k) ?? "");
+    if (!cur || cur.bornAt <= l.bornAt) this.runPid.set(k, l.lifeId);
+  }
+
+  /**
+   * Recompute game-server epochs from the stored lives (after loading from
+   * disk): player ids only grow while one server runs, so a birth with an id
+   * at or below an earlier one means the server restarted in between.
+   */
+  rebuildEpochs() {
+    this.maxPid = -Infinity;
+    this.epochStart = -Infinity;
+    for (const l of [...this.lives.values()].sort((a, b) => a.bornAt - b.bornAt)) this.noteBirth(l.playerId, l.bornAt);
+  }
+
+  private noteBirth(playerId: number, t: number) {
+    if (playerId <= this.maxPid) {
+      this.epochStart = t;
+      this.maxPid = playerId;
+    } else this.maxPid = playerId;
+  }
+
+  /** The run's current life for a player id. */
+  byRunPlayer(runId: string, playerId: number): LifeCore | null {
+    const id = this.runPid.get(`${runId}|${playerId}`) ?? lifeIdOf(runId, playerId);
+    return this.lives.get(id) ?? null;
   }
 
   get(lifeId: string) {
@@ -197,6 +231,8 @@ export class LifeBook {
     for (const id of this.byPlayer.get(playerId) ?? []) {
       const l = this.lives.get(id)!;
       if (l.bornAt > t + 1000) continue;
+      // born before the game server last restarted: that character is gone, the id now belongs to someone else
+      if (t >= this.epochStart && l.bornAt < this.epochStart) continue;
       // alive at t: no death before t, and not past the max lifespan
       if (l.diedAt != null && l.diedAt < t - 60_000) continue;
       if (t > presumedEndAt(l) + 5 * 60_000) continue;
@@ -210,7 +246,7 @@ export class LifeBook {
     if (ev.kind === "birth") return this.birth(runId, ev);
 
     const pid = Number(ev.data?.playerId ?? ev.playerId);
-    const life = (Number.isFinite(pid) ? this.lives.get(lifeIdOf(runId, pid)) : undefined) ?? this.current(runId, ev.agentId);
+    const life = (Number.isFinite(pid) ? this.byRunPlayer(runId, pid) : null) ?? this.current(runId, ev.agentId);
     if (!life) return NOTHING;
     let important = false;
     if (ev.name && ev.name !== life.name) {
@@ -261,9 +297,18 @@ export class LifeBook {
     const playerId = Number(d.playerId ?? ev.playerId);
     if (!Number.isFinite(playerId)) return NOTHING;
     const agentId = ev.agentId!;
-    const lifeId = lifeIdOf(runId, playerId);
     const slotKey = `${runId}|${agentId}`;
     const changed: LifeCore[] = [];
+    const num = (v: unknown) => (v == null || !Number.isFinite(Number(v)) ? null : Number(v));
+    const age = num(d.age);
+
+    // Same player id in this run: the same body again (a reconnect with the same login), or, after a
+    // game-server restart, a different character that was handed a recycled id. Merging the latter into
+    // the old record corrupted it (activity, lineage and children piled onto a dead Eve).
+    let existing = this.byRunPlayer(runId, playerId);
+    if (existing && (existing.bornAt < this.epochStart || !sameBody(existing, agentId, ev.t, age))) existing = null;
+    let lifeId = existing?.lifeId ?? lifeIdOf(runId, playerId);
+    for (let n = 2; !existing && this.lives.has(lifeId); n++) lifeId = `${runId}.${n}:${playerId}`;
 
     // the slot moved on from a life we never saw die -> lost
     const prevId = this.slotLife.get(slotKey);
@@ -277,7 +322,6 @@ export class LifeBook {
     }
     this.slotLife.set(slotKey, lifeId);
 
-    const existing = this.lives.get(lifeId);
     if (existing) {
       // same body again (reconnect with the same login)
       existing.lostAt = null;
@@ -287,14 +331,13 @@ export class LifeBook {
       return { life: existing, changed, important: true, loggable: true, created: false };
     }
 
+    this.noteBirth(playerId, ev.t);
     const motherPlayerId = d.motherId == null ? null : Number(d.motherId);
     const mother = motherPlayerId != null && Number.isFinite(motherPlayerId) ? this.findByPlayer(motherPlayerId, ev.t) : null;
     const { traits, inherited } = mother?.traits
       ? inheritTraits(mother.traits, this.opts.dims, this.opts.mutationSd, this.opts.rng)
       : inheritTraits(null, this.opts.dims, this.opts.mutationSd, this.opts.rng);
-    const num = (v: unknown) => (v == null || !Number.isFinite(Number(v)) ? null : Number(v));
     const gen = num(d.generation);
-    const age = num(d.age);
     const life: LifeCore = {
       lifeId, runId, agentId,
       lifeIndex: num(d.lifeIndex),
@@ -338,6 +381,21 @@ export class LifeBook {
     for (const [k, id] of this.slotLife) if (out.some((l) => l.lifeId === id)) this.slotLife.delete(k);
     return out;
   }
+}
+
+/**
+ * Is a birth event for a known player id the same character again? Only if
+ * that life is still open, in the same slot, and the reported age matches the
+ * age it should have reached by now (a recycled id comes with a newborn/Eve age).
+ */
+function sameBody(l: LifeCore, agentId: string, t: number, age: number | null): boolean {
+  if (l.diedAt != null || l.agentId !== agentId) return false;
+  if (t > presumedEndAt(l) + 5 * 60_000) return false;
+  if (age != null && l.ageAtBirth != null) {
+    const expected = Math.min(LIFESPAN_YEARS, l.ageAtBirth + (t - l.bornAt) / YEAR_MS);
+    if (Math.abs(age - expected) > 3) return false;
+  }
+  return true;
 }
 
 /** Lineages derived from lives. Pure; extinction depends on `now` because lost characters may still be alive. */

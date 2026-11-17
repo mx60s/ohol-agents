@@ -15,7 +15,8 @@
 // GET  /api/lineages                          -> LineagesResponse
 // GET  /api/deaths?limit=<n>                  -> DeathsResponse   newest first
 // Errors are { error: string } with status 400 (bad query) or 404 (unknown id).
-// lifeIds contain ":"; URL-encode them in paths (encodeURIComponent).
+// lifeIds contain ":"; URL-encode them in paths (encodeURIComponent). Treat them as opaque: usually
+// "<runId>:<playerId>", but "<runId>.<n>:<playerId>" when the game server restarted and reused the id.
 //
 // Coordinates are absolute OHOL world coords. y grows northward (up).
 
