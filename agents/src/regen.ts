@@ -120,7 +120,7 @@ export interface RegenRequest {
   at: number;
 }
 
-/** in the new-run flag the supervisor writes after a regeneration */
+/** in the new-run flag the supervisor writes after a regeneration (start.sh finish_regen) */
 export interface WorldRegenerated {
   worldRegenerated: true;
   reason?: string;
@@ -128,17 +128,33 @@ export interface WorldRegenerated {
   requestedAt?: number;
   /** archive dir of the old world, or null if it couldn't be archived */
   archive?: string | null;
+  /** UTC stamp of the regeneration (the archive's name) */
   at?: string;
 }
 
-/** Parse the new-run flag's content: a WorldRegenerated record, or null (an empty / plain flag). */
+/**
+ * Parse the new-run flag's content: a WorldRegenerated record, or null (an
+ * empty / plain flag). start.sh writes
+ * {"worldRegenerated":true,"at":..,"archive":..,"request":<REGEN_REQUEST_FILE>}.
+ */
 export function parseWorldRegenerated(content: string | null): WorldRegenerated | null {
   if (!content || !content.trim()) return null;
   try {
-    const j = JSON.parse(content) as WorldRegenerated;
-    return j && j.worldRegenerated === true ? j : null;
+    const j = JSON.parse(content) as Record<string, unknown> | null;
+    if (!j || j.worldRegenerated !== true) return null;
+    const req = (j.request && typeof j.request === "object" ? j.request : {}) as Partial<RegenRequest>;
+    const str = (v: unknown) => (typeof v === "string" ? v : undefined);
+    return {
+      worldRegenerated: true,
+      reason: str(j.reason) ?? str(req.reason),
+      previousRunId: str(j.previousRunId) ?? str(req.runId) ?? null,
+      requestedAt: typeof req.at === "number" ? req.at : undefined,
+      archive: str(j.archive) ?? null,
+      at: str(j.at),
+    };
   } catch {
-    return null;
+    // a hand-written request that wasn't JSON breaks the record, not the fact
+    return /"worldRegenerated":\s*true/.test(content) ? { worldRegenerated: true } : null;
   }
 }
 

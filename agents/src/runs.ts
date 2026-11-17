@@ -218,7 +218,7 @@ export class RunController extends EventEmitter {
 
   /** The run has been extinct for the grace period: ask the supervisor for a fresh world. */
   private requestWorldRegen(runId: string, watch: ExtinctionWatch) {
-    const reason = `no living characters for ${Math.round(this.regen.graceMs / 1000)}s (run ${runId})`;
+    const reason = `no living characters for ${Math.round(this.regen.graceMs / 1000)}s`;
     this.log.emitEvent("system", { text: `world extinct: ${reason}; asking the supervisor to regenerate the world`, data: { worldRegen: "requested", reason } });
     console.log(`world extinct: ${reason}; requesting world regeneration`);
     const err = requestRegen(this.regen, { reason, runId, at: Date.now() });

@@ -176,6 +176,15 @@ test("new-run flag: plain flags still work; a regeneration record comes back as 
     "world regenerated: no living characters for 180s; previous run as-r4-x; old world archived to /data/worlds/archive/20261117T120000Z",
   );
   assert.match(worldRegeneratedText({ worldRegenerated: true, archive: null }), /old world not archived$/);
+  // what start.sh writes
+  const fromSupervisor = parseWorldRegenerated(
+    '{"worldRegenerated":true,"at":"20261117T120000Z","archive":"/a/20261117T120000Z","request":{"reason":"no living characters for 180s (run as-r4-x)","runId":"as-r4-x","at":5}}\n',
+  )!;
+  assert.deepEqual(fromSupervisor, {
+    worldRegenerated: true, reason: "no living characters for 180s (run as-r4-x)", previousRunId: "as-r4-x", requestedAt: 5,
+    archive: "/a/20261117T120000Z", at: "20261117T120000Z",
+  });
+  assert.deepEqual(parseWorldRegenerated('{"worldRegenerated":true,"at":"x","archive":null,"request":operator wiped it}'), { worldRegenerated: true });
 
   const dir = mkdtempSync(path.join(tmpdir(), "regenflag-"));
   try {
