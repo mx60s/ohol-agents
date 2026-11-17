@@ -537,6 +537,8 @@ export class Body {
     const held = this.world.self?.held.id ?? 0;
     if (held === -id) return `you're already carrying #${id}`;
     if (held < 0) return `tried to pick up #${id}: your arms are full (carrying ${this.heldName()}); put them down first`;
+    const blocked = this.conditionBlock();
+    if (blocked) return `tried to pick up #${id}: ${blocked}`;
     if (held > 0) return `tried to pick up #${id}: your hands are full (holding ${this.heldName()}); drop it first`;
     // server.cpp minPickupBabyAge: the BABY message is ignored below age 10
     const me = this.world.self;
