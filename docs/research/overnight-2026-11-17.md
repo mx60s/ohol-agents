@@ -140,3 +140,22 @@ Settings: TIME_SCALE 3, DECISION_CYCLE_MS 8000, ACTION_LIST_MAX 4, CRAFT_MACRO 1
 - Inventions: Two Curved Branches 07:30.
 - LLM 2310 calls, p50 2.9 s / p90 3.4 s; one call overran the thinking budget (2000 reasoning tokens, finish=length, empty reply, 18.5 s). 0 errors. vLLM ok; balance $66.91.
 - No new harness issues. Remaining failures are fire-chain knowledge (Ember Leaf/Leaf on a Juniper Tree 37, Kindling on a Large Fast Fire 31) and are explained in the results.
+
+## 08:41 check 16
+- Run running, llm ok, 10/10 alive (EMBER; slots full, so no births). Births 0, deaths 0, inventions 0. Fires at (-266,17) and (-535,-84).
+- LLM 1630 calls, p50 2.9 s / p90 3.5 s / max 4.1 s, 0 errors/empty. vLLM ok; balance $64.25.
+- Failures are knowledge-level and explained (Kindling on a Large Fast Fire 32, Stone Hatchet on a Poplar/Yew with branch 34; bare hands take branches). No harness issues. The narrator says LUMEN II "finally" died, but she is a living ghost (narrator inaccuracy, cosmetic).
+
+## 09:11 check 17
+- Run running, llm ok, 10/10 alive. **Gen 7 reached** (ASH EMBER 4.5). New Eve NOVA CLOUD (family CLOUD) at (-312,-6).
+- Births 4, deaths 4: CORALEI II EMBER 60 (age), LUMEN III EMBER 60 (age), the ghost LUMEN II EMBER (hunger at 60, 08:56), SPARK EMBER 27.3 (hunger, 09:08). SPARK tried to skewer and cook a Cold Goose Egg (it needs a Hot Flat Rock) while reflex forage said "no food ... within 20 tiles". Knowledge plus famine again.
+- Run totals: 52 lives, 42 dead: hunger 22, age 16, Wolf 3, Wild Boar 1.
+- Inventions: Broken Small Stone Tool 08:49.
+- llm.jsonl rotated at 09:07 (to llm.jsonl.1, 33.5 MB). My fetcher now handles rotation. The 221-call sample: p50 2.9 s / p90 3.4 s, 0 errors. vLLM ok; balance $61.59.
+
+## 09:30 final check
+- Run running, llm ok, 10/10 alive: EMBER 7 (gen 5–6, oldest SOL 57.0), CLOUD 3 (Eve NOVA CLOUD 21.0 plus 2 babies). Deaths since 09:11: LUNA EMBER 56.7 and ASH EMBER 7.2 (gen 7), both hunger.
+- Run totals (/api/lives, 23:34–09:30): **54 lives, 44 deaths: hunger 24, age 16, Wolf 3, Wild Boar 1.** Max generation 7. Oldest age 60 (16 lives reached it; one ghost).
+- LLM last window: 1045 calls, p50 2.9 s / p90 3.5 s, 0 errors. Whole night: 0 LLM errors, 0 outage minutes, p50 ~2.9 s, p90 ~3.5 s. 3 calls overran the 300-token thinking budget (max 2000 tokens, 18.5 s, 1 empty reply).
+- RunPod: one pod `oiiihblxzrzz8l`, 10.2 h up. Balance $112.56 (23:37) -> $59.82, spent $52.74 (~$5.2/h).
+- Harness commits tonight: 63506c2, c8b7afb, f0ad2ec, 6e6f24e, 5a2ce4e, 6a87557, 688989a, db4e4aa (mine); e364a21 (coordinator, lives.ts).
