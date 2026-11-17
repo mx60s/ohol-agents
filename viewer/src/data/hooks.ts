@@ -349,5 +349,6 @@ export function useNow(tickMs = 1000): number {
     const t = setInterval(() => setNow(Date.now()), tickMs);
     return () => clearInterval(t);
   }, [c, tickMs]);
-  return c.isStatic ? (fixed.data ?? now) : now;
+  // a render caused by new data must not use a clock that is up to tickMs old
+  return c.isStatic ? (fixed.data ?? now) : Math.max(now, Date.now());
 }

@@ -16,19 +16,17 @@ export function ageStage(age: number | null | undefined): AgeStage {
   return a < 3 ? "baby" : a < 14 ? "child" : a < 40 ? "adult" : "elder";
 }
 
-/** Relative time: "just now", "4 s ago", "2 min ago", "3 h ago", "2 d ago" (or "in 5 min" for the future). */
+/** Relative time: "just now", "4 s ago", "2 min ago", "3 h ago", "2 d ago". Future times read "just now". */
 export function formatRelative(t: number | null | undefined, now: number): string {
   if (t == null || !Number.isFinite(t) || t <= 0) return "never";
-  const d = now - t;
-  const ab = Math.abs(d);
-  const s = Math.round(ab / 1000);
-  let txt: string;
+  // every time shown is in the past; a "future" one is server clock skew or a page clock
+  // that ticks coarser than the data arrives, so it reads as "just now", never "in 13 s"
+  const s = Math.round(Math.max(0, now - t) / 1000);
   if (s < 3) return "just now";
-  if (s < 60) txt = `${s} s`;
-  else if (s < 3600) txt = `${Math.floor(s / 60)} min`;
-  else if (s < 86400 * 2) txt = `${Math.floor(s / 3600)} h`;
-  else txt = `${Math.floor(s / 86400)} d`;
-  return d >= 0 ? `${txt} ago` : `in ${txt}`;
+  if (s < 60) return `${s} s ago`;
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400 * 2) return `${Math.floor(s / 3600)} h ago`;
+  return `${Math.floor(s / 86400)} d ago`;
 }
 
 /** Duration: "41 s", "41 min", "2 h 5 min", "3 d 4 h". */

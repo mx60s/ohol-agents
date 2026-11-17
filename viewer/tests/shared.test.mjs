@@ -31,6 +31,9 @@ test("format helpers", () => {
   assert.equal(ageStage(20), "adult");
   assert.equal(formatRelative(1000, 1000 + 4000), "4 s ago");
   assert.equal(formatRelative(0, 5), "never");
+  // future (clock skew, coarse page clock): never "in 13 s"
+  assert.equal(formatRelative(20_000, 7_000), "just now");
+  assert.equal(formatRelative(10_000_000, 1000), "just now");
   assert.equal(formatRelative(1, 1 + 120_000), "2 min ago");
   assert.equal(formatDuration(41 * 60_000), "41 min");
   assert.equal(formatDuration(125 * 60_000), "2 h 5 min");
