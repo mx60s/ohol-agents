@@ -464,7 +464,7 @@ export class Agent {
       switch (a.type) {
         case "go":
           if (!hasXY) return "need x,y";
-          return await b.walkTo([[x, y]]);
+          return await b.go(x, y);
         case "use":
         case "pick_up":
           if (!hasXY) return "need x,y";

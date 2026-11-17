@@ -97,7 +97,8 @@ function nursedBy(w: World, p: Player): Player | null {
 /** The food line: "Food: 9/20, hungry. 1 pip per ~1 turn (cold); lasts about 9 turns." */
 export function foodLine(w: World, clock: TurnClock): string {
   const me = w.self!;
-  const label = w.food <= 3 ? ", STARVING - EAT NOW" : w.food <= w.foodCapacity * 0.4 ? ", hungry" : "";
+  const baby = w.currentAge(me) < 3;
+  const label = w.food <= (baby ? 2 : 3) ? (baby ? ", STARVING - say F so a woman picks you up" : ", STARVING - EAT NOW") : w.food <= w.foodCapacity * 0.4 ? ", hungry" : "";
   const nurse = nursedBy(w, me);
   if (nurse && w.currentAge(me) < 3) return `Food: ${w.food}/${w.foodCapacity}${label}. You are being nursed by #${nurse.id}: your food doesn't drain while she holds you.`;
   // right after birth the server hasn't sent our drain time yet; don't guess optimistically
@@ -175,7 +176,7 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
     L.push(`== DEATHS YOU SAW ==`);
     for (const d of deaths.slice(-5)) {
       const rel = relationTo(w, d.id, d.ancestors, d.eveId);
-      L.push(`- ${turnsAgo(d.t, now, clock)}: ${d.name ?? `unnamed #${d.id}`}${rel ? ` [${rel}]` : ""}, age ${d.age.toFixed(0)}, at (${d.x}, ${d.y})`);
+      L.push(`- ${turnsAgo(d.t, now, clock)}: ${d.name ?? `unnamed #${d.id}`}${rel ? ` [${rel}]` : ""}, age ${d.age.toFixed(d.age < 3 ? 1 : 0)}, at (${d.x}, ${d.y})`);
     }
   }
 
@@ -185,9 +186,15 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
   L.push(`== HEARD ==`);
   if (!heard.length) L.push(`Nothing.`);
   for (const h of heard) {
+    if (h.notice) {
+      L.push(`- ${turnsAgo(h.t, now, clock)}, notice from the game: "${h.text}"`);
+      continue;
+    }
     const who = h.speakerId == null ? `written words at (${h.x}, ${h.y})` : h.speakerId === me.id ? "you" : (() => {
       const p = w.players.get(h.speakerId!);
-      return p ? playerLabel(w, gd, p) : `#${h.speakerId}`;
+      // the server scrambles speech between families (another Eve's line) once 15+ people are alive
+      const other = p && relation(w, p) === "other family" ? " [other family: their language differs from yours]" : "";
+      return p ? `${playerLabel(w, gd, p)}${other}` : `#${h.speakerId}`;
     })();
     L.push(`- ${turnsAgo(h.t, now, clock)}, ${who}: "${h.text}"`);
   }

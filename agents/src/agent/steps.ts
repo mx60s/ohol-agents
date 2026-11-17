@@ -36,7 +36,6 @@ const FAIL: RegExp[] = [
   /no empty spot/i,
   /\bnot found\b/i,
   /changed since you looked|is gone since you looked/i,
-  /blocks walking/i,
   /didn't wait/i,
   /did nothing/i,
   /wounded you/i,

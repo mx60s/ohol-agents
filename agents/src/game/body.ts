@@ -10,6 +10,7 @@ type Pos = [number, number];
 
 const DIRS8: Pos[] = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
 const DIRS4: Pos[] = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+const CLOTHING_SLOTS = ["hat", "tunic", "front shoe", "back shoe", "bottom", "backpack"];
 const MAX_STEP_RANGE = 15; // server rejects deltas beyond +/-16
 /** a detour around a dangerous animal is taken if it is at most this many tiles longer */
 const DANGER_DETOUR = 24;
@@ -266,7 +267,26 @@ export class Body {
     if (a !== "arrived") return `couldn't reach (${x},${y}): ${a}`;
     const target = this.world.objAt(x, y).id;
     const r = await this.act(`USE ${x} ${y}${target > 0 ? " " + target : ""}`, x, y);
-    return this.summarize("use", x, y, r);
+    const out = this.summarize("use", x, y, r);
+    // the age rule for picking things up (objects' minPickupAge) is visible in the client as a failed grab
+    const me = this.world.self;
+    const o = this.gd.get(target);
+    if (/nothing happened$/.test(out) && me && me.held.id === 0 && o && !o.permanent && this.world.currentAge(me) < o.minPickupAge)
+      return `${out} (you're too young to pick up the ${this.gd.name(target)}: it needs age ${o.minPickupAge})`;
+    return out;
+  }
+
+  /**
+   * Walk to a tile; if something there blocks walking, walk next to it
+   * instead and say so (rather than "no path found" after the fact).
+   */
+  async go(x: number, y: number): Promise<string> {
+    if (this.world.walkable(x, y)) return this.walkTo([[x, y]]);
+    const what = this.gd.name(this.world.objAt(x, y).id);
+    const r = await this.approach(x, y);
+    const p = this.pos;
+    if (r !== "arrived" || !p) return `the ${what} at (${x},${y}) blocks walking, and you couldn't get next to it: ${r}`;
+    return `the ${what} at (${x},${y}) blocks walking; you're next to it at (${p[0]},${p[1]})`;
   }
 
   /** Drop held item onto a tile (or into a container there). */
@@ -314,9 +334,20 @@ export class Body {
     if (s.held.id === 0) return "not holding anything";
     const blocked = this.conditionBlock();
     if (blocked) return `can't: ${blocked}`;
+    const heldId = s.held.id;
+    const o = this.gd.get(heldId);
+    const wearable = !!o?.clothing && o.clothing !== "n";
+    if (heldId > 0 && !this.gd.isFood(heldId) && !wearable) return `the ${this.gd.name(heldId)} is not food and can't be worn`;
     const food0 = this.world.food;
+    const worn0 = s.clothing.map((c) => c.id).join(",");
     const r = await this.act(`SELF ${p[0]} ${p[1]} -1`, p[0], p[1]);
     if (this.world.food !== food0) return `ate ${r.heldBefore}; food ${food0} -> ${this.world.food}/${this.world.foodCapacity}`;
+    const me = this.world.self!;
+    if (wearable && me.clothing.map((c) => c.id).join(",") !== worn0) {
+      const slot = me.clothing.findIndex((c) => c.id === heldId);
+      const where = slot >= 0 ? ` (${CLOTHING_SLOTS[slot]})` : "";
+      return `you put on the ${this.gd.name(heldId)}${where}${me.held.id ? `; now holding ${this.heldName()}` : ""}`;
+    }
     return this.summarize("use on self", p[0], p[1], r);
   }
 
@@ -459,8 +490,14 @@ export class Body {
   async useOnPerson(id: number): Promise<string> {
     const n = await this.nearPlayer(id);
     if (typeof n === "string") return n;
+    const heldId = this.world.self?.held.id ?? 0;
     const r = await this.act(`UBABY ${n.p[0]} ${n.p[1]} -1 ${id}`, n.p[0], n.p[1]);
-    return r.heldBefore !== r.heldAfter ? `gave/used ${r.heldBefore} on #${id}; now holding ${r.heldAfter}` : `used held item on #${id}: nothing happened`;
+    if (r.heldBefore !== r.heldAfter) return `gave/used ${r.heldBefore} on #${id}; now holding ${r.heldAfter}`;
+    // server.cpp: a baby under 3 (defaultActionAge) refuses food above babyFeedingLevel (2); the client shows the refusal
+    const o = this.world.players.get(id);
+    if (o && heldId > 0 && this.gd.isFood(heldId) && this.world.currentAge(o) < 3) return `#${id} refused the ${this.gd.name(heldId)}: a baby under 3 only takes food when starving (2 food or less)`;
+    if (heldId === 0) return `used bare hands on #${id}: nothing happened (you're holding nothing)`;
+    return `used held item on #${id}: nothing happened`;
   }
 
   say(text: string): string {

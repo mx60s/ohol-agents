@@ -18,6 +18,8 @@ export interface FakePlayer {
   held: number; // negative = carrying baby -id
   female: boolean;
   motherId?: number;
+  /** worn object per slot (0 hat .. 5 backpack) */
+  clothing?: number[];
 }
 
 export class FakeGame {
@@ -78,7 +80,7 @@ export class FakeGame {
       id: p.id, displayId: p.female ? 19 : 347, facing: 0, action: false, actionTarget: [0, 0],
       held: { id: p.held, contained: [] }, heldOriginValid: false, heldOrigin: [0, 0], heldTransitionSourceId: 0,
       heat: 0.07, doneMovingSeq: 0, forced: false, x: p.x, y: p.y, age: p.age, ageRate: 60, moveSpeed: 3.75,
-      clothing: [EMPTY, EMPTY, EMPTY, EMPTY, EMPTY, EMPTY], justAte: false, lastAteId: 0, responsibleId: -1,
+      clothing: (p.clothing ?? [0, 0, 0, 0, 0, 0]).map((c) => (c ? { id: c, contained: [] } : EMPTY)), justAte: false, lastAteId: 0, responsibleId: -1,
       heldYum: false, heldLearned: false, ...over,
     };
   }
@@ -157,6 +159,11 @@ export class FakeGame {
           this.food = Math.min(this.cap, this.food + f);
           me.held = this.eatLeaves.get(ate) ?? 0;
           this.later(this.fx(ate), { type: "PU", updates: [this.pu(me)] });
+        } else if (me.held > 0 && "htsbp".includes(this.gd.get(me.held)?.clothing ?? "n")) {
+          const slot = { h: 0, t: 1, s: 2, b: 4, p: 5 }[this.gd.get(me.held)!.clothing as "h"]!;
+          (me.clothing ??= [0, 0, 0, 0, 0, 0])[slot] = me.held;
+          me.held = 0;
+          this.later({ type: "PU", updates: [this.pu(me)] });
         } else this.later({ type: "PU", updates: [this.pu(me)] });
         break;
       }

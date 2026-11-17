@@ -142,6 +142,57 @@ test("people are shown where they are now: carried babies with the carrier, walk
   assert.match(at(0), /#5 .* at \(3, 3\), 3 away, carried by #4/);
 });
 
+test("small observation fixes: notices, other families' language, baby hunger, baby death age, last-use hints", () => {
+  const g = new FakeGame(gd, 2);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
+  g.addPlayer({ id: 2, x: 1, y: 0, age: 0.5, held: 0, female: false, motherId: 1 });
+  g.addPlayer({ id: 7, x: 3, y: 0, age: 30, held: 0, female: false, motherId: 50 });
+  g.addPlayer({ id: 3, x: 2, y: 0, age: 0.88, held: 0, female: true, motherId: 1 });
+  g.food = 2;
+  g.cap = 4;
+  g.setTile(2, 2, 2142); // a full Banana Plant
+  g.start();
+  g.world.handle({ type: "LN", lineages: [{ id: 1, ancestors: [], eveId: 1 }, { id: 2, ancestors: [1], eveId: 1 }, { id: 7, ancestors: [50], eveId: 50 }] });
+  g.world.handle({ type: "MS", text: "YOU INHERITED A HOME" });
+  g.world.handle({ type: "PS", says: [{ id: 7, isCurse: false, text: "TOBA KEMI" }] });
+  const obs = buildObservation(g.world, gd, { recipeHints: true, history: [], notebook: [], pastLifeNotes: [], goal: null, clock });
+  assert.match(obs, /notice from the game: "YOU INHERITED A HOME"/);
+  assert.match(obs, /#7 .*\[other family: their language differs from yours\]: "TOBA KEMI"/);
+  assert.match(obs, /Food: 2\/4, STARVING - say F so a woman picks you up/);
+  assert.doesNotMatch(obs, /EAT NOW/, "babies can't eat");
+  assert.match(systemPromptFor({}), /speech between families arrives as scrambled words/);
+  // a full banana plant gives a banana and keeps 6 of 7 (not the last-use "Empty Banana Plant")
+  assert.equal(gd.name(gd.transition(0, 2142)!.newTarget), "Banana Plant (6/7 left)");
+  assert.equal(gd.name(gd.transition(0, 6953)!.newTarget), "Empty Banana Plant", "the last banana empties it");
+  // a baby that died at 0.88 is not "age 1"
+  g.world.handle({ type: "PU", updates: [{ id: 3, displayId: 347, facing: 0, action: false, actionTarget: [0, 0], held: { id: 0, contained: [] }, heldOriginValid: false, heldOrigin: [0, 0], heldTransitionSourceId: 0, heat: 0.5, doneMovingSeq: 0, forced: false, x: null as unknown as number, y: null as unknown as number, age: 0.88, ageRate: 60, moveSpeed: 3.75, clothing: [], justAte: false, lastAteId: 0, responsibleId: -1, heldYum: false, heldLearned: false, deathReason: "reason_hunger" }] });
+  const obs2 = buildObservation(g.world, gd, { recipeHints: false, history: [], notebook: [], pastLifeNotes: [], goal: null, clock });
+  assert.match(obs2, /DEATHS YOU SAW ==\n.*, age 0\.\d,/);
+});
+
+test("rule failures say why: baby refuses food, not edible, too young to pick up, wearing, go onto a blocking tile", async () => {
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: id("Gooseberry"), female: true });
+  g.addPlayer({ id: 2, x: 1, y: 0, age: 0.5, held: 0, female: false, motherId: 1 });
+  const TREE = [...gd.objects.values()].find((o) => o.blocksWalking && o.permanent && /^Juniper Tree$/.test(o.name))!.id;
+  g.setTile(5, 0, TREE);
+  g.start();
+  const body = new Body(g.conn, g.world, gd);
+  assert.match(await body.useOnPerson(2), /#2 refused the Gooseberry: a baby under 3 only takes food when starving \(2 food or less\)/);
+  assert.match(await body.go(5, 0), /^the Juniper Tree at \(5,0\) blocks walking; you're next to it at \(4,0\)$/);
+
+  const g2 = new FakeGame(gd);
+  g2.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: id("Stone"), female: true });
+  g2.start();
+  const b2 = new Body(g2.conn, g2.world, gd);
+  assert.equal(await b2.self(), "the Stone is not food and can't be worn");
+
+  const g3 = new FakeGame(gd);
+  g3.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: id("Reed Skirt"), female: true });
+  g3.start();
+  assert.equal(await new Body(g3.conn, g3.world, gd).self(), "you put on the Reed Skirt (bottom)");
+});
+
 test("direction text", () => {
   assert.equal(direction([0, 0], [0, 0]), "here");
   assert.equal(direction([0, 0], [3, 3]), "3 tiles NE");

@@ -164,8 +164,25 @@ export class GameData {
     return /^female/i.test(o.name) ? true : /^male/i.test(o.name) ? false : null;
   }
 
+  /**
+   * The transition that applies to this pair. Multi-use objects have
+   * "last use" variants (the last banana off a plant leaves an Empty Banana
+   * Plant; a tool's last use breaks it): pick the one matching whether actor
+   * and target are on their last use, as the server does.
+   */
   transition(actor: number, target: number): Transition | undefined {
-    return this.byPair.get(`${actor},${target}`)?.[0];
+    const ts = this.byPair.get(`${actor},${target}`);
+    if (!ts || ts.length < 2) return ts?.[0];
+    const aLast = this.onLastUse(actor), tLast = this.onLastUse(target);
+    return ts.find((t) => t.lastUseActor === aLast && t.lastUseTarget === tLast) ?? ts.find((t) => !t.lastUseActor && !t.lastUseTarget) ?? ts[0];
+  }
+
+  /** a multi-use object with one use left (a use dummy at index 0, or a 1-use parent of several) */
+  private onLastUse(id: number): boolean {
+    const o = id > 0 ? this.objects.get(id) : undefined;
+    if (!o) return false;
+    if (o.parent && o.useIndex >= 0) return o.useIndex === 0;
+    return false;
   }
 
   usesAsActor(actor: number): Transition[] {

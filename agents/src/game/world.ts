@@ -54,6 +54,8 @@ export interface Heard {
   x: number;
   y: number;
   text: string;
+  /** a server notice (MS), not speech */
+  notice?: boolean;
 }
 
 export interface SeenDeath {
@@ -316,6 +318,10 @@ export class World {
         break;
       case "LR":
         for (const id of m.toolIds) this.learnedTools.add(id);
+        break;
+      case "MS":
+        // shown to the player as an on-screen notice by the client
+        this.pushHeard({ t: now, speakerId: null, x: 0, y: 0, text: cleanText(m.text, SPEECH_MAX), notice: true });
         break;
     }
   }
