@@ -27,7 +27,7 @@ done'
 if [ "${1:-}" = "--serve" ]; then "$W/c.sh" "$2" run qwen "$SERVE"; exit; fi
 BOOT="bash -c 'mkdir -p /logs; echo \$CTL_SRC | base64 -d > /ctl.py; exec python3 /ctl.py'"
 OUT=$(CTL=1 KEYENV=1 CTL_TOKEN_FILE=~/.config/artificial-selection/gpu_ctl_token VLLM_KEY_FILE=~/.config/artificial-selection/vllm_key \
-  GPUS=$NG IMAGE=lmsysorg/sglang:v0.5.23-cu130 DISK=200 MINMEM=32 MINCPU=8 PORTS="8000/http,8001/http" \
+  GPUS=$NG IMAGE=lmsysorg/sglang:v0.5.23-cu130 DISK=200 MINMEM=${MINMEM:-16} MINCPU=${MINCPU:-4} PORTS="8000/http,8001/http" \
   python3 "$W/rp.py" create "${1:-as-qwen}" "${GPU:-NVIDIA H200}" "${CLOUD:-COMMUNITY}" "$BOOT")
 echo "$OUT"
 POD=$(echo "$OUT" | python3 -c "import json,sys;print(json.load(sys.stdin)['data']['podFindAndDeployOnDemand']['id'])")

@@ -28,14 +28,14 @@ kill_timeout = "60s"
   AUTOSTART = "1"
   # start/stop from the dashboard needs CONTROL_TOKEN
   OPEN_CONTROL = "0"
-  # few starting camps that grow by births: 2 Eves, 40 slots; a free slot waits to be born to a
+  # few starting camps that grow by births: 2 Eves, 28 slots (one H200's comfortable load); a free slot waits to be born to a
   # mother (no forced Eves); a new Eve appears only when no woman alive can have a baby
-  AGENT_COUNT = "40"
+  AGENT_COUNT = "28"
   INITIAL_EVES = "2"
   FAMILY_ROOM_MAX_HOLD_S = "0"
   # new-player prompt: controls and our rules only, no recipes or strategy (agents/src/agent/prompt.ts)
   PROMPT_BASELINE = "new"
-  # agents: self-hosted Qwen3-32B-FP8 + EAGLE-3, one replica per GPU on a 2x H200 RunPod pod (deploy/gpu/launch-qwen.sh,
+  # agents: self-hosted Qwen3-32B-FP8 + EAGLE-3 on one RunPod H200 (MODEL=q3 deploy/gpu/launch-qwen.sh; GPUS=2 for more agents;
   # docs/research/selfhost-optimize.md). LLM_BASE_URL and LLM_API_KEY are secrets (pod URL changes per pod).
   # Narrator, story and director stay on OpenRouter (OPENROUTER_API_KEY): Gemini 3.1 Flash-Lite and Jev.
   LLM_MODEL = "m"
@@ -112,6 +112,6 @@ kill_timeout = "60s"
   policy = "always"
 
 [[vm]]
-  # 40 agents + the game server: 2 dedicated CPUs
+  # up to 40 agents + the game server: 2 dedicated CPUs
   size = "performance-2x"
   memory = "4gb"
