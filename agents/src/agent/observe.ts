@@ -17,6 +17,8 @@ const VIEW_RADIUS = 12;
 const RESOURCE_RADIUS = 20;
 const MAX_KINDS = 20;
 const MAX_HINTS = 8;
+/** recent action results shown (an actions list adds one line per step) */
+const HISTORY_SHOWN = 8;
 const FERTILE_MIN = 14, FERTILE_MAX = 40;
 
 export interface FoodSource {
@@ -34,6 +36,8 @@ export interface ObservationOptions {
   notebook: string[];
   pastLifeNotes: string[];
   goal: string | null;
+  /** the thought from the previous reply (plan continuity) */
+  lastThought?: string | null;
   foodSources?: FoodSource[];
   /** converts durations to turns; default 8 s per turn, no time dilation */
   clock?: TurnClock;
@@ -220,10 +224,11 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
     }
   }
 
-  if (o.history.length) {
+  if (o.history.length || o.lastThought) {
     L.push(``);
     L.push(`== YOUR LAST ACTIONS ==`);
-    for (const h of o.history.slice(-6)) L.push(`- ${turnsAgo(h.t, now, clock)}: ${h.action} -> ${h.result}`);
+    if (o.lastThought) L.push(`Your previous thought: "${o.lastThought.slice(0, 200)}"`);
+    for (const h of o.history.slice(-HISTORY_SHOWN)) L.push(`- ${turnsAgo(h.t, now, clock)}: ${h.action} -> ${h.result}`);
   }
 
   if (o.pastLifeNotes.length) {

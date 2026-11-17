@@ -310,6 +310,7 @@ export class Agent {
       notebook: this.notebook,
       pastLifeNotes: this.pastLifeNotes,
       goal: this.goal,
+      lastThought: this.lastThought,
       foodSources: body.foodSources(),
       clock: this.clock,
     });
