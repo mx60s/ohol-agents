@@ -129,20 +129,29 @@ Equivalent to what a human gets from the official client (always on):
 - Pathfinding / click-to-walk, auto-approach before using something, keep-alive, position sync.
 - Own name shown explicitly; deaths the character witnessed (who, relation, where) for 5 minutes (the client shows the body/grave).
 - Hunger and heat values plus "STARVING"/"too cold" labels (stand-in for the hunger bar and heat meter), and relationship labels (mother, child, sibling).
+- **Food drain rate** (`agent/observe.ts`): "drains 1 pip per N turns; runs out in about M turns", from the food time the server already sends (`HX`). A human watches the bar shrink; the model gets the same information as a number.
+- **Home Marker** (`game/world.ts`): tracked exactly as the client does: the marker nearest the birth chunk's centre (within 16 tiles; children born near their family's marker inherit it), or one the character places. The client shows an arrow and distance; the agent gets "Home: (x,y), 12 tiles NE".
+- **Nearest water and fire/heat** within 20 tiles, with direction (`agent/observe.ts`): what a human sees on screen, summarised.
+- **Durations in turns** (`agent/turns.ts`): all times in the prompt and observation are converted from game seconds to the agent's decision turns (decision cycle x server time scale). A presentation choice, no extra information.
 
 Like human experience or the wiki (on for now, may change later):
-- **Game facts in the system prompt** (`agent/prompt.ts`): nursing by carrying, naming phrases ("I AM EVE X", "YOU ARE X"), babies say "F", leadership/property phrases, broad objective. Could be cut down to a minimal prompt.
-- **Recipe hints** (`RECIPE_HINTS=1`, `agent/observe.ts`): every turn, lists what the held item or bare hands would do to each nearby thing. Stronger than the wiki because it's contextual and free.
+- **Game facts and an early-game playbook in the system prompt** (`agent/prompt.ts`): food drain vs heat (cold = ~3.5x faster), food values, newborn survival unheld (~35 s, in turns), the nursing rules (a pickup refills only a starving baby and costs the woman 1 food), camp priorities (water + berries, Sharp Stone, fire, clothing, basket / Home Marker, bowls, berry farm), "don't stand idle holding a baby while hungry", naming/leadership phrases, broad objective. Numbers are checked against our server build (`docs/research/ohol-success.md`). Could be cut down to a minimal prompt.
+- **Recipe hints** (`RECIPE_HINTS=1`, `agent/observe.ts`): every turn, lists what the held item or bare hands would do to nearby things (up to 10). Stronger than the wiki because it's contextual and free.
 
 Declared changes to the game itself:
 - **Time dilation** (`TIME_SCALE=k`, default 1 = stock; `server/patches/time-scale.patch`): the game clock is slowed k× uniformly so LLM reaction time matches the game's pace; all in-game ratios are preserved. Aging, hunger and heat drain, decay and regrowth, cooldowns and walking speed all run k× slower in wall time. The server reports durations and speeds in wall seconds, so clients need no special handling. Set the same `TIME_SCALE` for the server and the agents. How to pick k: [docs/research/time-scale.md](docs/research/time-scale.md).
 
 Beyond a human player (kept for now, noted):
-- **Forage action** (`Body.forage`): one action that picks the nearest hand-pickable food, walks there, picks, eats, and puts down / re-picks a carried baby. The agent chooses to forage; code chooses which food.
+- **`craft <item>` macro** (`CRAFT_MACRO=1`, default on; `game/craft.ts`): **temporary; the user intends to reconsider removing it before the main study.** The agent names an item; code plans the recipe chain over the game's transition graph from what is held and in view (20 tiles), and performs the steps (pick up, drop, use) itself, up to 12 transitions per action, interruptible by urgent events. It reports progress, missing ingredients, or why it stopped. The knowledge is wiki-level (a human with onetech open); the automation of many clicks is beyond a human. Runs with and without it are different conditions.
+- **Forage action** (`Body.forage`): one action that walks to the nearest (or chosen) hand-pickable food, picks it and eats it. Whatever is in hand comes along: a tool or a baby is set down next to the food for the pick-and-eat and picked back up right after. The agent chooses to forage; code chooses which food.
 - **Starvation reflex** (`Agent.turn`): at food <= 2 (age 3+), code runs forage without asking the LLM, at most every 20 s. Logged as `reflex: true` in events.
-- **Edible food list** (with recipe hints on): nearest hand-pickable food with coordinates, so the agent can pick a target for `forage`.
-- **Nudge line** in observations for mothers: "A baby left alone starves within a few minutes."
-- Babies decide every 15 s instead of every 2.5 s.
+- **Food summary** (with recipe hints on): hand-pickable food left within 20 tiles (counting berries left on bushes) and the nearest spots with coordinates. A human sees the bushes; the count is a convenience.
+- **Babies line** for mothers: where each of her babies under 3 is (in her arms, held by someone, or on the ground at x,y) and that an unheld newborn dies within ~4 turns. Replaces the old, wrong "starves within a few minutes" nudge.
+- **Birth spot as home** when no Home Marker is known: "You were born at (x,y)". The client doesn't show absolute positions, so this is marginally beyond the UI.
+- **Event-driven turns** (`agent/salience.ts`): salient events (own baby says "F", food falls to half / a quarter / starving, birth, a death nearby, being picked up or put down, speech nearby) wake an agent early and end a `wait`, and urgent ones cut a long walk or a craft short; the triggering events are listed under "JUST HAPPENED". A human notices these by watching; the agent gets them as alerts. The minimum decision interval still applies.
+- **Babies wait for events**: under age 3 an agent with nothing new happening is asked at most every `BABY_IDLE_MAX_MS` (default 60 s) instead of polling; babies under 2 keep the 15 s minimum interval.
+- **Wasted-turn feedback** (`agent/reply.ts`): an unparseable reply or an invalid action is explained in the next observation (with the valid action types). Fair play: the human UI simply doesn't allow malformed input.
+- **Reasoning cap** (`LLM_REASONING_CAP=1`, `LLM_DECISION_MAX_TOKENS=600`): low reasoning effort and a short reply budget, so decisions arrive faster. Not a game aid, but it changes how much the model thinks per turn.
 
 ## Costs (measured)
 
