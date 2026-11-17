@@ -5,6 +5,14 @@
 // interval plus typical LLM latency). The game server's clock can run
 // config.timeScale x slower than real time, so a game duration of g seconds
 // takes g * timeScale real seconds.
+//
+// Units: two kinds of durations reach these helpers.
+// - Game constants the client knows itself (60 s per year, the food drain
+//   formula, decay times from the game data) are GAME seconds: use turnsFor /
+//   turnsText / realMs, which multiply by timeScale.
+// - Durations the server reports (HX food_time, PU age rate, PM eta) are
+//   already WALL seconds (server/patches/time-scale.patch converts them): use
+//   turnsForWall / turnsTextWall, which must not scale again.
 
 export interface TurnClock {
   /** real ms per decision cycle */
@@ -28,6 +36,11 @@ export function turnsFor(gameSeconds: number, clock: TurnClock): number {
   return (gameSeconds * clock.timeScale * 1000) / clock.cycleMs;
 }
 
+/** Number of turns a wall-clock duration spans (fractional): for server-reported times. */
+export function turnsForWall(wallSeconds: number, clock: TurnClock): number {
+  return (wallSeconds * 1000) / clock.cycleMs;
+}
+
 /** Real milliseconds for a game duration. */
 export function realMs(gameSeconds: number, clock: TurnClock): number {
   return gameSeconds * clock.timeScale * 1000;
@@ -38,9 +51,17 @@ export function gameSecondsFor(realMsSpan: number, clock: TurnClock): number {
   return realMsSpan / 1000 / clock.timeScale;
 }
 
-/** "about 6 turns", "less than 1 turn", "1 turn" */
+/** "about 6 turns", "less than 1 turn", "1 turn" (a game duration) */
 export function turnsText(gameSeconds: number, clock: TurnClock): string {
-  const t = turnsFor(gameSeconds, clock);
+  return turnCountText(turnsFor(gameSeconds, clock));
+}
+
+/** As turnsText, for a wall-clock duration the server reported. */
+export function turnsTextWall(wallSeconds: number, clock: TurnClock): string {
+  return turnCountText(turnsForWall(wallSeconds, clock));
+}
+
+function turnCountText(t: number): string {
   if (!Number.isFinite(t)) return "many turns";
   if (t < 0.75) return "less than 1 turn";
   const n = t < 10 ? Math.round(t) : Math.round(t / 5) * 5;

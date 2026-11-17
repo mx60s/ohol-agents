@@ -5,8 +5,8 @@ import { GameData } from "../game/gameData.ts";
 import { FakeGame } from "../game/fakeGame.ts";
 import { Body } from "../game/body.ts";
 import { buildObservation, direction, foodLine } from "./observe.ts";
-import { turnsFor, turnsText, turnClock, turnsAgo } from "./turns.ts";
-import { buildSystemPrompt, systemPromptFor } from "./prompt.ts";
+import { turnsFor, turnsForWall, turnsText, turnsTextWall, turnClock, turnsAgo } from "./turns.ts";
+import { buildSystemPrompt, drainSecondsPerPip, newbornWindowSeconds, systemPromptFor } from "./prompt.ts";
 
 const gd = new GameData();
 const id = (n: string) => gd.idByName(n)!;
@@ -36,6 +36,9 @@ test("turns: one helper converts game seconds using the decision cycle and the t
   assert.deepEqual(turnClock({}), { cycleMs: 8000, timeScale: 1 }, "safe defaults before DECISION_CYCLE_MS / TIME_SCALE exist");
   assert.deepEqual(turnClock({ decisionCycleMs: 5000, timeScale: 3 }), { cycleMs: 5000, timeScale: 3 });
   assert.equal(turnsAgo(1000, 1000 + 16000, clock), "2 turns ago");
+  // server-reported durations are already wall seconds: never scaled again
+  assert.equal(turnsForWall(16, { cycleMs: 8000, timeScale: 3 }), 2);
+  assert.equal(turnsTextWall(48, { cycleMs: 8000, timeScale: 2 }), "about 6 turns");
 });
 
 test("food line uses the server's drain time and speaks in turns", () => {
@@ -43,8 +46,56 @@ test("food line uses the server's drain time and speaks in turns", () => {
   const line = foodLine(g.world, clock);
   assert.match(line, /^Food: 9\/20\. Drains 1 pip per turn because you are cold \(warm it would be 1 per ~3 turns\); it runs out in about 8 turns\.$/);
   assert.doesNotMatch(line, /\d+ ?s\b|second/, "no seconds");
-  // at 2x time dilation the same game drain is twice the turns
-  assert.match(foodLine(g.world, { cycleMs: 8000, timeScale: 2 }), /1 pip every ~2 turns.*about 15 turns/);
+});
+
+// What the patched server sends in HX: food_time = k x (4 + heat term + 18 s bonus), in WALL seconds
+// (time-scale.patch mtsWallSeconds; new-player-food-bonus.patch with newPlayerFoodDecrementSecondsBonus=18).
+function hxWorld(k: number, heat: number, food = 9) {
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
+  g.food = food;
+  g.start();
+  const foodTime = k * drainSecondsPerPip(heat, 18);
+  g.world.handle({ type: "HX", heat: { heat, foodTime, indoorBonus: 0 } });
+  return { w: g.world, foodTime };
+}
+
+test("food line: the server's wall-second drain is not scaled again, at k = 1, 2 and 3 (calibrated cycles)", () => {
+  // cold adult (heat 0.07): 24.8 game s per pip; warm (0.5): 42 game s
+  const cases = [
+    { k: 1, cycleMs: 8000, rate: "~3 turns", warm: "~5 turns", left: "about 30 turns" }, // 24.8 s/pip = 3.1 turns; warm 42 s = 5.3; 9 pips 223 s = 28
+    { k: 2, cycleMs: 4700, rate: "~10 turns", warm: "~20 turns", left: "about 95 turns" }, // 49.6 s = 10.6 turns; warm 84 s = 17.9; 446 s = 95
+    { k: 3, cycleMs: 6000, rate: "~10 turns", warm: "~20 turns", left: "about 110 turns" }, // 74.4 s = 12.4 turns; warm 126 s = 21; 670 s = 112
+  ];
+  for (const c of cases) {
+    const clock = { cycleMs: c.cycleMs, timeScale: c.k };
+    const { w, foodTime } = hxWorld(c.k, 0.07);
+    const line = foodLine(w, clock);
+    assert.equal(line, `Food: 9/20. Drains 1 pip every ${c.rate} because you are cold (warm it would be 1 per ${c.warm}); it runs out in ${c.left}.`, `k=${c.k}`);
+    // the turn count is wall time / cycle, nothing else
+    assert.ok(Math.abs(turnsForWall(foodTime, clock) - (foodTime * 1000) / c.cycleMs) < 1e-9);
+  }
+  // the regression: k=2 used to show 2x the turns (k x the server's already-scaled time)
+  const { w } = hxWorld(2, 0.07);
+  assert.doesNotMatch(foodLine(w, { cycleMs: 4700, timeScale: 2 }), /every ~20 turns because|about 190 turns/);
+});
+
+test("food line: warm is slower than cold with the food bonus; too hot also points to heat 0.5", () => {
+  for (const k of [1, 2, 3]) {
+    const clock = { cycleMs: 5000, timeScale: k };
+    const cold = hxWorld(k, 0.07);
+    const turnsOf = (re: RegExp, s: string) => Number(re.exec(s)![1]);
+    const line = foodLine(cold.w, clock);
+    const now = turnsOf(/every ~(\d+) turns/, line);
+    const warm = turnsOf(/warm it would be 1 per ~(\d+) turns/, line);
+    assert.ok(warm > now, `k=${k}: warm (${warm}) drains slower than cold (${now}): ${line}`);
+    // ideal = the server's figure with only the heat term swapped: k x (4 + 20 + 18)
+    const hot = hxWorld(k, 0.9);
+    const hotLine = foodLine(hot.w, clock);
+    assert.match(hotLine, /because you are too hot \(1 per ~?\d+ turns? at heat 0\.5\)/);
+    const t = (k * 42 * 1000) / 5000;
+    assert.equal(turnsOf(/1 per ~(\d+) turns at heat/, hotLine), t < 10 ? Math.round(t) : Math.round(t / 5) * 5, `k=${k}`);
+  }
 });
 
 test("a nursed baby is told its food isn't draining", () => {
@@ -201,16 +252,27 @@ test("direction text", () => {
 });
 
 test("system prompt: static per config, durations in turns, the corrected baby facts", () => {
+  const stock = systemPromptFor({ foodBonusS: 0 });
+  assert.match(stock, /unheld it dies within ~3 turns/); // 3 pips x 6.8 s = 20 s
+  assert.match(stock, /1 pip per 1 turn when naked and cold/);
+  assert.match(stock, /cold makes you starve ~3\.5x faster/);
   const p = systemPromptFor({});
   assert.equal(p, systemPromptFor({}), "identical on every call (cacheable)");
-  assert.match(p, /unheld it dies within ~4 turns/);
-  assert.match(p, /1 pip per 1 turn when naked and cold/);
+  // default FOOD_BONUS_S=18 (server/settings): +18 game s on every pip
+  assert.equal(newbornWindowSeconds(18), 3 * 24.8);
+  assert.match(p, /unheld it dies within ~9 turns/); // 74.4 s / 8 s
+  assert.match(p, /Food drains 1 pip per 5 turns at the ideal heat 0\.5, but 1 pip per 3 turns when naked and cold/);
+  assert.match(p, /cold makes you starve ~1\.7x faster/);
   assert.match(p, /every pickup costs her 1 food/);
   assert.match(p, /Never stand idle holding a baby while you are hungry/);
   assert.doesNotMatch(p, /few minutes|\d+ ?s\b|seconds/);
   assert.match(p, /"type":"craft"/);
   assert.doesNotMatch(systemPromptFor({ craftMacro: false }), /craft/);
-  assert.match(buildSystemPrompt({ cycleMs: 8000, timeScale: 4 }, { craft: true }), /unheld it dies within ~15 turns/);
+  // game constants scale with k: 74.4 game s x 4 / 8 s = 37 turns; a year (60 game s) = 30 turns
+  const k4 = buildSystemPrompt({ cycleMs: 8000, timeScale: 4 }, { craft: true });
+  assert.match(k4, /unheld it dies within ~35 turns/);
+  assert.match(k4, /One year of life passes every 30 turns/);
+  assert.match(buildSystemPrompt({ cycleMs: 8000, timeScale: 4 }, { craft: true, foodBonusS: 0 }), /unheld it dies within ~10 turns/);
 });
 
 test("flowers: own flower after the identity line, each nearby person's inside their label; none without flowerOf", () => {

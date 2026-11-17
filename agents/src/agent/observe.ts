@@ -6,9 +6,9 @@
 
 import type { World, Player } from "../game/world.ts";
 import type { GameData } from "../game/gameData.ts";
-import { drainSecondsPerPip } from "./prompt.ts";
+import { DEFAULT_FOOD_BONUS_S, drainSecondsPerPip, newbornWindowSeconds } from "./prompt.ts";
 import { sayLimit } from "../game/body.ts";
-import { turnsAgo, turnsFor, turnsText, type TurnClock } from "./turns.ts";
+import { turnsAgo, turnsForWall, turnsText, turnsTextWall, type TurnClock } from "./turns.ts";
 
 export const BIOMES: Record<number, string> = {
   0: "grassland", 1: "swamp", 2: "yellow prairie", 3: "badlands", 4: "snowy tundra", 5: "desert", 6: "jungle",
@@ -43,6 +43,8 @@ export interface ObservationOptions {
   /** converts durations to turns; default 8 s per turn, no time dilation */
   clock?: TurnClock;
   now?: number;
+  /** game seconds the server adds to every food pip (FOOD_BONUS_S); default DEFAULT_FOOD_BONUS_S */
+  foodBonusS?: number;
   /** label of the flower a player wears in their hair ("blue daisy"), if known (per-person flowers, see README) */
   flowerOf?: (playerId: number) => string | null;
 }
@@ -89,9 +91,13 @@ export function direction(from: [number, number], to: [number, number]): string 
   return `${d} tile${d === 1 ? "" : "s"} ${ns}${ew}`;
 }
 
-/** Seconds of game time per food pip: the server's figure (HX) if we have it, else from heat. */
-export function drainSeconds(w: World): number {
-  return w.foodTime > 0 ? w.foodTime : drainSecondsPerPip(w.heat);
+/**
+ * Wall seconds per pip at the ideal heat 0.5, derived from the server's own
+ * drain time: the server's figure includes the per-life bonus (and any indoor
+ * bonus), and only the heat term changes with heat, so swap that term.
+ */
+export function idealDrainWallSeconds(w: World, clock: TurnClock): number {
+  return w.foodTime + (drainSecondsPerPip(0.5) - drainSecondsPerPip(w.heat)) * clock.timeScale;
 }
 
 /** True if a fertile woman is carrying p (then p's food doesn't drain). */
@@ -111,12 +117,13 @@ export function foodLine(w: World, clock: TurnClock): string {
   if (nurse && w.currentAge(me) < 3) return `Food: ${w.food}/${w.foodCapacity}${label}. You are being nursed by #${nurse.id}: your food doesn't drain while she holds you.`;
   // right after birth the server hasn't sent our drain time yet; don't guess optimistically
   if (!(w.foodTime > 0)) return `Food: ${w.food}/${w.foodCapacity}${label}. Drain rate not known yet.`;
-  const per = drainSeconds(w);
-  const perTurns = turnsFor(per, clock);
-  const rate = perTurns >= 1.5 ? `1 pip every ${turnsText(per, clock).replace("about ", "~")}` : `${Math.max(1, Math.round(1 / perTurns))} pip${Math.round(1 / perTurns) > 1 ? "s" : ""} per turn`;
-  const ideal = turnsText(drainSecondsPerPip(0.5), clock).replace("about ", "~");
+  // all wall seconds: the server already applied TIME_SCALE (don't scale again)
+  const per = w.foodTime;
+  const perTurns = turnsForWall(per, clock);
+  const rate = perTurns >= 1.5 ? `1 pip every ${turnsTextWall(per, clock).replace("about ", "~")}` : `${Math.max(1, Math.round(1 / perTurns))} pip${Math.round(1 / perTurns) > 1 ? "s" : ""} per turn`;
+  const ideal = turnsTextWall(idealDrainWallSeconds(w, clock), clock).replace("about ", "~");
   const why = w.heat < 0.35 ? ` because you are cold (warm it would be 1 per ${ideal})` : w.heat > 0.65 ? ` because you are too hot (1 per ${ideal} at heat 0.5)` : "";
-  return `Food: ${w.food}/${w.foodCapacity}${label}. Drains ${rate}${why}; it runs out in ${turnsText(per * w.food, clock)}.`;
+  return `Food: ${w.food}/${w.foodCapacity}${label}. Drains ${rate}${why}; it runs out in ${turnsTextWall(per * w.food, clock)}.`;
 }
 
 export function buildObservation(w: World, gd: GameData, o: ObservationOptions): string {
@@ -178,7 +185,7 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
       const c = w.carrierOf(b);
       return `#${b.id} ${c ? (c.id === me.id ? "in your arms" : `held by #${c.id}`) : `on the ground at (${w.posOf(b)[0]}, ${w.posOf(b)[1]})`}`;
     });
-    L.push(`Your babies: ${parts.join("; ")}. Unheld, a newborn dies within ~${turnsText(30, clock).replace("about ", "")}; a fed baby lasts a bit longer.`);
+    L.push(`Your babies: ${parts.join("; ")}. Unheld, a newborn dies within ~${turnsText(newbornWindowSeconds(o.foodBonusS ?? DEFAULT_FOOD_BONUS_S), clock).replace("about ", "")}; a fed baby lasts a bit longer.`);
   }
 
   // --- deaths we witnessed

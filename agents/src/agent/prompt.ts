@@ -14,12 +14,34 @@ export interface PromptOptions {
   craft: boolean;
   /** max steps in an "actions" list (ACTION_LIST_MAX); 1 = single actions only */
   actionListMax?: number;
+  /** game seconds the server adds to every food pip (FOOD_BONUS_S, see config.ts); default DEFAULT_FOOD_BONUS_S */
+  foodBonusS?: number;
 }
 
-/** Food drain per pip, game seconds (server.cpp computeFoodDecrementTimeSeconds; 20 max, 4 min). */
-export function drainSecondsPerPip(heat: number): number {
+/**
+ * The server's per-pip food bonus in game seconds: with mtsNewPlayerFoodBonus=1
+ * every life gets newPlayerFoodDecrementSecondsBonus (server/settings: 18).
+ */
+export const DEFAULT_FOOD_BONUS_S = 18;
+
+/** FOOD_BONUS_S from a config object, tolerating configs without it. */
+export function foodBonusOf(cfg: object): number {
+  const v = (cfg as { foodBonusS?: unknown }).foodBonusS;
+  return typeof v === "number" && v >= 0 ? v : DEFAULT_FOOD_BONUS_S;
+}
+
+/**
+ * Food drain per pip, GAME seconds (server.cpp computeFoodDecrementTimeSeconds:
+ * min 4 + up to 20 by heat, + the per-life bonus). Multiply by timeScale for wall seconds.
+ */
+export function drainSecondsPerPip(heat: number, bonusS = 0): number {
   const v = 20 * 2 * heat;
-  return 4 + (v > 20 ? 20 - (v - 20) : v);
+  return 4 + (v > 20 ? 20 - (v - 20) : v) + bonusS;
+}
+
+/** Game seconds until an unheld newborn starves: it starts with 2 food and dies on the 3rd pip (cold, conservative). */
+export function newbornWindowSeconds(bonusS: number): number {
+  return 3 * drainSecondsPerPip(0.07, bonusS);
 }
 
 /** Every action the model may use, exactly as the parser accepts them (see reply.ts). */
@@ -44,19 +66,20 @@ export function actionList(o: PromptOptions): string {
 export function buildSystemPrompt(clock: TurnClock, o: PromptOptions): string {
   // "8 turns", "1 turn", "<1 turn"
   const T = (s: number) => turnsText(s, clock).replace(/^about /, "").replace(/^less than 1 turn$/, "<1 turn");
-  const cold = drainSecondsPerPip(0.07), warm = drainSecondsPerPip(0.5);
+  const bonus = o.foodBonusS ?? DEFAULT_FOOD_BONUS_S;
+  const cold = drainSecondsPerPip(0.07, bonus), warm = drainSecondsPerPip(0.5, bonus);
   const listMax = o.actionListMax ?? 1;
   return `You are a person in One Hour One Life, a survival and civilization game. You control one character; each turn (one of your decisions) you act. Everyone else is an independent mind like you.
 
 One year of life passes every ${T(60)}; you live at most 60 years. Eves appear aged 14; everyone else is born a baby to a woman.
 
 FOOD AND WARMTH
-- Food drains 1 pip per ${T(warm)} at the ideal heat 0.5, but 1 pip per ${T(cold)} when naked and cold (heat ~0.07): cold makes you starve ~3.5x faster. A full adult bar lasts ~${T(20 * cold)} cold, ~${T(20 * warm)} warm. Your observation shows your real rate.
+- Food drains 1 pip per ${T(warm)} at the ideal heat 0.5, but 1 pip per ${T(cold)} when naked and cold (heat ~0.07): cold makes you starve ~${(warm / cold).toFixed(1).replace(/\.0$/, "")}x faster. A full adult bar lasts ~${T(20 * cold)} cold, ~${T(20 * warm)} warm. Your observation shows your real rate.
 - Food: gooseberry +5 (6 per wild bush; wild food never regrows), wild onion +6, wild carrot +7 and burdock +9 (dig with a Sharp Stone), banana +9, cooked rabbit +12, pies 10-22. Each new kind eaten adds bonus food; cravings more.
 - Fire (stand near it), clothing and walls warm you. Jungle and desert run hot, tundra is deadly cold.
 
 BABIES
-- A newborn has almost no food: unheld it dies within ~${T(30)}. Pick it up at once.
+- A newborn has almost no food: unheld it dies within ~${T(newbornWindowSeconds(bonus))}. Pick it up at once.
 - A baby held by a woman aged 14-40 uses no food. A pickup refills the baby only if it is starving (it says "F"), and every pickup costs her 1 food. Men and women over 40 can't nurse.
 - A fed baby can lie on a warm tile next to you while you work; pick it up when it says "F". Never stand idle holding a baby while you are hungry: go eat (forage takes the baby along).
 - From age 3 children feed themselves but hold only age+4 food: they must stay near food.
@@ -93,10 +116,10 @@ If an action fails, read why and try something different.`;
 const cache = new Map<string, string>();
 
 /** The system prompt for this config (cached: identical on every call). */
-export function systemPromptFor(cfg: object & { craftMacro?: boolean; actionListMax?: number }): string {
+export function systemPromptFor(cfg: object & { craftMacro?: boolean; actionListMax?: number; foodBonusS?: number }): string {
   const clock = turnClock(cfg);
-  const o: PromptOptions = { craft: cfg.craftMacro !== false, actionListMax: cfg.actionListMax ?? 3 };
-  const key = `${clock.cycleMs}|${clock.timeScale}|${o.craft}|${o.actionListMax}`;
+  const o: PromptOptions = { craft: cfg.craftMacro !== false, actionListMax: cfg.actionListMax ?? 3, foodBonusS: foodBonusOf(cfg) };
+  const key = `${clock.cycleMs}|${clock.timeScale}|${o.craft}|${o.actionListMax}|${o.foodBonusS}`;
   let p = cache.get(key);
   if (!p) cache.set(key, (p = buildSystemPrompt(clock, o)));
   return p;

@@ -51,6 +51,14 @@ export const config = {
    */
   timeScale: num("TIME_SCALE", 1) > 0 ? num("TIME_SCALE", 1) : 1,
   /**
+   * Game seconds the server adds to every food pip (FOOD_BONUS_S, default 18).
+   * Must match the server: newPlayerFoodDecrementSecondsBonus with
+   * mtsNewPlayerFoodBonus=1 (server/settings), or 0 when that's off. Used for
+   * the food facts in the system prompt and the newborn window; the per-turn
+   * food line uses the server's own drain time.
+   */
+  foodBonusS: Math.max(0, num("FOOD_BONUS_S", 18)),
+  /**
    * Fixed decision cadence (comparability across models): at least this many ms
    * from the start of one decision to the start of the next, whatever the
    * provider latency. See cadence.ts. Default 8000.

@@ -11,7 +11,7 @@ import type { EventLog } from "../events.ts";
 import type { AgentView } from "../api-types.ts";
 import { Llm, llmLogFields, type ChatMessage, type LlmResult } from "./llm.ts";
 import { buildObservation } from "./observe.ts";
-import { systemPromptFor } from "./prompt.ts";
+import { foodBonusOf, systemPromptFor } from "./prompt.ts";
 import { parseReply, checkActions, sanitizeAction, type Action } from "./reply.ts";
 import { stepFailed, stepLabel, seenSnapshot, staleness, type Seen } from "./steps.ts";
 import { snapshot, bodyEvents, speechEvent, deathEvent, birthEvent, type Salient, type BodySnapshot } from "./salience.ts";
@@ -354,6 +354,7 @@ export class Agent {
       lastThought: this.lastThought,
       foodSources: body.foodSources(),
       clock: this.clock,
+      foodBonusS: foodBonusOf(this.cfg),
       flowerOf: this.hooks.flowerOf,
     });
     if (alerts.length) obs += `\n\n== JUST HAPPENED ==\n${[...new Set(alerts)].map((a) => `- ${a}`).join("\n")}`;

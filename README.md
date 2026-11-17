@@ -80,6 +80,8 @@ See `.env.example`. The main ones: `OPENROUTER_API_KEY`, `LLM_MODEL` (default `g
 `MAX_COST_USD=0` means no per-run cap.
 
 `TIME_SCALE` (1): game time dilation. The game server's whole clock runs k× slower (`server/run.sh` writes it to `settings/timeScale.ini`); the agents use it for client-side constants such as the stock walking speed and years in `lives.ts`. Set the same value on both, or the agents log a `TIME_SCALE mismatch` warning on the first player update. Cost per generation scales with k (see [docs/research/time-scale.md](docs/research/time-scale.md)). Changing k on an existing world is safe; going back to 1 makes pending decays fire at once.
+
+`FOOD_BONUS_S` (18): game seconds the server adds to every food pip. Must match the server's `newPlayerFoodDecrementSecondsBonus` when `mtsNewPlayerFoodBonus=1` (both in `server/settings/`), or 0 with the bonus off. The agents use it for the food facts in the system prompt and the newborn survival window; each turn's food line uses the server's own drain time (HX, already in wall seconds) and needs no setting.
 Pace, setup and the LLM client:
 
 - `DECISION_CYCLE_MS` (8000): fixed decision cadence.
@@ -278,7 +280,7 @@ Equivalent to what a human gets from the official client (always on):
 - **Durations in turns** (`agent/turns.ts`): all times in the prompt and observation are converted from game seconds to the agent's decision turns (decision cycle x server time scale). A presentation choice, no extra information.
 
 Like human experience or the wiki (on for now, may change later):
-- **Game facts and an early-game playbook in the system prompt** (`agent/prompt.ts`): food drain vs heat (cold = ~3.5x faster), food values, newborn survival unheld (~35 s, in turns), the nursing rules (a pickup refills only a starving baby and costs the woman 1 food), camp priorities (water + berries, Sharp Stone, fire, clothing, basket / Home Marker, bowls, berry farm), "don't stand idle holding a baby while hungry", naming/leadership phrases, broad objective. Numbers are checked against our server build (`docs/research/ohol-success.md`). Could be cut down to a minimal prompt.
+- **Game facts and an early-game playbook in the system prompt** (`agent/prompt.ts`): food drain vs heat including the food bonus (`FOOD_BONUS_S`; cold drains ~1.7x faster with the bonus, ~3.5x without), food values, newborn survival unheld (3 cold pips, in turns), the nursing rules (a pickup refills only a starving baby and costs the woman 1 food), camp priorities (water + berries, Sharp Stone, fire, clothing, basket / Home Marker, bowls, berry farm), "don't stand idle holding a baby while hungry", naming/leadership phrases, broad objective. Numbers are checked against our server build (`docs/research/ohol-success.md`). Could be cut down to a minimal prompt.
 - **Recipe hints** (`RECIPE_HINTS=1`, `agent/observe.ts`): every turn, lists what the held item or bare hands would do to nearby things (up to 10). Stronger than the wiki because it's contextual and free.
 
 Declared changes to the game itself:
