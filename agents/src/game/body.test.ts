@@ -74,6 +74,48 @@ test("a long walk stops on an urgent interrupt between legs", async () => {
   assert.match(r, /stopped walking at .*your baby says F/);
 });
 
+/** tiles the MOVE commands walked through */
+function walked(g: FakeGame): [number, number][] {
+  const out: [number, number][] = [];
+  for (const c of g.sent.filter((s) => s.startsWith("MOVE"))) {
+    const p = c.split(" ");
+    const sx = Number(p[1]), sy = Number(p[2]);
+    const d = p.slice(4).map(Number);
+    for (let i = 0; i < d.length; i += 2) out.push([sx + d[i], sy + d[i + 1]]);
+  }
+  return out;
+}
+
+test("pathing goes around a dangerous animal when there is room", async () => {
+  const g = setup(0, [99, 99]);
+  const BOAR = gd.idByName("Wild Boar")!;
+  assert.equal(gd.dangerRadius(BOAR), 1);
+  assert.equal(gd.dangerRadius(gd.idByName("Knife")!), 0, "a weapon on the ground is not an animal");
+  g.setTile(5, 0, BOAR);
+  g.start();
+  const body = new Body(g.conn, g.world, gd);
+  const r = await body.walkTo([[10, 0]]);
+  assert.equal(r, "arrived");
+  const close = walked(g).filter(([x, y]) => Math.max(Math.abs(x - 5), Math.abs(y)) <= 2);
+  assert.deepEqual(close, [], "never within 2 tiles of the boar");
+  assert.deepEqual(body.takeNotes(), []);
+});
+
+test("pathing that has to pass a dangerous animal says so", async () => {
+  const g = setup(0, [99, 99]);
+  const WALL = [...gd.objects.values()].find((o) => o.blocksWalking && o.permanent && /^Stone Wall/.test(o.name))!.id;
+  for (let x = -2; x <= 12; x++) {
+    g.setTile(x, 1, WALL);
+    g.setTile(x, -1, WALL);
+  }
+  g.setTile(10, 2, gd.idByName("Wild Boar")!); // right next to where we are going
+  g.start();
+  const body = new Body(g.conn, g.world, gd);
+  assert.equal(await body.walkTo([[10, 0]]), "arrived");
+  assert.match(body.takeNotes().join(), /your path went right past a Wild Boar at \(10,2\); no short safe way around/);
+  assert.ok(walked(g).some(([x, y]) => x === 10 && y === 0));
+});
+
 test("pick_up_baby with full hands says why instead of a silent 'nothing happened'", async () => {
   const g = setup(SHARP_STONE, [9, 9]);
   g.addPlayer({ id: 2, x: 1, y: 0, age: 0.5, held: 0, female: false, motherId: 1 });

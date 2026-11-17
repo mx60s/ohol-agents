@@ -258,7 +258,7 @@ Run protocol (the same in every condition; recorded in the `run started` event):
 - **Outage pause:** lives alive during an LLM outage are flagged `validForStudy: false`.
 
 Equivalent to what a human gets from the official client (always on):
-- Pathfinding / click-to-walk, auto-approach before using something, keep-alive, position sync.
+- Pathfinding / click-to-walk, auto-approach before using something, keep-alive, position sync. Paths go around known dangerous animals (Wild Boar, Wolf, Grizzly Bear, Rattle Snake: their attack distance + 1) when a detour of at most 24 tiles exists; otherwise the result says which animal the path passed, and a walk stops when an animal wounds you. A human sees the animal and steers.
 - Own name shown explicitly; deaths the character witnessed (who, relation, where) for 5 minutes (the client shows the body/grave).
 - Hunger and heat values plus "STARVING"/"too cold" labels (stand-in for the hunger bar and heat meter), and relationship labels (mother, child, sibling).
 - **Food drain rate** (`agent/observe.ts`): "drains 1 pip per N turns; runs out in about M turns", from the food time the server already sends (`HX`). A human watches the bar shrink; the model gets the same information as a number.

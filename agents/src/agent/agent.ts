@@ -389,7 +389,10 @@ export class Agent {
       let result: string;
       try {
         const stale = this.seen ? staleness(this.world!, this.gd, this.seen, action) : null;
+        this.body?.takeNotes();
         result = stale?.skip ? stale.text : `${stale?.text ?? ""}${await this.execute(action)}`;
+        const notes = this.body?.takeNotes() ?? [];
+        if (notes.length) result += ` (${notes.join("; ")})`;
       } finally {
         this.actionStartedAt = Infinity;
       }

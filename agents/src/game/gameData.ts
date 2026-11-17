@@ -226,6 +226,26 @@ export class GameData {
   }
   private conditionCache: Map<number, { kind: "wound" | "sickness" | "mark"; from: string[] }> | null = null;
 
+  /**
+   * Animals that attack people who come close (Wild Boar, Wolf, Grizzly
+   * Bear, Rattle Snake, ...): deadlyDistance > 0, fixed in place (not a
+   * weapon lying around), and moving on their own (or a still variant of a
+   * moving one, like a resting wolf). Returns the attack distance, 0 if none.
+   */
+  dangerRadius(id: number): number {
+    if (!(id > 0)) return 0;
+    if (!this.dangerCache) {
+      const m = new Map<number, number>();
+      const movers = new Set<string>();
+      const deadly = [...this.objects.values()].filter((o) => o.deadlyDistance > 0 && o.permanent && !o.parent);
+      for (const o of deadly) if (this.usesAsTarget(o.id).some((t) => t.actor === -1 && t.move !== 0)) movers.add(cleanName(o.name));
+      for (const o of deadly) if (movers.has(cleanName(o.name))) m.set(o.id, o.deadlyDistance);
+      this.dangerCache = m;
+    }
+    return this.dangerCache.get(this.base(id)) ?? 0;
+  }
+  private dangerCache: Map<number, number> | null = null;
+
   /** Uses left on a multi-use object (a bush with 4 of 6 berries -> 4); 1 for ordinary objects. */
   usesLeft(id: number): number {
     const o = this.objects.get(id);

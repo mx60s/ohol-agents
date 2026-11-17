@@ -11,6 +11,10 @@ type Pos = [number, number];
 const DIRS8: Pos[] = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
 const DIRS4: Pos[] = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const MAX_STEP_RANGE = 15; // server rejects deltas beyond +/-16
+/** a detour around a dangerous animal is taken if it is at most this many tiles longer */
+const DANGER_DETOUR = 24;
+/** how far around us dangerous animals are taken into account when pathing */
+const DANGER_SCAN = 24;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export class Body {
@@ -42,8 +46,48 @@ export class Body {
     }
   }
 
-  /** A* over known cells within a box. 8-way, no diagonal corner cutting. */
+  /** notes about the last action (e.g. walking past a dangerous animal); read with takeNotes() */
+  private notes: string[] = [];
+
+  takeNotes(): string[] {
+    const n = [...new Set(this.notes)];
+    this.notes = [];
+    return n;
+  }
+
+  /**
+   * Tiles near known dangerous animals (within their attack distance + 1),
+   * within DANGER_SCAN of `from`: tile key -> the animal's tile and id.
+   */
+  dangerZone(from: Pos): Map<string, { x: number; y: number; id: number }> {
+    const m = new Map<string, { x: number; y: number; id: number }>();
+    for (let dy = -DANGER_SCAN; dy <= DANGER_SCAN; dy++)
+      for (let dx = -DANGER_SCAN; dx <= DANGER_SCAN; dx++) {
+        const x = from[0] + dx, y = from[1] + dy;
+        const id = this.world.objAt(x, y).id;
+        const r = this.gd.dangerRadius(id);
+        if (!r) continue;
+        for (let ry = -r - 1; ry <= r + 1; ry++) for (let rx = -r - 1; rx <= r + 1; rx++) m.set(`${x + rx},${y + ry}`, { x, y, id });
+      }
+    return m;
+  }
+
+  /**
+   * Path to one of `goals`, going around dangerous animals when there is a
+   * way that's at most DANGER_DETOUR tiles longer (a human player sees the
+   * boar and steers). Otherwise the plain shortest path.
+   */
   findPath(from: Pos, goals: Pos[], maxNodes = 4000): Pos[] | null {
+    const plain = this.astar(from, goals, maxNodes);
+    if (!plain || !plain.length) return plain;
+    const danger = this.dangerZone(from);
+    if (!danger.size || danger.has(`${from[0]},${from[1]}`) || !plain.some((s) => danger.has(`${s[0]},${s[1]}`))) return plain;
+    const safe = this.astar(from, goals, maxNodes, danger);
+    return safe && safe.length <= plain.length + DANGER_DETOUR ? safe : plain;
+  }
+
+  /** A* over known cells. 8-way, no diagonal corner cutting. `avoid`: tiles treated as blocked (goals excepted). */
+  private astar(from: Pos, goals: Pos[], maxNodes: number, avoid?: Map<string, unknown>): Pos[] | null {
     if (!goals.length) return null;
     const goalSet = new Set(goals.map((g) => `${g[0]},${g[1]}`));
     if (goalSet.has(`${from[0]},${from[1]}`)) return [];
@@ -74,6 +118,7 @@ export class Body {
         if (!this.world.walkable(nx, ny)) continue;
         if (dx && dy && (!this.world.walkable(cur.x + dx, cur.y) || !this.world.walkable(cur.x, cur.y + dy))) continue;
         const nk = `${nx},${ny}`;
+        if (avoid?.has(nk) && !goalSet.has(nk)) continue;
         const g = cur.g + (dx && dy ? 1.4 : 1);
         if (g >= (gScore.get(nk) ?? Infinity)) continue;
         gScore.set(nk, g);
@@ -108,11 +153,29 @@ export class Body {
         legPath.push(s);
       }
       if (!legPath.length) return "no path found";
+      // no way around: say which animal the path passes
+      const danger = this.dangerZone(p);
+      for (const s of legPath) {
+        const d = danger.get(`${s[0]},${s[1]}`);
+        if (d) this.notes.push(`your path went right past a ${this.gd.name(d.id)} at (${d.x},${d.y}); no short safe way around`);
+      }
+      const heldBefore = this.world.self?.held.id ?? 0;
       const ok = await this.move(p, legPath);
+      const wound = this.newWound(heldBefore);
+      if (wound) return wound;
       if (!ok) return "movement interrupted";
     }
     const p = this.pos!;
     return goals.some((g) => g[0] === p[0] && g[1] === p[1]) ? "arrived" : "still on the way (trip too long)";
+  }
+
+  /** "a Wild Boar wounded you at (3,4) (Hog Cut)" if we now hold a wound we didn't before */
+  private newWound(heldBefore: number): string | null {
+    const s = this.world.self;
+    if (!s || s.held.id === heldBefore) return null;
+    const c = this.gd.condition(s.held.id);
+    if (!c || c.kind !== "wound") return null;
+    return `stopped: ${c.from.length ? `a ${c.from[0]}` : "something"} wounded you at (${s.x},${s.y}) (${this.gd.name(s.held.id)})`;
   }
 
   private async move(start: Pos, path: Pos[]): Promise<boolean> {
