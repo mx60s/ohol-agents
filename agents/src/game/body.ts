@@ -15,8 +15,14 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export class Body {
   private moveSeq = 1;
+  /** set by the agent: non-null = abandon a long walk or craft now (urgent event) */
+  interrupt: (() => string | null) | null = null;
 
-  constructor(private conn: Connection, private world: World, private gd: GameData) {}
+  constructor(private conn: Pick<Connection, "send">, private world: World, private gd: GameData) {}
+
+  interruptReason(): string | null {
+    return this.interrupt?.() ?? null;
+  }
 
   get pos(): Pos | null {
     const s = this.world.self;
@@ -84,6 +90,8 @@ export class Body {
       const p = this.pos;
       if (!p) return "can't move: no body";
       if (goals.some((g) => g[0] === p[0] && g[1] === p[1])) return "arrived";
+      const why = leg > 0 ? this.interruptReason() : null;
+      if (why) return `stopped walking at (${p[0]},${p[1]}): ${why}`;
       let path = this.findPath(p, goals);
       if (!path) {
         // head toward the nearest goal in a straight-ish line
@@ -251,11 +259,6 @@ export class Body {
     return { p: [o2.x, o2.y] };
   }
 
-  /**
-   * Find the nearest food we can get with bare hands (loose food item, or a
-   * plant/bush that yields food when harvested by hand), get it, and eat it.
-   * If carrying a baby, puts it down first and picks it back up after.
-   */
   /** Hand-pickable food near us: loose food, or things that yield food by hand. */
   foodSources(maxDist = 20): { x: number; y: number; d: number; id: number; gives: number }[] {
     const s = this.world.self;
@@ -275,35 +278,77 @@ export class Body {
     return out.sort((a, b) => a.d - b.d);
   }
 
+  /**
+   * Walk to a hand-pickable food (nearest, or the one at tx,ty), get it and
+   * eat it. Whatever is in hand comes along: next to the food it is set down
+   * for a moment (a baby too, so it is never left behind) and picked back up
+   * right after eating.
+   */
   async forage(tx?: number, ty?: number, maxDist = 20): Promise<string> {
     const s = this.world.self;
     if (!s) return "no body";
     if (this.world.food >= this.world.foodCapacity) return "you're full";
-    const babyId = s.held.id < 0 ? -s.held.id : null;
     if (s.held.id > 0 && this.gd.isFood(s.held.id)) return await this.self();
-    // pick the food source before freeing hands, so a bad target costs nothing
+    // pick the food source before doing anything, so a bad target costs nothing
     const sources = this.foodSources(maxDist);
-    let best: { x: number; y: number } | null = null;
+    let best: { x: number; y: number; gives: number } | null = null;
     if (tx != null && ty != null) {
       best = sources.find((f) => f.x === tx && f.y === ty) ?? null;
       if (!best) return `nothing at (${tx},${ty}) gives food by hand`;
     } else best = sources[0] ?? null;
     if (!best) return `no food you can pick by hand within ${maxDist} tiles`;
-    const notes: string[] = [];
-    if (s.held.id !== 0) {
-      notes.push(await this.drop());
-      if (this.world.self?.held.id !== 0) return `couldn't free hands: ${notes.join("; ")}`;
+    const babyId = s.held.id < 0 ? -s.held.id : null;
+    const toolId = s.held.id > 0 ? s.held.id : 0;
+    const toolName = toolId ? this.gd.name(toolId) : "";
+    const a = await this.approach(best.x, best.y);
+    if (a !== "arrived") return `couldn't reach the food at (${best.x},${best.y}): ${a}`;
+    const parts: string[] = [];
+    let toolAt: Pos | null = null;
+    if (this.world.self?.held.id !== 0) {
+      const r = await this.drop();
+      if (this.world.self?.held.id !== 0) return `couldn't free your hands next to the food: ${r}`;
+      if (toolId) toolAt = this.findNear(toolId, 1);
     }
     const got = await this.use(best.x, best.y);
     const held = this.world.self?.held.id ?? 0;
-    let result: string;
-    if (held > 0 && this.gd.isFood(held)) result = await this.self();
-    else result = `tried to get food at (${best.x},${best.y}): ${got}`;
+    if (held > 0 && this.gd.isFood(held)) parts.push(await this.self());
+    else parts.push(`tried to get food at (${best.x},${best.y}): ${got}`);
+    // pick back up what we set down
     if (babyId != null) {
-      const b = this.world.players.get(babyId);
-      if (b) result += `; ${await this.pickUpBaby(babyId)}`;
+      const r = await this.pickUpBaby(babyId);
+      if (this.world.self?.held.id === -babyId) parts.push(`${r} again`);
+      else {
+        const b = this.world.players.get(babyId);
+        parts.push(`COULDN'T PICK THE BABY BACK UP (${r})${b ? `; baby #${babyId} is at (${this.world.posOf(b)[0]},${this.world.posOf(b)[1]})` : ""}`);
+      }
+    } else if (toolId) {
+      const at = toolAt ?? this.findNear(toolId, 2);
+      if (this.world.self?.held.id !== 0) parts.push(`${toolName} left at ${at ? `(${at[0]},${at[1]})` : "the spot"} (your hands are full)`);
+      else if (!at) parts.push(`${toolName} not found to pick back up`);
+      else {
+        await this.use(at[0], at[1]);
+        parts.push(this.world.self?.held.id === toolId ? `picked ${toolName} back up` : `couldn't pick ${toolName} back up; it's at (${at[0]},${at[1]})`);
+      }
     }
-    return [...notes, result].join("; ");
+    return parts.join("; ");
+  }
+
+  /** nearest tile within r of us holding object id */
+  private findNear(id: number, r: number): Pos | null {
+    const p = this.pos;
+    if (!p) return null;
+    let best: Pos | null = null;
+    let bd = Infinity;
+    for (let dy = -r; dy <= r; dy++)
+      for (let dx = -r; dx <= r; dx++) {
+        if (this.world.objAt(p[0] + dx, p[1] + dy).id !== id) continue;
+        const d = Math.abs(dx) + Math.abs(dy);
+        if (d < bd) {
+          bd = d;
+          best = [p[0] + dx, p[1] + dy];
+        }
+      }
+    return best;
   }
 
   /** Pick up a baby (or anyone small enough). */
