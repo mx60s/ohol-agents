@@ -498,3 +498,12 @@ test("names: no placeholder in name position that could be copied as a name (\"I
   assert.match(obs, /^#1 \(no name, woman, 14\)/m);
   assert.match(obs, /^- #2 \(no name, baby girl, 0\.5\) /m);
 });
+
+test("a named character is told its name in so many words", () => {
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
+  g.start();
+  g.world.self!.name = "LILA PINE";
+  const base = { recipeHints: false, history: [], notebook: [], pastLifeNotes: [], goal: null, clock };
+  assert.match(buildObservation(g.world, gd, base), /^Your name is LILA PINE\.$/m);
+});

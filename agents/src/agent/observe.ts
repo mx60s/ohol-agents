@@ -175,6 +175,7 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
   L.push(`${playerLabel(w, gd, me)}, ${isEve ? "an Eve (first of a family)" : `generation ${me.ancestors.length + 1}`}.`);
   const myFlower = o.flowerOf?.(me.id);
   if (myFlower) L.push(`You wear ${withArticle(myFlower)} in your hair.`);
+  if (me.name) L.push(`Your name is ${me.name}.`);
   if (!me.name) L.push(isEve ? `No name yet: found your family by saying "I AM <FIRST NAME> <FAMILY NAME>" (once only).${o.takenSurnames?.length ? ` Family names already taken (pick a new one): ${takenList(o.takenSurnames)}.` : ""}` : `No name yet; usually your mother names you.`);
   if (o.goal) L.push(`Your goal: ${o.goal}`);
   L.push(homeLine(w, pos, isEve));
