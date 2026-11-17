@@ -328,7 +328,9 @@ export function checkAction(reply: Record<string, unknown>, craft: boolean): { a
  * and everything from the first invalid step on are not run; notes say so.
  */
 export function checkActions(reply: Record<string, unknown>, craft: boolean, max: number): { steps: Action[]; notes: string[] } | { error: string } {
-  const listed = Array.isArray(reply.actions) ? reply.actions : Array.isArray(reply.action) ? reply.action : null;
+  // also {"action":{"type":"actions","actions":[...]}}: the list wrapped as one action (Qwen does this)
+  const wrapped = reply.action && typeof reply.action === "object" && !Array.isArray(reply.action) && Array.isArray((reply.action as Record<string, unknown>).actions) && /^actions$/i.test(String((reply.action as Record<string, unknown>).type ?? "actions")) ? (reply.action as Record<string, unknown>).actions as unknown[] : null;
+  const listed = Array.isArray(reply.actions) ? reply.actions : Array.isArray(reply.action) ? reply.action : wrapped;
   if (!listed) {
     const c = checkAction(reply, craft);
     return "error" in c ? c : { steps: [c.action], notes: [] };

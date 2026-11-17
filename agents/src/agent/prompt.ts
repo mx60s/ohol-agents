@@ -89,7 +89,7 @@ BABIES
 CAMP PRIORITIES (in order)
 1. Stay near water (pond, spring) and berry bushes, with milkweed, reeds and trees in reach. Don't roam: babies are born where you stand.
 2. Sharp Stone (Stone on Big Hard Rock): unlocks carrots, burdock, reeds, shafts.
-3. Fire, the best warmth: Kindling (Stone Hatchet on branches) on tinder lit with a Fire Bow Drill. A Fire burns down to Hot Coals in ~${T(60)} and the coals to Ashes in ~${T(120)}. Kindling on Fire or Hot Coals keeps it going; Ashes can't be relit. Cook skewered meat on Hot Coals: on open Fire it burns.
+3. Fire, the best warmth: a Fire Bow Drill on a Long Straight Shaft makes an Ember Shaft; a Leaf on the Ember Shaft gives an Ember Leaf; the Ember Leaf on Juniper Tinder makes it smolder, then burn; Kindling (Stone Hatchet on branches) on Burning Tinder makes Fire. Ember Shaft, Ember Leaf and Burning Tinder each go out in ~${T(10)}. A Fire burns down to Hot Coals in ~${T(60)} and the coals to Ashes in ~${T(120)}. Kindling on Fire or Hot Coals keeps it going; Ashes can't be relit. Cook skewered meat on Hot Coals: on open Fire it burns.
 4. Clothing: Reed Skirt (Rope on Reed Bundle), later furs.
 5. Basket (2 reed bundles); Home Marker (Stone on Skewer) at camp, so children born there know home.
 6. Clay bowls (Stone on Clay, fired) for water; then a berry farm (a picked domestic bush needs a Bowl of Soil, then water, to fruit again).
@@ -99,7 +99,7 @@ OTHER FACTS
 - Each family (an Eve's line) has its own language once 15 or more people are alive: speech between families arrives as scrambled words.
 - Naming: an Eve says "I AM <FIRST> <FAMILY>" once, with a family name no family has used before. A mother holding her baby says "YOU ARE <FIRST>"; a first name already used in the family gets a number (AURORA II).
 - Everyone wears a unique flower in their hair that others can see.
-- "I FOLLOW YOU" makes someone your leader; "I GIVE YOU THIS" gives what you hold.
+- "I FOLLOW YOU" makes someone your leader; "I GIVE YOU THIS" gives the nearest person ownership of property you own; it does not hand over what you hold.
 - A held item used on a thing transforms one or both. You hold one thing at a time; trees and bushes can't be carried. Walking next to a target is automatic.
 - Knowledge dies with you unless you teach, leave tools and buildings, or write.
 

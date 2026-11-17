@@ -127,6 +127,24 @@ test("pick_up_baby with full hands says why instead of a silent 'nothing happene
   assert.equal(g.sent.filter((c) => c.startsWith("BABY")).length, 0, "nothing sent");
 });
 
+test("pick_up_baby under age 10 says why and sends nothing (server minPickupBabyAge)", async () => {
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 7, held: 0, female: true });
+  g.addPlayer({ id: 2, x: 1, y: 0, age: 0.5, held: 0, female: false, motherId: 3 });
+  g.start();
+  const body = new Body(g.conn, g.world, gd);
+  assert.equal(await body.pickUpBaby(2), "tried to pick up #2: you can't carry a baby until you are 10");
+  assert.equal(g.sent.filter((c) => c.startsWith("BABY")).length, 0, "nothing sent");
+});
+
+test("using a non-food, non-clothing item on a person says it is neither", async () => {
+  const g = setup(SHARP_STONE, [9, 9]);
+  g.addPlayer({ id: 2, x: 1, y: 0, age: 20, held: 0, female: true });
+  g.start();
+  const body = new Body(g.conn, g.world, gd);
+  assert.match(await body.useOnPerson(2), /nothing happened \(a Sharp Stone is not food or clothing, so it can't be fed to or put on #2\)$/);
+});
+
 test("forage carrying a baby: a peel left in hand after eating is dropped so the baby can be picked back up", async () => {
   const g = setup(-2, [4, 0]);
   g.addPlayer({ id: 2, x: 0, y: 0, age: 0.5, held: 0, female: false, motherId: 1 });

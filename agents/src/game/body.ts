@@ -11,6 +11,8 @@ type Pos = [number, number];
 const DIRS8: Pos[] = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
 const DIRS4: Pos[] = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const CLOTHING_SLOTS = ["hat", "tunic", "front shoe", "back shoe", "bottom", "backpack"];
+/** server.cpp minPickupBabyAge */
+const MIN_PICKUP_BABY_AGE = 10;
 const MAX_STEP_RANGE = 15; // server rejects deltas beyond +/-16
 /** a detour around a dangerous animal is taken if it is at most this many tiles longer */
 const DANGER_DETOUR = 24;
@@ -486,6 +488,9 @@ export class Body {
     if (held === -id) return `you're already carrying #${id}`;
     if (held < 0) return `tried to pick up #${id}: your arms are full (carrying ${this.heldName()}); put them down first`;
     if (held > 0) return `tried to pick up #${id}: your hands are full (holding ${this.heldName()}); drop it first`;
+    // server.cpp minPickupBabyAge: the BABY message is ignored below age 10
+    const me = this.world.self;
+    if (me && this.world.currentAge(me) < MIN_PICKUP_BABY_AGE) return `tried to pick up #${id}: you can't carry a baby until you are ${MIN_PICKUP_BABY_AGE}`;
     const n = await this.nearPlayer(id);
     if (typeof n === "string") return n;
     const r = await this.act(`BABY ${n.p[0]} ${n.p[1]} ${id}`, n.p[0], n.p[1]);
@@ -505,7 +510,9 @@ export class Body {
     const o = this.world.players.get(id);
     if (o && heldId > 0 && this.gd.isFood(heldId) && this.world.currentAge(o) < 3) return `#${id} refused the ${this.gd.name(heldId)}: a baby under 3 only takes food when starving (2 food or less)`;
     if (heldId === 0) return `used bare hands on #${id}: nothing happened (you're holding nothing)`;
-    return `used held item on #${id}: nothing happened`;
+    // server.cpp UBABY: on another person a held item can heal a wound, feed or clothe; nothing else
+    const kind = heldId > 0 && !this.gd.isFood(heldId) && this.gd.objects.get(heldId)?.clothing === "n" ? ` (a ${this.gd.name(heldId)} is not food or clothing, so it can't be fed to or put on #${id})` : "";
+    return `used held item on #${id}: nothing happened${kind}`;
   }
 
   say(text: string): string {
