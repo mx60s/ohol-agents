@@ -133,7 +133,7 @@ function WorldCameraImpl(props: CameraProps) {
       const lineageId = p.lineageId ?? life?.lineageId ?? null;
       let appearance: Appearance | null = null;
       if (lineageId) {
-        const key = `${p.lifeId ?? p.id}|${lineageId}|${lineageKey}|${life?.traits ? "t" : "-"}|${p.displayId}`;
+        const key = `${p.lifeId ?? p.id}|${lineageId}|${lineageKey}|${life?.traits ? "t" : "-"}|${p.displayId}|${(p.flower ?? life?.flower)?.shape ?? ""}${(p.flower ?? life?.flower)?.color ?? ""}`;
         appearance = cache.get(key) ?? null;
         if (!appearance) {
           appearance = appearanceFor({
@@ -143,6 +143,8 @@ function WorldCameraImpl(props: CameraProps) {
             traits: life?.traits ?? {},
             traitDims: props.traitDims,
             livingLineageIds: props.lineageIds.length ? props.lineageIds : undefined,
+            lifeId: p.lifeId ?? null,
+            flower: p.flower ?? life?.flower ?? null,
           });
           cache.set(key, appearance);
         }

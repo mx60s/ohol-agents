@@ -385,6 +385,8 @@ function Following(p: FollowingProps) {
                 livingLineageIds={p.lineageIds}
                 traits={life?.traits ?? agent?.traits}
                 traitDims={p.dims}
+                lifeId={life?.lifeId}
+                flower={life?.flower ?? player?.flower ?? agent?.flower}
                 size={150}
                 dead={dead}
               />
