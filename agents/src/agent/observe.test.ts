@@ -236,7 +236,7 @@ test("small observation fixes: notices, other families' language, baby hunger, b
   assert.match(withHook(null), /language differs/, "15+ people known and nothing better known: the server is scrambling other families");
   assert.match(obs, /Food: 2\/4, STARVING - say F so a woman picks you up/);
   assert.doesNotMatch(obs, /EAT NOW/, "babies can't eat");
-  assert.match(systemPromptFor({}), /speech between families arrives as scrambled words/);
+  assert.match(systemPromptFor({ promptBaseline: "playbook" }), /speech between families arrives as scrambled words/);
   // a full banana plant gives a banana and keeps 6 of 7 (not the last-use "Empty Banana Plant")
   assert.equal(gd.name(gd.transition(0, 2142)!.newTarget), "Banana Plant (6/7 left)");
   assert.equal(gd.name(gd.transition(0, 6953)!.newTarget), "Empty Banana Plant", "the last banana empties it");
@@ -277,12 +277,12 @@ test("direction text", () => {
 });
 
 test("system prompt: static per config, durations in turns, the corrected baby facts", () => {
-  const stock = systemPromptFor({ foodBonusS: 0 });
+  const stock = systemPromptFor({ promptBaseline: "playbook", foodBonusS: 0 });
   assert.match(stock, /unheld it dies within ~3 turns/); // 3 pips x 6.8 s = 20 s
   assert.match(stock, /1 pip per 1 turn when naked and cold/);
   assert.match(stock, /cold makes you starve ~3\.5x faster/);
-  const p = systemPromptFor({});
-  assert.equal(p, systemPromptFor({}), "identical on every call (cacheable)");
+  const p = systemPromptFor({ promptBaseline: "playbook" });
+  assert.equal(p, systemPromptFor({ promptBaseline: "playbook" }), "identical on every call (cacheable)");
   // default FOOD_BONUS_S=18 (server/settings): +18 game s on every pip
   assert.equal(newbornWindowSeconds(18), 3 * 24.8);
   assert.match(p, /unheld it dies within ~9 turns/); // 74.4 s / 8 s
@@ -292,12 +292,12 @@ test("system prompt: static per config, durations in turns, the corrected baby f
   assert.match(p, /Never stand idle holding a baby while you are hungry/);
   assert.doesNotMatch(p, /few minutes|\d+ ?s\b|seconds/);
   assert.match(p, /"type":"craft"/);
-  assert.doesNotMatch(systemPromptFor({ craftMacro: false }), /craft/);
+  assert.doesNotMatch(systemPromptFor({ promptBaseline: "playbook", craftMacro: false }), /craft/);
   // game constants scale with k: 74.4 game s x 4 / 8 s = 37 turns; a year (60 game s) = 30 turns
-  const k4 = buildSystemPrompt({ cycleMs: 8000, timeScale: 4 }, { craft: true });
+  const k4 = buildSystemPrompt({ cycleMs: 8000, timeScale: 4 }, { craft: true, baseline: "playbook" });
   assert.match(k4, /unheld it dies within ~35 turns/);
   assert.match(k4, /One year of life passes every 30 turns/);
-  assert.match(buildSystemPrompt({ cycleMs: 8000, timeScale: 4 }, { craft: true, foodBonusS: 0 }), /unheld it dies within ~10 turns/);
+  assert.match(buildSystemPrompt({ cycleMs: 8000, timeScale: 4 }, { craft: true, foodBonusS: 0, baseline: "playbook" }), /unheld it dies within ~10 turns/);
 });
 
 test("flowers: own flower after the identity line, each nearby person's inside their label; none without flowerOf", () => {
@@ -322,7 +322,7 @@ test("flowers: own flower after the identity line, each nearby person's inside t
   const plain = buildObservation(g.world, gd, base);
   assert.doesNotMatch(plain, /in your hair|daisy|rose/);
   assert.match(plain, /^- #2 unnamed \(man, 24\) /m);
-  assert.match(systemPromptFor({}), /Everyone wears a unique flower in their hair that others can see\./);
+  assert.match(systemPromptFor({ promptBaseline: "playbook" }), /Everyone wears a unique flower in their hair that others can see\./);
 });
 
 // --- decay timers (a human sees the fire shrink) and the danger line
@@ -390,7 +390,7 @@ test("danger line: dangerous animals in view with distance and direction; none, 
 });
 
 test("prompt facts checked against the game data: cooking, fire upkeep, regrowing bushes, food by generation", () => {
-  const p = systemPromptFor({ timeScale: 1, decisionCycleMs: 8000 } as object);
+  const p = systemPromptFor({ promptBaseline: "playbook", timeScale: 1, decisionCycleMs: 8000 } as object);
   assert.doesNotMatch(p, /never regrows/);
   // Watered Wild Gooseberry Bush -> Wild Gooseberry Bush after 600 s
   assert.equal(gd.transition(-1, id("Watered Wild Gooseberry Bush"))?.autoDecaySeconds, 600);
@@ -408,4 +408,17 @@ test("prompt facts checked against the game data: cooking, fire upkeep, regrowin
   assert.match(p, /Cook skewered meat on Hot Coals: on open Fire it burns\./);
   assert.match(p, /a picked domestic bush needs a Bowl of Soil, then water, to fruit again/);
   assert.match(p, /gooseberry \+4 from generation 3, \+3 from 7, \+2 from 9, \+1 from 14/);
+});
+
+test("new-player prompt (default): controls and our rules only; no game name, recipes, strategy or craft macro", () => {
+  const p = systemPromptFor({ timeScale: 3, decisionCycleMs: 8000 } as object);
+  assert.equal(p, systemPromptFor({ timeScale: 3, decisionCycleMs: 8000, promptBaseline: "new" } as object));
+  assert.match(p, /^You are a person in a world\./);
+  assert.match(p, /A year passes every 25 turns\./);
+  assert.match(p, /People within 16 tiles of you can hear what you say\./);
+  assert.match(p, /These are only the basics\. Everything else about this world is yours to discover\./);
+  assert.match(p, /Everyone wears a unique flower in their hair/);
+  assert.match(p, /"actions": a list of up to 4 actions/);
+  for (const banned of [/One Hour One Life/, /Fire Bow Drill/, /gooseberry/i, /PRIORITIES/, /Don't roam/, /objective/i, /I FOLLOW YOU/, /language/i, /"type":"craft"/, /e\.g\./, /\(a turn is/])
+    assert.doesNotMatch(p, banned, String(banned));
 });

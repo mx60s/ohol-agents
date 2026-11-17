@@ -200,7 +200,14 @@ export const config = {
   traitMutationSd: num("TRAIT_MUTATION_SD", 0.15),
   // --- agent-side survival aids (see README "Interventions")
   /** 1 = the `craft <item>` macro (plans over the recipe graph and runs the steps). TEMPORARY intervention. */
-  craftMacro: env.CRAFT_MACRO !== "0",
+  craftMacro: env.CRAFT_MACRO ? env.CRAFT_MACRO !== "0" : env.PROMPT_BASELINE === "playbook",
+  /**
+   * PROMPT_BASELINE: "new" (default) = a first-time player's knowledge (controls,
+   * our naming/flower rules, no recipes or strategy); "playbook" = the earlier
+   * game-facts + ranked playbook prompt. See agent/prompt.ts. The craft macro
+   * defaults on only with "playbook".
+   */
+  promptBaseline: (env.PROMPT_BASELINE === "playbook" ? "playbook" : "new") as "new" | "playbook",
   /**
    * 1 = mild reasoning cap on agent decisions: keep some reasoning, but at most
    * LLM_REASONING_MAX_TOKENS of it (0 = ask for effort "low" instead), within
