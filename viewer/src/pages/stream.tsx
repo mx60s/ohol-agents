@@ -124,7 +124,16 @@ function Stream() {
     </>
   ) : null;
 
-  const emptyCard = nobody ? (
+  // no /api/state yet (still connecting, or the service was down when OBS started): say so,
+  // rather than claiming that nobody is alive
+  const tuning = !state;
+  const emptyCard = tuning ? (
+    <div className="between">
+      <div className="k">Tuning in</div>
+      <h2>Finding the world…</h2>
+      <p>The picture will appear as soon as the world answers.</p>
+    </div>
+  ) : nobody ? (
     <div className="between">
       <div className="k">Between generations</div>
       <h2>Everyone is resting for now</h2>
@@ -182,6 +191,7 @@ function Stream() {
           dead={focusDead}
           deathEv={deathEv}
           nobody={nobody}
+          tuning={tuning}
           players={players}
           agents={state?.agents ?? []}
           byId={lives.byId}
@@ -201,6 +211,7 @@ function Stream() {
 
 function Headline({ state, lives, now }: { state: ReturnType<typeof useWorldState>["state"]; lives: LifeRecord[]; now: number }) {
   const s = useMemo(() => (state ? headlineNumbers(state.stats, lives, state.run.id) : null), [state, lives]);
+  const v = (n: number | undefined) => (n == null ? "–" : n);
   const [big, small] = runTimeParts(state ? now - state.run.startedAt : 0);
   return (
     <header className="top">
@@ -211,21 +222,21 @@ function Headline({ state, lives, now }: { state: ReturnType<typeof useWorldStat
       <div className="stats">
         <div className="chip alive">
           <div className="n">
-            {s?.alive ?? 0} <small>alive</small>
+            {v(s?.alive)} <small>alive</small>
           </div>
           <div className="k">♥ Players</div>
         </div>
         <div className="chip">
-          <div className="n">{s?.births ?? 0}</div>
+          <div className="n">{v(s?.births)}</div>
           <div className="k">Births</div>
         </div>
         <div className="chip dead">
-          <div className="n">{s?.deaths ?? 0}</div>
+          <div className="n">{v(s?.deaths)}</div>
           <div className="k">Deaths</div>
         </div>
         <div className="chip gen">
           <div className="n">
-            {s?.generation ?? 0} <small>deepest</small>
+            {v(s?.generation)} <small>deepest</small>
           </div>
           <div className="k">Generations</div>
         </div>
@@ -250,6 +261,8 @@ interface FollowingProps {
   dead: boolean;
   deathEv: RunEvent | null;
   nobody: boolean;
+  /** no world state yet */
+  tuning?: boolean;
   players: PlayerView[];
   agents: AgentView[];
   byId: Record<string, LifeRecord>;
@@ -261,6 +274,20 @@ interface FollowingProps {
 
 function Following(p: FollowingProps) {
   const { agent, life, player, dead, nobody, byId, players } = p;
+  if (p.tuning) {
+    return (
+      <aside className="side">
+        <div className="panel">
+          <div className="panel-head is-clay">
+            <span className="ttl">★ Now following</span>
+          </div>
+          <div className="side-empty">
+            <h2>Tuning in…</h2>
+          </div>
+        </div>
+      </aside>
+    );
+  }
   if (nobody || (!agent && !life)) {
     return (
       <aside className="side">
