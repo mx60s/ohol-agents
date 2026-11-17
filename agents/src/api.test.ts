@@ -13,7 +13,8 @@ import { seededRng } from "./traits.ts";
 import { FakeEvents } from "./test-helpers.ts";
 import type { RunController } from "./runs.ts";
 import type { GameData } from "./game/gameData.ts";
-import type { DeathsResponse, LifeLogResponse, LifeRecord, LineagesResponse, LivesResponse } from "./api-types.ts";
+import type { DeathsResponse, FlowersResponse, LifeLogResponse, LifeRecord, LineagesResponse, LivesResponse } from "./api-types.ts";
+import { FLOWER_COLORS, FLOWER_SHAPES } from "./flowers.ts";
 
 let dir: string;
 let server: http.Server;
@@ -71,6 +72,15 @@ test("existing endpoints still work", async () => {
   assert.equal((await get("/api/nope")).status, 404);
 });
 
+test("GET /api/flowers: the flower catalogue", async () => {
+  const r = await get("/api/flowers");
+  assert.equal(r.status, 200);
+  const body = r.body as FlowersResponse;
+  assert.deepEqual(body.shapes, FLOWER_SHAPES);
+  assert.deepEqual(body.colors, FLOWER_COLORS);
+  assert.equal(body.shapes.length * body.colors.length, 56);
+});
+
 test("GET /api/lives: all, since, limits", async () => {
   const r = await get("/api/lives");
   const body = r.body as LivesResponse;
@@ -84,6 +94,9 @@ test("GET /api/lives: all, since, limits", async () => {
   assert.equal(kid.inherited, true);
   assert.equal(kid.lineageId, "run1:10");
   assert.equal((kid as unknown as Record<string, unknown>).logPath, undefined, "internal path not exposed");
+  assert.ok(body.lives.every((l) => l.flower && typeof l.flower.label === "string" && l.flower.shape && l.flower.color), "every record carries its flower");
+  const eve = body.lives.find((l) => l.lifeId === "run1:10")!;
+  assert.notEqual(`${eve.flower!.shape}|${eve.flower!.color}`, `${kid.flower!.shape}|${kid.flower!.color}`, "mother and child differ");
 
   const page = (await get("/api/lives?limit=2")).body as LivesResponse;
   assert.equal(page.lives.length, 2);

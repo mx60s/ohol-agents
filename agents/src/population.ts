@@ -117,7 +117,10 @@ export class Population implements SpeechSink {
     });
     this.limitTimer = setInterval(() => this.checkLimits(), 5000);
     // every slot starts now; the login scheduler decides when each one actually logs in
-    const hooks = { beforeLogin: (a: Agent) => this.logins.beforeLogin(a.id, a.lifeIndex === 0) };
+    const hooks = {
+      beforeLogin: (a: Agent) => this.logins.beforeLogin(a.id, a.lifeIndex === 0),
+      flowerOf: (pid: number) => this.extras.lives?.flowerLabel(pid) ?? null,
+    };
     for (let i = 0; i < c.agentCount && !this.halted; i++) {
       const a = new Agent(`a${String(i + 1).padStart(2, "0")}`, c, this.gd, this.llm, this.log, this, hooks);
       this.agents.push(a);
@@ -337,14 +340,14 @@ export class Population implements SpeechSink {
           id: p.id, x: w.posOf(p)[0], y: w.posOf(p)[1], age: Math.round(w.currentAge(p) * 10) / 10, female: p.female,
           name: p.name ?? w.names.get(p.id) ?? null, held, agentId: agentsByPlayer.get(p.id) ?? null, dying: p.dying, seen: p.lastSeen,
           moving: p.moving && Date.now() < p.moveEndsAt, displayId: p.displayId,
-          ...(this.extras.lives?.playerFields(p.id) ?? { lifeId: null, lineageId: null }),
+          ...(this.extras.lives?.playerFields(p.id) ?? { lifeId: null, lineageId: null, flower: null }),
         });
       }
     }
     const lives = this.extras.lives;
     const views = this.agents.map((a) => {
       const v = a.view();
-      return { ...v, ...(lives?.agentFields(this.cfg.runId, v.agentId, v.playerId) ?? { lifeId: null, lineageId: null, traits: null }) };
+      return { ...v, ...(lives?.agentFields(this.cfg.runId, v.agentId, v.playerId) ?? { lifeId: null, lineageId: null, traits: null, flower: null }) };
     });
     const alive = views.filter((v) => v.status === "alive");
     const dailyPause = this.halted ? null : this.llm.pausedReason;

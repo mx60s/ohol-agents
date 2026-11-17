@@ -261,3 +261,57 @@ test("time scale: each life keeps the k it was born under; presumedEnd and recon
   slow.apply("slowRun", f.death("a01", 10, 40));
   assert.equal(toDeath(slow.get("slowRun:10")!).timeScale, 3);
 });
+
+test("flowers: distinct among living relatives, stable for life, a dead relative's can come back, reconnect keeps it", () => {
+  const b = book();
+  const f = new FakeEvents();
+  b.apply(R, f.eve("a01", 10));
+  for (let i = 0; i < 12; i++) b.apply(R, f.child(`k${i}`, 100 + i, 10));
+  const living = () => [...b.lives.values()].filter((l) => l.diedAt == null);
+  const fl = (id: string) => b.get(id)!.flower!;
+  const keys = living().map((l) => `${l.flower!.shape}|${l.flower!.color}`);
+  assert.equal(keys.length, 13);
+  assert.equal(new Set(keys).size, 13, "13 living family members, 13 flowers");
+  assert.deepEqual(toRecord(b.get("run1:100")!).flower, fl("run1:100"), "on the public record");
+
+  const before = new Map(living().map((l) => [l.lifeId, { ...l.flower! }]));
+  b.apply(R, f.death("k0", 100));
+  b.apply(R, f.child("k20", 200, 10));
+  b.apply(R, f.ev("thought", "a01", 10, undefined, { name: "EVE ROSE" }));
+  for (const [id, flower] of before) assert.deepEqual(b.get(id)!.flower, flower, `${id} kept its flower`);
+  const now = living().map((l) => `${l.flower!.shape}|${l.flower!.color}`);
+  assert.equal(new Set(now).size, now.length);
+
+  // a dead relative's flower is free again: some later baby picks it
+  const dead = fl("run1:100");
+  let reused = false;
+  for (let i = 0; i < 80 && !reused; i++) {
+    const id = 300 + i;
+    b.apply(R, f.child(`r${i}`, id, 10));
+    const g = fl(`run1:${id}`);
+    if (g.shape === dead.shape && g.color === dead.color) reused = true;
+    b.apply(R, f.death(`r${i}`, id));
+  }
+  assert.ok(reused, "a later baby can wear a dead relative's flower");
+
+  // reconnect (same body again) keeps the flower
+  const eveFlower = { ...fl("run1:10") };
+  assert.equal(b.apply(R, f.eve("a01", 10)).created, false);
+  assert.deepEqual(fl("run1:10"), eveFlower);
+});
+
+test("assignMissingFlowers: old records get flowers distinct among contemporaries, valid ones untouched", () => {
+  const b = book();
+  const f = new FakeEvents();
+  b.apply(R, f.eve("a01", 10));
+  for (let i = 0; i < 5; i++) b.apply(R, f.child(`k${i}`, 100 + i, 10));
+  const kept = { ...b.get("run1:100")!.flower! };
+  for (const l of b.lives.values()) if (l.lifeId !== "run1:100") delete l.flower;
+  b.get("run1:101")!.flower = { shape: "orchid", color: "teal", label: "teal orchid" };
+  const changed = b.assignMissingFlowers();
+  assert.equal(changed.length, 5);
+  assert.deepEqual(b.get("run1:100")!.flower, kept);
+  const keys = [...b.lives.values()].map((l) => `${l.flower!.shape}|${l.flower!.color}`);
+  assert.equal(new Set(keys).size, 6);
+  assert.equal(b.assignMissingFlowers().length, 0, "idempotent");
+});

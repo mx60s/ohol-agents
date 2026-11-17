@@ -212,3 +212,45 @@ test("a life's time scale is persisted and survives a reload", () => {
     cleanup();
   }
 });
+
+test("flowers: persisted across save/load; old records get one on load, persisted, distinct among contemporaries", () => {
+  const { dir, f, mk, cleanup } = setup();
+  try {
+    const runDir = path.join(dir, "runA");
+    const a = mk();
+    a.load();
+    a.handle("runA", runDir, f.eve("a01", 10));
+    for (let i = 0; i < 4; i++) a.handle("runA", runDir, f.child(`k${i}`, 20 + i, 10));
+    const flowers = new Map([10, 20, 21, 22, 23].map((p) => [p, a.get(`runA:${p}`)!.flower!]));
+    assert.ok([...flowers.values()].every((x) => x && x.label));
+    assert.equal(a.flowerLabel(21), flowers.get(21)!.label);
+    assert.deepEqual(a.playerFields(21).flower, flowers.get(21));
+    assert.equal(a.flowerLabel(999), null);
+    a.flush(); // journal only (crash)
+
+    const b = mk();
+    b.load();
+    for (const [p, x] of flowers) assert.deepEqual(b.get(`runA:${p}`)!.flower, x, "same flower after reload");
+    b.close();
+
+    // strip the flowers from the snapshot, as in records written before flowers existed
+    const snap = path.join(dir, "research", "lives.snapshot.json");
+    const arr = JSON.parse(readFileSync(snap, "utf8")) as Record<string, unknown>[];
+    for (const l of arr) delete l.flower;
+    writeFileSync(snap, JSON.stringify(arr));
+
+    const c = mk();
+    c.load();
+    const assigned = [10, 20, 21, 22, 23].map((p) => c.get(`runA:${p}`)!.flower!);
+    assert.ok(assigned.every((x) => x && x.label));
+    assert.equal(new Set(assigned.map((x) => `${x.shape}|${x.color}`)).size, 5, "contemporaries get distinct flowers");
+    const onDisk = JSON.parse(readFileSync(snap, "utf8")) as { lifeId: string; flower?: unknown }[];
+    assert.ok(onDisk.every((l) => l.flower), "persisted by the load-time snapshot");
+
+    const d = mk();
+    d.load();
+    assert.deepEqual([10, 20, 21, 22, 23].map((p) => d.get(`runA:${p}`)!.flower), assigned, "same again on the next reload");
+  } finally {
+    cleanup();
+  }
+});

@@ -41,6 +41,8 @@ function plannerFor(gd: GameData): CraftPlanner {
 export interface AgentHooks {
   /** awaited before every login: starting setup, respawn delay, run paused */
   beforeLogin?(agent: Agent): Promise<void>;
+  /** label of the flower a player wears ("blue daisy"), shown in observations */
+  flowerOf?: (playerId: number) => string | null;
 }
 
 /** models that ran out of tokens under the reasoning cap; they get the full budget from then on */
@@ -313,6 +315,7 @@ export class Agent {
       lastThought: this.lastThought,
       foodSources: body.foodSources(),
       clock: this.clock,
+      flowerOf: this.hooks.flowerOf,
     });
     if (alerts.length) obs += `\n\n== JUST HAPPENED ==\n${[...new Set(alerts)].map((a) => `- ${a}`).join("\n")}`;
     const obsBuiltAt = Date.now(); // turn timing for calibration: observation built -> action dispatched

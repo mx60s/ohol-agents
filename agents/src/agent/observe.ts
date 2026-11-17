@@ -43,15 +43,22 @@ export interface ObservationOptions {
   /** converts durations to turns; default 8 s per turn, no time dilation */
   clock?: TurnClock;
   now?: number;
+  /** label of the flower a player wears in their hair ("blue daisy"), if known (per-person flowers, see README) */
+  flowerOf?: (playerId: number) => string | null;
 }
 
 const DEFAULT_CLOCK: TurnClock = { cycleMs: 8000, timeScale: 1 };
 
-export function playerLabel(w: World, gd: GameData, p: Player): string {
+export function playerLabel(w: World, gd: GameData, p: Player, flower?: string | null): string {
   const age = w.currentAge(p);
   const sex = p.female == null ? "person" : age < 3 ? (p.female ? "baby girl" : "baby boy") : p.female ? "woman" : "man";
   const name = p.name ? `${p.name}` : "unnamed";
-  return `#${p.id} ${name} (${sex}, ${age.toFixed(age < 3 ? 1 : 0)})`;
+  return `#${p.id} ${name} (${sex}, ${age.toFixed(age < 3 ? 1 : 0)}${flower ? `, ${flower}` : ""})`;
+}
+
+/** "a red rose", "an orange tulip" */
+export function withArticle(s: string): string {
+  return `${/^[aeiou]/i.test(s) ? "an" : "a"} ${s}`;
 }
 
 function relation(w: World, p: Player): string | null {
@@ -126,6 +133,8 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
   // --- identity and home: stable for a whole life
   L.push(`== YOU ==`);
   L.push(`${playerLabel(w, gd, me)}, ${isEve ? "an Eve (first of a family)" : `generation ${me.ancestors.length + 1}`}.`);
+  const myFlower = o.flowerOf?.(me.id);
+  if (myFlower) L.push(`You wear ${withArticle(myFlower)} in your hair.`);
   if (!me.name) L.push(isEve ? `No name yet: found your family by saying "I AM <FIRST NAME> <FAMILY NAME>" (once only).` : `No name yet; usually your mother names you.`);
   if (o.goal) L.push(`Your goal: ${o.goal}`);
   L.push(homeLine(w, pos, isEve));
@@ -160,7 +169,7 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
     const held = p.held.id && !gd.condition(p.held.id) ? `, holding ${heldText(w, gd, p)}` : "";
     const by = w.carrierOf(p);
     const pp = w.posOf(p, now);
-    L.push(`- ${playerLabel(w, gd, p)}${rel ? ` [${rel}]` : ""} at (${pp[0]}, ${pp[1]}), ${dist(pos, pp)} away${held}${by ? `, carried by #${by.id}` : w.isWalking(p, now) ? `, walking to (${p.x}, ${p.y})` : ""}${othersCondition(gd, p)}`);
+    L.push(`- ${playerLabel(w, gd, p, o.flowerOf?.(p.id))}${rel ? ` [${rel}]` : ""} at (${pp[0]}, ${pp[1]}), ${dist(pos, pp)} away${held}${by ? `, carried by #${by.id}` : w.isWalking(p, now) ? `, walking to (${p.x}, ${p.y})` : ""}${othersCondition(gd, p)}`);
   }
   if (people.length > 10) L.push(`- ...and ${people.length - 10} more`);
   const myBabies = [...w.players.values()].filter((p) => p.ancestors[0] === me.id && w.currentAge(p) < 3);

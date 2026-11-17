@@ -74,6 +74,7 @@ OTHER FACTS
 - Speech carries only nearby; babies can say 1-2 letters, children a word, adults a sentence.
 - Each family (an Eve's line) has its own language once 15 or more people are alive: speech between families arrives as scrambled words.
 - Naming: an Eve says "I AM <FIRST> <FAMILY>" once. A mother holding her baby says "YOU ARE <FIRST>".
+- Everyone wears a unique flower in their hair that others can see.
 - "I FOLLOW YOU" makes someone your leader; "I GIVE YOU THIS" gives what you hold.
 - A held item used on a thing transforms one or both. You hold one thing at a time; trees and bushes can't be carried. Walking next to a target is automatic.
 - Knowledge dies with you unless you teach, leave tools and buildings, or write.

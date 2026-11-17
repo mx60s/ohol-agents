@@ -8,6 +8,7 @@
 
 import type { DeathRecord, LifeActivity, LifeRecord, LineageRecord, RunEvent, TraitSource, Traits } from "./api-types.ts";
 import { config } from "./config.ts";
+import { isKnownFlower, pickFlower, type Flower } from "./flowers.ts";
 import { inheritTraits, sampleEveTraits, type Rng } from "./traits.ts";
 
 /** OHOL: one in-game year per real minute, death of old age at 60. */
@@ -358,6 +359,10 @@ export class LifeBook {
       ? inheritTraits(mother.traits, this.opts.dims, this.opts.mutationSd, this.opts.rng)
       : inheritTraits(null, this.opts.dims, this.opts.mutationSd, this.opts.rng);
     const gen = num(d.generation);
+    const lineageId = mother ? mother.lineageId : lifeId;
+    // a flower no living relative wears (lost relatives count until their presumed end)
+    const taken: Flower[] = [];
+    for (const l of this.lives.values()) if (l.lineageId === lineageId && l.flower && possiblyAlive(l, ev.t)) taken.push(l.flower);
     const life: LifeCore = {
       lifeId, runId, agentId,
       lifeIndex: num(d.lifeIndex),
@@ -365,7 +370,7 @@ export class LifeBook {
       name: ev.name ?? null,
       female: typeof d.female === "boolean" ? d.female : null,
       displayId: num(d.displayId),
-      lineageId: mother ? mother.lineageId : lifeId,
+      lineageId,
       motherLifeId: mother?.lifeId ?? null,
       motherPlayerId: motherPlayerId != null && Number.isFinite(motherPlayerId) ? motherPlayerId : null,
       generation: gen ?? (mother ? mother.generation + 1 : 1),
@@ -377,6 +382,7 @@ export class LifeBook {
       diedAt: null, ageAtDeath: null, deathReason: null, lostAt: null,
       childLifeIds: [],
       activity: emptyActivity(),
+      flower: pickFlower(lifeId, taken),
       updatedAt: ev.t,
       logPath: null,
     };
@@ -388,6 +394,29 @@ export class LifeBook {
       changed.push(mother);
     }
     return { life, changed, important: true, loggable: true, created: true };
+  }
+
+  /**
+   * Give a flower to stored lives without a valid one (records from before flowers existed), oldest
+   * birth first: one no same-lineage life wore that was born at or before it and still alive at its
+   * birth (lost lives count until their presumed end). Returns the changed lives.
+   */
+  assignMissingFlowers(): LifeCore[] {
+    const all = [...this.lives.values()].sort((a, b) => a.bornAt - b.bornAt);
+    const out: LifeCore[] = [];
+    for (const l of all) {
+      if (isKnownFlower(l.flower)) continue;
+      const taken: Flower[] = [];
+      for (const o of all) {
+        if (o.bornAt > l.bornAt) break;
+        if (o === l || o.lineageId !== l.lineageId || !isKnownFlower(o.flower)) continue;
+        const end = o.diedAt ?? (o.lostAt != null ? presumedEndAt(o) : Infinity);
+        if (end > l.bornAt) taken.push(o.flower);
+      }
+      l.flower = pickFlower(l.lifeId, taken);
+      out.push(l);
+    }
+    return out;
   }
 
   /**

@@ -81,6 +81,8 @@ export class LifeStore {
       }
     }
     this.book.rebuildEpochs();
+    // records from before per-person flowers get one (persisted by the snapshot below)
+    this.book.assignMissingFlowers();
     // nothing from before this process is still being played
     this.book.markLost(() => true, null);
     this.snapshot(true);
@@ -269,13 +271,23 @@ export class LifeStore {
   /** Fields for AgentView. */
   agentFields(runId: string, agentId: string, playerId: number | null) {
     const l = playerId != null ? this.book.byRunPlayer(runId, playerId) ?? this.book.current(runId, agentId) : null;
-    return { lifeId: l?.lifeId ?? null, lineageId: l?.lineageId ?? null, traits: l?.traits ?? null };
+    return { lifeId: l?.lifeId ?? null, lineageId: l?.lineageId ?? null, traits: l?.traits ?? null, flower: l?.flower ?? null };
   }
 
   /** Fields for PlayerView: our life (any run) with this player id that may be alive now. */
   playerFields(playerId: number) {
+    const l = this.livingByPlayer(playerId);
+    return l ? { lifeId: l.lifeId, lineageId: l.lineageId, flower: l.flower ?? null } : { lifeId: null, lineageId: null, flower: null };
+  }
+
+  /** The flower label ("blue daisy") of our life with this player id that may be alive now, else null. */
+  flowerLabel(playerId: number): string | null {
+    return this.livingByPlayer(playerId)?.flower?.label ?? null;
+  }
+
+  private livingByPlayer(playerId: number): LifeCore | null {
     const now = this.now();
     const l = this.book.findByPlayer(playerId, now);
-    return l && possiblyAlive(l, now) ? { lifeId: l.lifeId, lineageId: l.lineageId } : { lifeId: null, lineageId: null };
+    return l && possiblyAlive(l, now) ? l : null;
   }
 }

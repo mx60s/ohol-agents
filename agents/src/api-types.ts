@@ -7,6 +7,7 @@
 // GET  /api/stream           -> SSE, each message `data: <RunEvent JSON>`
 // GET  /api/objects          -> { names: Record<number, string> }  object id -> display name (all objects)
 // GET  /api/story/history?limit=N -> StoryHistoryResponse (past "story so far" versions, newest first; default 20, max 200)
+// GET  /api/flowers          -> FlowersResponse       (the per-person flower catalogue: shapes and colours)
 //
 // Research endpoints (lives, lineages, traits; persisted across restarts and runs):
 // GET  /api/lives?since=<ms>&limit=<n>        -> LivesResponse    lives with updatedAt > since, oldest update first
@@ -19,6 +20,9 @@
 // "<runId>:<playerId>", but "<runId>.<n>:<playerId>" when the game server restarted and reused the id.
 //
 // Coordinates are absolute OHOL world coords. y grows northward (up).
+
+import type { Flower, FlowerColor, FlowerShape } from "./flowers.ts";
+export type { Flower, FlowerColor, FlowerShape };
 
 export interface RunInfo {
   id: string;
@@ -116,6 +120,8 @@ export interface AgentView {
   lineageId?: string | null;
   /** MOCK traits of the current life (see StateResponse.traitSource); null between lives */
   traits?: Traits | null;
+  /** the current life's flower (see LifeRecord.flower); null between lives */
+  flower?: Flower | null;
 }
 
 export interface PlayerView {
@@ -133,6 +139,8 @@ export interface PlayerView {
   /** set when this character is one of our agents' lives (this run or an earlier one), else null */
   lifeId?: string | null;
   lineageId?: string | null;
+  /** that life's flower (see LifeRecord.flower); set when lifeId is known, else null */
+  flower?: Flower | null;
 }
 
 export interface Stats {
@@ -362,6 +370,12 @@ export interface LifeRecord {
    * agents service; older records without it are valid.
    */
   validForStudy?: boolean;
+  /**
+   * The flower this character wears in its hair (a declared intervention, to tell family members
+   * apart). Always sent by the agents service: assigned at birth, unique among the living members
+   * of the lineage, stable for life. null/absent only in old fixtures.
+   */
+  flower?: Flower | null;
   /** ms epoch of the last change to this record (cursor for ?since=) */
   updatedAt: number;
 }
@@ -437,6 +451,12 @@ export interface DeathRecord {
   inherited: boolean;
   /** as LifeRecord.validForStudy (false = alive during an LLM outage). Always sent by the agents service. */
   validForStudy?: boolean;
+}
+
+/** GET /api/flowers: the catalogue LifeRecord.flower draws from (Flower.shape / Flower.color are ids here). */
+export interface FlowersResponse {
+  shapes: FlowerShape[];
+  colors: FlowerColor[];
 }
 
 export interface DeathsResponse {

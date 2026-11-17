@@ -212,3 +212,23 @@ test("system prompt: static per config, durations in turns, the corrected baby f
   assert.doesNotMatch(systemPromptFor({ craftMacro: false }), /craft/);
   assert.match(buildSystemPrompt({ cycleMs: 8000, timeScale: 4 }, { craft: true }), /unheld it dies within ~15 turns/);
 });
+
+test("flowers: own flower after the identity line, each nearby person's inside their label; none without flowerOf", () => {
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
+  g.addPlayer({ id: 2, x: 2, y: 0, age: 24, held: 0, female: false });
+  g.start();
+  const labels: Record<number, string> = { 1: "orange rose", 2: "blue daisy" };
+  const base = { recipeHints: false, history: [], notebook: [], pastLifeNotes: [], goal: null, clock };
+  const obs = buildObservation(g.world, gd, { ...base, flowerOf: (pid) => labels[pid] ?? null });
+  const lines = obs.split("\n");
+  const idx = lines.findIndex((l) => l.startsWith("#1 "));
+  assert.equal(lines[idx + 1], "You wear an orange rose in your hair.");
+  assert.match(obs, /^- #2 unnamed \(man, 24, blue daisy\) /m);
+  labels[1] = "red tulip";
+  assert.match(buildObservation(g.world, gd, { ...base, flowerOf: (pid) => labels[pid] ?? null }), /^You wear a red tulip in your hair\.$/m);
+  const plain = buildObservation(g.world, gd, base);
+  assert.doesNotMatch(plain, /in your hair|daisy|rose/);
+  assert.match(plain, /^- #2 unnamed \(man, 24\) /m);
+  assert.match(systemPromptFor({}), /Everyone wears a unique flower in their hair that others can see\./);
+});

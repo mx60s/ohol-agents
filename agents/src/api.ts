@@ -8,6 +8,8 @@ import { fileURLToPath } from "node:url";
 import type { RunController } from "./runs.ts";
 import type { GameData } from "./game/gameData.ts";
 import { handleResearchApi } from "./research-api.ts";
+import { FLOWER_COLORS, FLOWER_SHAPES } from "./flowers.ts";
+import type { FlowersResponse } from "./api-types.ts";
 
 // Built viewer (viewer/dist), served at / when present, so one Railway URL
 // is both the dashboard and its API.
@@ -86,6 +88,8 @@ export function startApi(port: number, runs: RunController, gd: GameData, cfgTok
           return json({ ...runs.pop.state(), control: { open: runs.openControl, totalCostUsd: Math.round(runs.totalCost * 100) / 100, maxTotalCostUsd: runs.maxTotalCostUsd }, focus: runs.focus(), story: runs.story.current() });
         case "/api/story/history":
           return json({ history: runs.story.history(Number(url.searchParams.get("limit") ?? 20)) });
+        case "/api/flowers":
+          return json({ shapes: [...FLOWER_SHAPES], colors: [...FLOWER_COLORS] } satisfies FlowersResponse);
         case "/api/map":
           return json(runs.pop.map());
         case "/api/events":
