@@ -101,6 +101,15 @@ export const config = {
   traitSource: "mock" as "mock" | "steered",
   /** SD of the per-dimension mutation added to the mother's traits */
   traitMutationSd: num("TRAIT_MUTATION_SD", 0.15),
+  // --- agent-side survival aids (see README "Interventions")
+  /** 1 = the `craft <item>` macro (plans over the recipe graph and runs the steps). TEMPORARY intervention. */
+  craftMacro: env.CRAFT_MACRO !== "0",
+  /** 1 = ask the model for low reasoning effort and cap the decision reply at LLM_DECISION_MAX_TOKENS */
+  llmReasoningCap: env.LLM_REASONING_CAP !== "0",
+  /** max_tokens for an agent decision when LLM_REASONING_CAP=1 */
+  llmDecisionMaxTokens: num("LLM_DECISION_MAX_TOKENS", 600),
+  /** a baby with nothing new happening is re-asked at most this often (ms); salient events wake it sooner */
+  babyIdleMaxMs: num("BABY_IDLE_MAX_MS", 60000),
 };
 
 export type Config = typeof config;
