@@ -164,6 +164,22 @@ test("staleness: a thing that turned into its own next stage (tinder catching fi
   assert.match(A.history[0].result, /^\(the Smoldering Tinder at \(1,0\) had become Burning Tinder\) use: tile \(1,0\) Burning Tinder -> Fire/);
 });
 
+test("staleness: something in hand that decayed while the model thought is noted (Ember Leaf -> Leaf)", async () => {
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: id("Ember Leaf"), female: true });
+  g.setTile(1, 0, id("Juniper Tinder"));
+  g.start();
+  const { A } = agentFor(g, [
+    () => {
+      g.players.get(1)!.held = id("Leaf");
+      g.world.handle({ type: "PU", updates: [puOf(g, 1)] });
+      return '{"action":{"type":"use","x":1,"y":0}}';
+    },
+  ]);
+  await A.turn();
+  assert.match(A.history[0].result, /^\(your Ember Leaf had become Leaf\) use at \(1,0\): nothing happened/);
+});
+
 test("staleness: changes made by our own earlier steps don't count; a person who moved is noted", async () => {
   const g = camp();
   const { A } = agentFor(g, ['{"actions":[{"type":"use","x":2,"y":0},{"type":"drop","x":2,"y":0},{"type":"use","x":2,"y":0}]}']);

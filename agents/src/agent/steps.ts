@@ -49,6 +49,8 @@ export interface Seen {
   t: number;
   tiles: Map<string, number>;
   people: Map<number, [number, number]>;
+  /** what we held */
+  held: number;
 }
 
 const SEEN_RADIUS = 20;
@@ -66,7 +68,7 @@ export function seenSnapshot(w: World, now = Date.now()): Seen {
       }
     for (const p of w.players.values()) people.set(p.id, w.posOf(p));
   }
-  return { t: now, tiles, people };
+  return { t: now, tiles, people, held: me?.held.id ?? 0 };
 }
 
 const TILE_ACTIONS = new Set(["use", "swap", "take_out", "forage"]);
@@ -92,7 +94,21 @@ function decaysInto(gd: GameData, from: number, to: number): boolean {
  * model that knows the timing may be counting on it. Changes our own
  * earlier steps made don't count. A person who moved is only noted.
  */
-export function staleness(w: World, gd: GameData, seen: Seen, a: Action): { skip: boolean; text: string } | null {
+export function staleness(w: World, gd: GameData, seen: Seen, a: Action, firstStep = true): { skip: boolean; text: string } | null {
+  const heldNote = firstStep ? heldChange(w, gd, seen) : "";
+  const r = targetStaleness(w, gd, seen, a);
+  if (!heldNote) return r;
+  return r ? { skip: r.skip, text: heldNote + r.text } : { skip: false, text: heldNote };
+}
+
+/** "(your Ember Leaf had become a Leaf) ": what we hold decayed while the model was thinking */
+function heldChange(w: World, gd: GameData, seen: Seen): string {
+  const now = w.self?.held.id ?? 0;
+  if (seen.held <= 0 || now <= 0 || gd.base(now) === gd.base(seen.held) || !decaysInto(gd, seen.held, now)) return "";
+  return `(your ${gd.name(seen.held)} had become ${gd.name(now)}) `;
+}
+
+function targetStaleness(w: World, gd: GameData, seen: Seen, a: Action): { skip: boolean; text: string } | null {
   if (TILE_ACTIONS.has(a.type) && Number.isFinite(a.x) && Number.isFinite(a.y)) {
     const x = Math.round(a.x!), y = Math.round(a.y!);
     const was = seen.tiles.get(`${x},${y}`);

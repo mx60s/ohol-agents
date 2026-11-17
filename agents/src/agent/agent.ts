@@ -389,7 +389,7 @@ export class Agent {
       const startedAt = (this.actionStartedAt = Date.now());
       let result: string;
       try {
-        const stale = this.seen ? staleness(this.world!, this.gd, this.seen, action) : null;
+        const stale = this.seen ? staleness(this.world!, this.gd, this.seen, action, i === 0) : null;
         this.body?.takeNotes();
         result = stale?.skip ? stale.text : `${stale?.text ?? ""}${await this.execute(action)}`;
         const notes = this.body?.takeNotes() ?? [];
