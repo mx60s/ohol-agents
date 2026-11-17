@@ -83,7 +83,8 @@ export function startApi(port: number, runs: RunController, gd: GameData, cfgTok
     try {
       switch (url.pathname) {
         case "/health":
-          return json({ ok: true });
+          // APP_VERSION: set by deploy/start.sh (image stamp or hot-update version); hot-update.sh waits for it
+          return json({ ok: true, appVersion: process.env.APP_VERSION ?? null });
         case "/api/state":
           return json({ ...runs.pop.state(), control: { open: runs.openControl, totalCostUsd: Math.round(runs.totalCost * 100) / 100, maxTotalCostUsd: runs.maxTotalCostUsd }, focus: runs.focus(), story: runs.story.current() });
         case "/api/story/history":

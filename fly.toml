@@ -11,6 +11,7 @@ app = "artificial-selection"
 primary_region = "sjc"
 # start.sh traps SIGTERM: agents stop first (research snapshot), then the
 # game server quits gracefully. Leave time for both before the hard kill.
+# SIGUSR1 restarts only the agents service (deploy/hot-update.sh).
 kill_signal = "SIGTERM"
 kill_timeout = "60s"
 
@@ -80,7 +81,8 @@ kill_timeout = "60s"
     method = "GET"
     path = "/api/state"
 
-# start.sh exits non-zero if either process dies; always bring the machine back
+# start.sh restarts a crashed agents service itself (the world stays up) and
+# exits non-zero only if the game server dies; then bring the machine back
 [[restart]]
   policy = "always"
 
