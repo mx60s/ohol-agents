@@ -13,7 +13,8 @@ import type { Appearance, AppearanceInput } from "./appearance.ts";
 import { composeObject, composePerson, opsBounds } from "./compose.ts";
 import type { Box, DrawOp, ObjectOpts, PersonSpec } from "./compose.ts";
 import { recolorHairPixels } from "./hairTint.ts";
-import type { OholManifest } from "./types.ts";
+import { flowerImage } from "./flowerArt.ts";
+import type { OholManifest, SpriteMeta } from "./types.ts";
 
 export interface OholAssets {
   manifest: OholManifest;
@@ -111,7 +112,7 @@ function requestSprite(id: number): HTMLImageElement | null {
 
 /** Resolve once every sprite in `ops` has loaded (or failed). */
 function whenLoaded(ops: DrawOp[]): Promise<void> {
-  const ids = [...new Set(ops.map((o) => o.sprite))];
+  const ids = [...new Set(ops.map((o) => o.sprite))].filter((id) => id >= 0);
   for (const id of ids) requestSprite(id);
   return Promise.all(
     ids.map(
@@ -167,6 +168,27 @@ function hairRecolored(id: number, img: HTMLImageElement, tint: string, multiply
   return cv;
 }
 
+/** A person's flower (DrawOp.flower), centred on its position. */
+function drawFlowerOp(ctx: CanvasRenderingContext2D, op: DrawOp, x: number, y: number, scale: number): boolean {
+  const f = op.flower!;
+  let sprite: { img: HTMLImageElement; meta: SpriteMeta } | null = null;
+  if (op.sprite >= 0) {
+    const img = requestSprite(op.sprite);
+    const meta = assets?.manifest.sprites[op.sprite];
+    if (!img || !meta) return false;
+    sprite = { img, meta };
+  }
+  const fi = flowerImage(f.shape, f.color, sprite);
+  if (!fi) return false;
+  const k = (f.size * scale) / Math.max(fi.w, fi.h);
+  ctx.save();
+  ctx.translate(x + op.x * scale, y - op.y * scale);
+  ctx.scale(op.flip ? -k : k, k);
+  ctx.drawImage(fi.img, -fi.w / 2, -fi.h / 2);
+  ctx.restore();
+  return true;
+}
+
 const COMPOSITE: Record<DrawOp["blend"], GlobalCompositeOperation> = {
   normal: "source-over",
   multiply: "multiply",
@@ -183,6 +205,10 @@ export function drawOps(ctx: CanvasRenderingContext2D, ops: DrawOp[], x: number,
   const m = assets.manifest;
   let complete = true;
   for (const op of ops) {
+    if (op.flower) {
+      if (!drawFlowerOp(ctx, op, x, y, scale)) complete = false;
+      continue;
+    }
     const meta = m.sprites[op.sprite];
     const img = requestSprite(op.sprite);
     if (!meta || !img) {

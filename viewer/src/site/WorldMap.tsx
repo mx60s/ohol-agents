@@ -165,7 +165,16 @@ export function WorldMap({ site, height = 360, focusLifeId }: { site: SiteData; 
         const lineageId = life?.lineageId ?? p.lineageId ?? null;
         const female = life?.female ?? p.female ?? true;
         const appearance = lineageId
-          ? appearanceFor({ displayId: p.displayId, female, lineageId, traits: life?.traits ?? {}, traitDims: site.dims, livingLineageIds: site.order })
+          ? appearanceFor({
+              displayId: p.displayId,
+              female,
+              lineageId,
+              traits: life?.traits ?? {},
+              traitDims: site.dims,
+              livingLineageIds: site.order,
+              lifeId: p.lifeId ?? null,
+              flower: p.flower ?? (p.lifeId ? site.flowerOf(p.lifeId) : null),
+            })
           : null;
         const did = getOholAssets()?.manifest.objects[p.displayId]?.person ? p.displayId : female ? 19 : 347;
         drawPerson(g, { displayId: did, age: Math.max(0, Math.min(60, p.age)), facingLeft: false, heldObjectId: null, appearance }, sx, sy + z * 0.3, scale);

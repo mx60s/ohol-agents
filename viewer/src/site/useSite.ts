@@ -2,7 +2,8 @@
 // lives + lineages + the live world state, with lookups (family names, live ages, agent views).
 
 import { useMemo, useRef } from "react";
-import type { AgentView, LifeRecord, LineageRecord, PlayerView } from "../api-types.ts";
+import type { AgentView, Flower, LifeRecord, LineageRecord, PlayerView } from "../api-types.ts";
+import { flowersForLives } from "../ohol/flower.ts";
 import { getClient, useLineages, useLives, useWorldState } from "../data/index.ts";
 import { displayName, lineageName, lineageOrder } from "../shared/index.ts";
 import { lifeAge, settleStaleLives } from "./logic.ts";
@@ -20,6 +21,8 @@ export interface SiteData {
   playerByLife: Map<string, PlayerView>;
   /** family surname for a lineage id */
   famName: (lineageId: string | null | undefined) => string;
+  /** the flower a life wears in its hair (the record's; fixtures/old data: ohol flowersForLives) */
+  flowerOf: (lifeId: string) => Flower | null;
   /** best known in-game age (live from /api/state for the living) */
   ageOf: (l: LifeRecord) => number | null;
   /** first load still pending */
@@ -73,6 +76,8 @@ export function useSite(): SiteData {
     return m;
   }, [lv.lives]);
 
+  const flowers = useMemo(() => flowersForLives(lv.lives), [lv.lives]);
+
   return useMemo(() => {
     const { lineageById, agentByLife, playerByLife } = derived;
     const famName = (id: string | null | undefined) => {
@@ -95,6 +100,7 @@ export function useSite(): SiteData {
       dims: lv.traitDims,
       ...derived,
       famName,
+      flowerOf: (lifeId: string) => flowers.get(lifeId) ?? null,
       ageOf,
       loading: lv.loading && lv.lives.length === 0 && !lv.error,
       failed,
@@ -103,5 +109,5 @@ export function useSite(): SiteData {
       isStatic: getClient().isStatic,
       serverNow: lv.now,
     };
-  }, [derived, surnameByLineage, lv.lives, lv.byId, lv.traitDims, lv.loading, lv.error, lv.now, lin.error, w.online]);
+  }, [derived, surnameByLineage, flowers, lv.lives, lv.byId, lv.traitDims, lv.loading, lv.error, lv.now, lin.error, w.online]);
 }

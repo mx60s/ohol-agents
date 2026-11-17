@@ -94,6 +94,8 @@ function Profile({ life, site, now }: { life: LifeRecord; site: SiteData; now: n
             <dd>{formatDuration(lived)}</dd>
             <dt>Sex</dt>
             <dd>{life.female == null ? "?" : life.female ? "female" : "male"}</dd>
+            <dt>Flower</dt>
+            <dd>{site.flowerOf(life.lifeId)?.label ?? "none"}</dd>
             <dt>Kids</dt>
             <dd>{fam.children.length || life.childLifeIds.length || "none"}</dd>
             <dt>Role</dt>
