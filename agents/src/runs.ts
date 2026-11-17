@@ -143,6 +143,7 @@ export class RunController extends EventEmitter {
         jevModel: cfg.directorJevModel,
         switchP: cfg.directorSwitchP,
         switchMargin: cfg.directorSwitchMargin,
+        jevWeight: cfg.directorJevWeight,
       },
     );
     log.on("event", (e: RunEvent) => d.observe(e));

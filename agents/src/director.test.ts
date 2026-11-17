@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DIRECTOR_SYSTEM, Director, jevVerdict, productsOf, validateReply, type ChatLlm, type DirectorEngine } from "./director.ts";
+import { DIRECTOR_SYSTEM, Director, JEV_FOCUS_INSTRUCTIONS, JEV_SWITCH_INSTRUCTIONS, blendVerdict, craftReport, jevVerdict, normaliseSalience, productsOf, validateReply, type ChatLlm, type DirectorEngine } from "./director.ts";
 import { JevClient, type DecisionsClient, type DecisionsRequest, type DecisionsResult } from "./jev.ts";
 import type { AgentView, PlayerView, RunEvent } from "./api-types.ts";
 import type { ChatMessage, LlmResult } from "./agent/llm.ts";
@@ -271,7 +271,7 @@ test("Jev request shape: model, state, switch (noul) + focus (choice over living
     ],
     { engine: "jev" },
   );
-  s.jev!.replies.push(jevAnswers("a01", { a01: 0.6, a02: 0.4 }));
+  s.jev!.replies.push(jevAnswers("a01", { a01: 0.8, a02: 0.2 }));
   await s.at(0);
   // initial pick: no current focus, so only the focus question
   const r0 = s.jev!.calls[0];
@@ -378,7 +378,7 @@ test("Jev director: custom thresholds are honored", async () => {
   const clock = { t: 0 };
   const d = new Director(
     { state: () => world, llm: null, jev, emitFocus: () => {}, now: () => clock.t },
-    { engine: "jev", intervalMs: 10_000, minDwellMs: 45_000, deathHoldMs: 8_000, switchP: 0.5, switchMargin: 0.05, jevModel: "typesafe/jev-x" },
+    { engine: "jev", intervalMs: 10_000, minDwellMs: 45_000, deathHoldMs: 8_000, switchP: 0.5, switchMargin: 0.05, jevModel: "typesafe/jev-x", jevWeight: 1 },
   );
   jev.replies.push(jevAnswers("a01", { a01: 1 }), jevAnswers("a02", { a01: 0.46, a02: 0.54 }, 0.55));
   await d.tick();
@@ -512,4 +512,208 @@ test("productsOf finds what an action produced", () => {
   assert.deepEqual(productsOf("use (3, 4) -> use: tile (3,4) Round Stone -> nothing; holding Round Stone -> Sharp Stone"), ["Sharp Stone"]);
   assert.deepEqual(productsOf("use (3, 4) -> use: tile (3,4) Round Stone -> nothing; holding nothing -> Round Stone"), []);
   assert.deepEqual(productsOf("use (1, 1) -> use at (1,1): nothing happened"), []);
+});
+
+// --- big developments: elders, first-time items, blending ---
+
+const CRAFT_PROGRESS = "craft fire -> craft Fire: did 2: bare hands on Tinder -> Kindling; Fire Bow Drill on Kindling -> Smoldering Tinder. Stopped (out of time for this turn). 2 steps left; next: wait for Smoldering Tinder to become Burning Tinder. Use craft again to continue.";
+const CRAFT_FAR = "craft fire -> craft Fire: did 1: bare hands on Branch -> Long Straight Shaft. Stopped (out of time for this turn). 5 steps left; next: Sharp Stone on Long Straight Shaft -> Fire Bow Drill. Use craft again to continue.";
+const CRAFT_DONE = "craft fire -> crafted Fire in 1 step (Burning Tinder on Kindling -> Fire); it's at (3, 4)";
+
+test("craftReport parses the craft macro's result", () => {
+  assert.deepEqual(craftReport(CRAFT_PROGRESS), { item: "Fire", made: false, stepsLeft: 2, next: "wait for Smoldering Tinder to become Burning Tinder" });
+  assert.deepEqual(craftReport(CRAFT_DONE), { item: "Fire", made: true, stepsLeft: null, next: null });
+  assert.deepEqual(craftReport("craft fire -> craft Fire: made no progress. Stopped (no Tinder in view)."), { item: "Fire", made: false, stepsLeft: null, next: null });
+  assert.equal(craftReport("use (3, 4) -> use: tile (3,4) Round Stone -> nothing"), null);
+  assert.equal(craftReport('craft fire -> no item called "fire" can be crafted'), null);
+});
+
+test("elders: age and danger signals, founders and the oldest of a family weigh more", () => {
+  const s = setup(
+    [
+      agent("a01", { age: 30, generation: 2, eveId: 900 }),
+      agent("a02", { age: 47, generation: 2, eveId: 900 }), // elder, oldest of family 900
+      agent("a03", { age: 56, generation: 3, eveId: 901 }), // near the end, alone in family 901
+      agent("a04", { age: 50, generation: 3, eveId: 902, food: 1 }), // elder starving
+      agent("a05", { age: 20, generation: 1, playerId: 905, eveId: 905, food: 2 }), // lone Eve starving: no family yet
+    ],
+    { llm: null },
+  );
+  const by = (id: string) => s.d.score(s.world, s.world.agents).find((x) => x.agent.agentId === id)!;
+  assert.equal(by("a01").major, null);
+  assert.deepEqual(by("a01").lines, []);
+  assert.equal(by("a02").major, null, "an elder by itself is not a major development");
+  assert.match(by("a02").lines.join(";"), /an elder \(age 47, oldest living member of their family\)/);
+  assert.ok(by("a02").event < 1, "routine elder salience stays small");
+  assert.match(by("a03").major!, /near the end of their life \(age 56\)/);
+  assert.match(by("a04").major!, /an elder who is starving/);
+  assert.equal(by("a05").major, null, "a lone Eve has founded no family yet");
+  // with a living child, the Eve is a family founder: her danger is major
+  s.world.agents.push(agent("a06", { age: 2, generation: 2, eveId: 905, motherId: 905 }));
+  s.world.players = [{ id: 905, x: 0, y: 0, age: 20, female: true, name: null, held: "baby #106", agentId: "a05", dying: false, moving: false, displayId: 1 }];
+  assert.match(by("a05").major!, /the founder of their family is starving/);
+  // wounded elder (bleeding out), weighted more as the founder
+  s.world.agents.push(agent("a07", { age: 46, generation: 1, playerId: 907, eveId: 907 }), agent("a08", { age: 10, generation: 2, eveId: 907 }));
+  s.world.players.push({ id: 907, x: 0, y: 0, age: 46, female: true, name: null, held: "Hog Cut", agentId: "a07", dying: true, moving: false, displayId: 1 });
+  const w = by("a07");
+  assert.match(w.major!, /an elder who is wounded, founder of their family/);
+  assert.ok(w.lines.includes("wounded and bleeding out"));
+  assert.ok(w.event >= 10, `founder elder in danger is very salient (${w.event})`);
+});
+
+test("first-time crafts: progress is salient, close to done is major, made marks the item seen", () => {
+  const s = setup([agent("a01", { generation: 2 }), agent("a02", { generation: 2 }), agent("a03", { generation: 2 })], { llm: null });
+  const by = (id: string) => s.d.score(s.world, s.world.agents).find((x) => x.agent.agentId === id)!;
+  s.ev("action", "a02", CRAFT_FAR, { action: { type: "craft", item: "fire" } });
+  assert.equal(by("a02").major, null);
+  assert.match(by("a02").lines[0], /working toward making "Fire" for the first time this run \(5 steps left/);
+  s.ev("action", "a02", CRAFT_PROGRESS, { action: { type: "craft", item: "fire" } });
+  assert.match(by("a02").major!, /about to make "Fire" for the first time this run \(2 steps left, next: "wait for Smoldering Tinder/);
+  // still counts after the 30s note window (crafting takes a while)
+  s.clock.t += 60_000;
+  assert.ok(by("a02").major);
+  s.ev("action", "a02", CRAFT_DONE, { action: { type: "craft", item: "fire" } });
+  assert.match(by("a02").major!, /crafted "Fire" for the first time this run/);
+  assert.ok(!by("a02").lines.some((l) => /about to make/.test(l)));
+  // a second Fire is not news
+  s.ev("action", "a03", CRAFT_PROGRESS, { action: { type: "craft", item: "fire" } });
+  s.ev("action", "a03", CRAFT_DONE, { action: { type: "craft", item: "fire" } });
+  assert.equal(by("a03").major, null);
+  // first-time items from ordinary actions stay notable but not major (mostly incidental pickups)
+  s.ev("action", "a01", "use (3, 4) -> use: tile (3,4) Round Stone -> nothing; holding Round Stone -> Sharp Stone");
+  assert.match(by("a01").lines[0], /made "Sharp Stone" \(first time this run\)/);
+  assert.equal(by("a01").major, null);
+  // crafted items and plain products share one "seen" list (case-insensitive)
+  s.ev("action", "a01", "craft sharp stone -> craft Sharp Stone: did 1: x. Stopped (out of time for this turn). 1 step left; next: y. Use craft again to continue.");
+  assert.ok(!by("a01").lines.some((l) => /about to make/.test(l)));
+});
+
+test("an elder's death is news for their living family", () => {
+  const s = setup([agent("a01", { age: 58, name: "OLD ADA", eveId: 900, generation: 1 }), agent("a02", { eveId: 900, generation: 2 }), agent("a03", { eveId: 777, generation: 2 })], { llm: null });
+  s.ev("death", "a01", "OLD ADA died of old age", { age: 60 });
+  const scored = s.d.score(s.world, s.world.agents.slice(1));
+  assert.match(scored.find((x) => x.agent.agentId === "a02")!.lines.join(";"), /their family elder "OLD ADA" just died at age 60/);
+  assert.deepEqual(scored.find((x) => x.agent.agentId === "a03")!.lines, []);
+});
+
+test("normaliseSalience: smoothed distribution", () => {
+  const n = normaliseSalience([0, 0, 0]);
+  assert.ok(n.every((x) => Math.abs(x - 1 / 3) < 1e-9));
+  const r = normaliseSalience([0.9, 0, 0, 0]);
+  assert.ok(r[0] - r[1] < 0.1, "routine differences stay small");
+  const m = normaliseSalience([9, 0, 0, 0]);
+  assert.ok(m[0] - m[1] > 0.35, "big differences show");
+  assert.ok(Math.abs(normaliseSalience([5, 1, Number.NaN, -3]).reduce((a, b) => a + b, 0) - 1) < 1e-9);
+});
+
+test("blendVerdict: blends Jev with salience; major developments skip the margin", () => {
+  const o = { switchP: 0.7, switchMargin: 0.15, weight: 0.5 };
+  const flat = { a01: 0.16, a02: 0.31, a03: 0.27, a04: 0.26 }; // the live test's nearly flat distribution
+  const c = (sal: number[], major: boolean[] = []) => ["a01", "a02", "a03", "a04"].map((id, i) => ({ id, salience: sal[i] ?? 0, major: major[i] ?? false }));
+  // routine activity elsewhere, flat Jev: stay even with a confident switch.noul
+  const routine = blendVerdict(jevAnswers("a02", flat, 0.9), "a01", c([0, 1.3, 0.6, 0.3]), o);
+  assert.ok(routine.ok && routine.id === "a01" && !routine.switched, JSON.stringify(routine));
+  // components are reported
+  const k = routine.components.a02;
+  assert.equal(k.pJev, 0.31);
+  assert.ok(Math.abs(k.combined - (0.5 * 0.31 + 0.5 * k.salienceNorm)) < 1e-3);
+  // salience breaks Jev's tie: a clearly notable rival wins the combined margin
+  const notable = blendVerdict(jevAnswers("a02", flat, 0.9), "a01", c([0, 9, 0, 0]), o);
+  assert.ok(notable.ok && notable.id === "a02" && notable.switched, JSON.stringify(notable));
+  // ...but not without switch.noul
+  const lowP = blendVerdict(jevAnswers("a02", flat, 0.5), "a01", c([0, 9, 0, 0]), o);
+  assert.ok(lowP.ok && lowP.id === "a01" && !lowP.switched);
+  // a major development skips the margin: even if Jev and salience don't put it on top
+  const major = blendVerdict(jevAnswers("a02", flat, 0.8), "a01", c([0, 2, 0, 3], [false, false, false, true]), o);
+  assert.ok(major.ok && major.id === "a04" && major.switched && /major/.test(major.why), JSON.stringify(major));
+  // ...unless the current focus has its own
+  const both = blendVerdict(jevAnswers("a02", flat, 0.8), "a01", c([5, 2, 0, 5], [true, false, false, true]), o);
+  assert.ok(both.ok && both.id === "a01" && !both.switched, JSON.stringify(both));
+  // two major rivals: the better combined one
+  const two = blendVerdict(jevAnswers("a02", flat, 0.8), "a01", c([0, 5, 0, 5], [false, true, false, true]), o);
+  assert.ok(two.ok && two.id === "a02");
+  // no current focus: the best combined score (not just Jev's choice)
+  const init = blendVerdict(jevAnswers("a02", flat), null, c([0, 0, 0, 9]), o);
+  assert.ok(init.ok && init.id === "a04" && init.switched);
+  // weight 1 = Jev only
+  const j1 = blendVerdict(jevAnswers("a02", flat), null, c([0, 0, 0, 9]), { ...o, weight: 1 });
+  assert.ok(j1.ok && j1.id === "a02");
+  // malformed
+  assert.equal(blendVerdict({}, "a01", c([]), o).ok, false);
+  assert.equal(blendVerdict(jevAnswers("a99", { a99: 1 }, 0.9), "a01", c([]), o).ok, false);
+  assert.equal(blendVerdict(jevAnswers("a02", flat), "a01", c([0, 9]), o).ok, false, "no switch answer");
+  assert.equal(blendVerdict({ focus: { type: "choice", choice: "a02" }, switch: { type: "noul", noul: 0.9 } }, "a01", c([]), o).ok, false, "no probabilities");
+});
+
+test("Jev director: an elder near death elsewhere wins after the dwell; routine activity doesn't; components are logged", async () => {
+  const flat = { a01: 0.24, a02: 0.26, a03: 0.25, a04: 0.25 };
+  const s = setup([agent("a01", { generation: 2 }), agent("a02", { generation: 2 }), agent("a03", { generation: 2 }), agent("a04", { generation: 2 })], { engine: "jev" });
+  s.jev!.replies.push(jevAnswers("a01", { a01: 0.4, a02: 0.2, a03: 0.2, a04: 0.2 }));
+  await s.at(0);
+  assert.equal(s.d.focus.agentId, "a01");
+  // routine activity elsewhere for several decisions: no switch
+  for (let i = 0; i < 6; i++) {
+    s.ev("action", "a02", "go (3, 4) -> walked to (3, 4)");
+    s.ev("action", "a03", "use (3, 4) -> use: tile (3,4) Gooseberry Bush -> Gooseberry Bush; holding nothing -> nothing");
+    s.ev("say", "a04", "HI", { heardBy: ["a02"] });
+    s.jev!.replies.push(jevAnswers("a02", flat, 0.9));
+    await s.at(i === 0 ? 50_000 : 10_000);
+  }
+  assert.equal(s.d.focus.agentId, "a01");
+  assert.equal(s.events.length, 1);
+  // a03 becomes an elder near the end of their life: major, skips the margin even with flat Jev
+  s.world.agents[2] = agent("a03", { generation: 2, age: 57 });
+  s.jev!.replies.push(jevAnswers("a02", flat, 0.8));
+  await s.at(10_000);
+  assert.equal(s.d.focus.agentId, "a03");
+  const rec = s.records.filter((x) => x.via === "jev").at(-1)! as any;
+  assert.equal(rec.switched, true);
+  assert.match(rec.why, /major/);
+  assert.equal(rec.weight, 0.5);
+  assert.deepEqual(Object.keys(rec.components).sort(), ["a01", "a02", "a03", "a04"]);
+  assert.equal(rec.components.a03.major, true);
+  assert.ok(typeof rec.components.a03.combined === "number" && typeof rec.components.a03.salienceNorm === "number");
+  const st = s.jev!.calls.at(-1)!.state as any;
+  assert.match(st.characters.find((c: any) => c.id === "a03").major_development, /near the end of their life \(age 57/);
+  assert.match((s.jev!.calls.at(-1)!.questions.focus as any).criteria.a03, /Major development: near the end of their life/);
+  // a first-time craft elsewhere during the dwell: no call, no switch (min dwell holds)
+  s.ev("action", "a04", CRAFT_PROGRESS);
+  const calls = s.jev!.calls.length;
+  await s.at(10_000);
+  await s.at(10_000);
+  assert.equal(s.jev!.calls.length, calls);
+  assert.equal(s.d.focus.agentId, "a03");
+  // after the dwell: the focus has its own major development, so no bypass for a04
+  s.jev!.replies.push(jevAnswers("a04", { a01: 0.2, a02: 0.2, a03: 0.28, a04: 0.32 }, 0.9));
+  await s.at(30_000);
+  assert.equal(s.jev!.calls.length, calls + 1);
+  assert.equal(s.d.focus.agentId, "a03");
+});
+
+test("heuristic: a major development elsewhere wins after the dwell, routine activity doesn't", async () => {
+  const s = setup([agent("a01", { generation: 2 }), agent("a02", { generation: 2 }), agent("a03", { generation: 2 })], { engine: "heuristic" });
+  await s.at(0);
+  assert.equal(s.d.focus.agentId, "a01");
+  for (let i = 0; i < 5; i++) {
+    s.ev("action", "a02", "go (3, 4) -> walked to (3, 4)");
+    s.ev("action", "a03", "use (3, 4) -> use: tile (3,4) Gooseberry Bush -> Gooseberry Bush; holding nothing -> nothing");
+    await s.at(i === 0 ? 50_000 : 10_000);
+  }
+  assert.equal(s.d.focus.agentId, "a01");
+  s.ev("action", "a03", CRAFT_PROGRESS);
+  await s.at(10_000);
+  assert.equal(s.d.focus.agentId, "a03");
+});
+
+test("instructions and prompt mention big changes, briefly", () => {
+  for (const t of [JEV_SWITCH_INSTRUCTIONS, JEV_FOCUS_INSTRUCTIONS, DIRECTOR_SYSTEM]) {
+    assert.match(t, /elder/);
+    assert.match(t, /first time/);
+    assert.match(t, /founder/);
+  }
+  assert.match(JEV_SWITCH_INSTRUCTIONS, /routine foraging and wandering are not/);
+  assert.ok(JEV_SWITCH_INSTRUCTIONS.length < 320 && JEV_FOCUS_INSTRUCTIONS.length < 320);
+  const s = setup([agent("a01", { generation: 2 }), agent("a02", { generation: 2, age: 56 })]);
+  const p = s.d.buildPrompt(s.world, s.d.score(s.world, s.world.agents), 0);
+  assert.match(p, /MAJOR DEVELOPMENT: near the end of their life \(age 56/);
 });
