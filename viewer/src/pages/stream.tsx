@@ -351,7 +351,7 @@ function Following(p: FollowingProps) {
   const tags = traitTags(life?.traits ?? agent?.traits ?? null, p.dims);
   const since = life?.bornAt ?? 0;
   const thoughtEv = recentOf(p.events, agent?.agentId, "thought", since, 1)[0];
-  const said = recentOf(p.events, agent?.agentId, "say", since, 4);
+  const said = recentOf(p.events, agent?.agentId, "say", since, 3);
   const agentName = (id: string) => displayName(p.agents.find((a) => a.agentId === id)?.name, "someone");
   const thought = agent?.lifeId === life?.lifeId || !life ? (agent?.lastThought ?? thoughtEv?.text ?? null) : (thoughtEv?.text ?? null);
 
