@@ -144,11 +144,13 @@ export function interventions(cfg: Config, s: AgentSpecSettings): AgentSpecInter
   const L = OBSERVATION_LIMITS;
   const list: AgentSpecIntervention[] = [
     // human-UI equivalent: what the official client gives a human, as text
-    { id: "pathing", name: "Click-to-walk pathfinding", category: "human-ui", on: true, detail: "walking and auto-approach before using something; paths avoid known dangerous animals" },
+    { id: "pathing", name: "Click-to-walk pathfinding", category: "human-ui", on: true, detail: "walking and auto-approach before using something; paths keep a jump (4 tiles) from known dangerous animals" },
     { id: "screen-as-text", name: "The screen as text", category: "human-ui", on: true, detail: `own body, wounds and sickness; people within ${L.peopleRadius} tiles; things within ${L.viewRadius}; hunger and heat as numbers` },
     { id: "food-rate", name: "Food drain rate", category: "human-ui", on: true, detail: "how fast food drains and when it runs out, in turns (a human watches the bar)" },
     { id: "home", name: "Home Marker arrow", category: "human-ui", on: true, detail: "position and direction of the family's Home Marker, as the client tracks it" },
     { id: "water-fire", name: "Nearest water and fire", category: "human-ui", on: true, detail: `within ${L.resourceRadius} tiles, with direction` },
+    { id: "timers", name: "Timers on short-lived things", category: "human-ui", on: true, detail: "fire, coals, tinder, hot iron, ripe crops and held items that change on their own within 5 minutes: what they become and in how many turns (a human sees the fire shrink)" },
+    { id: "danger", name: "Danger line", category: "human-ui", on: true, detail: `dangerous animals within ${L.viewRadius} tiles, with distance and direction; paths keep 4 tiles (a jump) away` },
     { id: "action-lists", name: "Action lists", category: "human-ui", on: cfg.actionListMax > 1, detail: `up to ${cfg.actionListMax} actions back to back, like quick clicks; stops at a failure or an event` },
     { id: "stale-check", name: "Stale-target check", category: "human-ui", on: true, detail: "a target that changed while the model was thinking is not acted on; the model is told" },
     { id: "turns", name: "Durations in turns", category: "human-ui", on: true, detail: "every time is converted from game seconds into decision turns" },

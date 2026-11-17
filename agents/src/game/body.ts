@@ -16,6 +16,12 @@ const MAX_STEP_RANGE = 15; // server rejects deltas beyond +/-16
 const DANGER_DETOUR = 24;
 /** how far around us dangerous animals are taken into account when pathing */
 const DANGER_SCAN = 24;
+/**
+ * Tiles a dangerous animal can cover in one move: wolf, boar, bear and snake
+ * transitions have desiredMoveDist 4 in OneLifeData7 (not in our data dump),
+ * every 3 s (snake 10 s). Paths keep this far away, or attack distance + 1 if larger.
+ */
+export const ANIMAL_JUMP_TILES = 4;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export class Body {
@@ -57,7 +63,8 @@ export class Body {
   }
 
   /**
-   * Tiles near known dangerous animals (within their attack distance + 1),
+   * Tiles near known dangerous animals (within the distance they jump in one
+   * move, or their attack distance + 1 if larger),
    * within DANGER_SCAN of `from`: tile key -> the animal's tile and id.
    */
   dangerZone(from: Pos): Map<string, { x: number; y: number; id: number }> {
@@ -68,7 +75,8 @@ export class Body {
         const id = this.world.objAt(x, y).id;
         const r = this.gd.dangerRadius(id);
         if (!r) continue;
-        for (let ry = -r - 1; ry <= r + 1; ry++) for (let rx = -r - 1; rx <= r + 1; rx++) m.set(`${x + rx},${y + ry}`, { x, y, id });
+        const k = Math.max(r + 1, ANIMAL_JUMP_TILES);
+        for (let ry = -k; ry <= k; ry++) for (let rx = -k; rx <= k; rx++) m.set(`${x + rx},${y + ry}`, { x, y, id });
       }
     return m;
   }

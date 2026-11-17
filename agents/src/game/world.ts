@@ -19,7 +19,20 @@ export interface Cell {
   t: number; // ms when last updated
   /** player whose action last changed this cell (MX responsible id), if any */
   by?: number;
+  /** wall ms since the object here has been this id (for decay timers) */
+  since?: number;
+  /** true if we saw it appear (MX); false if it was already there when first seen */
+  sinceExact?: boolean;
 }
+
+/** When an object came to be, as far as this client knows: wall ms, and whether we saw it happen. */
+export interface Since {
+  t: number;
+  exact: boolean;
+}
+
+/** an object that left a cell or our hands within this many ms is the same one turning up elsewhere */
+const HANDOFF_MS = 3000;
 
 export interface Player {
   id: number;
@@ -137,11 +150,45 @@ export class World {
   timeScale = config.timeScale;
   private warnedTimeScale = false;
   private firstChunk = true;
+  /** when our held object became the one we hold (decay timers; a picked-up item keeps its timer) */
+  heldSince: Since | null = null;
+  /** objects that just left a cell or our hands, by id: their timers carry over when they turn up again */
+  private handoff = new Map<number, Since & { at: number }>();
 
   constructor(private gd: GameData, private ev: WorldEvents = {}) {}
 
   get self(): Player | undefined {
     return this.selfId == null ? undefined : this.players.get(this.selfId);
+  }
+
+  /**
+   * When an object that just turned up (in a cell or in our hands) came to
+   * be: if the same kind just left our hands or a cell (picked up, dropped),
+   * it's that object and keeps its age; if `near` (our tile) has one next to
+   * it, the pickup's map update hasn't arrived yet; else it is new now.
+   */
+  private arrivalOf(id: number, now: number, near?: [number, number]): Since {
+    if (!(id > 0)) return { t: now, exact: true };
+    const h = this.handoff.get(id);
+    if (h && now - h.at < HANDOFF_MS) {
+      this.handoff.delete(id);
+      return { t: h.t, exact: h.exact };
+    }
+    const me = this.self;
+    if (!near && me && me.held.id === id && this.heldSince) return { ...this.heldSince };
+    if (near)
+      for (let dy = -1; dy <= 1; dy++)
+        for (let dx = -1; dx <= 1; dx++) {
+          const c = this.cells.get(`${near[0] + dx},${near[1] + dy}`);
+          if (c && c.obj.id === id && c.since != null) return { t: c.since, exact: !!c.sinceExact };
+        }
+    return { t: now, exact: true };
+  }
+
+  /** When the object at x,y came to be (null if unknown). */
+  sinceAt(x: number, y: number): Since | null {
+    const c = this.cell(x, y);
+    return c && c.since != null ? { t: c.since, exact: !!c.sinceExact } : null;
   }
 
   cell(x: number, y: number): Cell | undefined {
@@ -210,7 +257,11 @@ export class World {
         for (let cy = 0; cy < chunk.h; cy++)
           for (let cx = 0; cx < chunk.w; cx++) {
             const c = chunk.cells[cy * chunk.w + cx];
-            if (c) this.cells.set(`${chunk.x + cx},${chunk.y + cy}`, { biome: c.biome, floor: c.floor, obj: c.obj, t: now });
+            if (!c) continue;
+            const k = `${chunk.x + cx},${chunk.y + cy}`;
+            const prev = this.cells.get(k);
+            const keep = prev && prev.obj.id === c.obj.id && prev.since != null;
+            this.cells.set(k, { biome: c.biome, floor: c.floor, obj: c.obj, t: now, since: keep ? prev.since : now, sinceExact: keep ? prev.sinceExact : false });
           }
         if (this.firstChunk) {
           this.firstChunk = false;
@@ -223,12 +274,15 @@ export class World {
           const k = `${ch.x},${ch.y}`;
           const prev = this.cells.get(k);
           const by = ch.responsibleId < -1 ? -ch.responsibleId : ch.responsibleId;
-          this.cells.set(k, { biome: prev?.biome ?? -1, floor: ch.floor, obj: ch.obj, t: now, by: by > 0 ? by : undefined });
+          const same = prev && prev.obj.id === ch.obj.id && prev.since != null;
+          if (!same && prev && prev.obj.id > 0 && prev.since != null) this.handoff.set(prev.obj.id, { t: prev.since, exact: !!prev.sinceExact, at: now });
+          const since = same ? { t: prev.since!, exact: !!prev.sinceExact } : this.arrivalOf(ch.obj.id, now);
+          this.cells.set(k, { biome: prev?.biome ?? -1, floor: ch.floor, obj: ch.obj, t: now, by: by > 0 ? by : undefined, since: since.t, sinceExact: since.exact });
           if (ch.from) {
             // moving object (animal) left its old cell
             const fk = `${ch.from.x},${ch.from.y}`;
             const fc = this.cells.get(fk);
-            if (fc && fc.obj.id === ch.obj.id) this.cells.set(fk, { ...fc, obj: EMPTY, t: now });
+            if (fc && fc.obj.id === ch.obj.id) this.cells.set(fk, { ...fc, obj: EMPTY, t: now, since: now, sinceExact: true });
           }
           this.trackPlacedHome(ch.x, ch.y, prev?.obj.id ?? 0, ch.obj.id, ch.responsibleId);
           this.ev.onMapChange?.(ch.x, ch.y, prev?.obj ?? null, ch.obj, ch.responsibleId);
@@ -400,6 +454,10 @@ export class World {
     if (!this.warnedTimeScale && u.ageRate > 0 && Math.abs(u.ageRate / (STOCK_SECONDS_PER_YEAR * this.timeScale) - 1) > 0.05) {
       this.warnedTimeScale = true;
       console.warn(`TIME_SCALE mismatch: server reports ${u.ageRate} s/year, client TIME_SCALE=${this.timeScale} expects ${STOCK_SECONDS_PER_YEAR * this.timeScale}`);
+    }
+    if (u.id === this.selfId && (isNew || p.held.id !== u.held.id || !this.heldSince)) {
+      if (!isNew && p.held.id > 0 && this.heldSince) this.handoff.set(p.held.id, { ...this.heldSince, at: now });
+      this.heldSince = isNew && u.held.id > 0 ? { t: now, exact: false } : this.arrivalOf(u.held.id, now, [u.x, u.y]);
     }
     p.held = u.held;
     p.clothing = u.clothing;

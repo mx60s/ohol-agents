@@ -4,7 +4,7 @@
 // Order: what changes rarely first (identity, home), what changes every turn
 // last, so consecutive prompts share a long prefix. Durations are in turns.
 
-import type { World, Player } from "../game/world.ts";
+import type { World, Player, Since } from "../game/world.ts";
 import type { GameData } from "../game/gameData.ts";
 import { DEFAULT_FOOD_BONUS_S, drainSecondsPerPip, newbornWindowSeconds } from "./prompt.ts";
 import { sayLimit } from "../game/body.ts";
@@ -22,6 +22,8 @@ const MAX_HINTS = 8;
 /** recent action results shown (an actions list adds one line per step) */
 const HISTORY_SHOWN = 8;
 const FERTILE_MIN = 14, FERTILE_MAX = 40;
+/** timers are shown for things that change on their own within this many game seconds */
+const TIMER_MAX_S = 300;
 
 export interface FoodSource {
   x: number;
@@ -181,7 +183,8 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
   const worn = me.clothing.map((c, i) => (c.id ? `${["hat", "tunic", "front shoe", "back shoe", "bottom", "backpack"][i]}: ${gd.describeStack(c)}` : null)).filter(Boolean);
   const cond = conditionLine(w, gd, me, clock);
   if (cond) L.push(cond);
-  L.push(`Holding: ${heldText(w, gd, me)}. Wearing: ${worn.length ? worn.join(", ") : "nothing"}.`);
+  const heldTimer = me.held.id > 0 && w.heldSince ? decayTimer(gd, me.held.id, w.heldSince, now, clock) : null;
+  L.push(`Holding: ${heldText(w, gd, me)}${heldTimer ? ` (${heldTimer})` : ""}. Wearing: ${worn.length ? worn.join(", ") : "nothing"}.`);
   // the official client's speech box stops accepting letters at this length (getSayLimit)
   if (age < 20) L.push(`Speech: at your age you can say at most ${sayLimit(age)} letters.`);
   if (w.craving) L.push(`Craving: ${gd.name(w.craving)} (bonus food if eaten).`);
@@ -189,7 +192,9 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
   if (under.id) L.push(`Under you: ${gd.describeStack(under)}.`);
 
   // --- resources: water, warmth, food
-  L.push(...resourceLines(w, gd, pos, o.foodSources ?? []));
+  L.push(...resourceLines(w, gd, pos, o.foodSources ?? [], now, clock));
+  const danger = dangerLine(w, gd, pos);
+  if (danger) L.push(danger);
 
   // --- people
   const people = [...w.players.values()].filter((p) => p.id !== me.id && dist(pos, w.posOf(p, now)) <= VIEW_RADIUS + 4);
@@ -262,7 +267,8 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
   for (const [name, g] of sorted.slice(0, MAX_KINDS)) {
     g.pos.sort((a, b) => dist(pos, a) - dist(pos, b));
     const shown = g.pos.slice(0, 2).map((p) => `(${p[0]}, ${p[1]})`).join(" ");
-    L.push(`- ${name}${g.pos.length > 1 ? ` x${g.pos.length}` : ""}: ${shown}`);
+    const timer = cellTimer(w, gd, g.pos[0], now, clock);
+    L.push(`- ${name}${g.pos.length > 1 ? ` x${g.pos.length}` : ""}: ${shown}${timer ? ` (${g.pos.length > 1 ? "nearest " : ""}${timer})` : ""}`);
   }
   if (sorted.length > MAX_KINDS) L.push(`- ...and ${sorted.length - MAX_KINDS} more kinds`);
 
@@ -306,7 +312,7 @@ function homeLine(w: World, pos: [number, number], isEve: boolean): string {
 }
 
 /** Nearest water and heat, and how much hand-pickable food is left nearby. */
-function resourceLines(w: World, gd: GameData, pos: [number, number], food: FoodSource[]): string[] {
+function resourceLines(w: World, gd: GameData, pos: [number, number], food: FoodSource[], now: number, clock: TurnClock): string[] {
   let water: { id: number; p: [number, number]; d: number } | null = null;
   let heat: { id: number; p: [number, number]; d: number } | null = null;
   for (let dy = -RESOURCE_RADIUS; dy <= RESOURCE_RADIUS; dy++)
@@ -320,7 +326,8 @@ function resourceLines(w: World, gd: GameData, pos: [number, number], food: Food
     }
   const out: string[] = [];
   const at = (r: { id: number; p: [number, number] }) => `${gd.name(r.id)} at (${r.p[0]}, ${r.p[1]}), ${direction(pos, r.p)}`;
-  out.push(`Water: ${water ? at(water) : `none within ${RESOURCE_RADIUS} tiles`}. Fire/heat: ${heat ? at(heat) : `none within ${RESOURCE_RADIUS} tiles`}.`);
+  const heatTimer = heat ? cellTimer(w, gd, heat.p, now, clock) : null;
+  out.push(`Water: ${water ? at(water) : `none within ${RESOURCE_RADIUS} tiles`}. Fire/heat: ${heat ? `${at(heat)}${heatTimer ? ` (${heatTimer})` : ""}` : `none within ${RESOURCE_RADIUS} tiles`}.`);
   if (!food.length) out.push(`Food by hand: none within ${RESOURCE_RADIUS} tiles.`);
   else {
     const totals = new Map<number, { n: number; src: number }>();
@@ -335,6 +342,47 @@ function resourceLines(w: World, gd: GameData, pos: [number, number], food: Food
     out.push(`Food by hand within ${RESOURCE_RADIUS}: ${sum.join(", ")}. Nearest: ${near.join("; ")}.`);
   }
   return out;
+}
+
+/**
+ * "becomes Hot Coals in about 7 turns" / "gone within 15 turns" for something
+ * that changes on its own within TIMER_MAX_S game seconds (fire, coals,
+ * tinder, a firing kiln, hot iron, a ripe carrot row, a leaf). A human sees
+ * the fire shrink; this is the same information as text. Decay times are game
+ * seconds from the game data; `since` is when this client saw the object
+ * appear (wall ms), so the elapsed game time is its age / timeScale. "within"
+ * when the object was already there when first seen (its true age unknown).
+ * Moving animals and things that only cycle into themselves get no timer.
+ */
+export function decayTimer(gd: GameData, id: number, since: Since, now: number, clock: TurnClock): string | null {
+  const t = id > 0 ? gd.transition(-1, id) : undefined;
+  if (!t || !(t.autoDecaySeconds > 0 && t.autoDecaySeconds <= TIMER_MAX_S) || t.move !== 0) return null;
+  if (t.newTarget > 0 && gd.name(t.newTarget) === gd.name(id)) return null;
+  const left = Math.max(0, t.autoDecaySeconds - Math.max(0, now - since.t) / 1000 / clock.timeScale);
+  const when = since.exact ? `in ${turnsText(left, clock)}` : `within ${turnsText(t.autoDecaySeconds, clock).replace("about ", "")}`;
+  return t.newTarget > 0 ? `becomes ${gd.name(t.newTarget)} ${when}` : `gone ${when}`;
+}
+
+function cellTimer(w: World, gd: GameData, p: [number, number], now: number, clock: TurnClock): string | null {
+  const since = w.sinceAt(p[0], p[1]);
+  return since ? decayTimer(gd, w.objAt(p[0], p[1]).id, since, now, clock) : null;
+}
+
+/**
+ * Dangerous animals in view (wolf, boar, bear, snake: GameData.dangerRadius),
+ * nearest first. A human sees them on screen.
+ */
+export function dangerLine(w: World, gd: GameData, pos: [number, number]): string | null {
+  const found: { id: number; p: [number, number]; d: number }[] = [];
+  for (let dy = -VIEW_RADIUS; dy <= VIEW_RADIUS; dy++)
+    for (let dx = -VIEW_RADIUS; dx <= VIEW_RADIUS; dx++) {
+      const id = w.objAt(pos[0] + dx, pos[1] + dy).id;
+      if (id > 0 && gd.dangerRadius(id) > 0) found.push({ id, p: [pos[0] + dx, pos[1] + dy], d: Math.max(Math.abs(dx), Math.abs(dy)) });
+    }
+  if (!found.length) return null;
+  found.sort((a, b) => a.d - b.d);
+  const list = found.slice(0, 4).map((f) => `${gd.name(f.id)} at (${f.p[0]}, ${f.p[1]}), ${direction(pos, f.p)}`);
+  return `DANGER: ${list.join("; ")}${found.length > 4 ? ` (and ${found.length - 4} more)` : ""}. Keep your distance: they move up to 4 tiles at a jump, and a bite wounds you.`;
 }
 
 function heldText(w: World, gd: GameData, p: Player): string {

@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { GameData } from "./gameData.ts";
-import { Body, sayLimit } from "./body.ts";
+import { ANIMAL_JUMP_TILES, Body, sayLimit } from "./body.ts";
 import { FakeGame } from "./fakeGame.ts";
 
 const gd = new GameData();
@@ -96,8 +96,9 @@ test("pathing goes around a dangerous animal when there is room", async () => {
   const body = new Body(g.conn, g.world, gd);
   const r = await body.walkTo([[10, 0]]);
   assert.equal(r, "arrived");
-  const close = walked(g).filter(([x, y]) => Math.max(Math.abs(x - 5), Math.abs(y)) <= 2);
-  assert.deepEqual(close, [], "never within 2 tiles of the boar");
+  const close = walked(g).filter(([x, y]) => Math.max(Math.abs(x - 5), Math.abs(y)) <= ANIMAL_JUMP_TILES);
+  assert.equal(ANIMAL_JUMP_TILES, 4);
+  assert.deepEqual(close, [], "never within a boar's jump (4 tiles)");
   assert.deepEqual(body.takeNotes(), []);
 });
 

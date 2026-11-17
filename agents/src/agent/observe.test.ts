@@ -309,3 +309,67 @@ test("flowers: own flower after the identity line, each nearby person's inside t
   assert.match(plain, /^- #2 unnamed \(man, 24\) /m);
   assert.match(systemPromptFor({}), /Everyone wears a unique flower in their hair that others can see\./);
 });
+
+// --- decay timers (a human sees the fire shrink) and the danger line
+
+const obsAt = (g: FakeGame, now: number, clk = clock) => buildObservation(g.world, gd, { recipeHints: false, history: [], notebook: [], pastLifeNotes: [], goal: null, clock: clk, now });
+
+test("timers: a fire we saw lit counts down in turns, in game time scaled by TIME_SCALE", () => {
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
+  g.start();
+  const t0 = Date.now();
+  g.world.handle({ type: "MX", changes: [{ x: 2, y: 0, floor: 0, obj: { id: id("Fire"), contained: [] }, responsibleId: 1 }] });
+  // Fire -> Hot Coals after 60 game s. At k=3, 60 wall s later 20 game s have passed: 40 left = 120 wall s = 15 turns of 8 s
+  const k3 = { cycleMs: 8000, timeScale: 3 };
+  const obs = obsAt(g, t0 + 60_000, k3);
+  assert.match(obs, /^- Fire: \(2, 0\) \(becomes Hot Coals in about 15 turns\)$/m);
+  assert.match(obs, /Fire\/heat: Fire at \(2, 0\), 2 tiles E \(becomes Hot Coals in about 15 turns\)/);
+  // later the coals, then ashes, each with their own timer
+  g.world.handle({ type: "MX", changes: [{ x: 2, y: 0, floor: 0, obj: { id: id("Hot Coals"), contained: [] }, responsibleId: -1 }] });
+  assert.match(obsAt(g, Date.now(), clock), /^- Hot Coals: \(2, 0\) \(becomes Ashes in about 15 turns\)$/m);
+});
+
+test("timers: something already there when first seen gets an upper bound; lasting things get none", () => {
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
+  g.setTile(3, 0, id("Fire"));
+  g.setTile(0, 3, id("Big Hard Rock"));
+  g.start();
+  const obs = obsAt(g, Date.now());
+  assert.match(obs, /^- Fire: \(3, 0\) \(becomes Hot Coals within 8 turns\)$/m, "60 s at 8 s per turn");
+  assert.match(obs, /^- Big Hard Rock: \(0, 3\)$/m);
+});
+
+test("timers: a held Leaf keeps the age it had on the ground, and keeps it when dropped", async () => {
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
+  g.start();
+  g.world.handle({ type: "MX", changes: [{ x: 1, y: 0, floor: 0, obj: { id: id("Leaf"), contained: [] }, responsibleId: 1 }] });
+  g.setTile(1, 0, id("Leaf"));
+  const born = Date.now() - 56_000; // pretend it appeared 56 s ago (Leaf lasts 120 s)
+  g.world.cell(1, 0)!.since = born;
+  const body = new Body(g.conn, g.world, gd);
+  await body.use(1, 0);
+  assert.equal(g.world.self!.held.id, id("Leaf"));
+  assert.equal(g.world.heldSince?.t, born);
+  assert.match(obsAt(g, Date.now()), /Holding: Leaf \(gone in about 8 turns\)\./, "~64 s left at 8 s per turn");
+  await body.drop(1, 0);
+  assert.equal(g.world.sinceAt(1, 0)?.t, born);
+});
+
+test("danger line: dangerous animals in view with distance and direction; none, no line", () => {
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
+  g.setTile(5, 0, id("Wild Boar"));
+  g.setTile(-2, -9, id("Wolf"));
+  g.setTile(0, 30, id("Wolf")); // out of view
+  g.start();
+  const obs = obsAt(g, Date.now());
+  assert.match(obs, /^DANGER: Wild Boar at \(5, 0\), 5 tiles E; Wolf at \(-2, -9\), 9 tiles S\. Keep your distance: they move up to 4 tiles at a jump, and a bite wounds you\.$/m);
+  assert.doesNotMatch(obs, /Wild Boar: \(5, 0\) \(/, "no timer on a moving animal");
+  const calm = new FakeGame(gd);
+  calm.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
+  calm.start();
+  assert.doesNotMatch(obsAt(calm, Date.now()), /DANGER/);
+});
