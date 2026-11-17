@@ -76,6 +76,8 @@ export const config = {
   /** if set, POST /api/halt?token=<this> halts the run */
   controlToken: env.CONTROL_TOKEN ?? "",
   port: num("PORT", 8787),
+  /** max concurrent SSE (/api/stream) clients; more get 503 */
+  sseMaxClients: num("SSE_MAX_CLIENTS", 200),
   logDir: env.LOG_DIR ?? path.join(root, "agents/logs"),
   /** ms between agent logins, so the first one becomes Eve and others are born to her */
   loginStaggerMs: num("LOGIN_STAGGER_MS", 20000),

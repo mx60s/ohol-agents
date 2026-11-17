@@ -10,7 +10,7 @@ if (!config.llmApiKey) {
 
 const gd = new GameData();
 const runs = new RunController(config, gd);
-startApi(config.port, runs, gd, config.controlToken);
+startApi(config.port, runs, gd, config.controlToken, { maxSseClients: config.sseMaxClients });
 if (config.autostart) runs.start();
 else console.log("AUTOSTART=0: idle until POST /api/start?token=...");
 

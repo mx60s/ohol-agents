@@ -1,6 +1,7 @@
 // HTTP API for the viewer. Contract: src/api-types.ts.
 
 import http from "node:http";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,15 +27,38 @@ function serveStatic(pathname: string, res: http.ServerResponse): boolean {
   return true;
 }
 
-export function startApi(port: number, runs: RunController, gd: GameData, cfgToken = "") {
+export interface ApiOptions {
+  /** max concurrent /api/stream clients; more get 503 (default 200) */
+  maxSseClients?: number;
+  /** drop an SSE client whose unsent buffer exceeds this (a stalled reader), bytes (default 1 MiB) */
+  sseMaxBufferBytes?: number;
+}
+
+/** Constant-time token check (compares digests, so length doesn't leak either). */
+export function tokenMatches(given: string, expected: string): boolean {
+  if (!expected) return false;
+  const a = createHash("sha256").update(given).digest();
+  const b = createHash("sha256").update(expected).digest();
+  return timingSafeEqual(a, b);
+}
+
+export function startApi(port: number, runs: RunController, gd: GameData, cfgToken = "", opts: ApiOptions = {}) {
+  const maxSse = opts.maxSseClients ?? 200;
+  const maxBuf = opts.sseMaxBufferBytes ?? 1 << 20;
   const sseClients = new Set<http.ServerResponse>();
-  runs.on("event", (e) => {
-    const line = `data: ${JSON.stringify(e)}\n\n`;
-    for (const c of sseClients) c.write(line);
-  });
-  setInterval(() => {
-    for (const c of sseClients) c.write(": ping\n\n");
-  }, 20000).unref();
+  const broadcast = (chunk: string) => {
+    for (const c of sseClients) {
+      // a client that stopped reading would otherwise buffer every event in memory forever
+      if (c.writableLength > maxBuf || c.destroyed) {
+        sseClients.delete(c);
+        c.destroy();
+        continue;
+      }
+      c.write(chunk);
+    }
+  };
+  runs.on("event", (e) => broadcast(`data: ${JSON.stringify(e)}\n\n`));
+  setInterval(() => broadcast(": ping\n\n"), 20000).unref();
 
   let namesCache: string | null = null;
 
@@ -73,7 +97,7 @@ export function startApi(port: number, runs: RunController, gd: GameData, cfgTok
         case "/api/halt": {
           // token via ?token= or "authorization: Bearer <token>"
           const tok = url.searchParams.get("token") ?? (req.headers.authorization ?? "").replace(/^Bearer\s+/i, "");
-          const authed = runs.openControl || (!!cfgToken && tok === cfgToken);
+          const authed = runs.openControl || tokenMatches(tok, cfgToken);
           if (req.method !== "POST" || !authed) {
             res.statusCode = 403;
             return json({ error: "wrong password" });
@@ -82,6 +106,12 @@ export function startApi(port: number, runs: RunController, gd: GameData, cfgTok
           return json({ ok: !r.startsWith("refused"), result: r });
         }
         case "/api/stream":
+          if (sseClients.size >= maxSse) {
+            res.statusCode = 503;
+            res.setHeader("retry-after", "30");
+            return json({ error: "too many stream clients" });
+          }
+          res.on("error", () => sseClients.delete(res));
           res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
           res.write(": hello\n\n");
           sseClients.add(res);
@@ -95,10 +125,14 @@ export function startApi(port: number, runs: RunController, gd: GameData, cfgTok
           return json({ error: "not found" });
       }
     } catch (e) {
+      console.error("api error", e);
       res.statusCode = 500;
-      json({ error: String(e) });
+      json({ error: "internal error" });
     }
   });
+  // slowloris: a client must send its headers / whole request promptly (SSE responses are unaffected)
+  server.headersTimeout = 15_000;
+  server.requestTimeout = 30_000;
   server.listen(port, () => console.log(`api listening on :${port}`));
   return server;
 }
