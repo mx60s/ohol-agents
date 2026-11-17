@@ -7,7 +7,7 @@
 // and picker. agents/src/flowers.ts is copied verbatim to viewer/src/flowers.ts (a viewer test
 // checks that they match), like api-types.ts. Pure, no imports.
 //
-// Variant = shape x colour (8 x 7 = 56). The colours are saturated flower hues plus white and
+// Variant = shape x colour (11 x 7 = 77). The colours are saturated flower hues plus white and
 // yellow, chosen to sit away from the hair-colour space (hair: OKLCH L 0.66, chroma <= 0.17, any
 // hue, greyed toward #e6e3dc with age): every flower colour is >= 0.07 OKLab from every hair tint (orange, the closest, 0.072)
 // (viewer test), by being much darker+more saturated (red, pink, purple, blue) or much lighter
@@ -36,7 +36,10 @@ export interface Flower {
   label: string;
 }
 
-/** Shapes. The first five are drawn from real OHOL sprites, the rest hand-drawn (viewer/src/ohol/flowerArt.ts). */
+/**
+ * Shapes. The first five are drawn from real OHOL sprites, the other six are AI-generated sprites
+ * in the OHOL style (viewer/public/flowers/, see its README; art in viewer/src/ohol/flower.ts).
+ */
 export const FLOWER_SHAPES: readonly FlowerShape[] = [
   { id: "rose", name: "rose" },
   { id: "wildrose", name: "wild rose" },
@@ -45,8 +48,18 @@ export const FLOWER_SHAPES: readonly FlowerShape[] = [
   { id: "squash", name: "squash blossom" },
   { id: "daisy", name: "daisy" },
   { id: "tulip", name: "tulip" },
-  { id: "bell", name: "bellflower" },
+  { id: "poppy", name: "poppy" },
+  { id: "iris", name: "iris" },
+  { id: "lily", name: "lily" },
+  { id: "forgetmenot", name: "forget-me-not" },
 ];
+
+/**
+ * Retired shape ids -> their replacement, so stored records still render. "daisy" and "tulip"
+ * kept their ids (new art); the hand-drawn bellflower ("bell") became the lily, the other
+ * bell/trumpet-shaped flower.
+ */
+export const LEGACY_FLOWER_SHAPES: Readonly<Record<string, string>> = { bell: "lily" };
 
 export const FLOWER_COLORS: readonly FlowerColor[] = [
   { id: "red", name: "red", hex: "#db000f" },
@@ -110,8 +123,8 @@ export function flowerPreferences(lifeId: string): number[] {
 /**
  * The flower for a new life, given the flowers already worn by the living members of its family.
  * Takes the first variant in the life's own seeded order that shares neither shape nor colour with
- * a living relative; failing that (8+ relatives), one whose colour is new; then any variant nobody
- * wears; with more than 56 living relatives, its first preference (a repeat is unavoidable).
+ * a living relative; failing that (7+ relatives), one whose colour is new; then any variant nobody
+ * wears; with more living relatives than variants (77), its first preference (a repeat is unavoidable).
  * Deterministic: the same lifeId and the same `taken` always give the same flower.
  */
 export function pickFlower(lifeId: string, taken: readonly Pick<Flower, "shape" | "color">[] = []): Flower {
@@ -126,6 +139,20 @@ export function pickFlower(lifeId: string, taken: readonly Pick<Flower, "shape" 
     prefs.find((f) => !pairs.has(`${f.shape}|${f.color}`)) ??
     prefs[0]
   );
+}
+
+/**
+ * A stored flower in today's catalogue: a retired shape id becomes its replacement (with a fresh
+ * label); anything else unchanged. Returns null for a flower that is still unknown afterwards.
+ */
+export function canonicalFlower(f: unknown): Flower | null {
+  if (isKnownFlower(f)) return f;
+  const x = f as Flower | null;
+  if (!x || typeof x !== "object") return null;
+  const shape = LEGACY_FLOWER_SHAPES[x.shape];
+  if (!shape) return null;
+  const out = { shape, color: x.color, label: flowerLabel(shape, x.color) };
+  return isKnownFlower(out) ? out : null;
 }
 
 /** Is this a flower the catalogue knows (shape and colour ids)? */

@@ -5,10 +5,11 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { FLOWER_COLORS, FLOWER_SHAPES, FLOWER_VARIANTS, pickFlower } from "../src/flowers.ts";
+import { FLOWER_COLORS, FLOWER_SHAPES, FLOWER_VARIANTS, LEGACY_FLOWER_SHAPES, pickFlower } from "../src/flowers.ts";
 import { FLOWER_ART, flowerFor, flowersForLives, flowerSizeAtAge, recolorFlowerPixels } from "../src/ohol/flower.ts";
 import { ELDER_HAIR, appearanceFor, hairGreyAmount, hexToRgb, mixHex, oklchToHex, SPAWNABLE_PEOPLE, FEMALE_POOL, MALE_HAIR_POOL } from "../src/ohol/appearance.ts";
 import { composePerson } from "../src/ohol/compose.ts";
+import zlib from "node:zlib";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DIMS = ["openness", "conscientiousness", "extraversion", "agreeableness", "neuroticism"];
@@ -18,11 +19,125 @@ test("the catalogue is shared verbatim with the agents service", { skip: !fs.exi
   assert.equal(fs.readFileSync(path.join(HERE, "../src/flowers.ts"), "utf8"), fs.readFileSync(path.join(HERE, "../../agents/src/flowers.ts"), "utf8"));
 });
 
-test("every shape has art; 6-10 shapes x ~8 colours", () => {
-  for (const s of FLOWER_SHAPES) assert.ok(FLOWER_ART[s.id], s.id);
-  assert.ok(FLOWER_SHAPES.length >= 6 && FLOWER_SHAPES.length <= 10);
-  assert.ok(FLOWER_COLORS.length >= 7 && FLOWER_COLORS.length <= 9);
+test("every shape has art; 11 shapes (5 real OHOL sprites + 6 generated) x 7 colours = 77", () => {
+  for (const s of FLOWER_SHAPES) {
+    const art = FLOWER_ART[s.id];
+    assert.ok(art, s.id);
+    assert.ok((art.sprite !== undefined) !== (art.image !== undefined), `${s.id}: exactly one of sprite / image`);
+  }
+  assert.equal(FLOWER_SHAPES.filter((s) => FLOWER_ART[s.id].sprite !== undefined).length, 5);
+  assert.equal(FLOWER_SHAPES.filter((s) => FLOWER_ART[s.id].image !== undefined).length, 6);
+  assert.equal(FLOWER_COLORS.length, 7);
+  assert.equal(FLOWER_VARIANTS, 77);
   assert.equal(FLOWER_VARIANTS, FLOWER_SHAPES.length * FLOWER_COLORS.length);
+  assert.equal(new Set(FLOWER_SHAPES.map((s) => s.id)).size, FLOWER_SHAPES.length, "unique shape ids");
+  assert.equal(new Set(FLOWER_SHAPES.map((s) => s.name)).size, FLOWER_SHAPES.length, "unique shape names");
+  assert.equal(new Set(FLOWER_COLORS.map((c) => c.id)).size, FLOWER_COLORS.length, "unique colour ids");
+  // stale art entries for retired shapes are gone
+  for (const id of Object.keys(FLOWER_ART)) assert.ok(FLOWER_SHAPES.some((s) => s.id === id), id);
+});
+
+test("old shape ids still render: daisy / tulip keep their ids, bellflower -> lily", () => {
+  const rec = (shape, color, label) => ({ shape, color, label });
+  assert.deepEqual(flowerFor({ lifeId: "r:1", flower: rec("daisy", "white", "white daisy") }), rec("daisy", "white", "white daisy"));
+  assert.deepEqual(flowerFor({ lifeId: "r:1", flower: rec("tulip", "red", "red tulip") }), rec("tulip", "red", "red tulip"));
+  assert.deepEqual(flowerFor({ lifeId: "r:1", flower: rec("bell", "blue", "blue bellflower") }), rec("lily", "blue", "blue lily"));
+  const m = flowersForLives([{ lifeId: "r:1", lineageId: "r:1", bornAt: 0, diedAt: null, flower: rec("bell", "purple", "purple bellflower") }]);
+  assert.deepEqual(m.get("r:1"), rec("lily", "purple", "purple lily"));
+  for (const [from, to] of Object.entries(LEGACY_FLOWER_SHAPES)) {
+    assert.ok(!FLOWER_ART[from], `${from} is retired`);
+    assert.ok(FLOWER_ART[to], `${from} -> ${to} has art`);
+  }
+});
+
+// ------------------------------------------------------------------ generated sprite files
+
+/** Minimal PNG decoder (8-bit RGBA, non-interlaced: what the generated sprites are). */
+function readPng(file) {
+  const buf = fs.readFileSync(file);
+  assert.equal(buf.toString("latin1", 1, 4), "PNG");
+  let pos = 8;
+  let w = 0;
+  let h = 0;
+  const idat = [];
+  while (pos < buf.length) {
+    const len = buf.readUInt32BE(pos);
+    const type = buf.toString("latin1", pos + 4, pos + 8);
+    const body = buf.subarray(pos + 8, pos + 8 + len);
+    if (type === "IHDR") {
+      w = body.readUInt32BE(0);
+      h = body.readUInt32BE(4);
+      assert.equal(body[8], 8, "8-bit");
+      assert.equal(body[9], 6, "RGBA");
+      assert.equal(body[12], 0, "not interlaced");
+    } else if (type === "IDAT") idat.push(body);
+    pos += 12 + len;
+  }
+  const raw = zlib.inflateSync(Buffer.concat(idat));
+  const out = new Uint8Array(w * h * 4); // wraps mod 256, as PNG filters need
+  const stride = w * 4;
+  for (let y = 0; y < h; y++) {
+    const f = raw[y * (stride + 1)];
+    const line = raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1));
+    for (let x = 0; x < stride; x++) {
+      const a = x >= 4 ? out[y * stride + x - 4] : 0;
+      const b = y > 0 ? out[(y - 1) * stride + x] : 0;
+      const c = x >= 4 && y > 0 ? out[(y - 1) * stride + x - 4] : 0;
+      const p = a + b - c;
+      const pr = Math.abs(p - a) <= Math.abs(p - b) && Math.abs(p - a) <= Math.abs(p - c) ? a : Math.abs(p - b) <= Math.abs(p - c) ? b : c;
+      const v = line[x];
+      out[y * stride + x] = f === 0 ? v : f === 1 ? v + a : f === 2 ? v + b : f === 3 ? v + ((a + b) >> 1) : v + pr;
+    }
+  }
+  return { w, h, data: out };
+}
+
+const FLOWER_DIR = path.join(HERE, "..", "public", "flowers");
+
+test("generated sprites: files exist, small trimmed RGBA, white petals that tint to the flower colour", () => {
+  for (const s of FLOWER_SHAPES) {
+    const art = FLOWER_ART[s.id];
+    if (!art.image) continue;
+    const { w, h, data } = readPng(path.join(FLOWER_DIR, art.image));
+    assert.ok(Math.max(w, h) === 64 && Math.min(w, h) >= 40, `${s.id}: ${w}x${h}`);
+    let clear = 0;
+    let solid = 0;
+    for (let i = 3; i < data.length; i += 4) data[i] === 0 ? clear++ : data[i] >= 200 && solid++;
+    assert.ok(clear > 0.1 * w * h && solid > 0.3 * w * h, `${s.id}: transparent background, solid flower`);
+    // touches the edges (trimmed)
+    const alphaAt = (x, y) => data[(y * w + x) * 4 + 3];
+    const rowHas = (y) => Array.from({ length: w }, (_, x) => alphaAt(x, y)).some((a) => a > 0);
+    const colHas = (x) => Array.from({ length: h }, (_, y) => alphaAt(x, y)).some((a) => a > 0);
+    assert.ok(rowHas(0) && rowHas(h - 1) && colHas(0) && colHas(w - 1), `${s.id}: trimmed`);
+    // tinted blue: most non-ink petal pixels become blue
+    const d = new Uint8ClampedArray(data);
+    recolorFlowerPixels(d, w, h, hexToRgb(FLOWER_COLORS.find((c) => c.id === "blue").hex), { keepCentre: art.keepCentre });
+    let blue = 0;
+    let opaque = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i + 3] < 200) continue;
+      opaque++;
+      if (d[i + 2] > d[i] + 40 && d[i + 2] > d[i + 1] + 40) blue++;
+    }
+    assert.ok(blue > 0.4 * opaque, `${s.id}: ${blue}/${opaque} blue`);
+    for (let i = 3; i < d.length; i += 4) assert.equal(d[i], data[i], "alpha unchanged");
+  }
+});
+
+test("keepCentre: the generated daisy keeps its yellow centre on blue, browns it on yellow petals", () => {
+  const { w, h, data } = readPng(path.join(FLOWER_DIR, FLOWER_ART.daisy.image));
+  const centre = (d) => {
+    const o = (Math.floor(h / 2) * w + Math.floor(w / 2)) * 4;
+    return [d[o], d[o + 1], d[o + 2]];
+  };
+  const blue = new Uint8ClampedArray(data);
+  recolorFlowerPixels(blue, w, h, [0.1, 0.27, 0.89], { keepCentre: true });
+  const [r, g, b] = centre(blue);
+  assert.ok(r > 150 && g > 120 && b < 120, `yellow centre kept: ${[r, g, b]}`);
+  const yellow = new Uint8ClampedArray(data);
+  recolorFlowerPixels(yellow, w, h, [1, 0.93, 0.21], { keepCentre: true, warmPetals: true });
+  const [r2, g2, b2] = centre(yellow);
+  assert.ok(r2 < 160 && g2 < 110 && b2 < 60, `brown centre on yellow: ${[r2, g2, b2]}`);
 });
 
 test("flowerFor: deterministic from lifeId; the record's flower wins", () => {
@@ -166,4 +281,26 @@ test("the flower is drawn last-but-held, on the head, at every age, facing and h
   const ap = appearanceFor({ displayId: 19, female: true, lineageId: 5, traits: {}, traitDims: DIMS });
   assert.ok(!composePerson(M, { displayId: 19, age: 25, appearance: ap }).some((o) => o.flower));
   assert.ok(SPAWNABLE_PEOPLE.length);
+});
+
+test("every shape sits on the head: centre inside the head's visible box, never bigger than the head", { skip: !haveAssets && "run npm run assets" }, () => {
+  for (const s of FLOWER_SHAPES)
+    for (const [displayId, female] of [[19, true], [347, false], [FEMALE_POOL[0].id, true], [MALE_HAIR_POOL[0].id, false]])
+      for (const age of [0.5, 5, 25, 60])
+        for (const facingLeft of [false, true]) {
+          const ap = { ...appearanceFor({ displayId, female, lineageId: displayId, traits: {}, traitDims: DIMS, lifeId: `t:${displayId}` }), hairDonorId: displayId, flower: { shape: s.id, color: "red", label: "" } };
+          const ops = composePerson(M, { displayId, age, facingLeft, appearance: ap });
+          const f = ops[ops.length - 1];
+          assert.equal(f.flower?.shape, s.id);
+          const head = ops.find((o) => /^Head/.test(M.sprites[o.sprite]?.n ?? ""));
+          const hs = M.sprites[head.sprite];
+          const sx = head.flip ? -1 : 1;
+          const cx = head.x + sx * (-hs.ax + hs.cx);
+          const cy = head.y + hs.ay - hs.cy;
+          const where = `${s.id} on ${displayId} age ${age} ${facingLeft ? "left" : "right"}`;
+          assert.ok(Math.abs(f.x - cx) < hs.vw / 2 && Math.abs(f.y - cy) < hs.vh / 2, where);
+          assert.ok(f.flower.size <= Math.max(hs.vw, hs.vh), `${where}: ${f.flower.size} vs head ${hs.vw}x${hs.vh}`);
+          if (FLOWER_ART[s.id].sprite !== undefined) assert.equal(f.sprite, FLOWER_ART[s.id].sprite);
+          else assert.equal(f.sprite, -1, "generated art: no OHOL sprite");
+        }
 });

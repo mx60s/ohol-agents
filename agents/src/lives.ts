@@ -8,7 +8,7 @@
 
 import type { DeathRecord, LifeActivity, LifeRecord, LineageRecord, RunEvent, TraitSource, Traits } from "./api-types.ts";
 import { config } from "./config.ts";
-import { isKnownFlower, pickFlower, type Flower } from "./flowers.ts";
+import { canonicalFlower, isKnownFlower, pickFlower, type Flower } from "./flowers.ts";
 import { inheritTraits, sampleEveTraits, type Rng } from "./traits.ts";
 
 /** OHOL: one in-game year per real minute, death of old age at 60. */
@@ -425,13 +425,22 @@ export class LifeBook {
   }
 
   /**
-   * Give a flower to stored lives without a valid one (records from before flowers existed), oldest
-   * birth first: one no same-lineage life wore that was born at or before it and still alive at its
-   * birth (lost lives count until their presumed end). Returns the changed lives.
+   * Bring stored flowers up to date with the catalogue. A retired shape id (flowers.ts
+   * LEGACY_FLOWER_SHAPES, e.g. the old bellflower) becomes its replacement, same colour. Lives
+   * still without a valid flower (records from before flowers existed) get one, oldest birth first:
+   * one no same-lineage life wore that was born at or before it and still alive at its birth (lost
+   * lives count until their presumed end). Returns the changed lives.
    */
   assignMissingFlowers(): LifeCore[] {
     const all = [...this.lives.values()].sort((a, b) => a.bornAt - b.bornAt);
     const out: LifeCore[] = [];
+    for (const l of all) {
+      if (l.flower == null || isKnownFlower(l.flower)) continue;
+      const migrated = canonicalFlower(l.flower);
+      if (!migrated) continue;
+      l.flower = migrated;
+      out.push(l);
+    }
     for (const l of all) {
       if (isKnownFlower(l.flower)) continue;
       const taken: Flower[] = [];

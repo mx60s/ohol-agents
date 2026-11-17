@@ -282,10 +282,18 @@ test("flowers: distinct among living relatives, stable for life, a dead relative
   const now = living().map((l) => `${l.flower!.shape}|${l.flower!.color}`);
   assert.equal(new Set(now).size, now.length);
 
-  // a dead relative's flower is free again: some later baby picks it
+  // reconnect (same body again) keeps the flower
+  const eveFlower = { ...fl("run1:10") };
+  assert.equal(b.apply(R, f.eve("a01", 10)).created, false);
+  assert.deepEqual(fl("run1:10"), eveFlower);
+
+  // a dead relative's flower is free again: some later baby picks it (with only Eve left alive,
+  // so the dead one's shape isn't still worn by a living relative)
+  for (let i = 1; i < 12; i++) b.apply(R, f.death(`k${i}`, 100 + i));
+  b.apply(R, f.death("k20", 200));
   const dead = fl("run1:100");
   let reused = false;
-  for (let i = 0; i < 80 && !reused; i++) {
+  for (let i = 0; i < 200 && !reused; i++) {
     const id = 300 + i;
     b.apply(R, f.child(`r${i}`, id, 10));
     const g = fl(`run1:${id}`);
@@ -293,11 +301,6 @@ test("flowers: distinct among living relatives, stable for life, a dead relative
     b.apply(R, f.death(`r${i}`, id));
   }
   assert.ok(reused, "a later baby can wear a dead relative's flower");
-
-  // reconnect (same body again) keeps the flower
-  const eveFlower = { ...fl("run1:10") };
-  assert.equal(b.apply(R, f.eve("a01", 10)).created, false);
-  assert.deepEqual(fl("run1:10"), eveFlower);
 });
 
 test("assignMissingFlowers: old records get flowers distinct among contemporaries, valid ones untouched", () => {
@@ -314,4 +317,20 @@ test("assignMissingFlowers: old records get flowers distinct among contemporarie
   const keys = [...b.lives.values()].map((l) => `${l.flower!.shape}|${l.flower!.color}`);
   assert.equal(new Set(keys).size, 6);
   assert.equal(b.assignMissingFlowers().length, 0, "idempotent");
+});
+
+test("assignMissingFlowers: retired shapes map to their replacement (bellflower -> lily), daisy/tulip untouched", () => {
+  const b = book();
+  const f = new FakeEvents();
+  b.apply(R, f.eve("a01", 10));
+  b.apply(R, f.child("k0", 100, 10));
+  b.apply(R, f.child("k1", 101, 10));
+  b.get("run1:10")!.flower = { shape: "bell", color: "purple", label: "purple bellflower" };
+  b.get("run1:100")!.flower = { shape: "daisy", color: "white", label: "white daisy" };
+  b.get("run1:101")!.flower = { shape: "tulip", color: "red", label: "red tulip" };
+  const changed = b.assignMissingFlowers();
+  assert.deepEqual(changed.map((l) => l.lifeId), ["run1:10"]);
+  assert.deepEqual(b.get("run1:10")!.flower, { shape: "lily", color: "purple", label: "purple lily" });
+  assert.equal(b.get("run1:100")!.flower!.shape, "daisy");
+  assert.equal(b.get("run1:101")!.flower!.shape, "tulip");
 });

@@ -225,6 +225,11 @@ test("flowers: own flower after the identity line, each nearby person's inside t
   const idx = lines.findIndex((l) => l.startsWith("#1 "));
   assert.equal(lines[idx + 1], "You wear an orange rose in your hair.");
   assert.match(obs, /^- #2 unnamed \(man, 24, blue daisy\) /m);
+  labels[1] = "orange forget-me-not";
+  labels[2] = "blue forget-me-not";
+  const fm = buildObservation(g.world, gd, { ...base, flowerOf: (pid) => labels[pid] ?? null });
+  assert.match(fm, /^You wear an orange forget-me-not in your hair\.$/m);
+  assert.match(fm, /^- #2 unnamed \(man, 24, blue forget-me-not\) /m);
   labels[1] = "red tulip";
   assert.match(buildObservation(g.world, gd, { ...base, flowerOf: (pid) => labels[pid] ?? null }), /^You wear a red tulip in your hair\.$/m);
   const plain = buildObservation(g.world, gd, base);

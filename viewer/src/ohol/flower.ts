@@ -5,20 +5,24 @@
 // viewer draws whatever the record says. flowerFor() is only the fallback for fixtures and old
 // data without a `flower`: the same picker, run over the living family in birth order.
 //
-// Art: five shapes are real OHOL sprites (flower heads only, recoloured), three are hand-drawn in
-// the OHOL ink style (flowerArt.ts). Placement is in compose.ts (flowerOp).
+// Art: five shapes are real OHOL sprites (flower heads only, recoloured), six are AI-generated
+// sprites in the OHOL style (public/flowers/, see its README), recoloured the same way
+// (flowerArt.ts). Retired shape ids in stored records map to their replacement (canonicalFlower).
+// Placement is in compose.ts (flowerOp).
 
-import { FLOWER_COLORS, isKnownFlower, pickFlower } from "../flowers.ts";
+import { canonicalFlower, FLOWER_COLORS, pickFlower } from "../flowers.ts";
 import type { Flower } from "../flowers.ts";
 
 export type { Flower } from "../flowers.ts";
 
 export interface FlowerArt {
-  /** OHOL sprite id of the flower head; absent = hand-drawn (flowerArt.ts) */
+  /** OHOL sprite id of the flower head (exactly one of sprite / image) */
   sprite?: number;
+  /** generated sprite file in public/flowers/ (white petals, ink outline, trimmed, 64 px) */
+  image?: string;
   /** relative size (1 = the standard flower size) */
   scale: number;
-  /** keep the sprite's yellow centre pixels instead of tinting them */
+  /** keep the sprite's yellow centre pixels (stamens, a daisy's disc) instead of tinting them */
   keepCentre?: boolean;
 }
 
@@ -33,18 +37,17 @@ export const FLOWER_ART: Record<string, FlowerArt> = {
   milkweed: { sprite: 242, scale: 1.15 },
   cactus: { sprite: 1071, scale: 1 },
   squash: { sprite: 1470, scale: 1.1 },
-  daisy: { scale: 1.05 },
-  tulip: { scale: 1 },
-  bell: { scale: 1 },
+  // generated (public/flowers/README.md)
+  daisy: { image: "daisy.png", scale: 1.05, keepCentre: true },
+  tulip: { image: "tulip.png", scale: 0.95, keepCentre: true },
+  poppy: { image: "poppy.png", scale: 1, keepCentre: true },
+  iris: { image: "iris.png", scale: 1, keepCentre: true },
+  lily: { image: "lily.png", scale: 1.05, keepCentre: true },
+  forgetmenot: { image: "forgetmenot.png", scale: 0.95, keepCentre: true },
 };
 
 export function flowerHex(color: string): string {
   return FLOWER_COLORS.find((c) => c.id === color)?.hex ?? "#ffffff";
-}
-
-/** Darker centre colour for hand-drawn flowers: yellow, or brown on yellow/orange/white-ish petals. */
-export function flowerCentreHex(color: string): string {
-  return color === "yellow" || color === "orange" ? "#8a4a12" : "#ffd21f";
 }
 
 /** World-unit size of a flower at a given age: smaller for babies, full from 10. */
@@ -84,7 +87,8 @@ export interface FlowerInput {
  * life's first preference.
  */
 export function flowerFor(input: FlowerInput): Flower {
-  if (isKnownFlower(input.flower)) return input.flower;
+  const own = canonicalFlower(input.flower);
+  if (own) return own;
   const family = [...new Set([...(input.livingFamilyLifeIds ?? []), input.lifeId])].sort(olderFirst);
   const taken: Flower[] = [];
   for (const id of family) {
@@ -116,7 +120,8 @@ export function flowersForLives(lives: readonly FlowerLife[]): Map<string, Flowe
   const out = new Map<string, Flower>();
   const byLineage = new Map<string, FlowerLife[]>();
   for (const l of all) {
-    if (isKnownFlower(l.flower)) out.set(l.lifeId, l.flower);
+    const own = canonicalFlower(l.flower);
+    if (own) out.set(l.lifeId, own);
     const g = byLineage.get(l.lineageId);
     if (g) g.push(l);
     else byLineage.set(l.lineageId, [l]);

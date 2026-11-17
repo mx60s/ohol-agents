@@ -250,6 +250,24 @@ test("flowers: persisted across save/load; old records get one on load, persiste
     const d = mk();
     d.load();
     assert.deepEqual([10, 20, 21, 22, 23].map((p) => d.get(`runA:${p}`)!.flower), assigned, "same again on the next reload");
+    d.close();
+
+    // records with retired shapes (the old hand-drawn daisy / tulip / bellflower ids)
+    const arr2 = JSON.parse(readFileSync(snap, "utf8")) as Record<string, unknown>[];
+    const old: Record<string, { shape: string; color: string; label: string }> = {
+      "runA:10": { shape: "daisy", color: "white", label: "white daisy" },
+      "runA:20": { shape: "tulip", color: "red", label: "red tulip" },
+      "runA:21": { shape: "bell", color: "blue", label: "blue bellflower" },
+    };
+    for (const l of arr2) if (old[l.lifeId as string]) l.flower = old[l.lifeId as string];
+    writeFileSync(snap, JSON.stringify(arr2));
+    const e = mk();
+    e.load();
+    assert.deepEqual(e.get("runA:10")!.flower, old["runA:10"], "daisy keeps its id (new art)");
+    assert.deepEqual(e.get("runA:20")!.flower, old["runA:20"], "tulip keeps its id (new art)");
+    assert.deepEqual(e.get("runA:21")!.flower, { shape: "lily", color: "blue", label: "blue lily" }, "bellflower -> lily, same colour");
+    const onDisk2 = JSON.parse(readFileSync(snap, "utf8")) as { lifeId: string; flower?: { shape: string } }[];
+    assert.equal(onDisk2.find((l) => l.lifeId === "runA:21")!.flower!.shape, "lily", "migration persisted");
   } finally {
     cleanup();
   }

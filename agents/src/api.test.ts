@@ -78,7 +78,7 @@ test("GET /api/flowers: the flower catalogue", async () => {
   const body = r.body as FlowersResponse;
   assert.deepEqual(body.shapes, FLOWER_SHAPES);
   assert.deepEqual(body.colors, FLOWER_COLORS);
-  assert.equal(body.shapes.length * body.colors.length, 56);
+  assert.equal(body.shapes.length * body.colors.length, 77);
 });
 
 test("GET /api/lives: all, since, limits", async () => {

@@ -13,7 +13,7 @@ import type { Appearance, AppearanceInput } from "./appearance.ts";
 import { composeObject, composePerson, opsBounds } from "./compose.ts";
 import type { Box, DrawOp, ObjectOpts, PersonSpec } from "./compose.ts";
 import { recolorHairPixels } from "./hairTint.ts";
-import { flowerImage } from "./flowerArt.ts";
+import { flowerImage, preloadFlower } from "./flowerArt.ts";
 import type { OholManifest, SpriteMeta } from "./types.ts";
 
 export interface OholAssets {
@@ -114,8 +114,10 @@ function requestSprite(id: number): HTMLImageElement | null {
 function whenLoaded(ops: DrawOp[]): Promise<void> {
   const ids = [...new Set(ops.map((o) => o.sprite))].filter((id) => id >= 0);
   for (const id of ids) requestSprite(id);
-  return Promise.all(
-    ids.map(
+  const flowers = ops.flatMap((o) => (o.flower ? [preloadFlower(o.flower.shape)] : []));
+  return Promise.all([
+    ...flowers,
+    ...ids.map(
       (id) =>
         new Promise<void>((res) => {
           const img = images.get(id);
@@ -124,7 +126,7 @@ function whenLoaded(ops: DrawOp[]): Promise<void> {
           img.addEventListener("error", () => res(), { once: true });
         }),
     ),
-  ).then(() => undefined);
+  ]).then(() => undefined);
 }
 
 function canvasFor(img: HTMLImageElement): [HTMLCanvasElement, CanvasRenderingContext2D] {
@@ -178,7 +180,7 @@ function drawFlowerOp(ctx: CanvasRenderingContext2D, op: DrawOp, x: number, y: n
     if (!img || !meta) return false;
     sprite = { img, meta };
   }
-  const fi = flowerImage(f.shape, f.color, sprite);
+  const fi = flowerImage(f.shape, f.color, sprite, notify);
   if (!fi) return false;
   const k = (f.size * scale) / Math.max(fi.w, fi.h);
   ctx.save();

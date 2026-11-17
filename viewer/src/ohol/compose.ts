@@ -26,7 +26,7 @@ export interface DrawOp {
   hairLines?: boolean;
   /**
    * A person's flower (flower.ts): drawn centred on (x, y), its larger side `size` world units.
-   * `sprite` is its OHOL sprite id, or -1 for a hand-drawn shape.
+   * `sprite` is its OHOL sprite id, or -1 for a generated one (public/flowers/).
    */
   flower?: { shape: string; color: string; size: number };
 }
