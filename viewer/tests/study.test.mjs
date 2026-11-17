@@ -154,6 +154,25 @@ test("censoring and adulthood definitions", () => {
   assert.equal(A.observedAge(life({}), 500 * Y).age, A.LIFESPAN_YEARS);
 });
 
+test("out-of-range traits are ignored; small samples get no fit or clustered CI", () => {
+  assert.equal(A.traitOf(life({ traits: { t: 1e300 } }), "t"), null);
+  assert.equal(A.traitOf(life({ traits: { t: 2.4 } }), "t"), 2.4);
+  assert.equal(A.dataWindow([life({ traits: { t: 1e9, u: 0 } })]).outOfRange, 1);
+  const edge = fixtureLives("edge");
+  const s = A.q1Survival(edge.lives, edge.traitDims[0], edge.now, 50);
+  assert.ok(s.points.every((p) => Math.abs(p.x) <= A.MAX_ABS_TRAIT));
+  // two mothers: the sandwich SE would collapse to 0, so no clustered CI
+  const fam = [
+    life({ lifeId: "m1", lineageId: "m1", traits: { t: -1 } }), life({ lifeId: "m2", lineageId: "m2", traits: { t: 1 } }),
+    ...[0, 1, 2].map((i) => life({ lifeId: `a${i}`, lineageId: "m1", motherLifeId: "m1", traits: { t: -1 + i * 0.1 } })),
+    ...[0, 1, 2].map((i) => life({ lifeId: `b${i}`, lineageId: "m2", motherLifeId: "m2", traits: { t: 1 + i * 0.1 } })),
+  ];
+  const h = A.q4Heredity(fam, "t");
+  assert.equal(h.mothers, 2);
+  assert.ok(h.fit);
+  assert.equal(h.clustered, null);
+});
+
 test("role counts avoid double counting", () => {
   const a = { moves: 4, tilesWalked: 99, maxDistFromBirth: 9, forage: 6, reflexForage: 2, eat: 5, pickUp: 1, drop: 2, craft: 3, wear: 1, babyPickups: 2, feeds: 1, says: 7, saysHeard: 6, actions: 0, thoughts: 0, failedActions: 0 };
   assert.deepEqual(A.roleCounts(a), [4, 5, 6, 3, 7]);
@@ -177,7 +196,7 @@ test("analyses cope with no data, one life and all-equal traits", () => {
     assert.ok(q3.cells.every((c) => c.p === null));
     assert.equal(A.q4Heredity(L, "t").fit, null);
     A.q4Trajectories(L, "t").forEach((t) => t.points.forEach((p) => assert.ok(Number.isFinite(p.mean))));
-    const v = A.verdict([], 0);
+    const v = A.verdict(A.traitTests({}, null), 0, 0);
     assert.equal(v.state, "too-small");
   }
 });
@@ -268,9 +287,17 @@ test("a null world gives roughly uniform p (and naive shuffling would not)", () 
 });
 
 test("banner verdict switches with n and significance", () => {
-  assert.equal(A.verdict([0.001], 10).state, "too-small");
-  assert.equal(A.verdict([0.3, 0.6], 200).state, "none");
-  const v = A.verdict([0.0001, 0.5, 0.7], 200);
+  const bh = (ps) => S.benjaminiHochberg(ps).map((q, i) => ({ label: `t${i}`, p: ps[i], q }));
+  assert.equal(A.verdict(bh([0.001]), 10, 20).state, "too-small");
+  assert.equal(A.verdict(bh([0.001]), 200, 3).state, "too-small"); // n is big but only 3 families
+  assert.equal(A.verdict(bh([0.3, 0.6]), 200, 20).state, "none");
+  const v = A.verdict(bh([0.0001, 0.5, 0.7]), 200, 20);
   assert.equal(v.state, "some");
-  assert.equal(v.significant, 1);
+  assert.equal(v.significant.length, 1);
+  // traitTests pools per-trait results and the Q3 matrix under one BH
+  const s = generateSynthetic({ n: 120, seed: 4 });
+  const per = Object.fromEntries(s.traitDims.map((d) => [d, A.perDim(s.lives, d, s.now, 100)]));
+  const tests = A.traitTests(per, A.q3Roles(s.lives, s.traitDims, { B: 100, shuffles: 50 }));
+  assert.ok(tests.length > s.traitDims.length * 3);
+  assert.ok(tests.every((x) => x.q >= x.p && x.q <= 1));
 });

@@ -33,6 +33,13 @@ export const LIFESPAN_YEARS = 60;
 export const MIN_ACTIONS = 30;
 /** permutations for every rank-correlation p */
 export const PERMUTATIONS = 2000;
+/** fitted lines need at least this many points (with 3, the 95% band uses t on 1 df and fills any plot) */
+export const MIN_FIT_N = 5;
+/** cluster-robust SEs need at least this many clusters (with 2 the sandwich collapses to 0) */
+export const MIN_CLUSTERS = 5;
+
+const olsMin = (xs: number[], ys: number[]) => (xs.length >= MIN_FIT_N ? ols(xs, ys) : null);
+
 /** permutations per cell of the Q3 trait x role matrix */
 export const MATRIX_PERMUTATIONS = 1000;
 /** shuffles for the role-concentration null */
@@ -108,9 +115,15 @@ export function roleShares(a: LifeActivity): number[] | null {
   return t > 0 ? c.map((v) => v / t) : null;
 }
 
+/**
+ * Trait values are ~N(0,1) clipped to +-2.5; anything beyond MAX_ABS_TRAIT is a data error
+ * (e.g. 1e300 in the edge fixture) and is treated as missing. Counted in dataWindow().outOfRange.
+ */
+export const MAX_ABS_TRAIT = 10;
+
 export const traitOf = (l: LifeRecord, dim: string): number | null => {
   const v = l.traits?.[dim];
-  return finite(v) ? v : null;
+  return finite(v) && Math.abs(v) <= MAX_ABS_TRAIT ? v : null;
 };
 
 // ------------------------------------------------------------------ data window
@@ -122,6 +135,8 @@ export interface Window {
   lost: number;
   dead: number;
   withTraits: number;
+  /** trait values ignored as out of range (|v| > MAX_ABS_TRAIT or not finite) */
+  outOfRange: number;
 }
 
 export function dataWindow(lives: readonly LifeRecord[]): Window {
@@ -132,6 +147,7 @@ export function dataWindow(lives: readonly LifeRecord[]): Window {
     lost: lives.filter((l) => l.status === "lost").length,
     dead: lives.filter((l) => l.status === "dead").length,
     withTraits: lives.filter((l) => l.traits && Object.values(l.traits).some(finite)).length,
+    outOfRange: lives.reduce((s, l) => s + Object.values(l.traits ?? {}).filter((v) => !(finite(v) && Math.abs(v) <= MAX_ABS_TRAIT)).length, 0),
   };
 }
 
@@ -170,7 +186,7 @@ export function q1Survival(lives: readonly LifeRecord[], dim: string, now: numbe
     points,
     deaths: dead.length,
     censored: points.length - dead.length,
-    fit: ols(
+    fit: olsMin(
       dead.map((p) => p.x),
       dead.map((p) => p.age),
     ),
@@ -437,46 +453,95 @@ export function q4Heredity(lives: readonly LifeRecord[], dim: string): Q4Heredit
   }
   const xs = pairs.map((p) => p.mother);
   const ys = pairs.map((p) => p.child);
-  return { pairs, mothers: new Set(pairs.map((p) => p.motherId)).size, fit: ols(xs, ys), clustered: olsClustered(xs, ys, pairs.map((p) => p.motherId)) };
+  return { pairs, mothers: new Set(pairs.map((p) => p.motherId)).size, fit: olsMin(xs, ys), clustered: new Set(pairs.map((p) => p.motherId)).size >= MIN_CLUSTERS ? olsClustered(xs, ys, pairs.map((p) => p.motherId)) : null };
+}
+
+// ------------------------------------------------------------------ everything for one trait
+
+export interface DimResults {
+  surv: Q1Survival;
+  adult: Q1Adult;
+  desc: Q2Result;
+  gens: GenGroup[];
+  tracks: LineageTrack[];
+  hered: Q4Heredity;
+}
+
+export function perDim(lives: readonly LifeRecord[], dim: string, now: number, B = PERMUTATIONS): DimResults {
+  return {
+    surv: q1Survival(lives, dim, now, B),
+    adult: q1Adulthood(lives, dim, now, B),
+    desc: q2Descendants(lives, dim, now, B),
+    gens: q4Generations(lives, dim),
+    tracks: q4Trajectories(lives, dim),
+    hered: q4Heredity(lives, dim),
+  };
 }
 
 // ------------------------------------------------------------------ banner verdict
 
-export interface Verdict {
-  /** "too-small": below MIN_N_FOR_CLAIMS; "none": tested, nothing survives FDR; "some": k tests survive */
-  state: "too-small" | "none" | "some";
-  /** lives with a known adulthood outcome (the smallest core sample) */
-  n: number;
-  minR: number | null;
-  significant: number;
-  tests: number;
+export interface TraitTest {
+  label: string;
+  p: number;
+  q: number;
 }
 
 /**
- * Banner logic. The trait tests on the page (Q1 adulthood trend + death-age slope, Q2 children,
- * Q3 matrix; every trait) are pooled under one Benjamini-Hochberg correction. Heredity (Q4) is
- * excluded: inheritance is by design, so its slope is not a finding.
+ * Every trait-effect test on the page, pooled under one Benjamini-Hochberg correction:
+ * per trait, Q1 adulthood trend, Q1 age-at-death (deaths), Q2 children; plus the Q3 matrix.
+ * Heredity (Q4) is excluded: inheritance is by design, so its slope is not a finding.
  */
-export function verdict(ps: readonly (number | null)[], n: number): Verdict {
-  const valid = ps.filter(finite);
-  const q = benjaminiHochberg(valid);
-  const significant = q.filter((v) => v < 0.05).length;
-  const minR = minDetectableR(n);
-  if (n < MIN_N_FOR_CLAIMS) return { state: "too-small", n, minR, significant, tests: valid.length };
-  return { state: significant ? "some" : "none", n, minR, significant, tests: valid.length };
+export function traitTests(per: Readonly<Record<string, DimResults>>, q3: Q3Result | null): TraitTest[] {
+  const raw: { label: string; p: number | null | undefined }[] = [];
+  for (const [d, r] of Object.entries(per)) {
+    raw.push({ label: `${d} → reaching ${ADULT_AGE}`, p: r.adult.trend?.p });
+    raw.push({ label: `${d} → age at death`, p: r.surv.test?.p });
+    raw.push({ label: `${d} → children`, p: r.desc.children?.p });
+  }
+  for (const c of q3?.cells ?? []) raw.push({ label: `${c.dim} → ${c.role}`, p: c.p });
+  const valid = raw.filter((t): t is { label: string; p: number } => finite(t.p));
+  const q = benjaminiHochberg(valid.map((t) => t.p));
+  return valid.map((t, i) => ({ label: t.label, p: t.p, q: q[i] }));
 }
 
-/** every trait-effect p-value on the page, for the banner */
-export function pagePValues(lives: readonly LifeRecord[], dims: readonly string[], now: number, q3: Q3Result, B = 1000): { ps: (number | null)[]; n: number } {
-  const ps: (number | null)[] = [];
-  let n = 0;
-  for (const d of dims) {
-    const a = q1Adulthood(lives, d, now, B);
-    n = Math.max(n, a.n);
-    ps.push(a.trend?.p ?? null);
-    ps.push(q1Survival(lives, d, now, B).test?.p ?? null);
-    ps.push(q2Descendants(lives, d, now, B).children?.p ?? null);
-  }
-  for (const c of q3.cells) ps.push(c.p);
-  return { ps, n };
+/** fewer families than this: no claims at all, whatever n is */
+export const MIN_FAMILIES = 8;
+
+export interface Verdict {
+  /** "too-small": below MIN_N_FOR_CLAIMS lives or MIN_FAMILIES families; "none": nothing survives FDR 5%; "some": k tests do */
+  state: "too-small" | "none" | "some";
+  n: number;
+  families: number;
+  /** smallest |rho| detectable (80% power, alpha .05) with `families` independent units */
+  minR: number | null;
+  significant: TraitTest[];
+  tests: number;
+}
+
+export function verdict(tests: readonly TraitTest[], n: number, families = Infinity): Verdict {
+  const significant = tests.filter((t) => t.q < 0.05);
+  const minR = minDetectableR(Number.isFinite(families) ? families : n);
+  const base = { n, families, minR, significant, tests: tests.length };
+  if (n < MIN_N_FOR_CLAIMS || families < MIN_FAMILIES) return { state: "too-small", ...base };
+  return { state: significant.length ? "some" : "none", ...base };
+}
+
+// ------------------------------------------------------------------ whole page (runs in worker.ts)
+
+export interface StudyRequest {
+  id: number;
+  lives: LifeRecord[];
+  dims: string[];
+  now: number;
+}
+export interface StudyResult {
+  id: number;
+  per: Record<string, DimResults>;
+  q3: Q3Result;
+}
+
+export function computeStudy(req: StudyRequest): StudyResult {
+  const per: Record<string, DimResults> = {};
+  for (const d of req.dims) per[d] = perDim(req.lives, d, req.now);
+  return { id: req.id, per, q3: q3Roles(req.lives, req.dims) };
 }
