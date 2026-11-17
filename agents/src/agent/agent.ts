@@ -321,7 +321,8 @@ export class Agent {
       llmRes = await this.decide(messages);
     } catch (e) {
       this.log.write("llm.jsonl", { t: Date.now(), agentId: this.id, playerId: world.selfId, error: String(e) });
-      this.record("think", `your decision didn't arrive (${String(e).slice(0, 80)}); nothing happened this turn`);
+      // infrastructure failures (HTTP errors, outages, backoff) are logged only: they are not
+      // the character's experience and must never reach the model's observation
       await this.sleepInterruptible(3000);
       return;
     }
