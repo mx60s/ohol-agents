@@ -415,11 +415,12 @@ test("new-player prompt (default): controls and our rules only; no game name, re
   assert.equal(p, systemPromptFor({ timeScale: 3, decisionCycleMs: 8000, promptBaseline: "new" } as object));
   assert.match(p, /^You are a person in a world\./);
   assert.match(p, /A year passes every 25 turns\./);
-  assert.match(p, /People within 16 tiles of you can hear what you say\./);
+  assert.match(p, /people within 16 tiles of you hear it\. Some phrases also have specific consequences/);
+  assert.match(p, /"I FOLLOW YOU": the nearest person becomes your leader/);
   assert.match(p, /These are only the basics\. Everything else about this world is yours to discover\./);
   assert.match(p, /Everyone wears a unique flower in their hair/);
   assert.match(p, /"actions": a list of up to 4 actions/);
-  for (const banned of [/One Hour One Life/, /Fire Bow Drill/, /gooseberry/i, /PRIORITIES/, /Don't roam/, /objective/i, /I FOLLOW YOU/, /language/i, /"type":"craft"/, /e\.g\./, /\(a turn is/])
+  for (const banned of [/One Hour One Life/, /Fire Bow Drill/, /gooseberry/i, /PRIORITIES/, /Don't roam/, /objective/i, /language/i, /"type":"craft"/, /e\.g\./, /\(a turn is/])
     assert.doesNotMatch(p, banned, String(banned));
 });
 

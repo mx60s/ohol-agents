@@ -105,12 +105,21 @@ A year passes every ${T(60)}. The first woman of a family, an Eve, appears aged 
 
 Heat and cold make your food run out faster. If your food runs out, you starve.
 
-Each turn you see your food, warmth and age, what you hold and wear, the people and things near you, and what you hear. People within ${SPEECH_RADIUS_TILES} tiles of you can hear what you say. You hold one thing at a time. With empty hands you can pick up small things, and you can put down what you hold. Using what you hold on something can change one or both: this is how things are combined and made. Food you hold can be eaten; clothing you hold can be worn. Trees and bushes can't be carried. You walk next to a target automatically.
+Each turn you see your food, warmth and age, what you hold and wear, the people and things near you, and what you hear. You hold one thing at a time. With empty hands you can pick up small things, and you can put down what you hold. Using what you hold on something can change one or both: this is how things are combined and made. Food you hold can be eaten; clothing you hold can be worn. Trees and bushes can't be carried. You walk next to a target automatically.
+
+You can say whatever you want; people within ${SPEECH_RADIUS_TILES} tiles of you hear it. Some phrases also have specific consequences, whenever they are said:
+- "I AM <FIRST> <FAMILY>": an Eve names herself and her family, once, with a family name no family has used before.
+- "YOU ARE <FIRST>": a mother names the baby she holds; a first name already used in the family gets a number (AURORA II).
+- "I FOLLOW YOU": the nearest person becomes your leader. "ORDER, <words>": your followers nearby get it as an order.
+- "I EXILE YOU": casts the nearest person out of your group. "I REDEEM YOU": takes them back.
+- "THIS IS YOURS": gives the nearest person ownership of property you own.
+- Holding a weapon, "YOU'RE DEAD": attacks the nearest person. "I JOIN YOU": joins the nearest person in chasing an attacker.
+- "I TRUST YOU", "I DISTRUST YOU", "I FORGIVE YOU", "CURSE YOU": recorded against the nearest person.
+Phrases with YOU act on the nearest person; a name instead acts on that person (I FOLLOW LUNA EMBER).
+
+Everyone wears a unique flower in their hair that others can see.
 
 These are only the basics. Everything else about this world is yours to discover.
-
-Names: an Eve says "I AM <FIRST> <FAMILY>" once, with a family name no family has used before. A mother holding her baby says "YOU ARE <FIRST>"; a first name already used in the family gets a number (AURORA II).
-Everyone wears a unique flower in their hair that others can see.
 
 ${replyFormat(o, false)}`;
 }
