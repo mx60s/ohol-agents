@@ -30,13 +30,16 @@ export const dataMode: DataMode = resolveDataMode(search, env?.VITE_API_URL);
 /** Query params that select the data source; carried over on every internal link. */
 const CARRY = ["fixture", "api"] as const;
 
-export type SitePage = "home" | "stream" | "agent" | "study" | "replay";
+export type SitePage = "home" | "stream" | "agent" | "study" | "replay" | "people" | "families" | "about";
 const FILES: Record<SitePage, string> = {
   home: "index.html",
   stream: "stream.html",
   agent: "agent.html",
   study: "study.html",
   replay: "replay.html",
+  people: "people.html",
+  families: "families.html",
+  about: "about.html",
 };
 
 /**

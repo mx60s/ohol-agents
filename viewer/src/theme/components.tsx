@@ -161,10 +161,10 @@ export function Wordmark({ size, text = SITE_NAME }: { size?: "sm" | "md" | "lg"
 export type NavKey = "live" | "people" | "families" | "study" | "about";
 export const NAV_ITEMS: { key: NavKey; label: string; page: SitePage; hash?: string }[] = [
   { key: "live", label: "Live", page: "home" },
-  { key: "people", label: "People", page: "home", hash: "people" },
-  { key: "families", label: "Families", page: "home", hash: "families" },
+  { key: "people", label: "People", page: "people" },
+  { key: "families", label: "Families", page: "families" },
   { key: "study", label: "Study", page: "study" },
-  { key: "about", label: "About", page: "study", hash: "about" },
+  { key: "about", label: "About", page: "about" },
 ];
 
 /** Segmented glossy nav. Links keep ?fixture= / ?api=. */

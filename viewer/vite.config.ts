@@ -12,6 +12,9 @@ export default defineConfig({
         index: "index.html", // site home
         stream: "stream.html", // 1920x1080 stream overlay
         agent: "agent.html", // one life: ?life=<lifeId>
+        people: "people.html", // every life, searchable
+        families: "families.html", // lineages, family trees, deaths
+        about: "about.html",
         study: "study.html",
         replay: "replay.html", // the original dashboard (?replay= / ?api= / ?mock)
         "ohol-demo": "ohol-demo.html", // real-art renderer demo (needs `npm run assets` for public/ohol/)

@@ -110,7 +110,9 @@ function PersonCanvas(props: PersonArtProps & { fit: Fit }) {
     const px = Math.round(size * dpr);
     if (cv.width !== px) cv.width = px;
     if (cv.height !== px) cv.height = px;
-    const ops = composePerson(a.manifest, spec);
+    // a displayId that isn't a person object (bad data) falls back to a default body
+    const drawSpec = a.manifest.objects[spec.displayId]?.person ? spec : { ...spec, displayId: props.female === false ? DEFAULT_MALE : DEFAULT_FEMALE };
+    const ops = composePerson(a.manifest, drawSpec);
     let scale: number;
     let ox: number;
     let oy: number;
@@ -137,7 +139,7 @@ function PersonCanvas(props: PersonArtProps & { fit: Fit }) {
       g.setTransform(1, 0, 0, 1, 0, 0);
       g.clearRect(0, 0, cv.width, cv.height);
       g.imageSmoothingQuality = "high";
-      drawPerson(g, spec, ox, oy, scale);
+      drawPerson(g, drawSpec, ox, oy, scale);
     };
     draw();
     return onOholSpriteLoaded(draw);
