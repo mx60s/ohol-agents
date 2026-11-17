@@ -129,6 +129,8 @@ export async function cappedDecision(
 }
 
 const BABY_AGE = 3;
+/** turn clock: wall ms between our SAY messages (the server's flood gap is 1 wall s) */
+const SAY_GAP_MS = 1100;
 
 export class Agent implements TurnAgent<TurnPlan> {
   status: AgentView["status"] = "waiting";
@@ -540,7 +542,7 @@ export class Agent implements TurnAgent<TurnPlan> {
       if (this.notebook.length > 30) this.notebook.shift();
     }
     const say = cleanText(reply.say, 200);
-    if (say) this.record(`say "${say}"`, this.speak(say));
+    if (say) this.record(`say "${say}"`, await this.speakSpaced(say));
     const checked = checkActions(reply, this.cfg.craftMacro, this.cfg.actionListMax ?? 4);
     if ("error" in checked) {
       this.record("(no valid action)", checked.error);
@@ -602,6 +604,20 @@ export class Agent implements TurnAgent<TurnPlan> {
       this.log.emitEvent("system", { agentId: this.id, text: `model ${model} keeps running out of tokens under the reasoning cap; using the full budget for it from now on` }),
     );
   }
+
+  /**
+   * Turn clock: the server drops a second SAY within 1 wall second (its flood gap
+   * is wall time in turn mode, docs/turn-clock.md), so space our lines out.
+   */
+  private async speakSpaced(text: string): Promise<string> {
+    if (this.hooks.turns) {
+      const gap = SAY_GAP_MS - (Date.now() - this.lastSayAt);
+      if (gap > 0) await sleep(gap);
+      this.lastSayAt = Date.now();
+    }
+    return this.speak(text);
+  }
+  private lastSayAt = 0;
 
   /** Say something, after the naming rules (naming.ts): a refused family name isn't sent; a repeated baby name gets a numeral. */
   private speak(text: string): string {
@@ -728,7 +744,7 @@ export class Agent implements TurnAgent<TurnPlan> {
           // accepted as an action too ({"type":"say","text":...}); speech is the whole turn.
           // Without text, the reply's top-level "say" carried the words (already spoken)
           if (!a.text) return "spoke (your \"say\")";
-          return this.speak(a.text);
+          return await this.speakSpaced(a.text);
         case "wait": {
           // no model calls while waiting; a salient event (noteSalient) ends the wait early
           const turns = Math.min(Math.max(Math.round(Number(a.turns ?? 1)), 1), 4);

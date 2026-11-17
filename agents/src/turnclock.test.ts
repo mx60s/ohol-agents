@@ -278,6 +278,7 @@ test("stop leaves the clock paused at the last target and writes nothing more", 
   h.coord.start();
   await h.until(() => h.coord.n >= 3 && h.coord.phase === "act");
   await h.coord.stop();
+  assert.deepEqual(h.agents[0].slow, [], "nobody is told they were too slow because we stopped");
   const writes = h.port.writes.length;
   const last = h.port.writes[writes - 1];
   await sleep(40);

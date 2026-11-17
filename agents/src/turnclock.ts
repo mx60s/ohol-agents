@@ -127,6 +127,8 @@ export interface TurnClockOptions {
   wall?: () => number;
 }
 
+/** "window over" = paused and gameTime >= target - this (the server prints 6 decimals of an epoch-sized number) */
+const TARGET_EPS = 0.001;
 /** while the server is paused the game-paced clock still creeps at this rate, so timestamps stay strictly ordered */
 const PAUSED_CREEP = 0.001;
 
@@ -257,7 +259,7 @@ export class TurnCoordinator {
     }
     this.last = r;
     this.lastReadAt = this.wall();
-    if (this.target != null && r.paused && r.gameTime >= this.target - 1e-6) this.running = false;
+    if (this.target != null && r.paused && r.gameTime >= this.target - TARGET_EPS) this.running = false;
     return r;
   }
 
@@ -378,7 +380,8 @@ export class TurnCoordinator {
       await sleep(Math.min(this.pollMs, Math.max(1, deadline - this.wall())));
     }
     open = false;
-    for (const a of waiting.keys()) a.tooSlow();
+    // stopping (halt, restart) isn't the agents' fault: drop the replies silently
+    if (!this.stopped) for (const a of waiting.keys()) a.tooSlow();
     return plans;
   }
 
@@ -427,7 +430,7 @@ export class TurnCoordinator {
     while (!this.stopped) {
       await sleep(this.pollMs);
       const r = this.read();
-      if (r && r.paused && r.gameTime >= target - 1e-6) {
+      if (r && r.paused && r.gameTime >= target - TARGET_EPS) {
         this.running = false;
         this.warned.delete("act");
         return;
