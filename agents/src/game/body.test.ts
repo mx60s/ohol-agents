@@ -179,11 +179,13 @@ test("drop with a baby in arms sets it down on your own tile even when every til
   assert.ok(g.sent.some((c) => c.startsWith("DROP 0 0")), g.sent.join("|"));
 });
 
-test("drop onto an occupied tile says the tile is taken", async () => {
+test("drop aimed at an occupied tile puts the item on the nearest empty tile and says so", async () => {
   const g = setup(SHARP_STONE, [1, 0]);
   g.start();
   const body = new Body(g.conn, g.world, gd);
-  assert.match(await body.drop(1, 0), /nothing happened \(the tile has a Wild Gooseberry Bush.*; an item can only be put on an empty tile\)$/);
+  const r = await body.drop(1, 0);
+  assert.match(r, /the tile at \(1,0\) has a Wild Gooseberry Bush.*, so you put it on the empty tile at/);
+  assert.equal(g.world.self!.held.id, 0, r);
 });
 
 test("drop with every tile around taken steps to the nearest empty tile within 3", async () => {
@@ -285,13 +287,14 @@ test("say: numbers are left out as the game does, and the result says so; a sick
   assert.equal(body.say("hello"), `said "HELLO"`);
 });
 
-test("drop onto a loose item swaps them, and the result says so plainly", async () => {
-  const g = setup(gd.idByName("Banana Peel")!, [99, 99]);
-  const BANANA = gd.idByName("Banana")!;
+test("drop aimed at a loose item puts it on the nearest empty tile instead of swapping", async () => {
+  const PEEL = gd.idByName("Banana Peel")!, BANANA = gd.idByName("Banana")!;
+  const g = setup(PEEL, [99, 99]);
   g.setTile(1, 0, BANANA);
   g.start();
   const body = new Body(g.conn, g.world, gd);
   const r = await body.drop(1, 0);
-  if (g.world.self!.held.id === BANANA) assert.match(r, /^swapped at \(1,0\): you put down the Banana Peel and picked up the Banana/);
-  else assert.doesNotMatch(r, /^swapped/, `no swap happened in the fake (${r})`);
+  assert.equal(g.world.self!.held.id, 0, `hands empty (${r})`);
+  assert.equal(g.world.objAt(1, 0).id, BANANA, "the banana is still there");
+  assert.match(r, /has a Banana, so you put it on the empty tile at/);
 });
