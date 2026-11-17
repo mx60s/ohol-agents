@@ -153,7 +153,11 @@ export class Llm {
     return this.overRunBudget || this.pausedReason != null || this.health.unavailable;
   }
 
-  async chat(messages: ChatMessage[], opts: { maxTokens?: number; model?: string; json?: boolean } = {}): Promise<LlmResult> {
+  /**
+   * `extra`: optional provider fields merged into the request (e.g. OpenRouter
+   * `reasoning`); dropped along with response_format if the provider rejects the request (400).
+   */
+  async chat(messages: ChatMessage[], opts: { maxTokens?: number; model?: string; json?: boolean; extra?: Record<string, unknown> } = {}): Promise<LlmResult> {
     if (this.overRunBudget || this.pausedReason != null) throw new Error(`LLM calls stopped: ${this.pausedReason ?? "run spend cap reached"}`);
     if (!this.health.begin()) throw new Error(`LLM backing off after errors: ${this.health.status().lastError ?? "unavailable"}`);
     const t0 = Date.now();
@@ -165,6 +169,7 @@ export class Llm {
       temperature: 0.8,
       ...(opts.json === false ? {} : { response_format: { type: "json_object" } }),
       usage: { include: true },
+      ...(opts.extra ?? {}),
     };
     let lastErr: unknown;
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -185,8 +190,10 @@ export class Llm {
         if (!res.ok) {
           const errText = await res.text();
           // some providers reject response_format; retry without it
-          if (res.status === 400 && body.response_format) {
+          const extraKeys = Object.keys(opts.extra ?? {}).filter((k) => k in body);
+          if (res.status === 400 && (body.response_format || extraKeys.length)) {
             delete body.response_format;
+            for (const k of extraKeys) delete body[k];
             lastErr = new LlmHttpError(400, errorMessage(errText));
             continue;
           }

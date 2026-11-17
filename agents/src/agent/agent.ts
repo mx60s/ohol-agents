@@ -9,10 +9,16 @@ import type { GameData } from "../game/gameData.ts";
 import type { Config } from "../config.ts";
 import type { EventLog } from "../events.ts";
 import type { AgentView } from "../api-types.ts";
-import { Llm, parseJsonReply, type ChatMessage } from "./llm.ts";
+import { Llm, type ChatMessage, type LlmResult } from "./llm.ts";
 import { buildObservation } from "./observe.ts";
-import { SYSTEM_PROMPT } from "./prompt.ts";
+import { systemPromptFor } from "./prompt.ts";
+import { parseReply, checkAction, sanitizeAction, type Action } from "./reply.ts";
+import { snapshot, bodyEvents, speechEvent, deathEvent, birthEvent, type Salient, type BodySnapshot } from "./salience.ts";
+import { turnClock, realMs } from "./turns.ts";
+import { CraftPlanner, runCraft } from "../game/craft.ts";
 import { cleanText } from "../safety.ts";
+
+export { sanitizeAction, type Action };
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -22,15 +28,19 @@ export interface SpeechSink {
   heard(hearer: Agent, speakerPlayerId: number, text: string): void;
 }
 
-export interface Action {
-  type: string;
-  x?: number;
-  y?: number;
-  person?: number;
-  text?: string;
-  slot?: number;
-  seconds?: number;
+/** one planner per GameData (building it indexes every transition) */
+const planners = new WeakMap<GameData, CraftPlanner>();
+function plannerFor(gd: GameData): CraftPlanner {
+  let p = planners.get(gd);
+  if (!p) planners.set(gd, (p = new CraftPlanner(gd)));
+  return p;
 }
+
+/** models that ran out of tokens under the reasoning cap; they get the full budget from then on */
+const uncappedModels = new Set<string>();
+const capStrikes = new Map<string, number>();
+
+const BABY_AGE = 3;
 
 export class Agent {
   status: AgentView["status"] = "waiting";
@@ -48,6 +58,15 @@ export class Agent {
   private wake: (() => void) | null = null;
   private lastReflexAt = 0;
   private stopped = false;
+  /** salient events since the last decision (see salience.ts) */
+  private pending: Salient[] = [];
+  private lastSnap: BodySnapshot | null = null;
+  private knownKids = new Set<number>();
+  /** when the current action started; urgent events after this interrupt walks/crafts */
+  private actionStartedAt = Infinity;
+  private get clock() {
+    return turnClock(this.cfg);
+  }
 
   constructor(
     readonly id: string,
@@ -110,18 +129,19 @@ export class Agent {
           this.speech?.spoke(this, h.text, h.x, h.y);
         } else {
           if (h.speakerId != null) this.speech?.heard(this, h.speakerId, h.text);
-          this.poke();
+          this.noteSalient(speechEvent(world, h));
         }
       },
-      onPlayerAppeared: (p) => {
-        // a newborn near us whose mother is us
-        if (p.ancestors[0] === world.selfId) this.poke();
-      },
+      onPlayerDied: (p) => this.noteSalient(deathEvent(world, p)),
     });
+    this.pending = [];
+    this.lastSnap = null;
+    this.knownKids = new Set();
     const conn = new Connection({ host: this.cfg.oholHost, port: this.cfg.oholPort, email: this.email });
     conn.on("message", (raw) => {
       try {
         world.handle(parseMessage(raw));
+        this.checkWorld(world);
       } catch (e) {
         console.error(this.id, "handle error", raw.type, e);
       }
@@ -136,6 +156,7 @@ export class Agent {
     this.world = world;
     this.conn = conn;
     this.body = new Body(conn, world, gd);
+    this.body.interrupt = () => this.urgentSinceActionStart();
 
     // wait for our first PU
     for (let i = 0; i < 50 && !world.self; i++) await sleep(100);
@@ -164,10 +185,7 @@ export class Agent {
     while (!this.stopped && !world.dead && !conn.closed) {
       const t0 = Date.now();
       await this.turn();
-      const self = world.self;
-      const interval = self && world.currentAge(self) < 2 ? this.cfg.babyDecisionIntervalMs : this.cfg.decisionIntervalMs;
-      const wait = Math.max(0, interval - (Date.now() - t0));
-      if (wait > 0) await this.sleepInterruptible(wait);
+      await this.betweenTurns(t0);
     }
     if (!world.dead && !this.stopped) this.ev("system", `${this.id} lost connection`);
     conn.close();
@@ -177,6 +195,56 @@ export class Agent {
 
   private poke() {
     this.wake?.();
+  }
+
+  private get alive() {
+    return !this.stopped && !!this.world && !this.world.dead && !this.conn?.closed;
+  }
+
+  /**
+   * Pause between decisions. Always at least the minimum interval
+   * (decisionIntervalMs; babyDecisionIntervalMs under age 2). A baby with
+   * nothing new happening then idles until a salient event or babyIdleMaxMs,
+   * so babies don't poll the model for nothing.
+   */
+  private async betweenTurns(t0: number) {
+    const w = this.world!;
+    const self = w.self;
+    const age = self ? w.currentAge(self) : 0;
+    const minMs = age < 2 ? this.cfg.babyDecisionIntervalMs : this.cfg.decisionIntervalMs;
+    while (this.alive && Date.now() - t0 < minMs) await sleep(Math.min(250, minMs - (Date.now() - t0)));
+    if (age < BABY_AGE && !this.pending.length && this.alive) {
+      const rest = this.cfg.babyIdleMaxMs - (Date.now() - t0);
+      if (rest > 0) await this.sleepInterruptible(rest);
+    }
+  }
+
+  /** Queue a salient event; it wakes an idle agent (the minimum interval still applies). */
+  noteSalient(s: Salient | null | undefined) {
+    if (!s) return;
+    this.pending.push(s);
+    if (this.pending.length > 12) this.pending.shift();
+    this.poke();
+  }
+
+  /** After each server message: food thresholds, being picked up / put down, our newborns. */
+  private checkWorld(w: World) {
+    const me = w.self;
+    if (!me) return;
+    const snap = snapshot(w);
+    for (const e of bodyEvents(this.lastSnap, snap, w)) this.noteSalient(e);
+    this.lastSnap = snap;
+    for (const p of w.players.values()) {
+      if (p.ancestors[0] !== me.id || this.knownKids.has(p.id)) continue;
+      this.knownKids.add(p.id);
+      this.noteSalient(birthEvent(w, p));
+    }
+    if (w.dead) this.poke();
+  }
+
+  private urgentSinceActionStart(): string | null {
+    const u = this.pending.find((p) => p.urgent && p.t >= this.actionStartedAt);
+    return u ? u.reason : null;
   }
 
   private sleepInterruptible(ms: number) {
@@ -220,37 +288,46 @@ export class Agent {
       return;
     }
 
-    const obs = buildObservation(world, this.gd, {
+    // what woke us / happened since the last decision
+    const alerts = this.pending.splice(0).map((s) => s.reason);
+    let obs = buildObservation(world, this.gd, {
       recipeHints: this.cfg.recipeHints,
       history: this.history,
       notebook: this.notebook,
       pastLifeNotes: this.pastLifeNotes,
       goal: this.goal,
       foodSources: body.foodSources(),
+      clock: this.clock,
     });
+    if (alerts.length) obs += `\n\n== JUST HAPPENED ==\n${[...new Set(alerts)].map((a) => `- ${a}`).join("\n")}`;
     const messages: ChatMessage[] = [
-      { role: "system", content: SYSTEM_PROMPT },
+      { role: "system", content: systemPromptFor(this.cfg) },
       { role: "user", content: obs + "\n\nWhat do you do next? Reply with JSON only." },
     ];
-    let reply: any;
-    let llmRes;
+    let llmRes: LlmResult | undefined;
     try {
-      llmRes = await this.llm.chat(messages);
-      reply = parseJsonReply(llmRes.text);
+      llmRes = await this.decide(messages);
     } catch (e) {
-      this.log.write("llm.jsonl", { t: Date.now(), agentId: this.id, playerId: world.selfId, error: String(e), raw: llmRes?.text });
-      this.record("think", `confused (${String(e).slice(0, 80)})`);
+      this.log.write("llm.jsonl", { t: Date.now(), agentId: this.id, playerId: world.selfId, error: String(e) });
+      this.record("think", `your decision didn't arrive (${String(e).slice(0, 80)}); nothing happened this turn`);
       await this.sleepInterruptible(3000);
       return;
     }
     this.log.write("llm.jsonl", {
       t: Date.now(), agentId: this.id, playerId: world.selfId, lifeIndex: this.lifeIndex,
       observation: obs, reply: llmRes.text, latencyMs: llmRes.latencyMs, promptTokens: llmRes.promptTokens,
-      completionTokens: llmRes.completionTokens, costUsd: llmRes.costUsd, model: llmRes.model,
+      completionTokens: llmRes.completionTokens, costUsd: llmRes.costUsd, model: llmRes.model, finishReason: llmRes.finishReason,
     });
+    const parsed = parseReply(llmRes.text);
+    if (!parsed.ok) {
+      const cut = llmRes.finishReason === "length" ? " (it was cut off: keep it short)" : "";
+      this.record("think", `wasted turn: ${parsed.reason}${cut}. Reply with one JSON object like {"thought":"...","action":{"type":"go","x":3,"y":4}}`);
+      this.ev("system", `unparseable reply: ${parsed.reason}`, { parseError: true });
+      return;
+    }
 
     // model output is untrusted: it reaches the public API, the stream and other prompts
-    if (reply == null || typeof reply !== "object") reply = {};
+    const reply = parsed.value as Record<string, any>;
     const thought = cleanText(reply.thought, 400);
     if (thought) {
       this.lastThought = thought;
@@ -268,15 +345,48 @@ export class Agent {
       const r = body.say(say);
       this.record(`say "${say}"`, r);
     }
-    const action = sanitizeAction(reply.action);
-    if (action) {
-      const desc = describeAction(action);
-      this.lastAction = desc;
-      const before = this.actionContext();
-      const result = await this.execute(action);
-      this.record(desc, result);
-      if (action.type !== "wait") this.ev("action", `${desc} -> ${result}`, { action, ...this.actionData(before) });
+    const checked = checkAction(reply, this.cfg.craftMacro);
+    if ("error" in checked) {
+      this.record("(no valid action)", checked.error);
+      this.ev("system", `invalid action: ${checked.error}`, { invalidAction: true });
+      return;
     }
+    const action = checked.action;
+    const desc = describeAction(action);
+    this.lastAction = desc;
+    const before = this.actionContext();
+    this.actionStartedAt = Date.now();
+    let result: string;
+    try {
+      result = await this.execute(action);
+    } finally {
+      this.actionStartedAt = Infinity;
+    }
+    this.record(desc, result);
+    if (action.type !== "wait") this.ev("action", `${desc} -> ${result}`, { action, ...this.actionData(before) });
+  }
+
+  /**
+   * One decision call. With LLM_REASONING_CAP=1 it asks for low reasoning
+   * effort and a short reply. Models that ignore the effort hint can burn
+   * the whole budget on reasoning and return nothing: then the call is
+   * retried once with the full budget, and that model stays uncapped.
+   */
+  private async decide(messages: ChatMessage[]): Promise<LlmResult> {
+    const model = this.cfg.llmModel;
+    if (!this.cfg.llmReasoningCap || uncappedModels.has(model)) return this.llm.chat(messages);
+    const r = await this.llm.chat(messages, { maxTokens: this.cfg.llmDecisionMaxTokens, extra: { reasoning: { effort: "low" } } });
+    if (r.finishReason === "length" && !parseReply(r.text).ok) {
+      const strikes = (capStrikes.get(model) ?? 0) + 1;
+      capStrikes.set(model, strikes);
+      if (strikes >= 2) {
+        uncappedModels.add(model);
+        this.log.emitEvent("system", { agentId: this.id, text: `model ${model} keeps running out of tokens under the reasoning cap; using the full budget for it from now on` });
+      }
+      const r2 = await this.llm.chat(messages);
+      return { ...r2, costUsd: r.costUsd + r2.costUsd, latencyMs: r.latencyMs + r2.latencyMs };
+    }
+    return r;
   }
 
   // position and held item before/after an action, for the per-life activity tally (lives.ts)
@@ -325,6 +435,16 @@ export class Agent {
         }
         case "forage":
           return hasXY ? await b.forage(x, y) : await b.forage();
+        case "craft": {
+          if (!this.cfg.craftMacro) return `unknown action type "craft"`;
+          const planner = plannerFor(this.gd);
+          const goal = planner.resolve(a.item ?? "");
+          if ("error" in goal) return goal.error;
+          return await runCraft(b, this.world!, this.gd, planner, goal.id, {
+            maxMs: Math.max(30_000, 8 * this.clock.cycleMs),
+            waitMs: (s) => realMs(s, this.clock),
+          });
+        }
         case "undress":
           return await b.undress(Number(a.slot ?? 1));
         case "pick_up_baby":
@@ -337,9 +457,14 @@ export class Agent {
         case "jump":
           return b.jump();
         case "wait": {
-          const s = Math.min(Math.max(Number(a.seconds ?? 5), 1), 30);
-          await this.sleepInterruptible(s * 1000);
-          return `waited`;
+          // no model calls while waiting; a salient event (noteSalient) ends the wait early
+          const turns = Math.min(Math.max(Math.round(Number(a.turns ?? 1)), 1), 4);
+          const t0 = Date.now();
+          if (this.pending.length) return `didn't wait: ${this.pending[0].reason}`;
+          await this.sleepInterruptible(turns * this.clock.cycleMs);
+          const waited = Math.max(0, Math.round((Date.now() - t0) / this.clock.cycleMs));
+          const woke = this.pending[0];
+          return woke ? `waited ${waited} of ${turns} turn${turns === 1 ? "" : "s"}; woken: ${woke.reason}` : `waited ${turns} turn${turns === 1 ? "" : "s"}`;
         }
         default:
           return `unknown action type "${a.type}"`;
@@ -379,28 +504,10 @@ export class Agent {
   }
 }
 
-/**
- * The model's action reduced to known fields with sane types: type is a short
- * identifier (an arbitrary string here used to flow, unquoted, into action
- * event text and from there into the narrator's prompt and the stream).
- */
-export function sanitizeAction(v: unknown): Action | null {
-  if (!v || typeof v !== "object") return null;
-  const a = v as Record<string, unknown>;
-  if (typeof a.type !== "string") return null;
-  const type = /^[a-z_]{1,24}$/.test(a.type.trim()) ? a.type.trim() : "invalid";
-  const out: Action = { type };
-  const n = (x: unknown) => (typeof x === "number" && Number.isFinite(x) ? x : typeof x === "string" && /^-?\d{1,9}(\.\d+)?$/.test(x.trim()) ? Number(x) : undefined);
-  for (const k of ["x", "y", "person", "slot", "seconds"] as const) {
-    const val = n(a[k]);
-    if (val !== undefined) out[k] = val;
-  }
-  return out;
-}
-
 function describeAction(a: Action): string {
   const pos = Number.isFinite(a.x) ? ` (${a.x}, ${a.y})` : "";
   const who = a.person ? ` #${a.person}` : "";
-  if (a.type === "wait") return `wait ${a.seconds ?? 5}s`;
+  if (a.type === "wait") return `wait ${a.turns ?? 1} turn${(a.turns ?? 1) === 1 ? "" : "s"}`;
+  if (a.type === "craft") return `craft ${a.item ?? "?"}`;
   return `${a.type}${pos}${who}`;
 }
