@@ -90,7 +90,7 @@ export class RunController extends EventEmitter {
     this.runCount++;
     const runId = (this.runId = `${this.cfg.runId}-r${this.runCount}-${Date.now().toString(36)}`);
     const cfg: Config = { ...this.cfg, runId };
-    this.log = new EventLog(cfg.logDir, runId);
+    this.log = new EventLog(cfg.logDir, runId, Math.max(0, cfg.logMaxFileMb) * 1024 * 1024);
     this.log.on("event", (e: RunEvent) => this.emit("event", e));
     this.lives.attach(this.log, runId);
     this.pop = new Population(cfg, this.gd, this.log, {

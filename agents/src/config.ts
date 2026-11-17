@@ -79,6 +79,8 @@ export const config = {
   /** max concurrent SSE (/api/stream) clients; more get 503 */
   sseMaxClients: num("SSE_MAX_CLIENTS", 200),
   logDir: env.LOG_DIR ?? path.join(root, "agents/logs"),
+  /** raw per-run log files (llm.jsonl, events.jsonl, ...) rotate to <file>.1 past this many MB; 0 = never */
+  logMaxFileMb: num("LOG_MAX_FILE_MB", 32),
   /** ms between agent logins, so the first one becomes Eve and others are born to her */
   loginStaggerMs: num("LOGIN_STAGGER_MS", 20000),
   // --- always-on mode and research data (see README "Research data")
