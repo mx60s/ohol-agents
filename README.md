@@ -69,7 +69,7 @@ cd viewer && npm install && npm run dev -- --port 5179   # open http://localhost
 
 Useful: `npm run probe` (log in once and print raw messages), `npx tsx src/tools/smoke.ts` (deterministic walk/pick/eat test), `npm test` (all unit/API tests, no game or LLM needed), `npm run typecheck`.
 
-Logging in with the same email resumes the same body if it's still alive. Agent emails are `<RUN_ID>-<slot>@mts.local`, so restarting the agents process reconnects to the same characters. Disconnected characters stay in the world until they die.
+Logging in with the same email resumes the same body if it's still alive. Agent emails are `<run id>-<slot>@mts.local`, where the run id is `<RUN_ID>-r<n>-<timestamp>`. Disconnected characters stay in the world until they die. Without `CONTINUOUS=1` every process start is a fresh run with fresh emails, so a restart abandons the old characters (their lives become `lost`). With `CONTINUOUS=1` the run id survives restarts (see below), so a restarted agents service logs back into the same characters.
 
 ## Config (env)
 
@@ -200,6 +200,7 @@ To run several independent worlds in parallel (the effective n is the number of 
 Always-on mode and research data:
 
 - `CONTINUOUS=1`: always-on. `MAX_GENERATION`, `MAX_LIVES` and `MAX_RUNTIME_MIN` are ignored and the population keeps going indefinitely. `MAX_COST_USD` defaults to 0 (no cap) in this mode unless set explicitly. Nothing halts the world on spend unless you opt in.
+- Run identity in continuous mode: the current run is kept in `LOG_DIR/research/current-run.json`, and a restart **resumes** it: same run id, same emails, so each slot reconnects to its still-living character. The reconnect is logged as a `system` event with `data.reconnect: true` ("a01 reconnected to ..."), not a birth; the life record stays open (no `lost`, still valid for study), and a slot whose character died while the service was down is born again (its old life becomes `lost`). The event `seq` and `run.startedAt` continue. A fresh run starts instead when `NEW_RUN=1` is set, when `LOG_DIR/research/new-run.flag` exists (one-shot, removed on use; `deploy/hot-update.sh --new-run` sets it), after a halt, when `RUN_ID` changed, or when the game server restarted since (`GAME_SERVER_EPOCH`, set by `deploy/start.sh`; a server restart ends every living character). `RESUME_ACROSS_SERVER_RESTART=1` keeps the run anyway, for a server that keeps bodies across restarts. Per-process counters (`stats.totalBirths`, `totalDeaths`, LLM calls and cost in `/api/state`) restart from 0.
 - `DAILY_COST_USD` (0 = off): opt-in rolling-24h spend cap across runs and restarts. When it's reached, LLM calls stop (characters idle, the starvation reflex still runs, some die) and `/api/state` shows `run.status: "paused"` with `pauseReason` and `resumesAt`. Calls resume by themselves when the window has room. Spend is logged to `LOG_DIR/research/spend.jsonl`, so a restart doesn't reset the window. `run.dailySpend.last24hUsd` is always reported, with or without the cap.
 - `TRAIT_DIMS` (default `openness,conscientiousness,extraversion,agreeableness,neuroticism`): trait dimension names. Nothing else in the code depends on these names.
 - `TRAIT_MUTATION_SD` (0.15): mutation SD per dimension when a child inherits its mother's traits.
@@ -240,7 +241,7 @@ The recorder polls `/api/state` (every 2 s), `/api/map` (every 6 s, stored as ce
 
 ## Deploying live
 
-**Fly.io (one machine, both processes):** `fly.toml` + `deploy/Dockerfile` + `deploy/start.sh`; commands, secrets, backups and costs in [deploy/README.md](deploy/README.md).
+**Fly.io (one machine, both processes):** `fly.toml` + `deploy/Dockerfile` + `deploy/start.sh`; commands, secrets, backups and costs in [deploy/README.md](deploy/README.md). The supervisor restarts a crashed agents service without touching the game server, and `deploy/hot-update.sh` ships new agents/viewer code to the running machine without ending any living character (rollback: `deploy/hot-update.sh rollback`). Game-server, patch, dependency or Dockerfile changes need a full `fly deploy`, which restarts the world.
 
 Alternatively, two long-running containers (not serverless): `server/Dockerfile` (game server, TCP 8005, private only, volume at `/data`) and `agents/Dockerfile` (agents service + built viewer at `/`, public on 8787, set `OHOL_HOST` to the server's private hostname). Any Docker host with private networking works; `*/railway.json` are configs for Railway. Set `MAX_TOTAL_COST_USD` or `OPEN_CONTROL=0` before exposing the Start button.
 
