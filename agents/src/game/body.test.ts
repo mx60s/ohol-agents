@@ -134,8 +134,22 @@ test("a use the game has no transition for says so; a real one doesn't", async (
   g.setTile(0, 1, FIRE);
   g.start();
   const body = new Body(g.conn, g.world, gd);
-  assert.equal(await body.use(1, 0), "use at (1,0): nothing happened (a Kindling does nothing on a Large Fast Fire)");
+  assert.equal(await body.use(1, 0), "use at (1,0): nothing happened (a Kindling does nothing on a Large Fast Fire; what works on it: a Long Straight Shaft (you get Firebrand); a Skewered Goose (you get Burnt Goose); a Skewered Rabbit (you get Burnt Rabbit))");
   assert.doesNotMatch(await body.use(0, 1), /does nothing/);
+});
+
+test("a click that does nothing names what works on the clicked thing, as the client's hint does", async () => {
+  const id = (n: string) => gd.idByName(n)!;
+  const g = setup(id("Leaf"), [9, 9]);
+  g.setTile(1, 0, id("Burning Tinder"));
+  g.setTile(0, 1, id("Smoldering Tinder"));
+  g.setTile(-1, 0, id("Big Hard Rock"));
+  g.start();
+  const body = new Body(g.conn, g.world, gd);
+  assert.equal(await body.use(1, 0), "use at (1,0): nothing happened (a Leaf does nothing on a Burning Tinder; what works on it: a Kindling (uses up the Kindling, it becomes Fire))");
+  assert.equal(await body.use(0, 1), "use at (0,1): nothing happened (a Leaf does nothing on a Smoldering Tinder)", "nothing works on it: it changes on its own");
+  await body.drop(0, -1);
+  assert.equal(await body.use(-1, 0), "use at (-1,0): nothing happened (bare hands do nothing on a Big Hard Rock; what works on it: a Stone (you get Sharp Stone); a Shovel (you get Shovel (4/5 left), it becomes Dug Big Rock))");
 });
 
 test("drop with a baby in arms sets it down on your own tile even when every tile around is taken", async () => {

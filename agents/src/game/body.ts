@@ -287,10 +287,27 @@ export class Body {
     if (/nothing happened$/.test(out) && me && me.held.id === 0 && o && !o.permanent && this.world.currentAge(me) < o.minPickupAge)
       return `${out} (you're too young to pick up the ${this.gd.name(target)}: it needs age ${o.minPickupAge})`;
     // the game has no transition for this pair (a human sees the same: the click does nothing); say so plainly
+    // the client then shows its hint for the clicked thing (what works on it); we say the first few
     const held = heldId;
     if (/nothing happened$/.test(out) && held > 0 && o && !(o.numSlots > 0) && !this.gd.transition(held, target) && !this.gd.transition(this.gd.base(held), this.gd.base(target)))
-      return `${out} (a ${this.gd.name(held).replace(/ \(\d+\/\d+ left\)$/, "")} does nothing on a ${this.gd.name(target)})`;
+      return `${out} (a ${this.gd.name(held).replace(/ \(\d+\/\d+ left\)$/, "")} does nothing on a ${this.gd.name(target)}${this.worksOn(target, held)})`;
+    if (/nothing happened$/.test(out) && held === 0 && o && o.permanent && !(o.numSlots > 0) && !this.gd.transition(0, target))
+      return `${out} (bare hands do nothing on a ${this.gd.name(target)}${this.worksOn(target, 0)})`;
     return out;
+  }
+
+  /** "; what works on it: a Kindling (it becomes Fire)", from the client's hint list for the target */
+  private worksOn(target: number, held: number): string {
+    const name = (id: number) => this.gd.name(id);
+    const uses = this.gd.hints(target).filter((t) => t.target === target && t.actor !== held).slice(0, 3);
+    if (!uses.length) return "";
+    const one = (t: { actor: number; newActor: number; newTarget: number }) => {
+      const r: string[] = [];
+      if (t.newActor !== t.actor) r.push(t.newActor ? `you get ${name(t.newActor)}` : `uses up the ${name(t.actor)}`);
+      if (t.newTarget !== target && name(t.newTarget) !== name(target)) r.push(t.newTarget ? `it becomes ${name(t.newTarget)}` : "it's gone");
+      return `${t.actor ? `a ${name(t.actor)}` : "bare hands"}${r.length ? ` (${r.join(", ")})` : ""}`;
+    };
+    return `; what works on it: ${uses.map(one).join("; ")}`;
   }
 
   /**

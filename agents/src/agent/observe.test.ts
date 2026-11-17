@@ -422,3 +422,67 @@ test("new-player prompt (default): controls and our rules only; no game name, re
   for (const banned of [/One Hour One Life/, /Fire Bow Drill/, /gooseberry/i, /PRIORITIES/, /Don't roam/, /objective/i, /I FOLLOW YOU/, /language/i, /"type":"craft"/, /e\.g\./, /\(a turn is/])
     assert.doesNotMatch(p, banned, String(banned));
 });
+
+// --- held-item hints (RECIPE_HINTS): what the client's hint pane shows a human
+
+test("hints: the client's hint list for an object, most basic other object first, one per object", () => {
+  const names = (n: string) => gd.hints(id(n)).map((t) => `${gd.name(t.actor)} + ${gd.name(t.target)}`);
+  assert.deepEqual(names("Ember Leaf"), ["Ember Leaf + Juniper Tinder"]);
+  assert.deepEqual(names("Ember Shaft"), ["Leaf + Ember Shaft"]);
+  assert.equal(names("Fire Bow Drill")[0], "Fire Bow Drill + Long Straight Shaft");
+  assert.ok(names("Kindling").slice(0, 4).includes("Kindling + Burning Tinder"), "on the first 4 pages");
+  assert.ok(!names("Kindling").some((n) => /\(\d+\/\d+ left\)/.test(n)), "use steps of other objects collapse into one");
+  assert.equal(gd.depth(id("Stone")), 0);
+  assert.equal(gd.depth(id("Sharp Stone")), 1);
+});
+
+test("hints: the ignition chain can be found one click at a time from the observation", async () => {
+  const k3 = { cycleMs: 8000, timeScale: 3 };
+  const obs = () => buildObservation(g.world, gd, { recipeHints: true, history: [], notebook: [], pastLifeNotes: [], goal: null, clock: k3 });
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: id("Fire Bow Drill"), female: true });
+  g.setTile(1, 0, id("Long Straight Shaft"));
+  g.setTile(0, 1, id("Leaf"));
+  g.start();
+  const body = new Body(g.conn, g.world, gd);
+  const set = (x: number, y: number, n: string) => {
+    g.setTile(x, y, id(n));
+    g.world.handle({ type: "MX", changes: [{ x, y, floor: 0, obj: { id: id(n), contained: [] }, responsibleId: -1 }] });
+  };
+
+  assert.match(obs(), /^- use on Long Straight Shaft \(1, 0\): it becomes Ember Shaft$/m);
+  await body.use(1, 0);
+  // the Ember Shaft lasts 10 game s: the client points its hint at it, so we say what goes on it
+  let o = obs();
+  assert.match(o, /^- Ember Shaft: \(1, 0\) \(becomes Long Straight Shaft in about 4 turns\)$/m);
+  assert.match(o, /^- on the Ember Shaft you just made \(1, 0\): a Leaf -> get Ember Leaf, it becomes Long Straight Shaft$/m);
+
+  await body.drop(0, -1);
+  await body.use(0, 1); // pick up the Leaf
+  assert.match(obs(), /^- use on Ember Shaft \(1, 0\): get Ember Leaf, it becomes Long Straight Shaft$/m);
+  await body.use(1, 0);
+  assert.equal(g.world.self!.held.id, id("Ember Leaf"));
+  // no tinder in view: the held Ember Leaf's hint still names its one use
+  o = obs();
+  assert.match(o, /Holding: Ember Leaf \(becomes Leaf in about 4 turns\)/);
+  assert.match(o, /^- use it on a Juniper Tinder \(none in view\): get Leaf, it becomes Smoldering Tinder$/m);
+  assert.doesNotMatch(o, /you just made/, "this use changed what we hold: the hint follows the Ember Leaf, not the shaft");
+
+  set(-1, 0, "Juniper Tinder");
+  o = obs();
+  assert.match(o, /^- use on Juniper Tinder \(-1, 0\): get Leaf, it becomes Smoldering Tinder$/m);
+  assert.doesNotMatch(o, /none in view/, "shown once, with its place");
+  await body.use(-1, 0);
+  assert.equal(g.world.objAt(-1, 0).id, id("Smoldering Tinder"));
+
+  // holding Kindling while the tinder smoulders: its hint names the Burning Tinder it will need
+  await body.drop(1, 1);
+  g.setTile(0, 1, id("Kindling"));
+  set(0, 1, "Kindling");
+  await body.use(0, 1);
+  assert.match(obs(), /^- use it on a Burning Tinder \(none in view\): uses up Kindling, it becomes Fire$/m);
+  set(-1, 0, "Burning Tinder");
+  assert.match(obs(), /^- use on Burning Tinder \(-1, 0\): uses up Kindling, it becomes Fire$/m);
+  await body.use(-1, 0);
+  assert.equal(g.world.objAt(-1, 0).id, id("Fire"));
+});
