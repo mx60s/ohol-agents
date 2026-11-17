@@ -397,6 +397,9 @@ export class Population implements SpeechSink {
       for (const [k, c] of w.cells) {
         const m = this.merged.get(k);
         if (!m || m.t < c.t) this.merged.set(k, { biome: c.biome >= 0 ? c.biome : m?.biome ?? -1, floor: c.floor, obj: c.obj.id, t: c.t });
+        // the biome never changes: take it from any view that knows it, even an older one (a newer
+        // object-only update from another agent used to leave the cell "unexplored" for good)
+        else if (m.biome < 0 && c.biome >= 0) m.biome = c.biome;
       }
     }
     // an always-on run explores forever: keep the most recently seen cells only
