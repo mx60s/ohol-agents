@@ -87,6 +87,8 @@ export function wireMessages(messages: ChatMessage[], model: string, cache: bool
 /** Reasoning text from an OpenRouter chat message, or null. */
 export function reasoningOf(message: any): string | null {
   if (typeof message?.reasoning === "string" && message.reasoning.trim()) return message.reasoning;
+  // vLLM's reasoning parser
+  if (typeof message?.reasoning_content === "string" && message.reasoning_content.trim()) return message.reasoning_content;
   const details = message?.reasoning_details;
   if (Array.isArray(details)) {
     const parts = details
@@ -383,6 +385,7 @@ export async function readStream(res: Response, t0: number): Promise<{ j: any; t
     const ch = c.choices?.[0];
     if (!ch) return;
     const d = ch.delta ?? {};
+    if (typeof d.reasoning !== "string" && typeof d.reasoning_content === "string") d.reasoning = d.reasoning_content;
     const got = (typeof d.content === "string" && d.content) || (typeof d.reasoning === "string" && d.reasoning) || (Array.isArray(d.reasoning_details) && d.reasoning_details.length);
     if (got && ttftMs == null) ttftMs = Date.now() - t0;
     if (typeof d.content === "string") content += d.content;

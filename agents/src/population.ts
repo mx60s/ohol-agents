@@ -63,6 +63,8 @@ interface PendingSay {
 export class Population implements SpeechSink {
   readonly agents: Agent[] = [];
   readonly llm: Llm;
+  /** client for the narrator, story and director (same as `llm` unless OVERHEAD_BASE_URL/keys differ) */
+  readonly overheadLlm: Llm;
   startedAt = Date.now();
   started = false;
   private merged = new Map<string, { biome: number; floor: number; obj: number; t: number }>();
@@ -90,6 +92,11 @@ export class Population implements SpeechSink {
 
   constructor(private cfg: Config, private gd: GameData, private log: EventLog, private extras: PopulationExtras = {}) {
     this.llm = new Llm(cfg, extras.spend, extras.llmHealth);
+    // narrator, story, director: their own endpoint when it differs from the agents' (self-hosted agents, OpenRouter overhead)
+    this.overheadLlm =
+      cfg.overheadBaseUrl === cfg.llmBaseUrl && cfg.overheadApiKey === cfg.llmApiKey
+        ? this.llm
+        : new Llm({ ...cfg, llmBaseUrl: cfg.overheadBaseUrl, llmApiKey: cfg.overheadApiKey }, extras.spend);
     this.logins = new LoginScheduler(
       cfg,
       { paused: () => this.outage != null, familyRoom: () => this.familyRoom(), ...extras.loginDeps },

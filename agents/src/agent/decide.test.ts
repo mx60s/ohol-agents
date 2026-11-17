@@ -81,3 +81,9 @@ test("cap off: a single plain call", async () => {
   assert.equal(f.calls.length, 1);
   assert.equal(f.calls[0], undefined);
 });
+
+test("vllm style (self-hosted Qwen): thinking on with thinking_token_budget, no OpenRouter reasoning object", async () => {
+  const f = fake([res(OK, "stop", 200)]);
+  await cappedDecision(f.llm, msgs, { ...cfg, llmReasoningStyle: "vllm" }, fresh());
+  assert.deepEqual(f.calls[0], { maxTokens: 800, extra: { chat_template_kwargs: { enable_thinking: true }, thinking_token_budget: 300 } });
+});

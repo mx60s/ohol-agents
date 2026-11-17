@@ -27,7 +27,17 @@ const llmModel = env.LLM_MODEL ?? "google/gemini-3.8-flash";
  * On OpenRouter a cheap fast model (verified in /api/v1/models on 2026-11-16);
  * on any other endpoint the agents' model, since ids differ per provider.
  */
-const overheadModel = env.OVERHEAD_MODEL || (/openrouter\.ai/.test(llmBaseUrl) ? "google/gemini-3.1-flash-lite" : llmModel);
+const OPENROUTER = "https://openrouter.ai/api/v1";
+const isOpenRouter = (u: string) => /openrouter\.ai/.test(u);
+const llmApiKey = env.LLM_API_KEY ?? env.OPENROUTER_API_KEY ?? "";
+/**
+ * Endpoint for the overhead calls (narrator, story, director; Jev always uses
+ * OpenRouter). Default: OpenRouter when the agents use another endpoint (e.g.
+ * a self-hosted vLLM) and OPENROUTER_API_KEY is set, else the agents' endpoint.
+ */
+const overheadBaseUrl = env.OVERHEAD_BASE_URL || (!isOpenRouter(llmBaseUrl) && env.OPENROUTER_API_KEY ? OPENROUTER : llmBaseUrl);
+const overheadApiKey = env.OVERHEAD_API_KEY || (isOpenRouter(overheadBaseUrl) ? env.OPENROUTER_API_KEY || llmApiKey : llmApiKey);
+const overheadModel = env.OVERHEAD_MODEL || (isOpenRouter(overheadBaseUrl) ? "google/gemini-3.1-flash-lite" : llmModel);
 if (env.TRAIT_SOURCE && env.TRAIT_SOURCE !== "mock") console.warn(`TRAIT_SOURCE=${env.TRAIT_SOURCE} is not supported yet (no steering); using "mock"`);
 
 export const config = {
@@ -39,7 +49,17 @@ export const config = {
   memoryMode: (env.MEMORY_MODE === "persistent" ? "persistent" : "per-life") as "per-life" | "persistent",
   recipeHints: env.RECIPE_HINTS !== "0",
   llmBaseUrl,
-  llmApiKey: env.LLM_API_KEY ?? env.OPENROUTER_API_KEY ?? "",
+  llmApiKey,
+  overheadBaseUrl,
+  overheadApiKey,
+  /**
+   * How the agents' reasoning cap is sent: "openrouter" (reasoning.max_tokens)
+   * or "vllm" (chat_template_kwargs.enable_thinking + thinking_token_budget).
+   * Default: openrouter on OpenRouter, else vllm.
+   */
+  llmReasoningStyle: (env.LLM_REASONING_STYLE === "vllm" || env.LLM_REASONING_STYLE === "openrouter"
+    ? env.LLM_REASONING_STYLE
+    : isOpenRouter(llmBaseUrl) ? "openrouter" : "vllm") as "openrouter" | "vllm",
   llmModel,
   llmMaxTokens: num("LLM_MAX_TOKENS", 2000),
   /**
@@ -91,11 +111,11 @@ export const config = {
   /**
    * how the director decides: "jev" (TypeSafe's Jev decision model on OpenRouter's
    * Decisions API), "llm" (DIRECTOR_MODEL chat model) or "heuristic" (no calls).
-   * Default "jev" when LLM_BASE_URL is OpenRouter, else "llm".
+   * Default "jev" when the overhead endpoint is OpenRouter, else "llm".
    */
   directorEngine: (["jev", "llm", "heuristic"].includes(env.DIRECTOR_ENGINE ?? "")
     ? env.DIRECTOR_ENGINE
-    : /openrouter\.ai/.test(llmBaseUrl) ? "jev" : "llm") as "jev" | "llm" | "heuristic",
+    : isOpenRouter(overheadBaseUrl) ? "jev" : "llm") as "jev" | "llm" | "heuristic",
   /** model for the "llm" engine; default OVERHEAD_MODEL */
   directorModel: env.DIRECTOR_MODEL || overheadModel,
   /** decision model for the "jev" engine */

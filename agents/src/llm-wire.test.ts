@@ -109,6 +109,7 @@ test("reasoning from reasoning_details, missing usage details, and the llm.jsonl
   );
   assert.equal(reasoningOf({ content: "x" }), null);
   assert.equal(reasoningOf({ content: "x", reasoning: "   " }), null);
+  assert.equal(reasoningOf({ content: "x", reasoning_content: "vllm thought" }), "vllm thought", "vLLM's reasoning parser field");
   const p = await fakeProvider(() => ({ choices: [{ message: { content: "{}", reasoning: "r".repeat(20_000) } }], usage: { cost: 0 } }));
   try {
     const r = await new Llm(cfg(p.base)).chat(msgs);

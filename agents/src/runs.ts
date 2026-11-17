@@ -58,7 +58,7 @@ export class RunController extends EventEmitter {
 
   /** LLM spend across every run in this process */
   get totalCost() {
-    return this.pastRunsCost + this.pop.llm.totalCost;
+    return this.pastRunsCost + this.pop.llm.totalCost + (this.pop.overheadLlm !== this.pop.llm ? this.pop.overheadLlm.totalCost : 0);
   }
 
   get openControl() {
@@ -96,7 +96,7 @@ export class RunController extends EventEmitter {
     console.log(`research: ${n} lives loaded; $${this.spend.spent().toFixed(2)} spent in the last 24h${cfg.continuous ? "; CONTINUOUS mode" : ""}`);
     this.story = new StoryKeeper(
       {
-        llm: () => (this.cfg.llmApiKey ? this.pop.llm : null),
+        llm: () => (this.cfg.overheadApiKey ? this.pop.overheadLlm : null),
         canSpend: () =>
           this.pop.started && !this.pop.halted && !this.pop.outage && !(this.cfg.maxTotalCostUsd > 0 && this.totalCost >= this.cfg.maxTotalCostUsd) &&
           !this.spend.blocked(this.cfg.dailyCostUsd),
@@ -135,7 +135,7 @@ export class RunController extends EventEmitter {
    */
   private create(decision: RunDecision | null = null, resume: RunRecord | null = null) {
     this.narrator?.stop();
-    if (this.pop) this.pastRunsCost += this.pop.llm.totalCost;
+    if (this.pop) this.pastRunsCost += this.pop.llm.totalCost + (this.pop.overheadLlm !== this.pop.llm ? this.pop.overheadLlm.totalCost : 0);
     if (decision) this.runCount = decision.runCount;
     else this.runCount++;
     const runId = (this.runId = decision?.runId ?? newRunId(this.cfg.runId, this.runCount, Date.now()));
@@ -159,7 +159,7 @@ export class RunController extends EventEmitter {
       // lives alive during an LLM outage that paused the run are not valid for study
       onOutage: (from, to) => this.lives.markOutage(runId, from, to),
     });
-    this.narrator = cfg.narratorIntervalMs > 0 ? new Narrator(this.pop, this.log, this.pop.llm, cfg.narratorIntervalMs, cfg.narratorModel) : null;
+    this.narrator = cfg.narratorIntervalMs > 0 ? new Narrator(this.pop, this.log, this.pop.overheadLlm, cfg.narratorIntervalMs, cfg.narratorModel) : null;
     this.narrator?.start();
     this.director?.stop();
     this.director = cfg.directorIntervalMs > 0 ? this.makeDirector(cfg, this.pop, this.log) : null;
@@ -179,20 +179,20 @@ export class RunController extends EventEmitter {
       {
         state: () => pop.state(),
         // same client as the agents, so its spend counts toward the run's cost and caps
-        llm: cfg.llmApiKey
+        llm: cfg.overheadApiKey
           ? {
-              chat: (m, o) => pop.llm.chat(m, o),
+              chat: (m, o) => pop.overheadLlm.chat(m, o),
               get overBudget() {
-                return pop.llm.overBudget || pop.halted;
+                return pop.overheadLlm.overBudget || pop.halted;
               },
             }
           : null,
         // Jev decisions on the same OpenRouter account; usage.cost counts toward the run's cost and caps
-        jev: cfg.llmApiKey
+        jev: cfg.overheadApiKey
           ? new JevClient({
-              apiKey: cfg.llmApiKey,
-              onCost: (usd) => pop.llm.addCost(usd),
-              overBudget: () => pop.llm.overBudget || pop.halted,
+              apiKey: cfg.overheadApiKey,
+              onCost: (usd) => pop.overheadLlm.addCost(usd),
+              overBudget: () => pop.overheadLlm.overBudget || pop.halted,
             })
           : null,
         emitFocus: (e) => log.emitEvent("focus", e),

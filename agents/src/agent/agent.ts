@@ -91,14 +91,18 @@ export function ranOutOfTokens(r: LlmResult, maxTokens: number): boolean {
 export async function cappedDecision(
   llm: Pick<Llm, "chat">,
   messages: ChatMessage[],
-  cfg: Pick<Config, "llmModel" | "llmReasoningCap" | "llmReasoningMaxTokens" | "llmDecisionMaxTokens">,
+  cfg: Pick<Config, "llmModel" | "llmReasoningCap" | "llmReasoningMaxTokens" | "llmDecisionMaxTokens"> & Partial<Pick<Config, "llmReasoningStyle">>,
   state: CapState = capState,
   onUncapped?: (model: string) => void,
 ): Promise<LlmResult> {
   const model = cfg.llmModel;
   if (!cfg.llmReasoningCap || state.uncapped.has(model)) return llm.chat(messages);
-  const reasoning = cfg.llmReasoningMaxTokens > 0 ? { max_tokens: cfg.llmReasoningMaxTokens } : { effort: "low" };
-  const r = await llm.chat(messages, { maxTokens: cfg.llmDecisionMaxTokens, extra: { reasoning } });
+  // vLLM (self-hosted Qwen): thinking on, budget via thinking_token_budget; OpenRouter: reasoning.max_tokens
+  const extra =
+    cfg.llmReasoningStyle === "vllm"
+      ? { chat_template_kwargs: { enable_thinking: true }, ...(cfg.llmReasoningMaxTokens > 0 ? { thinking_token_budget: cfg.llmReasoningMaxTokens } : {}) }
+      : { reasoning: cfg.llmReasoningMaxTokens > 0 ? { max_tokens: cfg.llmReasoningMaxTokens } : { effort: "low" } };
+  const r = await llm.chat(messages, { maxTokens: cfg.llmDecisionMaxTokens, extra });
   if (!ranOutOfTokens(r, cfg.llmDecisionMaxTokens) || parseReply(r.text).ok) return r;
   const strikes = (state.strikes.get(model) ?? 0) + 1;
   state.strikes.set(model, strikes);
