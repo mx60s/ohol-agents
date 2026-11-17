@@ -50,6 +50,8 @@ export interface AgentHooks {
    * (then only a same-process reconnect to the same player id counts).
    */
   reconnect?(agent: Agent, playerId: number, age: number): { lifeIndex: number | null } | null | undefined;
+  /** was this heard line scrambled by the server's family languages? null = unknown (see observe.ts) */
+  speechScrambled?(speakerId: number, text: string): boolean | null;
 }
 
 /** models that ran out of tokens under the reasoning cap; they get the full budget from then on */
@@ -356,6 +358,7 @@ export class Agent {
       clock: this.clock,
       foodBonusS: foodBonusOf(this.cfg),
       flowerOf: this.hooks.flowerOf,
+      speechScrambled: this.hooks.speechScrambled,
     });
     if (alerts.length) obs += `\n\n== JUST HAPPENED ==\n${[...new Set(alerts)].map((a) => `- ${a}`).join("\n")}`;
     const obsBuiltAt = Date.now(); // turn timing for calibration: observation built -> action dispatched

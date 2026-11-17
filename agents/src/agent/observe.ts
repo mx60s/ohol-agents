@@ -45,6 +45,12 @@ export interface ObservationOptions {
   now?: number;
   /** game seconds the server adds to every food pip (FOOD_BONUS_S); default DEFAULT_FOOD_BONUS_S */
   foodBonusS?: number;
+  /**
+   * Was this heard line scrambled by the server's family languages? true/false
+   * when known (Population compares it with what the speaker said), null when
+   * unknown. See speechLooksScrambled.
+   */
+  speechScrambled?: (speakerId: number, text: string) => boolean | null;
   /** label of the flower a player wears in their hair ("blue daisy"), if known (per-person flowers, see README) */
   flowerOf?: (playerId: number) => string | null;
 }
@@ -98,6 +104,23 @@ export function direction(from: [number, number], to: [number, number]): string 
  */
 export function idealDrainWallSeconds(w: World, clock: TurnClock): number {
   return w.foodTime + (drainSecondsPerPip(0.5) - drainSecondsPerPip(w.heat)) * clock.timeScale;
+}
+
+/** Server minActivePlayersForLanguages: below this many players nobody's speech is scrambled. */
+export const LANGUAGES_MIN_PLAYERS = 15;
+
+/**
+ * Should a line from another family carry the "their language differs" tag?
+ * The server maps speech between families into made-up words only while
+ * LANGUAGES_MIN_PLAYERS or more players are on (server.cpp, before
+ * mapLanguagePhrase). Trust `known` (did the words differ from what the
+ * speaker said) when it has an answer; else only tag at that population, as
+ * far as this client can see.
+ */
+export function speechLooksScrambled(w: World, speakerId: number, text: string, known?: (speakerId: number, text: string) => boolean | null): boolean {
+  const k = known?.(speakerId, text);
+  if (k != null) return k;
+  return w.players.size >= LANGUAGES_MIN_PLAYERS;
 }
 
 /** True if a fertile woman is carrying p (then p's food doesn't drain). */
@@ -211,8 +234,7 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
     }
     const who = h.speakerId == null ? `written words at (${h.x}, ${h.y})` : h.speakerId === me.id ? "you" : (() => {
       const p = w.players.get(h.speakerId!);
-      // the server scrambles speech between families (another Eve's line) once 15+ people are alive
-      const other = p && relation(w, p) === "other family" ? " [other family: their language differs from yours]" : "";
+      const other = p && relation(w, p) === "other family" && speechLooksScrambled(w, h.speakerId!, h.text, o.speechScrambled) ? " [other family: their language differs from yours]" : "";
       return p ? `${playerLabel(w, gd, p)}${other}` : `#${h.speakerId}`;
     })();
     L.push(`- ${turnsAgo(h.t, now, clock)}, ${who}: "${h.text}"`);

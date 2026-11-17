@@ -8,6 +8,10 @@ import type { EventLog } from "./events.ts";
 import type { LifeStore } from "./lifestore.ts";
 import type { MapCellTuple, MapResponse, PlayerView, StateResponse } from "./api-types.ts";
 import { LoginScheduler, type LoginDeps } from "./logins.ts";
+import { LANGUAGES_MIN_PLAYERS } from "./agent/observe.ts";
+
+/** how long a character's own lines are kept for speechScrambled (heard lines are shown for 90 s) */
+const SPOKEN_KEEP_MS = 120_000;
 
 /** Shared across runs (owned by RunController). All optional. */
 export interface PopulationExtras {
@@ -68,6 +72,8 @@ export class Population implements SpeechSink {
   private births = 0;
   private deaths = 0;
   private pendingSays = new Map<string, PendingSay>();
+  /** what each of our characters actually said lately (the server's echo), for speechScrambled */
+  private recentSpoken = new Map<number, { t: number; text: string }[]>();
   halted = false;
   haltReason: string | null = null;
   private limitTimer: NodeJS.Timeout | null = null;
@@ -141,6 +147,7 @@ export class Population implements SpeechSink {
         const l = lives.book.reconnectOf(this.cfg.runId, a.id, playerId, Date.now(), age);
         return l ? { lifeIndex: l.lifeIndex } : null;
       },
+      speechScrambled: (speakerId: number, text: string) => this.speechScrambled(speakerId, text),
     };
     for (let i = 0; i < c.agentCount && !this.halted; i++) {
       const a = new Agent(agentIdOf(i), c, this.gd, this.llm, this.log, this, hooks);
@@ -258,10 +265,29 @@ export class Population implements SpeechSink {
   spoke(speaker: Agent, text: string, x: number, y: number) {
     const id = speaker.world?.selfId;
     if (id == null) return;
+    const now = Date.now();
+    const said = (this.recentSpoken.get(id) ?? []).filter((s) => now - s.t < SPOKEN_KEEP_MS);
+    said.push({ t: now, text });
+    this.recentSpoken.set(id, said.slice(-10));
     const e = this.pending(id, text);
     e.speaker = speaker;
     e.x = x;
     e.y = y;
+  }
+
+  /**
+   * Did the server scramble this line (family languages)? Only with
+   * LANGUAGES_MIN_PLAYERS or more players on (all of them are our agents);
+   * then the words differ from the speaker's own echo. null = we don't know
+   * what the speaker said (not one of ours, or too long ago).
+   */
+  speechScrambled(speakerId: number, text: string): boolean | null {
+    const alive = this.agents.filter((a) => a.status === "alive").length;
+    if (alive < LANGUAGES_MIN_PLAYERS) return false;
+    const now = Date.now();
+    const said = (this.recentSpoken.get(speakerId) ?? []).filter((s) => now - s.t < SPOKEN_KEEP_MS);
+    if (!said.length) return null;
+    return !said.some((s) => s.text === text);
   }
 
   heard(hearer: Agent, speakerPlayerId: number, text: string) {
