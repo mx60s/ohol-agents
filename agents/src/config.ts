@@ -74,7 +74,7 @@ export const config = {
   /** halt after this many minutes */
   maxRuntimeMin: num("MAX_RUNTIME_MIN", 90),
   /** omniscient broadcast narrator; 0 disables */
-  narratorIntervalMs: num("NARRATOR_INTERVAL_MS", 30000),
+  narratorIntervalMs: num("NARRATOR_INTERVAL_MS", 90000),
   /** model for the narrator; default OVERHEAD_MODEL (see above) */
   narratorModel: env.NARRATOR_MODEL || overheadModel,
   // --- stream director (picks the one character the stream camera follows); see director.ts
@@ -88,7 +88,7 @@ export const config = {
   directorDeathHoldMs: num("DIRECTOR_DEATH_HOLD_MS", 8000),
   // --- "story so far" (rolling world summary, persisted in LOG_DIR/story.jsonl); see story.ts
   /** ms between story refreshes; 0 disables */
-  storyIntervalMs: num("STORY_INTERVAL_MS", 300000),
+  storyIntervalMs: num("STORY_INTERVAL_MS", 900000),
   /** model for the story; default NARRATOR_MODEL, then OVERHEAD_MODEL */
   storyModel: env.STORY_MODEL || env.NARRATOR_MODEL || overheadModel,
   /** 0 = process starts idle; begin the run with POST /api/start?token=... */

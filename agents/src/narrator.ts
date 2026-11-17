@@ -23,7 +23,7 @@ export const NARRATOR_SYSTEM = `${PERSONA}
 
 The game: each person lives at most 60 years (one game year is ${Math.round(60 * config.timeScale)} real seconds here), babies must be carried and nursed by their mothers or they starve, and families survive only through children.
 
-Every ~30 seconds you get what happened since your last line and a snapshot of everyone alive. Write the next 1-3 short sentences (under 70 words total) of narration for viewers, following the story rather than listing events. Keep continuity with your previous lines without repeating yourself. If little changed, one line is enough.
+Every minute or two you get what happened since your last line and a snapshot of everyone alive. Write the next 1-3 short sentences (under 70 words total) of narration for viewers, following the story rather than listing events. Keep continuity with your previous lines without repeating yourself. If little changed, one line is enough.
 
 ${RULES}`;
 
