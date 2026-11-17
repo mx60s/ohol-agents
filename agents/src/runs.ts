@@ -15,6 +15,7 @@ import type { Focus, RunEvent } from "./api-types.ts";
 import { Director } from "./director.ts";
 import { JevClient } from "./jev.ts";
 import { StoryKeeper } from "./story.ts";
+import { InventionLog } from "./inventions.ts";
 import { LifeStore } from "./lifestore.ts";
 import { SpendLedger } from "./spend.ts";
 import { LlmHealth } from "./agent/llm.ts";
@@ -28,6 +29,8 @@ export class RunController extends EventEmitter {
   private director: Director | null = null;
   /** "story so far": one per process, spans runs, persisted in LOG_DIR */
   readonly story: StoryKeeper;
+  /** first time each technology item was made, per run; persisted in LOG_DIR (inventions.ts) */
+  readonly inventions: InventionLog;
   private runCount = 0;
   runId: string | null = null;
   private pastRunsCost = 0;
@@ -102,7 +105,19 @@ export class RunController extends EventEmitter {
       },
       { intervalMs: cfg.storyIntervalMs, model: cfg.storyModel, logDir: cfg.logDir },
     );
+    this.inventions = new InventionLog(
+      gd,
+      { runId: () => this.runId, lifeOf: (runId, agentId, playerId) => this.lives.agentFields(runId, agentId, playerId).lifeId },
+      { logDir: cfg.logDir },
+    );
     this.on("event", (e: RunEvent) => this.story.observe(e));
+    this.on("event", (e: RunEvent) => {
+      try {
+        this.inventions.observe(e);
+      } catch (err) {
+        console.error("inventions: observe failed", err);
+      }
+    });
     this.story.start();
     this.create(decision, decision?.resumed ? prev : null);
   }

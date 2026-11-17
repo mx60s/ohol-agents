@@ -12,6 +12,7 @@ import type {
   RunEvent,
   StateResponse,
   StoryHistoryResponse,
+  InventionsResponse,
 } from "../api-types.ts";
 import { dataMode, type DataMode } from "./config.ts";
 import {
@@ -26,6 +27,7 @@ import {
   normNames,
   normState,
   normStoryHistory,
+  normInventions,
 } from "./normalize.ts";
 
 export class ApiError extends Error {
@@ -66,6 +68,8 @@ export interface ApiClient {
   lineages(): Promise<LineagesResponse>;
   deaths(q?: { limit?: number }): Promise<DeathsResponse>;
   storyHistory(q?: { limit?: number }): Promise<StoryHistoryResponse>;
+  /** first time each technology item was made in the current run, newest first (empty from older servers) */
+  inventions(q?: { limit?: number }): Promise<InventionsResponse>;
 }
 
 const qs = (o: Record<string, number | null | undefined>) => {
@@ -138,6 +142,7 @@ export class HttpClient implements ApiClient {
   async lineages() { return normLineages(await this.get("/api/lineages")); }
   async deaths(q: { limit?: number } = {}) { return normDeaths(await this.get(`/api/deaths${qs(q)}`)); }
   async storyHistory(q: { limit?: number } = {}) { return normStoryHistory(await this.get(`/api/story/history${qs(q)}`)); }
+  async inventions(q: { limit?: number } = {}) { return normInventions(await this.get(`/api/inventions${qs(q)}`, true)); }
 
   stream(h: StreamHandlers): () => void {
     let es: EventSource | null = null;
@@ -184,7 +189,7 @@ export class HttpClient implements ApiClient {
 /**
  * Files written by scripts/capture-fixture.mjs into viewer/fixtures/<name>/:
  *   state.json map.json events.json objects.json lives.json lineages.json deaths.json
- *   story-history.json meta.json  life/<safeId>.json  log/<safeId>.json
+ *   story-history.json inventions.json meta.json  life/<safeId>.json  log/<safeId>.json
  * They are bundled as lazy chunks (import.meta.glob), so fixture mode makes no API calls.
  */
 export function fixtureFileId(lifeId: string): string {
@@ -260,6 +265,10 @@ export class FixtureClient implements ApiClient {
   async storyHistory(q: { limit?: number } = {}) {
     const h = normStoryHistory(await this.load("story-history.json", true));
     return { history: h.history.slice(0, q.limit ?? 20) };
+  }
+  async inventions(q: { limit?: number } = {}) {
+    const r = normInventions(await this.load("inventions.json", true));
+    return { inventions: r.inventions.slice(0, q.limit ?? 20) };
   }
   stream(h: StreamHandlers): () => void {
     // a snapshot has no live stream; report "open" so the UI shows connected

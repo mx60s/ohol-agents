@@ -5,7 +5,7 @@
 //   node scripts/capture-fixture.mjs [name=live1] [--api http://localhost:8787] [--logs 8] [--log-limit 500]
 //
 // Writes: state.json map.json events.json objects.json lives.json lineages.json deaths.json
-//         story-history.json meta.json life/<id>.json log/<id>.json (ids: non [A-Za-z0-9._-] -> "_")
+//         story-history.json inventions.json meta.json life/<id>.json log/<id>.json (ids: non [A-Za-z0-9._-] -> "_")
 // Read-only: only GETs, never touches the run.
 
 import fs from "node:fs/promises";
@@ -70,6 +70,7 @@ await write("lives.json", { now: livesMeta.now, traitDims: livesMeta.traitDims, 
 await write("lineages.json", await get("/api/lineages"));
 await write("deaths.json", await get("/api/deaths?limit=500"));
 await write("story-history.json", await get("/api/story/history?limit=200"));
+await write("inventions.json", (await get("/api/inventions?limit=200").catch(() => null)) ?? { inventions: [] });
 
 // several lives in full: the focused one, the living, then the busiest of the rest
 const focusLife = state.focus?.lifeId;

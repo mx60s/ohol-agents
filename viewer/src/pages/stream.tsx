@@ -1,9 +1,10 @@
 // 1920x1080 stream overlay (stream.html; <body class="stream">). Follows the director's focus.
 // Every piece of user/model text renders as React text (escaped), clamped by CSS.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { AgentView, LifeRecord, MapCellTuple, PlayerView, RunEvent } from "../api-types.ts";
-import { getClient, useLives, useMap, useNow, useObjectNames, useWorldState } from "../data/index.ts";
-import { ageStage, deathReasonText, displayName, formatAge, formatRelative, LOST_IN_THOUGHT, lostInThought, PersonPortrait } from "../shared/index.ts";
+import type { AgentView, Invention, LifeRecord, MapCellTuple, PlayerView, RunEvent } from "../api-types.ts";
+import { getClient, useInventions, useLives, useMap, useNow, useObjectNames, useWorldState } from "../data/index.ts";
+import { ageStage, deathReasonText, displayName, FlowerIcon, formatAge, formatRelative, LOST_IN_THOUGHT, lostInThought, ObjectIcon, PersonPortrait } from "../shared/index.ts";
+import { flowersForLives } from "../ohol/flower.ts";
 import { Sticker, Wordmark } from "../theme/index.ts";
 import { biomeName, headlineNumbers, latestNarrations, objectIdsByName, recentOf, runTimeParts, selectTicker, shortAgo, traitTags, warmthLabel, type TickerItem } from "../stream/logic.ts";
 import { CELL, FOCUS_DROP, WorldCamera, type Bubble } from "../stream/WorldCamera.tsx";
@@ -28,7 +29,7 @@ function useFitScale(): number {
   return s;
 }
 
-/** prefers-reduced-motion: the ticker and the story stop scrolling (they still update). */
+/** prefers-reduced-motion: the ticker stops scrolling (it still updates). */
 function useReducedMotion(): boolean {
   const q = typeof window !== "undefined" && window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
   const [on, setOn] = useState(() => !!q?.matches);
@@ -220,7 +221,7 @@ function Stream() {
           now={serverNow}
         />
         <News events={w.events} agents={state?.agents ?? []} players={players} byId={lives.byId} runId={state?.run.id ?? null} now={serverNow} />
-        <Story text={state?.story?.text ?? null} updatedAt={state?.story?.updatedAt ?? null} now={serverNow} />
+        <Inventions lives={lives.lives} byId={lives.byId} names={names} now={serverNow} />
       </div>
     </div>
   );
@@ -562,37 +563,52 @@ function Ticker({ items }: { items: TickerItem[] }) {
   );
 }
 
-// ------------------------------------------------------------------ story so far
+// ------------------------------------------------------------------ recent inventions
 
-function Story({ text, updatedAt, now }: { text: string | null; updatedAt: number | null; now: number }) {
-  const still = useReducedMotion();
-  const boxRef = useRef<HTMLDivElement>(null);
-  const pRef = useRef<HTMLParagraphElement>(null);
-  const [dist, setDist] = useState(0);
-  useLayoutEffect(() => {
-    const b = boxRef.current;
-    const p = pRef.current;
-    if (!b || !p) return;
-    setDist(still ? 0 : Math.max(0, p.scrollHeight - b.clientHeight + 12));
-  }, [text, still]);
+/** Rows that fit the panel. */
+const INVENTION_ROWS = 5;
+
+/** The newest firsts: each item the first time anyone in this world made it (GET /api/inventions). */
+function Inventions({ lives, byId, names, now }: { lives: LifeRecord[]; byId: Record<string, LifeRecord>; names: Record<number, string>; now: number }) {
+  const { inventions } = useInventions(INVENTION_ROWS);
+  const flowers = useMemo(() => flowersForLives(lives), [lives]);
+  const byName = useMemo(() => objectIdsByName(names), [names]);
   return (
-    <section className="story">
+    <section className="inventions">
       <div className="panel">
         <div className="panel-head is-berry">
-          <span className="ttl">📖 The story so far</span>
-          {updatedAt ? <span className="sub">updated {formatRelative(updatedAt, now)}</span> : null}
+          <span className="ttl">💡 Recent inventions</span>
         </div>
-        <div className={`story-box${dist ? " scrolls" : ""}`} ref={boxRef}>
-          <p
-            ref={pRef}
-            className={`ugc${dist ? " run" : ""}`}
-            style={dist ? ({ "--dist": `${dist}px`, animationDuration: `${Math.max(24, dist / 6)}s` } as React.CSSProperties) : undefined}
-          >
-            {text ?? "The story has not started yet. Check back once the first Eves have lived a little."}
-          </p>
-        </div>
+        {inventions.length ? (
+          <ol className="inv-list">
+            {inventions.slice(0, INVENTION_ROWS).map((inv) => (
+              <InventionRow key={`${inv.runId}|${inv.objectId ?? inv.item}`} inv={inv} life={inv.lifeId ? (byId[inv.lifeId] ?? null) : null} flowers={flowers} byName={byName} now={now} />
+            ))}
+          </ol>
+        ) : (
+          <p className="inv-empty">Nothing invented yet.</p>
+        )}
       </div>
     </section>
+  );
+}
+
+function InventionRow({ inv, life, flowers, byName, now }: { inv: Invention; life: LifeRecord | null; flowers: Map<string, NonNullable<LifeRecord["flower"]>>; byName: Map<string, number>; now: number }) {
+  const objectId = inv.objectId ?? byName.get(inv.item.toLowerCase()) ?? null;
+  const flower = life?.flower ?? (inv.lifeId ? flowers.get(inv.lifeId) : null) ?? null;
+  const who = displayName(life?.name ?? inv.name, "someone");
+  return (
+    <li>
+      <span className="inv-icon">{objectId != null && <ObjectIcon objectId={objectId} size={42} title={inv.item} />}</span>
+      <span className="inv-main">
+        <b className="inv-item">{inv.item}</b>
+        <span className="inv-by ugc">
+          by {who}
+          {flower && <FlowerIcon flower={flower} size={20} />}
+        </span>
+      </span>
+      <time>{formatRelative(inv.t, now)}</time>
+    </li>
   );
 }
 

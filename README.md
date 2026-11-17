@@ -56,7 +56,9 @@ Rules enforced in code for every engine: no switch before `DIRECTOR_MIN_DWELL_MS
 
 Narration stays 1-3 sentences and grounded in the events (names, who did what); the comedy is in the framing. Prompts and hand-written sample outputs: `agents/docs/narrator-examples.md` (`npx tsx src/tools/narrator-examples.ts` re-renders the prompts).
 
-**Story so far** (`story.ts`). Every `STORY_INTERVAL_MS`, `STORY_MODEL` rewrites a <=80-word summary of the whole world's history (families, notable lives, deaths, firsts) from the previous summary plus narration and births/deaths/first-time items since. Skipped when nothing happened, and while no run is running. One story per process, continuing across runs and restarts (`LOG_DIR/story.jsonl`).
+**Story so far** (`story.ts`). Every `STORY_INTERVAL_MS`, `STORY_MODEL` rewrites a <=80-word summary of the whole world's history (families, notable lives, deaths, firsts) from the previous summary plus narration and births/deaths/first-time items since. Skipped when nothing happened, and while no run is running. One story per process, continuing across runs and restarts (`LOG_DIR/story.jsonl`). The site shows it; the stream page shows recent inventions instead.
+
+**Inventions** (`inventions.ts`). The first time each technology item is made in a run (from action results and the craft macro), with who made it and when: `LOG_DIR/inventions.jsonl`, appended once per item per run, kept across restarts and hot updates, served by `GET /api/inventions`. "Technology" is decided from game data: made by a transition, not food, not a natural object or a state of one, not gathered by hand off the land, not an "X with Y" state, and not a pickup or taking something out of a container. The full rule is in the file's header.
 
 ## Running locally
 
@@ -229,7 +231,7 @@ API (all GET, JSON, CORS `*`; types in `api-types.ts`):
 
 ## API
 
-Contract and docs: `agents/src/api-types.ts`. `GET /api/state` (includes `focus` and `story`), `/api/map`, `/api/events?since=N`, `/api/stream` (SSE), `/api/objects`, `/api/story/history?limit=N` (past story versions, newest first; default 20, max 200), `POST /api/start`, `POST /api/halt`.
+Contract and docs: `agents/src/api-types.ts`. `GET /api/state` (includes `focus` and `story`), `/api/map`, `/api/events?since=N`, `/api/stream` (SSE), `/api/objects`, `/api/story/history?limit=N` (past story versions, newest first; default 20, max 200), `/api/inventions?limit=N` (first time each technology item was made in the current run, newest first; `&run=<runId|all>`), `POST /api/start`, `POST /api/halt`.
 
 ## Recording and replay
 

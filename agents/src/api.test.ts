@@ -12,8 +12,9 @@ import { LifeStore } from "./lifestore.ts";
 import { seededRng } from "./traits.ts";
 import { FakeEvents } from "./test-helpers.ts";
 import type { RunController } from "./runs.ts";
-import type { GameData } from "./game/gameData.ts";
-import type { DeathsResponse, FlowersResponse, LifeLogResponse, LifeRecord, LineagesResponse, LivesResponse } from "./api-types.ts";
+import { GameData } from "./game/gameData.ts";
+import { InventionLog } from "./inventions.ts";
+import type { DeathsResponse, FlowersResponse, InventionsResponse, LifeLogResponse, LifeRecord, LineagesResponse, LivesResponse } from "./api-types.ts";
 import { FLOWER_COLORS, FLOWER_SHAPES } from "./flowers.ts";
 
 let dir: string;
@@ -32,8 +33,19 @@ before(async () => {
   for (let i = 0; i < 3; i++) lives.handle("run1", runDir, f.eve(`b0${i}`, 100 + i));
   for (let i = 0; i < 3; i++) lives.handle("run1", runDir, f.death(`b0${i}`, 100 + i, 20 + i));
 
+  // inventions: one in an older run, two in run1 (newest last), plus a pickup that isn't one
+  let currentRun = "run0";
+  const inventions = new InventionLog(new GameData(), { runId: () => currentRun, lifeOf: (_r, agentId) => (agentId === "a01" ? "run1:10" : null) }, { logDir: dir });
+  const KNAP = "use (1, 2) -> use: tile (1,2) Big Hard Rock -> Big Hard Rock; holding Stone -> Sharp Stone";
+  inventions.observe(f.action("a01", 10, KNAP, {}));
+  currentRun = "run1";
+  inventions.observe({ ...f.action("a01", 10, KNAP, {}), name: "EVE ROSE" });
+  inventions.observe(f.action("a01", 10, "use (3, 2) -> use: tile (3,2) Rope -> nothing; holding nothing -> Rope", {}));
+  inventions.observe(f.action("a02", 11, "use (1, 2) -> use: tile (1,2) Reed Bundle -> Reed Skirt; holding Rope -> nothing", {}));
+
   const runs = Object.assign(new EventEmitter(), {
     lives,
+    inventions,
     pop: { state: () => ({ run: { id: "run1", status: "running" }, agents: [], players: [] }), map: () => ({ cells: [], names: {} }) },
     log: { since: (n: number) => [{ seq: n + 1, kind: "system" }] },
     openControl: false,
@@ -79,6 +91,24 @@ test("GET /api/flowers: the flower catalogue", async () => {
   assert.deepEqual(body.shapes, FLOWER_SHAPES);
   assert.deepEqual(body.colors, FLOWER_COLORS);
   assert.equal(body.shapes.length * body.colors.length, 77);
+});
+
+test("GET /api/inventions: newest first, current run by default, limit, all runs", async () => {
+  const r = await get("/api/inventions");
+  assert.equal(r.status, 200);
+  const body = r.body as InventionsResponse;
+  assert.deepEqual(body.inventions.map((x) => x.item), ["Reed Skirt", "Sharp Stone"]);
+  const [skirt, stone] = body.inventions;
+  assert.equal(stone.name, "EVE ROSE");
+  assert.equal(stone.lifeId, "run1:10");
+  assert.equal(stone.runId, "run1");
+  assert.equal(stone.objectId, 34);
+  assert.equal(skirt.lifeId, null);
+  assert.ok(skirt.t > stone.t);
+  assert.deepEqual((await get("/api/inventions?limit=1")).body.inventions.map((x: { item: string }) => x.item), ["Reed Skirt"]);
+  assert.equal((await get("/api/inventions?run=all")).body.inventions.length, 3);
+  assert.equal((await get("/api/inventions?run=run0")).body.inventions[0].item, "Sharp Stone");
+  assert.equal((await get("/api/inventions?limit=junk")).body.inventions.length, 2);
 });
 
 test("GET /api/lives: all, since, limits", async () => {

@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type {
   DeathsResponse,
+  Invention,
   LifeRecord,
   LineagesResponse,
   MapResponse,
@@ -242,6 +243,16 @@ export function useStory(limit = 20): { current: StorySoFar | null; history: Sto
   const history = r.data?.history ?? [];
   return { current: history[0] ?? null, history, loading: r.loading, error: r.error };
 }
+
+/**
+ * Recent inventions (the first time each technology item was made in the current run), newest
+ * first. Polled every 10 s; empty against an agents service without /api/inventions.
+ */
+export function useInventions(limit = 6): { inventions: Invention[]; loading: boolean; error: Error | null } {
+  const r = useResource(poller(`inventions:${limit}`, (c) => c.inventions({ limit }), 10_000));
+  return { inventions: r.data?.inventions ?? EMPTY_INVENTIONS, loading: r.loading, error: r.error };
+}
+const EMPTY_INVENTIONS: Invention[] = [];
 
 // ================================================================== per-life log (paged)
 

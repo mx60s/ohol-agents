@@ -21,6 +21,8 @@ import type {
   StateResponse,
   Stats,
   StoryHistoryResponse,
+  Invention,
+  InventionsResponse,
   StorySoFar,
   TraitSource,
   Traits,
@@ -329,4 +331,18 @@ export function normStoryHistory(v: unknown): StoryHistoryResponse {
       return s && isObj(x) ? { ...s, runId: strOrNull(x.runId) } : null;
     }),
   };
+}
+
+/** GET /api/inventions: drop malformed rows; newest first (re-sorted, a fixture may be hand-written). */
+export function normInventions(v: unknown): InventionsResponse {
+  const r = isObj(v) ? v : {};
+  const rows = arr(r.inventions, (x): Invention | null => {
+    if (!isObj(x)) return null;
+    const item = str(x.item).trim();
+    const t = num(x.t, NaN);
+    if (!item || !Number.isFinite(t)) return null;
+    const objectId = numOrNull(x.objectId);
+    return { item, ...(objectId != null && objectId > 0 ? { objectId } : {}), lifeId: strOrNull(x.lifeId), name: strOrNull(x.name), t, runId: str(x.runId) };
+  });
+  return { inventions: rows.sort((a, b) => b.t - a.t) };
 }

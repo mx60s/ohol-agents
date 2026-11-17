@@ -14,6 +14,7 @@ import { composeObject, composePerson, opsBounds } from "./compose.ts";
 import type { Box, DrawOp, ObjectOpts, PersonSpec } from "./compose.ts";
 import { recolorHairPixels } from "./hairTint.ts";
 import { flowerImage, preloadFlower } from "./flowerArt.ts";
+import { FLOWER_ART } from "./flower.ts";
 import type { OholManifest, SpriteMeta } from "./types.ts";
 
 export interface OholAssets {
@@ -255,6 +256,16 @@ export function drawObject(
 }
 
 export interface DrawPersonSpec extends PersonSpec {}
+
+/**
+ * A person's flower on its own (an icon), centred on (x, y), its larger side `size` px. Returns
+ * false while its art is loading (onOholSpriteLoaded fires when it arrives).
+ */
+export function drawFlower(ctx: CanvasRenderingContext2D, shape: string, color: string, x: number, y: number, size: number): boolean {
+  if (!assets) return false;
+  const op: DrawOp = { sprite: FLOWER_ART[shape]?.sprite ?? -1, x: 0, y: 0, rot: 0, flip: false, color: null, blend: "normal", hairTint: null, flower: { shape, color, size } };
+  return drawFlowerOp(ctx, op, x, y, 1);
+}
 
 /** Draw a person with age, facing, clothing, held object and (optional) agent appearance. */
 export function drawPerson(ctx: CanvasRenderingContext2D, spec: DrawPersonSpec, x: number, y: number, scale = 1): boolean {

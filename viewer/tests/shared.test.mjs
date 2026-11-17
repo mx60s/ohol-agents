@@ -6,7 +6,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { resolveDataMode, pageHref } from "../src/data/config.ts";
-import { normDeaths, normLife, normLineages, normLives, normState } from "../src/data/normalize.ts";
+import { normDeaths, normInventions, normLife, normLineages, normLives, normState } from "../src/data/normalize.ts";
 import { ageStage, deathReasonText, displayName, formatAge, formatDuration, formatMoney, formatRelative, formatTrait, truncate } from "../src/shared/format.ts";
 import { lineageColor, lineageName, LINEAGE_PALETTE } from "../src/shared/lineage.ts";
 import { personalityBlurb, personalityText } from "../src/shared/personality.ts";
@@ -169,4 +169,24 @@ test("normState keeps pauseKind, llmStatus and timeScale", () => {
   assert.equal(old.run.pauseKind, null);
   assert.equal(old.run.llmStatus, undefined);
   assert.equal(old.run.timeScale, 1);
+});
+
+test("normInventions: drops malformed rows, newest first; the live1 fixture has a few", () => {
+  const r = normInventions({
+    inventions: [
+      { item: "Sharp Stone", objectId: 34, lifeId: "r:2", name: "EVE", t: 100, runId: "r" },
+      { item: "", t: 300 },
+      { item: "Basket", objectId: "x", lifeId: null, name: null, t: 200, runId: "r" },
+      "junk",
+      { item: "Rope" },
+    ],
+  });
+  assert.deepEqual(r.inventions.map((x) => x.item), ["Basket", "Sharp Stone"]);
+  assert.equal(r.inventions[0].objectId, undefined);
+  assert.equal(r.inventions[1].objectId, 34);
+  assert.deepEqual(normInventions(null), { inventions: [] });
+  const HERE = path.dirname(fileURLToPath(import.meta.url));
+  const fx = normInventions(JSON.parse(fs.readFileSync(path.join(HERE, "../fixtures/live1/inventions.json"), "utf8")));
+  assert.deepEqual(fx.inventions.map((x) => x.item), ["Basket", "Reed Skirt", "Fire Bow Drill", "Kindling", "Sharp Stone"]);
+  assert.ok(fx.inventions.every((x) => x.objectId && x.lifeId && x.name));
 });

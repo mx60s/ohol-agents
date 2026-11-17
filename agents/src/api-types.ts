@@ -8,6 +8,7 @@
 // GET  /api/objects          -> { names: Record<number, string> }  object id -> display name (all objects)
 // GET  /api/story/history?limit=N -> StoryHistoryResponse (past "story so far" versions, newest first; default 20, max 200)
 // GET  /api/flowers          -> FlowersResponse       (the per-person flower catalogue: shapes and colours)
+// GET  /api/inventions?limit=N&run=<runId|all> -> InventionsResponse (first time each technology item was made; newest first; default 20, max 200; default run = the current one)
 //
 // Research endpoints (lives, lineages, traits; persisted across restarts and runs):
 // GET  /api/lives?since=<ms>&limit=<n>        -> LivesResponse    lives with updatedAt > since, oldest update first
@@ -198,6 +199,29 @@ export interface StoryVersion extends StorySoFar {
 
 export interface StoryHistoryResponse {
   history: StoryVersion[]; // newest first
+}
+
+/**
+ * The first time any character in a world (run) made a technology item: one per item per run,
+ * persisted in LOG_DIR/inventions.jsonl across restarts. "Technology" is decided from game data:
+ * made by a transition (crafted or transformed, incl. the craft macro), not food, not a natural
+ * object or its states, not gathered by hand, not a pickup (rule: agents/src/inventions.ts).
+ */
+export interface Invention {
+  /** display name of the item ("Sharp Stone") */
+  item: string;
+  /** OHOL object id (for its sprite); absent if unknown */
+  objectId?: number;
+  /** the maker's life (LifeRecord.lifeId), null if unknown */
+  lifeId: string | null;
+  /** the maker's name at the time, null if unnamed */
+  name: string | null;
+  t: number; // ms epoch
+  runId: string;
+}
+
+export interface InventionsResponse {
+  inventions: Invention[]; // newest first
 }
 
 /** [x, y, biome, floorId, objectId] ; objectId/floorId 0 = empty */
