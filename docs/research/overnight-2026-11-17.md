@@ -120,3 +120,23 @@ Settings: TIME_SCALE 3, DECISION_CYCLE_MS 8000, ACTION_LIST_MAX 4, CRAFT_MACRO 1
 - LLM 1208 calls, p50 2.8 s / p90 3.3 s / max 5.1 s, 0 errors/empty. vLLM ok; balance $76.22.
 - LUMEN II EMBER has been "age 60.0" for >30 min and still acts ("Rest at the fire spot until death"). Server: allowGhosts=1, ghostChance=0.01 (stock), so she became a surviving ghost (age fixed at 60). Game feature, not harness. The observation still says "Age 60.0 of at most 60"; minor, left as is.
 - The famine pattern repeats at each home after ~1.5 h: hand food within 20 tiles runs out, no water to regrow bushes, and nobody moves.
+
+## 06:56 check 14
+- Run running, llm ok, 10/10 alive, all EMBER: 7 of gen 5 (ages 5.6–15.9), 2 of gen 4 (20.6, 23.6), AURORA III EMBER 32.7, ghost LUMEN II 60. Fire near (-289,-9) (heat 0.28–0.67).
+- Births 1, deaths 1 (AURORA II EMBER 60.0, age). Hunger deaths 0.
+- **Pottery started**: Wet Clay Bowl 06:30, Wet Bowl in Wooden Tongs 06:32 (AURORA II EMBER). There's no kiln yet; the agents tried the wet bowl on a Large Fast Fire 9x (no transition; the reason is shown). Kiln timing is trap #7 in techtree-audit.md, so watch it.
+- LLM 1779 calls, p50 2.9 s / p90 3.5 s / max 5.7 s, 0 errors/empty. vLLM ok; balance $73.56.
+- Failed actions down to 32%. No new harness issues.
+
+## 07:12 fix (coordinator report)
+- **Hand-freeing needed an adjacent empty tile.** forage: "couldn't free your hands next to the food: no empty spot nearby to drop on" (LUMEN ASH 00:06/00:07, NEMA ASH 00:11, AURORA FERN 03:10 x2). Craft blocked setting down an arrowhead (AURORA II EMBER 06:23/06:31). drop() without x,y checked only own + 4 side tiles. Server rule holds: an item needs an empty tile (DROP isMapSpotEmpty), but a player steps aside to find one. F. Fixed in db4e4aa: drop() walks next to the nearest empty walkable tile within 3 steps. forage and the craft macro use it. 2 tests, verified failing without the fix; 320/320. Hot update 07:12, all 10 reconnected.
+- **Side effect of the 07:12 hot update** (found by the coordinator): the ghost LUMEN II EMBER (pid 22, past presumedEndAt) failed the sameBody check, so her reconnect was recorded as a birth. Because pid 22 <= maxPid, epochStart moved to 07:12. Every later reconnect (AURORA III, SHAINA, KILN, AVALA, LUNA, a10 baby) was then recorded as a new motherless life ".2:<pid>" with its own lineage, and the originals got lostAt 07:12. The game is fine; only the life records are split. The coordinator is fixing lives.ts and owns the next hot update. **Hot updates on hold** until they say otherwise.
+- Resolved by the coordinator: e364a21 deployed 07:27 (sameBody trusts the reported age; healSplitReconnects() merged the 7 split copies, 12 lineages -> 5, Ember = 22 lives). **Counting note:** events.jsonl has 7 fake "birth" events at 07:12. Take birth/death totals from /api/lives. Hot updates resume; the hourly limit counts from 07:27.
+
+## 08:10 check 15 (counts from /api/lives)
+- The timer notification came late, so this check is ~40 min after the planned 07:27. Log dir `...T15-27-55-919Z` (coordinator deploy e364a21). Run running, llm ok, 10/10 alive, all EMBER. **Gen 6 reached** (LUNA II, SPARK, NURMUHAMMAD, WESTAN EMBER). Fires at (-266,17) and (-535,-84) (heat 0.4–0.72).
+- Since 06:56: births 5, deaths 5, **all hunger**: EVELINDA 15.1 (07:05), AURORA III 38.1 (07:12, the only fertile mother at 06:24), SHAINA 21.6 (07:13), KILN 24.0 (07:25), AVALA 28.6 (07:45; "Cold Goose Egg is not food" -> reflex forage "no food ... within 20 tiles"). Same famine pattern at the (-289,-9) camp.
+- Run totals (/api/lives): 48 lives, 38 dead: hunger 20, age 14, Wolf 3, Wild Boar 1.
+- Inventions: Two Curved Branches 07:30.
+- LLM 2310 calls, p50 2.9 s / p90 3.4 s; one call overran the thinking budget (2000 reasoning tokens, finish=length, empty reply, 18.5 s). 0 errors. vLLM ok; balance $66.91.
+- No new harness issues. Remaining failures are fire-chain knowledge (Ember Leaf/Leaf on a Juniper Tree 37, Kindling on a Large Fast Fire 31) and are explained in the results.
