@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type http from "node:http";
-import type { AddressInfo } from "node:net";
+import net, { type AddressInfo } from "node:net";
 import { startApi } from "./api.ts";
 import { LifeStore } from "./lifestore.ts";
 import { seededRng } from "./traits.ts";
@@ -162,4 +162,26 @@ test("GET /api/lineages and /api/deaths", async () => {
   assert.equal(((await get("/api/deaths?limit=1")).body as DeathsResponse).deaths.length, 1);
   assert.equal((await get("/api/deaths?limit=1000000")).status, 200);
   assert.equal((await get("/api/deaths?limit=nope")).status, 400);
+});
+
+/** Raw HTTP/1.1 request (fetch can't send absolute-form or malformed targets). Resolves with the status line. */
+function raw(target: string): Promise<string> {
+  const port = (server.address() as AddressInfo).port;
+  return new Promise((resolve) => {
+    const s = net.connect(port, "127.0.0.1", () => s.write(`GET ${target} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n`));
+    let buf = "";
+    s.on("data", (d) => (buf += d));
+    s.on("error", () => resolve(buf.split("\r\n")[0]));
+    s.on("close", () => resolve(buf.split("\r\n")[0]));
+  });
+}
+
+test("malformed request targets don't crash the process", async () => {
+  // "GET http://a:99999/x" used to throw from new URL() outside any try and kill the service
+  for (const t of ["http://a:99999/x", "http://[::1/x", "https://x/api/state", "//evil/x", "/%", "/api/lives/%E0%A4%A"]) {
+    const line = await raw(t);
+    assert.match(line, /^HTTP\/1\.1 \d{3}/, t);
+  }
+  assert.equal((await raw("http://a:99999/api/state")).startsWith("HTTP/1.1 200"), true, "absolute-form targets are served by path");
+  assert.equal((await get("/health")).body.ok, true, "still alive");
 });

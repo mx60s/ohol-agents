@@ -39,7 +39,14 @@ export function startApi(port: number, runs: RunController, gd: GameData, cfgTok
   let namesCache: string | null = null;
 
   const server = http.createServer((req, res) => {
-    const url = new URL(req.url ?? "/", "http://x");
+    let url: URL;
+    try {
+      // only path + query matter; an absolute-form target ("GET http://a:99999/x") used to throw out of the handler and kill the process
+      url = new URL((req.url ?? "/").replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*/i, "") || "/", "http://x");
+    } catch {
+      res.statusCode = 400;
+      return void res.end('{"error":"bad request"}');
+    }
     res.setHeader("access-control-allow-origin", "*");
     res.setHeader("access-control-allow-headers", "*");
     if (req.method === "OPTIONS") return void res.end();
