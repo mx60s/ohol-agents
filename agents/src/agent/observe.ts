@@ -7,6 +7,7 @@
 import type { World, Player } from "../game/world.ts";
 import type { GameData } from "../game/gameData.ts";
 import { drainSecondsPerPip } from "./prompt.ts";
+import { sayLimit } from "../game/body.ts";
 import { turnsAgo, turnsFor, turnsText, type TurnClock } from "./turns.ts";
 
 export const BIOMES: Record<number, string> = {
@@ -139,6 +140,8 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
   const cond = conditionLine(w, gd, me, clock);
   if (cond) L.push(cond);
   L.push(`Holding: ${heldText(w, gd, me)}. Wearing: ${worn.length ? worn.join(", ") : "nothing"}.`);
+  // the official client's speech box stops accepting letters at this length (getSayLimit)
+  if (age < 20) L.push(`Speech: at your age you can say at most ${sayLimit(age)} letters.`);
   if (w.craving) L.push(`Craving: ${gd.name(w.craving)} (bonus food if eaten).`);
   const under = w.objAt(pos[0], pos[1]);
   if (under.id) L.push(`Under you: ${gd.describeStack(under)}.`);
