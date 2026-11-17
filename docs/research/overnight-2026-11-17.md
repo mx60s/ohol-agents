@@ -52,3 +52,20 @@ Settings: TIME_SCALE 3, DECISION_CYCLE_MS 8000, ACTION_LIST_MAX 4, CRAFT_MACRO 1
 - Branch fix works: macro steps now read "bare hands on Maple Tree (with branch)"; a04 left the bare Maple.
 - Actions 1263, 50% failed; "use ... nothing happened" 492/687 uses. Biggest: Kindling on the Willow fire (-430,-92). Timeline: 8 successes ("Fire -> Large Fast Fire") vs ~70 failures by a02/a09/a10/a05, all Kindling on an already Large Fast Fire (no transition). The fire never died, so this is not impossible-world, just a bare "nothing happened" with no reason. Same for a04 Ember Leaf on a Juniper *Tree* (20x) and drill on (-190,69).
 - Action: commit f0ad2ec: `use` failures with no game transition for held+target now say "(a Kindling does nothing on a Large Fast Fire)"; tests 315/315. Deploy after 02:12 (1/h).
+
+## 02:13 check 5
+- Run running, llm ok. 9 alive + a03 waiting to respawn. Gen 4 born (AURORA V WILLOW, CYPRESS II WILLOW). Oldest now NEMA ASH 52.3 / AURORA II 52.9.
+- Births 4, deaths 5: AURORA WILLOW 60.0 (age, 01:52), LUMEN ASH 60.0 (age, 01:52), LINETH ASH 34.8 (hunger, 02:07), RIVA ASH 45.4 (hunger, 02:09), a03 child 5.9 (hunger, 02:11).
+- Inventions: Burning Tinder 01:57 (TRAVIEN WILLOW). Fire is going in the Willow camp (-430,-92).
+- LLM 1802 calls, p50 2.9 s / p90 3.6 s / max 5.6 s, 0 errors/empty. vLLM ok; balance $98.37.
+- Ash camp hunger deaths at (-345,4). Reflex forage: "no food you can pick by hand within 20 tiles". They held only Wild Squash / Wild Potato Tubers (food 0 in game data; squash needs a Stone -> Squash Seeds, tubers are for planting). LINETH: "I am starving, so I must eat the tubers I am holding" -> "the Wild Potato Tubers is not food". No harness fault: the harness reports correctly and nobody walked beyond 20 tiles. Poor play plus a depleted area. Note for the user: the prompt says "Don't roam" (camp priority 1), which may be anchoring starving agents to an empty camp. Changing that is steering, so I left it.
+- Parser: the `actions` wrapper still came through with other keys: `{"type":"actions","steps":[...]}` (a07, starving: "Drop the unusable squash, then forage") and `"items"` (a04). Fixed in 6e6f24e.
+- Action: hot update 02:14 with f0ad2ec (no-transition reason on `use`) + 6e6f24e; all 9 living reconnected.
+
+## 02:45 check 6
+- Log dir `...T10-14-42-589Z`. Run running, llm ok. 7 alive, 3 slots waiting (FAMILY_ROOM hold: the only fertile woman is the new Eve LUMEN EMBER 19.9). Willow elders: LUNA 47.4 (food 1), AURORA IV 51.6, TRAVIEN 53.9 (Bite Wound, dying), CYPRESS 42.6. **Ash line extinct** (NEMA ASH died). New Eve LUMEN EMBER (family EMBER) at 02:27 at (-533,-36). Gen 5 reached at 02:36 (a03, died 2.8).
+- Births 5, deaths 7: hunger 6 (CYPRESS II WILLOW 5.8, ROSE WILLOW 4.3, a06 7.6, NEMA ASH 59.1, AURORA V WILLOW 14.7, a03 2.8), age 1 (AURORA II WILLOW 60.0).
+- Inventions: none new.
+- LLM 1636 calls, p50 2.9 s / p90 3.5 s / max 5.2 s, 0 errors/empty. vLLM ok; balance $95.72.
+- f0ad2ec works: "nothing happened (a Stone Hatchet does nothing on a Maple Tree)" etc. ~100 of 376 failed uses now carry the reason. The healer fact also reached TRAVIEN ("final plea for the pad").
+- **Famine** around both old camps: reflex forage "no food you can pick by hand within 20 tiles" before every hunger death. What's left is wheat (Ripe Wheat -> Wheat Seed Head, not food; bread needs threshing + baking), Cold Goose Egg (needs a Hot Flat Rock, not Hot Coals; a06 7.6: "cook the goose egg on the coals" -> "does nothing on a Hot Coals"), Wild Potato Tubers (planting only). No water within 20 tiles of the Willow camp, so the wild bushes can't regrow. Checked against game data: the harness is correct, and nobody walked out of the depleted area. This is not impossible-world, but it is the main killer now. **User decision:** prompt camp priority 1 says "Don't roam: babies are born where you stand". Every starving agent stayed put. Possible F/G: a fact that wild bushes don't regrow without water. Already in the prompt ("an empty wild bush fruits again ~N turns after you water it"). Left as is.
