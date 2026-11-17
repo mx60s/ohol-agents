@@ -1,7 +1,7 @@
 // One hook that joins the shared data hooks into what every site page needs:
 // lives + lineages + the live world state, with lookups (family names, live ages, agent views).
 
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 import type { AgentView, LifeRecord, LineageRecord, PlayerView } from "../api-types.ts";
 import { getClient, useLineages, useLives, useWorldState } from "../data/index.ts";
 import { displayName, lineageName, lineageOrder } from "../shared/index.ts";
@@ -40,10 +40,14 @@ export function useSite(): SiteData {
   const agents = w.state?.agents;
   const players = w.state?.players;
 
+  // the lineage order only changes when a family is founded; keep the same array otherwise so
+  // memoised views keyed on it (the personality cloud's thousands of points) don't rebuild every poll
+  const orderRef = useRef<string[]>([]);
   const derived = useMemo(() => {
     const ls = lineages ?? [];
     const lineageById = new Map(ls.map((l) => [l.lineageId, l]));
-    const order = lineageOrder(ls);
+    const fresh = lineageOrder(ls);
+    const order = fresh.join("|") === orderRef.current.join("|") ? orderRef.current : (orderRef.current = fresh);
     const agentByLife = new Map<string, AgentView>();
     for (const a of agents ?? []) if (a.lifeId && a.status === "alive") agentByLife.set(a.lifeId, a);
     const playerByLife = new Map<string, PlayerView>();
