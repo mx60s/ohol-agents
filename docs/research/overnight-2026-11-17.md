@@ -69,3 +69,26 @@ Settings: TIME_SCALE 3, DECISION_CYCLE_MS 8000, ACTION_LIST_MAX 4, CRAFT_MACRO 1
 - LLM 1636 calls, p50 2.9 s / p90 3.5 s / max 5.2 s, 0 errors/empty. vLLM ok; balance $95.72.
 - f0ad2ec works: "nothing happened (a Stone Hatchet does nothing on a Maple Tree)" etc. ~100 of 376 failed uses now carry the reason. The healer fact also reached TRAVIEN ("final plea for the pad").
 - **Famine** around both old camps: reflex forage "no food you can pick by hand within 20 tiles" before every hunger death. What's left is wheat (Ripe Wheat -> Wheat Seed Head, not food; bread needs threshing + baking), Cold Goose Egg (needs a Hot Flat Rock, not Hot Coals; a06 7.6: "cook the goose egg on the coals" -> "does nothing on a Hot Coals"), Wild Potato Tubers (planting only). No water within 20 tiles of the Willow camp, so the wild bushes can't regrow. Checked against game data: the harness is correct, and nobody walked out of the depleted area. This is not impossible-world, but it is the main killer now. **User decision:** prompt camp priority 1 says "Don't roam: babies are born where you stand". Every starving agent stayed put. Possible F/G: a fact that wild bushes don't regrow without water. Already in the prompt ("an empty wild bush fruits again ~N turns after you water it"). Left as is.
+
+## 03:16 check 7
+- Run running, llm ok, 10/10 alive. Families: EMBER (Eve LUMEN EMBER 30.1, 5 kids at (-530,-37)); FERN (Eve AURORA FERN 19.6, 02:59, at (-562,42)); WILLOW down to CYPRESS 52.8 (alone, lit an Ember Shaft by himself). Generation depth this run: 5.
+- Births 7, deaths 5: TRAVIEN WILLOW 54.4 (Wolf, after a Bite Wound), LUNA WILLOW 48.2 (hunger), LUNA BERRY 18.4 (hunger; Eve spawned 02:48 at the depleted old Ash camp (-346,5)), a10 child 5.0 (hunger), AURORA IV WILLOW 60.0 (age).
+- Inventions: Pile of Stakes 03:01.
+- LLM 1623 calls, p50 2.8 s / p90 3.4 s / max 5.0 s, 0 errors/empty. vLLM ok; balance $93.05.
+- Issue: **baby drop refused by the harness.** LUNA BERRY (Eve, starving, holding a baby): "drop -> no empty spot nearby to drop on" (2x at (-346,5)). Body.drop() with no x,y needed an empty tile, but server.cpp DROP sets a baby down on any non-blocking tile. F. Fixed in 5a2ce4e (+test, 316/316), hot update 03:17, all 10 reconnected. (Her death was mostly the depleted spawn spot, which is G/server Eve placement: a new Eve can spawn inside an eaten-out old camp. Note for the user.)
+- The new reasons show the Ember family's fire confusion is knowledge, not harness: "a Fire Bow Drill does nothing on a Ember Shaft", "a Leaf does nothing on a Long Straight Shaft".
+- Children under 10 now read "you can't carry a baby until you are 10" (13x) instead of a bare failure.
+
+## 03:48 check 8
+- Log dir `...T11-17-58-468Z`. Run running, llm ok, 10/10 alive: EMBER family 7 (Eve LUMEN EMBER 40.8), FERN family 3 (Eve AURORA FERN 30.3). **Willow line extinct** (CYPRESS WILLOW 60.0, age, 03:37). Fire near (-460,9) (heat 0.86).
+- Births 1, deaths 1 (age). No hunger deaths: the new families are in fresh land.
+- Inventions: Wooden Tongs 03:29; Fertile Soil Pit, Basket of Soil 03:30; Two Curved Shafts 03:32; Pile of Short Shafts 03:39; Threshed Wheat, Straw, Weak Skewer 03:46.
+- LLM 1819 calls, p50 2.9 s / p90 3.5 s / max 5.5 s, 0 errors/empty. vLLM ok; balance $89.96 (~$5.3/h, ~16 h left).
+- Actions 1679, 41% failed. Fire-chain confusion (drill on Ember Shaft 19x, tinder on shaft/drill/tree ~37x) is knowledge; the results now name each pair. 33 bare "drop ... nothing happened", mostly onto occupied tiles (a10 tinder onto a Juniper Tree / an Empty Gooseberry Bush). Fix 6a87557: drop failure on an occupied non-container tile now says so (, tests 317/317). Deploy after 04:17.
+
+## 04:19 check 9
+- Run running, llm ok, 10/10 alive (EMBER 7, FERN 3). Eves LUMEN EMBER 51.2, AURORA FERN 40.7. Fires burning at both camps (heat 0.23–0.55).
+- Births 0, deaths 0, inventions 0 in this window.
+- LLM 1637 calls, p50 2.9 s / p90 3.7 s / max 6.0 s, 0 errors/empty. vLLM ok; balance $87.30.
+- Behaviour: lots of `wait` (about 1/3 of replies since 03:17). Agents stand at the fire holding Kindling and wait for "Large Fast Fire -> Fire" (39 tries of Kindling on a Large Fast Fire, now explained in the result). Narrator: "everyone is so busy waiting for someone else to put a stick on the fire". Poor play, not harness: the observation shows "(becomes Fire in N turns)".
+- Action: hot update 04:19 with 6a87557 (drop-onto-occupied reason); all 10 reconnected.
