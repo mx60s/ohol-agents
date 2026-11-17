@@ -4,7 +4,7 @@
 // File: one {"t": ms, "usd": n} per line, appended per LLM call; compacted
 // to the current window on load and every hour.
 
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -66,7 +66,10 @@ export class SpendLedger {
     this.lastCompact = now;
     if (this.opts.file) {
       try {
-        writeFileSync(this.opts.file, this.entries.map((e) => JSON.stringify(e) + "\n").join(""));
+        // atomic: a crash mid-rewrite used to leave an empty ledger, silently resetting the daily cap
+        const tmp = `${this.opts.file}.tmp`;
+        writeFileSync(tmp, this.entries.map((e) => JSON.stringify(e) + "\n").join(""));
+        renameSync(tmp, this.opts.file);
       } catch (e) {
         console.error("spend ledger compact failed", e);
       }

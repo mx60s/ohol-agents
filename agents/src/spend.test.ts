@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DAY_MS, SpendLedger } from "./spend.ts";
@@ -51,6 +51,24 @@ test("spend survives a restart; old entries are compacted away", () => {
     c.load();
     assert.equal(c.spent(), 3);
     assert.equal(readFileSync(file, "utf8").trim().split("\n").length, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("compaction rewrites atomically: a failed rewrite leaves the ledger intact", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "spend-"));
+  try {
+    const file = path.join(dir, "spend.jsonl");
+    const now = 5_000_000_000;
+    const a = new SpendLedger({ file, now: () => now });
+    a.add(4);
+    a.add(1);
+    mkdirSync(`${file}.tmp`); // the temp file can't be written (stands in for a crash / full disk mid-rewrite)
+    a.compact();
+    const b = new SpendLedger({ file, now: () => now });
+    b.load();
+    assert.equal(b.spent(), 5, "cap state not reset");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
