@@ -80,8 +80,22 @@ export const config = {
   // --- stream director (picks the one character the stream camera follows); see director.ts
   /** ms between director decisions; 0 disables the director (focus stays null) */
   directorIntervalMs: num("DIRECTOR_INTERVAL_MS", 10000),
-  /** model for the director; default OVERHEAD_MODEL */
+  /**
+   * how the director decides: "jev" (TypeSafe's Jev decision model on OpenRouter's
+   * Decisions API), "llm" (DIRECTOR_MODEL chat model) or "heuristic" (no calls).
+   * Default "jev" when LLM_BASE_URL is OpenRouter, else "llm".
+   */
+  directorEngine: (["jev", "llm", "heuristic"].includes(env.DIRECTOR_ENGINE ?? "")
+    ? env.DIRECTOR_ENGINE
+    : /openrouter\.ai/.test(llmBaseUrl) ? "jev" : "llm") as "jev" | "llm" | "heuristic",
+  /** model for the "llm" engine; default OVERHEAD_MODEL */
   directorModel: env.DIRECTOR_MODEL || overheadModel,
+  /** decision model for the "jev" engine */
+  directorJevModel: env.DIRECTOR_JEV_MODEL || "typesafe/jev-1.13",
+  /** jev: leave a valid focus only if P(switch) >= this ... */
+  directorSwitchP: num("DIRECTOR_SWITCH_P", 0.7),
+  /** ... and P(new pick) - P(current focus) >= this */
+  directorSwitchMargin: num("DIRECTOR_SWITCH_MARGIN", 0.15),
   /** min ms on one character before switching (not applied on death/disconnect) */
   directorMinDwellMs: num("DIRECTOR_MIN_DWELL_MS", 45000),
   /** ms to stay on a character after they die, so viewers see it */

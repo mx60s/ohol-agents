@@ -10,6 +10,7 @@ import { Population } from "./population.ts";
 import { Narrator } from "./narrator.ts";
 import type { Focus, RunEvent } from "./api-types.ts";
 import { Director } from "./director.ts";
+import { JevClient } from "./jev.ts";
 import { StoryKeeper } from "./story.ts";
 import { LifeStore } from "./lifestore.ts";
 import { SpendLedger } from "./spend.ts";
@@ -122,10 +123,27 @@ export class RunController extends EventEmitter {
               },
             }
           : null,
+        // Jev decisions on the same OpenRouter account; usage.cost counts toward the run's cost and caps
+        jev: cfg.llmApiKey
+          ? new JevClient({
+              apiKey: cfg.llmApiKey,
+              onCost: (usd) => pop.llm.addCost(usd),
+              overBudget: () => pop.llm.overBudget || pop.halted,
+            })
+          : null,
         emitFocus: (e) => log.emitEvent("focus", e),
         record: (r) => log.write("director.jsonl", r),
       },
-      { intervalMs: cfg.directorIntervalMs, minDwellMs: cfg.directorMinDwellMs, deathHoldMs: cfg.directorDeathHoldMs, model: cfg.directorModel },
+      {
+        engine: cfg.directorEngine,
+        intervalMs: cfg.directorIntervalMs,
+        minDwellMs: cfg.directorMinDwellMs,
+        deathHoldMs: cfg.directorDeathHoldMs,
+        model: cfg.directorModel,
+        jevModel: cfg.directorJevModel,
+        switchP: cfg.directorSwitchP,
+        switchMargin: cfg.directorSwitchMargin,
+      },
     );
     log.on("event", (e: RunEvent) => d.observe(e));
     d.start();

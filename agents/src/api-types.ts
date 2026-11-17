@@ -166,15 +166,16 @@ export interface StateResponse {
 /**
  * The director's pick for the stream camera. Changes are also sent as a
  * "focus" RunEvent. agentId is null when nobody is alive. When the focused
- * character dies the focus stays on them for ~8s (reason says they died), then
- * moves on. Otherwise it holds for at least DIRECTOR_MIN_DWELL_MS.
+ * character dies the focus stays on them for ~8s, then moves on. Otherwise it
+ * holds for at least DIRECTOR_MIN_DWELL_MS.
  */
 export interface Focus {
   agentId: string | null;
   /** which life of that slot: "<agentId>:<lifeIndex>", e.g. "a03:2" */
   lifeId?: string | null;
   since: number; // ms epoch when this focus started
-  reason: string | null; // short viewer-facing phrase, e.g. "Eve Hope is starving"
+  /** @deprecated always null: the director no longer gives a reason (kept so older clients still parse) */
+  reason: string | null;
 }
 
 /** Rolling summary of the world's history (<=150 words), refreshed every few minutes. */
@@ -208,7 +209,7 @@ export type RunEventKind =
   | "thought" // text = the agent's private reasoning summary / goal
   | "craft" // text = "made X from Y + Z"; data: { actor, target, newActor, newTarget }
   | "narration" // text = omniscient narrator's summary of recent plot (every ~30s); not seen by agents
-  | "focus" // stream camera moved. agentId/playerId/name = new focus (all null if no one is alive); text = reason; data: { lifeId, previous: agentId | null, cause: "initial" | "switch" | "death" | "disconnect" | "empty" }
+  | "focus" // stream camera moved. agentId/playerId/name = new focus (all null if no one is alive); text = "camera follows <name>" (or "no one is alive"); data: { lifeId, previous: agentId | null, cause: "initial" | "switch" | "death" | "disconnect" | "empty" }
   | "system"; // run start/stop, errors
 
 export interface RunEvent {

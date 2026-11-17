@@ -29,6 +29,7 @@ kill_timeout = "60s"
   RECIPE_HINTS = "1"
   NARRATOR_INTERVAL_MS = "90000"
   # stream director + "story so far" (defaults from .env.example)
+  DIRECTOR_ENGINE = "jev"
   DIRECTOR_INTERVAL_MS = "10000"
   DIRECTOR_MIN_DWELL_MS = "45000"
   DIRECTOR_DEATH_HOLD_MS = "8000"

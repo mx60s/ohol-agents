@@ -253,6 +253,13 @@ export class Llm {
     return this.overRunBudget || this.pausedReason != null || this.health.unavailable;
   }
 
+  /** Spend from a non-chat call on the same account (the director's Jev decisions): counts toward the run and daily caps. */
+  addCost(usd: number) {
+    if (!(usd > 0) || !Number.isFinite(usd)) return;
+    this.totalCost += usd;
+    this.gate?.onCost(usd);
+  }
+
   /**
    * `extra`: optional provider fields merged into the request (e.g. OpenRouter
    * `reasoning`); dropped along with response_format if the provider rejects the request (400).
