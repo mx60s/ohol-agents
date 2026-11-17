@@ -374,3 +374,13 @@ export function lifetimeMs(l: Pick<LifeRecord, "bornAt" | "diedAt" | "lostAt">, 
   if (!Number.isFinite(l.bornAt) || l.bornAt <= 0) return null;
   return Math.max(0, end - l.bornAt);
 }
+
+/**
+ * A life still marked "alive" but from another run than the one running now can't be alive
+ * (the world restarted under it). Show it as lost, as the server does once it notices. Returns
+ * the same array when nothing changes. No run known yet: unchanged.
+ */
+export function settleStaleLives<L extends Pick<LifeRecord, "runId" | "status" | "lostAt" | "updatedAt">>(lives: L[], runId: string | null | undefined): L[] {
+  if (!runId || !lives.some((l) => l.status === "alive" && l.runId !== runId)) return lives;
+  return lives.map((l) => (l.status === "alive" && l.runId !== runId ? { ...l, status: "lost", lostAt: l.lostAt ?? l.updatedAt } : l));
+}

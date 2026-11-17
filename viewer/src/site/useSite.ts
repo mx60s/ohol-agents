@@ -5,7 +5,7 @@ import { useMemo, useRef } from "react";
 import type { AgentView, LifeRecord, LineageRecord, PlayerView } from "../api-types.ts";
 import { getClient, useLineages, useLives, useWorldState } from "../data/index.ts";
 import { displayName, lineageName, lineageOrder } from "../shared/index.ts";
-import { lifeAge } from "./logic.ts";
+import { lifeAge, settleStaleLives } from "./logic.ts";
 
 export interface SiteData {
   /** every life, newest born first */
@@ -33,9 +33,16 @@ export interface SiteData {
 }
 
 export function useSite(): SiteData {
-  const lv = useLives();
+  const lv0 = useLives();
   const lin = useLineages();
   const w = useWorldState();
+  // after a world restart, "alive" records of the old run are not alive any more
+  const runId = w.state?.run.id ?? null;
+  const settled = useMemo(() => {
+    const lives = settleStaleLives(lv0.lives, runId);
+    return lives === lv0.lives ? { lives, byId: lv0.byId } : { lives, byId: Object.fromEntries(lives.map((l) => [l.lifeId, l])) };
+  }, [lv0.lives, lv0.byId, runId]);
+  const lv = { ...lv0, ...settled };
   const lineages = lin.data?.lineages;
   const agents = w.state?.agents;
   const players = w.state?.players;
