@@ -110,6 +110,9 @@ export class Population implements SpeechSink {
         agentCount: c.agentCount, model: c.llmModel, decisionCycleMs: c.decisionCycleMs, babyDecisionIntervalMs: c.babyDecisionIntervalMs,
         initialEves: c.initialEves, joinStaggerMs: c.joinStaggerMs, joinJitter: c.joinJitter,
         respawnDelayMs: [c.respawnDelayMinMs, c.respawnDelayMaxMs], llmOutagePauseMs: c.llmOutagePauseMs,
+        llmMaxTokens: c.llmMaxTokens, llmReasoningEffort: c.llmReasoningEffort || null, llmProviderSort: c.llmProviderSort || null,
+        llmProviderOrder: c.llmProviderOrder, llmStream: c.llmStream, llmPromptCache: c.llmPromptCache,
+        timeScale: (c as Config & { timeScale?: number }).timeScale ?? null,
       },
     });
     this.limitTimer = setInterval(() => this.checkLimits(), 5000);
