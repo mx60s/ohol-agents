@@ -5,6 +5,7 @@
 import type { ServerMessage, ObjStack, PlayerUpdate } from "../protocol/types.ts";
 import type { GameData } from "./gameData.ts";
 import { cleanText } from "../safety.ts";
+import { config } from "../config.ts";
 
 /** names come from in-game speech; they reach the public API, the stream and prompts */
 const NAME_MAX = 60;
@@ -28,7 +29,10 @@ export interface Player {
   moveEndsAt: number;
   age: number;
   ageAt: number; // ms when age was reported
+  /** wall seconds per game year, as the server reports it (60 x TIME_SCALE) */
   ageRate: number;
+  /** tiles per wall second, as the server reports it (0 = unknown) */
+  moveSpeed: number;
   held: ObjStack;
   clothing: ObjStack[];
   heat: number;
@@ -73,6 +77,24 @@ export interface WorldEvents {
 /** OHOL: everyone dies of old age at 60 */
 export const MAX_AGE = 60;
 
+// --- time scale (TIME_SCALE; see server/patches/time-scale.patch) ---
+// The server reports every duration and speed in wall seconds (PU age_r and
+// move_speed, PM eta, HX food_time), so ages, move ETAs and food ETAs below
+// use those numbers as-is. Only client-side constants scale with timeScale.
+/** stock adult walking speed, tiles per game second */
+export const STOCK_MOVE_SPEED = 3.75;
+/** stock seconds per game year */
+export const STOCK_SECONDS_PER_YEAR = 60;
+
+/**
+ * Wall ms to walk `tiles` at `speed` tiles per wall second (server-reported;
+ * falls back to the stock speed slowed by timeScale when unknown).
+ */
+export function walkMs(tiles: number, speed: number, timeScale = config.timeScale): number {
+  const v = speed > 0 ? speed : STOCK_MOVE_SPEED / timeScale;
+  return (tiles / v) * 1000;
+}
+
 const EMPTY: ObjStack = { id: 0, contained: [] };
 
 export class World {
@@ -97,6 +119,9 @@ export class World {
   /** set when server forced our position; must FORCE-ack before acting */
   forcedPos: [number, number] | null = null;
   private firstPU = true;
+  /** client-side copy of TIME_SCALE (the server's game clock slowdown) */
+  timeScale = config.timeScale;
+  private warnedTimeScale = false;
 
   constructor(private gd: GameData, private ev: WorldEvents = {}) {}
 
@@ -125,6 +150,11 @@ export class World {
     return undefined;
   }
 
+  /** Wall ms to walk `tiles` at our own server-reported speed. */
+  walkMs(tiles: number): number {
+    return walkMs(tiles, this.self?.moveSpeed ?? 0, this.timeScale);
+  }
+
   /** Position, accounting for being carried (carried babies move with the carrier). */
   posOf(p: Player): [number, number] {
     const c = this.carrierOf(p);
@@ -138,6 +168,7 @@ export class World {
    */
   currentAge(p: Player): number {
     if (!p.ageRate) return Math.min(p.age, MAX_AGE);
+    // ageRate is wall s/year from the server, so this already follows TIME_SCALE
     return Math.min(MAX_AGE, p.age + (Date.now() - p.ageAt) / 1000 / p.ageRate);
   }
 
@@ -185,7 +216,7 @@ export class World {
           p.x = dest[0];
           p.y = dest[1];
           p.moving = true;
-          p.moveEndsAt = now + mv.etaSec * 1000;
+          p.moveEndsAt = now + mv.etaSec * 1000; // etaSec: wall seconds (TIME_SCALE applied by the server)
           p.lastSeen = now;
         }
         break;
@@ -212,7 +243,7 @@ export class World {
         break;
       case "HX":
         this.heat = m.heat.heat;
-        this.foodTime = m.heat.foodTime;
+        this.foodTime = m.heat.foodTime; // wall seconds per food pip (TIME_SCALE applied by the server)
         break;
       case "NM":
         for (const n of m.names) {
@@ -289,7 +320,7 @@ export class World {
       const lin = this.lineage.get(u.id);
       p = {
         id: u.id, displayId: u.displayId, x: u.x, y: u.y, moving: false, moveEndsAt: 0,
-        age: u.age, ageAt: now, ageRate: u.ageRate, held: u.held, clothing: u.clothing, heat: u.heat,
+        age: u.age, ageAt: now, ageRate: u.ageRate, moveSpeed: u.moveSpeed, held: u.held, clothing: u.clothing, heat: u.heat,
         name: this.names.get(u.id) ?? null, female: this.gd.isFemaleDisplay(u.displayId), dying: false,
         lastSeen: now, ancestors: lin?.ancestors ?? [], eveId: lin?.eveId ?? null,
       };
@@ -300,6 +331,12 @@ export class World {
     p.age = u.age;
     p.ageAt = now;
     p.ageRate = u.ageRate;
+    p.moveSpeed = u.moveSpeed;
+    // the server's seconds per year says which time scale it runs at
+    if (!this.warnedTimeScale && u.ageRate > 0 && Math.abs(u.ageRate / (STOCK_SECONDS_PER_YEAR * this.timeScale) - 1) > 0.05) {
+      this.warnedTimeScale = true;
+      console.warn(`TIME_SCALE mismatch: server reports ${u.ageRate} s/year, client TIME_SCALE=${this.timeScale} expects ${STOCK_SECONDS_PER_YEAR * this.timeScale}`);
+    }
     p.held = u.held;
     p.clothing = u.clothing;
     p.heat = u.heat;

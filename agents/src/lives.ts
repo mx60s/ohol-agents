@@ -7,11 +7,13 @@
 // inherited per the study design but never used to steer behaviour.
 
 import type { DeathRecord, LifeActivity, LifeRecord, LineageRecord, RunEvent, TraitSource, Traits } from "./api-types.ts";
+import { config } from "./config.ts";
 import { inheritTraits, sampleEveTraits, type Rng } from "./traits.ts";
 
 /** OHOL: one in-game year per real minute, death of old age at 60. */
 export const LIFESPAN_YEARS = 60;
-const YEAR_MS = 60_000;
+/** wall ms per game year: the server's game clock runs TIME_SCALE x slower */
+const YEAR_MS = 60_000 * config.timeScale;
 /** an Eve appears at about this age */
 const EVE_AGE = 14;
 

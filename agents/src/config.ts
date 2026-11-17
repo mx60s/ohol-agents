@@ -33,6 +33,14 @@ export const config = {
   llmApiKey: env.LLM_API_KEY ?? env.OPENROUTER_API_KEY ?? "",
   llmModel: env.LLM_MODEL ?? "google/gemini-3.8-flash",
   llmMaxTokens: num("LLM_MAX_TOKENS", 2000),
+  /**
+   * Game clock slowdown k (TIME_SCALE, default 1 = stock). The server runs its
+   * whole game clock k x slower (server/patches/time-scale.patch; server/run.sh
+   * reads the same TIME_SCALE). The server reports durations and speeds in wall
+   * seconds already; this is for constants the client knows itself (60 s/year,
+   * 3.75 tiles/s, ...) and for expressing waits in turns. Must match the server.
+   */
+  timeScale: num("TIME_SCALE", 1) > 0 ? num("TIME_SCALE", 1) : 1,
   /** min ms between decisions for one agent */
   decisionIntervalMs: num("DECISION_INTERVAL_MS", 2500),
   /** decisions while age < 2 (babies can do very little) */

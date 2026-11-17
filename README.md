@@ -72,6 +72,8 @@ See `.env.example`. The main ones: `OPENROUTER_API_KEY`, `LLM_MODEL` (default `g
 
 `MAX_COST_USD=0` means no per-run cap.
 
+`TIME_SCALE` (1): game time dilation. The game server's whole clock runs k× slower (`server/run.sh` writes it to `settings/timeScale.ini`); the agents use it for client-side constants such as the stock walking speed and years in `lives.ts`. Set the same value on both, or the agents log a `TIME_SCALE mismatch` warning on the first player update. Cost per generation scales with k (see [docs/research/time-scale.md](docs/research/time-scale.md)). Changing k on an existing world is safe; going back to 1 makes pending decays fire at once.
+
 Always-on mode and research data:
 
 - `CONTINUOUS=1`: always-on. `MAX_GENERATION`, `MAX_LIVES` and `MAX_RUNTIME_MIN` are ignored and the population keeps going indefinitely. `MAX_COST_USD` defaults to 0 (no cap) in this mode unless set explicitly. Nothing halts the world on spend unless you opt in.
@@ -131,6 +133,9 @@ Equivalent to what a human gets from the official client (always on):
 Like human experience or the wiki (on for now, may change later):
 - **Game facts in the system prompt** (`agent/prompt.ts`): nursing by carrying, naming phrases ("I AM EVE X", "YOU ARE X"), babies say "F", leadership/property phrases, broad objective. Could be cut down to a minimal prompt.
 - **Recipe hints** (`RECIPE_HINTS=1`, `agent/observe.ts`): every turn, lists what the held item or bare hands would do to each nearby thing. Stronger than the wiki because it's contextual and free.
+
+Declared changes to the game itself:
+- **Time dilation** (`TIME_SCALE=k`, default 1 = stock; `server/patches/time-scale.patch`): the game clock is slowed k× uniformly so LLM reaction time matches the game's pace; all in-game ratios are preserved. Aging, hunger and heat drain, decay and regrowth, cooldowns and walking speed all run k× slower in wall time. The server reports durations and speeds in wall seconds, so clients need no special handling. Set the same `TIME_SCALE` for the server and the agents. How to pick k: [docs/research/time-scale.md](docs/research/time-scale.md).
 
 Beyond a human player (kept for now, noted):
 - **Forage action** (`Body.forage`): one action that picks the nearest hand-pickable food, walks there, picks, eats, and puts down / re-picks a carried baby. The agent chooses to forage; code chooses which food.

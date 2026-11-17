@@ -113,8 +113,8 @@ export class Body {
     const seq = this.moveSeq;
     const deltas = path.map(([x, y]) => `${x - start[0]} ${y - start[1]}`).join(" ");
     this.send(`MOVE ${start[0]} ${start[1]} @${seq} ${deltas}`);
-    // ~3.75 tiles/s for an adult; generous margin for babies, elders, loads
-    const deadline = Date.now() + (path.length / 3.75) * 1000 * 3 + 3000;
+    // server-reported walking speed (follows TIME_SCALE); generous margin for babies, elders, loads
+    const deadline = Date.now() + this.world.walkMs(path.length) * 3 + 3000;
     while (Date.now() < deadline) {
       await sleep(100);
       if (this.world.dead) return false;
