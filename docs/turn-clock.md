@@ -167,11 +167,15 @@ time-scale.patch); local check: `server/tools/turn-clock-test.sh` (use a fresh r
   flood events.jsonl).
 - **Local check without a server:** `npx tsx agents/src/tools/turnclock-sim.ts` (real
   agents on FakeGame worlds, fake LLM over HTTP, fake server clock).
-- **Known gaps (not fixed yet):** `lives.ts` `sameBody` expects a resumed character's age
-  to be `ageAtBirth + wall time / year` within 3 years, and `presumedEndAt` /
-  `possiblyAlive` assume a wall-time lifespan. Under the turn clock ages lag wall time
-  (decide phases), so after an agents-service restart (hot update) a character that has
-  lived more than ~3 years' worth of wall time fails the check: the agent gets it back,
-  but it is recorded as a new life and the old one as lost. This needs game-time birth
-  stamps in the LifeStore. The login scheduler's respawn delays and join stagger are
-  still wall time (fine: logins happen whenever they happen).
+- **Reconnects after a restart:** ages lag wall time under the turn clock, so `lives.ts`
+  `sameBody` (with `LifeBookOptions.gameClockLags`, from `TURN_CLOCK`) accepts a resumed
+  character's age anywhere from `ageAtBirth - 0.5` up to the wall-time expectation + 3.
+  `presumedEndAt` / `possiblyAlive` for lost lives still assume a wall-time lifespan (they
+  err towards "maybe alive"). The login scheduler's respawn delays and join stagger are
+  wall time (fine: logins happen whenever they happen).
+- **End-to-end check (2026-11-17, laptop):** patched server + 4 agents + fake LLM
+  (`fake-llm.ts --mixed`, 1.5 s latency): ~15 turns/min, decide phase 1.5 s, act 2.43 s; game
+  clock never moved inside a decide phase (1694 samples); heard speech showed up in the
+  hearer's next decision (turn N+1); walks of 8-10 tiles spanned 2-3 windows; killing and
+  restarting the agents service reconnected all 4 characters to their open lives; a server
+  restart resumed at the same game time (the coordinator logged one act timeout meanwhile).
