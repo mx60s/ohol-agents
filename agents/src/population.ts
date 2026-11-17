@@ -20,6 +20,10 @@ export interface PopulationExtras {
   llmHealth?: LlmHealth;
 }
 
+/** cells kept in the run's merged map (~100 bytes each) */
+export const MAP_MAX_CELLS = 200_000;
+const MAP_CACHE_MS = 2000;
+
 interface PendingSay {
   speaker: Agent | null;
   text: string;
@@ -35,6 +39,9 @@ export class Population implements SpeechSink {
   startedAt = Date.now();
   started = false;
   private merged = new Map<string, { biome: number; floor: number; obj: number; t: number }>();
+  /** where our living characters were last seen (map centre while nobody is alive) */
+  private lastCenters: { x: number; y: number }[] = [];
+  private mapCache: { at: number; radius: number; body: MapResponse } | null = null;
   private births = 0;
   private deaths = 0;
   private pendingSays = new Map<string, PendingSay>();
@@ -157,11 +164,28 @@ export class Population implements SpeechSink {
         if (!m || m.t < c.t) this.merged.set(k, { biome: c.biome >= 0 ? c.biome : m?.biome ?? -1, floor: c.floor, obj: c.obj.id, t: c.t });
       }
     }
+    // an always-on run explores forever: keep the most recently seen cells only
+    if (this.merged.size > MAP_MAX_CELLS * 1.1) {
+      const keep = [...this.merged].sort((a, b) => b[1].t - a[1].t).slice(0, MAP_MAX_CELLS);
+      this.merged = new Map(keep);
+    }
   }
 
-  map(radius = 60): MapResponse {
+  /**
+   * Union of what our agents have seen near our living characters (or, while
+   * nobody is alive, near where they were last). Cached briefly: every viewer
+   * polls this, and merging walks every agent's cells.
+   */
+  map(radius = 60, now = Date.now()): MapResponse {
+    if (this.mapCache && this.mapCache.radius === radius && now - this.mapCache.at < MAP_CACHE_MS) return this.mapCache.body;
     this.mergeMaps();
-    const centers = this.agents.filter((a) => a.status === "alive").map((a) => a.world?.self).filter((s): s is NonNullable<typeof s> => !!s);
+    let centers: { x: number; y: number }[] = this.agents
+      .filter((a) => a.status === "alive")
+      .map((a) => a.world?.self)
+      .filter((s): s is NonNullable<typeof s> => !!s)
+      .map((s) => ({ x: s.x, y: s.y }));
+    if (centers.length) this.lastCenters = centers;
+    else centers = this.lastCenters;
     const cells: MapCellTuple[] = [];
     const names: Record<number, string> = {};
     for (const [k, c] of this.merged) {
@@ -171,7 +195,9 @@ export class Population implements SpeechSink {
       if (c.obj && !names[c.obj]) names[c.obj] = this.gd.name(c.obj);
       if (c.floor && !names[c.floor]) names[c.floor] = this.gd.name(c.floor);
     }
-    return { cells, names };
+    const body = { cells, names };
+    this.mapCache = { at: now, radius, body };
+    return body;
   }
 
   state(): StateResponse {

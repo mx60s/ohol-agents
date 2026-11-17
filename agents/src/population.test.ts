@@ -8,7 +8,7 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { config, type Config } from "./config.ts";
 import { EventLog } from "./events.ts";
-import { Population } from "./population.ts";
+import { MAP_MAX_CELLS, Population } from "./population.ts";
 import type { GameData } from "./game/gameData.ts";
 import { LlmHealth, LlmHttpError } from "./agent/llm.ts";
 
@@ -94,6 +94,28 @@ test("LLM provider failures: llmStatus in /api/state, one announcement each way,
     check();
     assert.equal(sys().at(-1), "LLM provider recovered");
     assert.equal(pop.state().run.llmStatus!.ok, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("/api/map stays bounded: capped cell store, last-known centre while nobody is alive, short cache", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "pop-"));
+  try {
+    const cfg: Config = { ...config, logDir: dir, runId: "t", narratorIntervalMs: 0 };
+    const pop = new Population(cfg, { name: () => "Stone" } as unknown as GameData, new EventLog(dir, "t"));
+    const cells = new Map<string, { biome: number; floor: number; obj: { id: number; contained: [] }; t: number }>();
+    // a long run's worth of exploration: a 500x500 area
+    for (let x = 0; x < 500; x++) for (let y = 0; y < 500; y++) cells.set(`${x},${y}`, { biome: 1, floor: 0, obj: { id: 0, contained: [] }, t: x * 500 + y });
+    const agent = { status: "alive", world: { self: { x: 490, y: 490 }, cells } };
+    pop.agents.push(agent as never);
+    const m1 = pop.map(60, 1_000);
+    assert.ok(m1.cells.length <= 121 * 121);
+    assert.ok((pop as unknown as { merged: Map<string, unknown> }).merged.size <= MAP_MAX_CELLS, "merged map capped");
+    assert.equal(pop.map(60, 1_500), m1, "cached for a moment");
+    agent.status = "dead";
+    const m2 = pop.map(60, 5_000);
+    assert.ok(m2.cells.length > 0 && m2.cells.length <= 121 * 121, "nobody alive: still only around the last centre, not the whole world");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
