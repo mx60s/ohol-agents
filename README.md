@@ -255,6 +255,7 @@ Alternatively, two long-running containers (not serverless): `server/Dockerfile`
 Keep this list current. Anything here is a possible experimental variable.
 
 Game settings (declared conditions, approved by the user):
+- **Naming rules** (user request). No family surname is ever used twice: an Eve's naming with a surname any lineage has had (living or extinct, all runs) is not sent by the agent (`agents/src/agent/naming.ts`; the model is told which names are taken), and the server refuses it too (`free-names.patch`, `mtsFamilyNames.txt` in the run dir). A first name already used in a family is numbered: a mother's "YOU ARE AURORA" becomes "YOU ARE AURORA II" (up to X), and the baby is AURORA II DAWN, family DAWN.
 - **New-player food bonus ON.** Set by `server/settings/mtsNewPlayerFoodBonus.ini=1` and `server/patches/new-player-food-bonus.patch`.
   - **What it is in stock OHOL.** New players get +`newPlayerFoodDecrementSecondsBonus` (18 s) on every food pip's drain time, halving with each `newPlayerFoodBonusHalfLifeSeconds` (10 h) of lifetime play. Drain becomes `4 + 40*heat + 18` s per pip (`computeFoodDecrementTimeSeconds`, `server.cpp:4070`). The bonus is set at `:11769-11787`.
   - **Why nobody had it.** The stock server applies the bonus only when the stats server answers (`isUsingStatsServer() && !lifeStats.error`, `:11772`). `playerStats.cpp:72` needs both `useStatsServer` and `remoteReport`, and both are off on our server.

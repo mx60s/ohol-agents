@@ -170,7 +170,7 @@ export function interventions(cfg: Config, s: AgentSpecSettings): AgentSpecInter
     { id: "food-bonus", name: "New-player food bonus", category: "game-setting", on: on(s.foodBonus), detail: `+${s.foodBonusSecondsPerPip.value ?? "?"} s on every food pip, every life (stock OHOL gives it to newcomers)` },
     { id: "time-scale", name: "Time dilation", category: "game-setting", on: s.timeScale !== 1, detail: `game clock ${s.timeScale}x slower than stock` },
     { id: "flowers", name: "Per-person flowers", category: "game-setting", on: true, detail: "everyone wears a flower, unique among living family members" },
-    { id: "free-names", name: "Free names", category: "game-setting", on: on(s.freeNames), detail: "names are used as spoken, not snapped to the server's name lists" },
+    { id: "free-names", name: "Free names", category: "game-setting", on: on(s.freeNames), detail: "names are used as spoken, not snapped to the server's name lists; no family name is ever used twice, and a repeated first name in a family gets a numeral (AURORA II)" },
     { id: "player-saves", name: "Player saves", category: "game-setting", on: on(s.playerSaves), detail: "living characters survive a server restart" },
   ];
   return list;
