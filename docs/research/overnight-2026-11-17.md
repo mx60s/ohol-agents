@@ -92,3 +92,16 @@ Settings: TIME_SCALE 3, DECISION_CYCLE_MS 8000, ACTION_LIST_MAX 4, CRAFT_MACRO 1
 - LLM 1637 calls, p50 2.9 s / p90 3.7 s / max 6.0 s, 0 errors/empty. vLLM ok; balance $87.30.
 - Behaviour: lots of `wait` (about 1/3 of replies since 03:17). Agents stand at the fire holding Kindling and wait for "Large Fast Fire -> Fire" (39 tries of Kindling on a Large Fast Fire, now explained in the result). Narrator: "everyone is so busy waiting for someone else to put a stick on the fire". Poor play, not harness: the observation shows "(becomes Fire in N turns)".
 - Action: hot update 04:19 with 6a87557 (drop-onto-occupied reason); all 10 reconnected.
+
+## 04:50 check 10
+- Log dir `...T12-19-54-463Z`. Run running, llm ok, 10/10 alive (EMBER 7, FERN 3). Gen 3 is the deepest alive. FERN camp fire (-565,54) heat 0.86.
+- Births 1, deaths 1: LUMEN EMBER 60.0 (age, 04:45; first Eve of the EMBER line).
+- Inventions: Pile of Arrowheads 04:31, Pile of Letter Stock 04:32, Pile of Yew Shafts 04:41.
+- LLM p50 2.9 s / p90 3.7 s, 0 errors/empty. vLLM ok; balance $84.63.
+- Issue: **craft macro gives no reason** on ~70 of 139 failed crafts: "can't make Rope from what you can see. Recipe: Thread on Thread" with no missing list (a02 had 1 Milkweed Stalk in view; Rope needs 4). explainMissing() stopped at the first in-view copy. F. Fixed in 688989a: a counted walk names the shortage ("missing: more Milkweed"); tests 318/318. Deploy after 05:19.
+
+## 05:22 check 11
+- Run running, llm ok, 10/10 alive. FERN Eve AURORA FERN died 60.0 (age, 05:17); births 1 (gen 4). The population is aging: 7 of 10 are 43–57, and only AURORA II EMBER (34.6) is a fertile woman, so births will thin out.
+- Inventions: Two Shafts 05:07. LLM 1854 calls, p50 3.0 s / p90 3.8 s, 0 errors/empty; balance $81.54.
+- EMBER camp has had no fire for >1 h (heat 0.07). The failed uses are knowledge, now spelled out in the results: "Ember Leaf does nothing on a Juniper Tree" (19, wants Juniper Tinder), "Leaf does nothing on a Long Straight Shaft" (14, needs the Ember Shaft first), "Fire Bow Drill does nothing on a Ember Shaft" (10). Not harness.
+- Action: hot update 05:22 with 688989a (craft shortage reason); all 10 reconnected.
