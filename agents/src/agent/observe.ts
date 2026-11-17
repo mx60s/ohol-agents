@@ -382,7 +382,7 @@ export function dangerLine(w: World, gd: GameData, pos: [number, number]): strin
   if (!found.length) return null;
   found.sort((a, b) => a.d - b.d);
   const list = found.slice(0, 4).map((f) => `${gd.name(f.id)} at (${f.p[0]}, ${f.p[1]}), ${direction(pos, f.p)}`);
-  return `DANGER: ${list.join("; ")}${found.length > 4 ? ` (and ${found.length - 4} more)` : ""}. Keep your distance: they move up to 4 tiles at a jump, and a bite wounds you.`;
+  return `DANGER: ${list.join("; ")}${found.length > 4 ? ` (and ${found.length - 4} more)` : ""} (they move up to 4 tiles at a jump; a bite wounds).`;
 }
 
 function heldText(w: World, gd: GameData, p: Player): string {

@@ -366,7 +366,7 @@ test("danger line: dangerous animals in view with distance and direction; none, 
   g.setTile(0, 30, id("Wolf")); // out of view
   g.start();
   const obs = obsAt(g, Date.now());
-  assert.match(obs, /^DANGER: Wild Boar at \(5, 0\), 5 tiles E; Wolf at \(-2, -9\), 9 tiles S\. Keep your distance: they move up to 4 tiles at a jump, and a bite wounds you\.$/m);
+  assert.match(obs, /^DANGER: Wild Boar at \(5, 0\), 5 tiles E; Wolf at \(-2, -9\), 9 tiles S \(they move up to 4 tiles at a jump; a bite wounds\)\.$/m);
   assert.doesNotMatch(obs, /Wild Boar: \(5, 0\) \(/, "no timer on a moving animal");
   const calm = new FakeGame(gd);
   calm.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
