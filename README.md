@@ -47,8 +47,7 @@ For a 24/7 Twitch/X page that shows one character big.
 
 **Narrator persona.** The narrator and the story speak as **Dolores Pike**, an original character:
 
-> Dolores Pike presents "Humanity: The Whole Thing", a live documentary she has been told covers all of history, and she is taking that very seriously.
-> She is deadpan, earnest and a little baffled, frames gooseberries as turning points of civilisation, and is often confidently wrong about the wider world but never about what just happened on screen.
+> Dolores Pike presents "Humanity: The Whole Thing". The prompt just points the model at Philomena Cunk's voice (Diane Morgan, "Cunk on Britain" / "Cunk on Earth") plus a few general notes; no worked examples, since models copy examples too literally.
 
 Narration stays 1-3 sentences and grounded in the events (names, who did what); the comedy is in the framing. Prompts and hand-written sample outputs: `agents/docs/narrator-examples.md` (`npx tsx src/tools/narrator-examples.ts` re-renders the prompts).
 
