@@ -6,6 +6,7 @@ import { pageHref, type SitePage } from "../data/config.ts";
 import { getClient } from "../data/client.ts";
 import { useNow, useWorldState } from "../data/hooks.ts";
 import { formatClock, formatDuration, formatRelative } from "../shared/format.ts";
+import { thinkingLabel, thinkingState } from "../shared/runStatus.ts";
 
 const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(" ");
 
@@ -215,6 +216,10 @@ export function RunBar() {
   const status = snapshot ? "SNAPSHOT" : w.connection === "offline" ? "OFFLINE" : w.connection === "connecting" ? "CONNECTING" : run?.status === "paused" ? "PAUSED" : run?.status === "halted" ? "ENDED" : run?.status === "idle" ? "IDLE" : "LIVE";
   const live = status === "LIVE";
   const agents = w.state?.agents.length ?? 0;
+  // paused for a provider outage / the spend cap, or provider calls failing: say so, with how long
+  const thinking = snapshot ? { kind: "ok" as const } : thinkingState(run);
+  const pause = thinkingLabel(thinking, formatDuration, now);
+  const pauseTitle = thinking.kind === "daily-cap" ? (run?.pauseReason ?? undefined) : thinking.kind !== "ok" ? (run?.llmStatus?.lastError ?? undefined) : undefined;
   return (
     <div className="runbar">
       <div className="in">
@@ -222,6 +227,11 @@ export function RunBar() {
           <span className={cx("live-dot", !live && "off")} />
           <b>{status}</b>
         </span>
+        {pause && (
+          <span className={cx("pause", thinking.kind !== "daily-cap" && "is-provider")} title={pauseTitle} role="status">
+            {pause}
+          </span>
+        )}
         {run && (
           <>
             <span>

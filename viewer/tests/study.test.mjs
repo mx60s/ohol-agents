@@ -462,7 +462,40 @@ test("synthetic generator: timeScale param stretches wall time, same game-year o
   // mixed-k pool: each life is read on its own clock
   const mixed = [...a.lives, ...b.lives.map((l) => ({ ...l, lifeId: `k2-${l.lifeId}`, lineageId: `k2-${l.lineageId}` }))];
   const res = A.computeStudy({ id: 1, lives: mixed, dims: a.traitDims.slice(0, 2), now: Math.max(a.now, b.now) });
-  assert.ok(res.per[a.traitDims[0]].surv.n > 0);
-  const n = normLives({ lives: [{ lifeId: "r:1", timeScale: 3 }, { lifeId: "r:2" }] });
-  assert.deepEqual(n.lives.map((l) => l.timeScale), [3, 1]);
+  assert.equal(res.used, mixed.length);
+});
+
+test("lives with validForStudy false or outage are left out of every analysis and counted", () => {
+  const s = generateSynthetic({ n: 200, seed: 5 });
+  const flagged = s.lives.map((l, i) => (i % 4 === 0 ? { ...l, outage: true, validForStudy: false } : i % 9 === 0 ? { ...l, validForStudy: false } : l));
+  const split = A.studyLives(flagged);
+  assert.equal(split.valid.length + split.excluded.length, flagged.length);
+  assert.equal(split.outage, flagged.filter((l) => l.outage === true).length);
+  assert.ok(split.valid.every(A.inStudy));
+  assert.equal(A.inStudy(life({})), true, "older records without the flags are valid");
+  assert.equal(A.inStudy(life({ outage: true })), false, "outage alone excludes, even without validForStudy");
+  const dims = s.traitDims.slice(0, 2);
+  const res = A.computeStudy({ id: 1, lives: flagged, dims, now: s.now });
+  assert.equal(res.used, split.valid.length);
+  assert.equal(res.excluded, split.excluded.length);
+  // the same as analysing the valid lives alone (Q2 may still see excluded children as kin)
+  const ref = A.computeStudy({ id: 2, lives: split.valid, dims, now: s.now });
+  for (const d of dims) {
+    assert.equal(res.per[d].surv.n, ref.per[d].surv.n);
+    assert.equal(res.per[d].adult.n, ref.per[d].adult.n);
+    assert.ok(res.per[d].desc.rows.every((r) => split.valid.some((l) => l.lifeId === r.lifeId)));
+    assert.equal(res.per[d].gens.reduce((n, g) => n + g.values.length, 0), split.valid.filter((l) => A.traitOf(l, d) != null).length);
+  }
+  assert.equal(res.q3.n, A.q3Eligible(split.valid).length);
+  // normalisation keeps the flags (they used to be dropped) and the life's time scale
+  const n = normLives({ lives: [{ lifeId: "r:1", outage: true, validForStudy: false, timeScale: 3 }, { lifeId: "r:2" }] });
+  assert.deepEqual(n.lives.map((l) => [l.outage, l.validForStudy, l.timeScale]), [[true, false, 3], [false, true, 1]]);
+});
+
+test("Q2: an excluded daughter still counts as her valid mother's child", () => {
+  const Y = A.BASE_YEAR_MS;
+  const mom = life({ lifeId: "m", lineageId: "m", status: "dead", ageAtDeath: 45, diedAt: 45 * Y, childLifeIds: ["d"] });
+  const kid = life({ lifeId: "d", lineageId: "m", motherLifeId: "m", bornAt: 20 * Y, status: "dead", ageAtDeath: 41, diedAt: 61 * Y, outage: true, validForStudy: false });
+  const res = A.computeStudy({ id: 1, lives: [mom, kid], dims: ["t"], now: 100 * Y });
+  assert.deepEqual(res.per.t.desc.rows.map((r) => [r.lifeId, r.children, r.complete]), [["m", 1, true]]);
 });

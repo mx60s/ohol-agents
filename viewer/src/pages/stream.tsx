@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { AgentView, LifeRecord, PlayerView, RunEvent } from "../api-types.ts";
 import { getClient, useLives, useMap, useNow, useObjectNames, useWorldState } from "../data/index.ts";
-import { ageStage, deathReasonText, displayName, formatAge, formatRelative, PersonPortrait } from "../shared/index.ts";
+import { ageStage, deathReasonText, displayName, formatAge, formatRelative, LOST_IN_THOUGHT, lostInThought, PersonPortrait } from "../shared/index.ts";
 import { Sticker, Wordmark } from "../theme/index.ts";
 import { biomeName, headlineNumbers, latestNarrations, objectIdsByName, recentOf, runTimeParts, selectTicker, shortAgo, traitTags, warmthLabel, type TickerItem } from "../stream/logic.ts";
 import { WorldCamera, type Bubble } from "../stream/WorldCamera.tsx";
@@ -152,6 +152,8 @@ function Stream() {
   const fallback = useMemo(() => (fx != null && fy != null ? { x: fx, y: fy } : null), [fx, fy]);
 
   const offline = !isStatic && w.connection === "offline";
+  // model provider down: a quiet banner (never the raw error); goes away by itself on recovery
+  const thinking = !offline && lostInThought(state?.run, serverNow);
 
   return (
     <div className="stage-fit" style={{ transform: `scale(${scale})` }}>
@@ -179,6 +181,11 @@ function Stream() {
                 <span className="pill">
                   {biomeName(cell.biome)} · ({cell.x}, {cell.y})
                 </span>
+              </div>
+            )}
+            {thinking && (
+              <div className="lost-in-thought" role="status">
+                {LOST_IN_THOUGHT}
               </div>
             )}
             {offline && <div className="reconnect">reconnecting…</div>}

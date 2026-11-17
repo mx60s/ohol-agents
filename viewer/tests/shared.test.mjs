@@ -117,3 +117,56 @@ test("no dangerouslySetInnerHTML in site code", () => {
       assert.ok(!fs.readFileSync(path.join(r, f), "utf8").includes("dangerouslySetInner" + "HTML"), f);
     }
 });
+
+// ------------------------------------------------------------------ model provider / pause state
+
+test("thinkingState / lostInThought / thinkingLabel: outage, failing, daily cap, recovery", async () => {
+  const { thinkingState, lostInThought, thinkingLabel, LOST_IN_THOUGHT, STREAM_BANNER_GRACE_MS } = await import("../src/shared/runStatus.ts");
+  const T = 1_800_000_000_000;
+  const ok = { ok: true, lastError: "HTTP 402: Insufficient credits", since: T - 5000, consecutiveFailures: 0, retryAt: null, outageSince: null };
+  const failing = (since) => ({ ok: false, lastError: "HTTP 503: upstream", since, consecutiveFailures: 4, retryAt: T + 8000, outageSince: since });
+  const run = (o) => ({ status: "running", pauseKind: null, pauseReason: null, resumesAt: null, llmStatus: ok, ...o });
+  const ago = formatDuration;
+
+  // healthy, idle, halted: nothing to say (lastError kept after recovery doesn't matter)
+  for (const r of [run({}), run({ status: "idle", llmStatus: failing(T - 60_000) }), run({ status: "halted", llmStatus: failing(T - 60_000) }), null, undefined]) {
+    assert.deepEqual(thinkingState(r), { kind: "ok" });
+    assert.equal(lostInThought(r, T), false);
+    assert.equal(thinkingLabel(thinkingState(r), ago, T), null);
+  }
+
+  // paused for an outage: banner at once, run bar says how long
+  const outage = run({ status: "paused", pauseKind: "llm-outage", pauseReason: "model provider down", resumesAt: T + 30_000, llmStatus: failing(T - 4 * 60_000) });
+  assert.deepEqual(thinkingState(outage), { kind: "llm-outage", since: T - 4 * 60_000, resumesAt: T + 30_000 });
+  assert.equal(lostInThought(outage, T), true);
+  assert.equal(thinkingLabel(thinkingState(outage), ago, T), "paused: model provider unavailable · 4 min");
+
+  // failing but not paused yet: banner only after the grace period (a lone 5xx doesn't flash it)
+  const blip = run({ llmStatus: failing(T - 3000) });
+  assert.equal(thinkingState(blip).kind, "llm-failing");
+  assert.equal(lostInThought(blip, T), false);
+  assert.equal(lostInThought(run({ llmStatus: failing(T - STREAM_BANNER_GRACE_MS) }), T), true);
+  assert.equal(thinkingLabel(thinkingState(blip), ago, T), "model provider unavailable · 3 s");
+
+  // daily cap: run bar only, never the stream banner; older backends without pauseKind = cap
+  const cap = run({ status: "paused", pauseKind: "daily-cap", pauseReason: "daily spend cap reached", resumesAt: T + 2 * 3600_000 });
+  assert.equal(lostInThought(cap, T), false);
+  assert.equal(thinkingLabel(thinkingState(cap), ago, T), "paused: daily spend cap · resumes in 2 h");
+  assert.equal(thinkingState(run({ status: "paused", pauseKind: undefined, llmStatus: undefined })).kind, "daily-cap");
+
+  // recovery clears it: back to running with llmStatus ok
+  assert.equal(lostInThought(run({ llmStatus: { ...ok, since: T } }), T), false);
+  // the stream text never carries the provider error
+  assert.ok(!/HTTP|credit|503/.test(LOST_IN_THOUGHT));
+});
+
+test("normState keeps pauseKind, llmStatus and timeScale", () => {
+  const s = normState({ run: { id: "r", status: "paused", pauseKind: "llm-outage", llmStatus: { ok: false, lastError: "x", since: 5, consecutiveFailures: 3, retryAt: 9, outageSince: 4 }, timeScale: 2 }, agents: [], players: [] });
+  assert.equal(s.run.pauseKind, "llm-outage");
+  assert.deepEqual(s.run.llmStatus, { ok: false, lastError: "x", since: 5, consecutiveFailures: 3, retryAt: 9, outageSince: 4 });
+  assert.equal(s.run.timeScale, 2);
+  const old = normState({ run: { id: "r", status: "paused", pauseKind: "bogus", llmStatus: "nope" }, agents: [], players: [] });
+  assert.equal(old.run.pauseKind, null);
+  assert.equal(old.run.llmStatus, undefined);
+  assert.equal(old.run.timeScale, 1);
+});

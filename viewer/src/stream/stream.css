@@ -80,6 +80,15 @@ body.stream { background: var(--grain), var(--parchment); }
   animation: pulse 2s ease-in-out infinite;
 }
 @keyframes pulse { 50% { opacity: .55; } }
+/* model provider down: quiet caption along the bottom of the camera, clear of the HUD and labels */
+.lost-in-thought {
+  position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 5;
+  padding: 5px 20px 7px; border-radius: var(--r-pill);
+  background: rgba(31,26,20,.66); color: var(--paper-white);
+  font-family: var(--font-news); font-style: italic; font-size: 22px; white-space: nowrap;
+  pointer-events: none; animation: lit-in 1.2s ease both;
+}
+@keyframes lit-in { from { opacity: 0; } }
 
 .cam-empty { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(235,225,200,.35); }
 .between {
@@ -162,7 +171,7 @@ body.stream { background: var(--grain), var(--parchment); }
 
 /* reduced motion: no crawl, no story scroll, no pulsing (the JS also turns the crawl/scroll off) */
 @media (prefers-reduced-motion: reduce) {
-  .crawl .track.run, .story p.run, .reconnect, .cam-death { animation: none; }
+  .crawl .track.run, .story p.run, .reconnect, .cam-death, .lost-in-thought { animation: none; }
   .crawl .tk-seg { overflow: hidden; }
   .story-box { -webkit-mask-image: linear-gradient(180deg, #000 calc(100% - 22px), transparent 100%); }
   .cam-fade, .cam-fade.on { transition: none; }

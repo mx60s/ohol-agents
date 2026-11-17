@@ -175,6 +175,25 @@ export const traitOf = (l: LifeRecord, dim: string): number | null => {
   return finite(v) && Math.abs(v) <= MAX_ABS_TRAIT ? v : null;
 };
 
+// ------------------------------------------------------------------ study inclusion
+
+/**
+ * false = keep out of every analysis: the backend flagged the life (validForStudy false), e.g. it was
+ * alive while the LLM provider was down and the run paused (outage true), so it couldn't think for
+ * part of its life. Records without the flags are valid.
+ */
+export function inStudy(l: Pick<LifeRecord, "validForStudy" | "outage">): boolean {
+  return l.validForStudy !== false && l.outage !== true;
+}
+
+/** split lives into those the analyses use and those excluded (see inStudy) */
+export function studyLives<L extends Pick<LifeRecord, "validForStudy" | "outage">>(lives: readonly L[]): { valid: L[]; excluded: L[]; outage: number } {
+  const valid: L[] = [];
+  const excluded: L[] = [];
+  for (const l of lives) (inStudy(l) ? valid : excluded).push(l);
+  return { valid, excluded, outage: excluded.filter((l) => l.outage === true).length };
+}
+
 // ------------------------------------------------------------------ data window
 
 export interface Window {
@@ -381,15 +400,26 @@ const fertilityClosed = (l: LifeRecord, now: number) => l.status === "dead" || s
  * The tests only use women whose counts are final, so recent mothers (who have had less time) don't
  * pull the counts down.
  */
-export function q2Descendants(lives: readonly LifeRecord[], dim: string, now: number, B: number | PermOptions = PERMUTATIONS): Q2Result {
-  const byId = new Map(lives.map((l) => [l.lifeId, l]));
+export function q2Descendants(
+  lives: readonly LifeRecord[],
+  dim: string,
+  now: number,
+  B: number | PermOptions = PERMUTATIONS,
+  /**
+   * every recorded life, excluded ones included (default: `lives`). Rows are only built for `lives`,
+   * but a child born to (or a daughter of) a valid woman is still her child even if the child itself
+   * is excluded from the study, and her count is only final once we know that daughter's window closed.
+   */
+  kin: readonly LifeRecord[] = lives,
+): Q2Result {
+  const byId = new Map(kin.map((l) => [l.lifeId, l]));
   const kidsOf = new Map<string, string[]>();
   const add = (m: string, c: string) => {
     const a = kidsOf.get(m) ?? [];
     if (!a.includes(c)) a.push(c);
     kidsOf.set(m, a);
   };
-  for (const l of lives) {
+  for (const l of kin) {
     for (const c of l.childLifeIds) add(l.lifeId, c);
     if (l.motherLifeId) add(l.motherLifeId, l.lifeId);
   }
@@ -601,11 +631,11 @@ export interface DimResults {
   hered: Q4Heredity;
 }
 
-export function perDim(lives: readonly LifeRecord[], dim: string, now: number, B: number | PermOptions = PERMUTATIONS, boot = SURV_BOOT): DimResults {
+export function perDim(lives: readonly LifeRecord[], dim: string, now: number, B: number | PermOptions = PERMUTATIONS, boot = SURV_BOOT, kin: readonly LifeRecord[] = lives): DimResults {
   return {
     surv: q1Survival(lives, dim, now, B, boot),
     adult: q1Adulthood(lives, dim, now, B),
-    desc: q2Descendants(lives, dim, now, B),
+    desc: q2Descendants(lives, dim, now, B, kin),
     gens: q4Generations(lives, dim),
     tracks: q4Trajectories(lives, dim),
     hered: q4Heredity(lives, dim),
@@ -674,19 +704,24 @@ export function verdict(tests: readonly TraitTest[], n: number, families = Infin
 
 export interface StudyRequest {
   id: number;
+  /** every recorded life; computeStudy leaves out those not inStudy() */
   lives: LifeRecord[];
   dims: string[];
   now: number;
 }
 export interface StudyResult {
   id: number;
+  /** lives the analyses used / left out (validForStudy false or outage) */
+  used: number;
+  excluded: number;
   per: Record<string, DimResults>;
   q3: Q3Result;
 }
 
 export function computeStudy(req: StudyRequest): StudyResult {
   const perm: PermOptions = { B: permBudget(req.dims.length), stopAfter: STOP_AFTER };
+  const { valid, excluded } = studyLives(req.lives);
   const per: Record<string, DimResults> = {};
-  for (const d of req.dims) per[d] = perDim(req.lives, d, req.now, perm);
-  return { id: req.id, per, q3: q3Roles(req.lives, req.dims, { B: perm, now: req.now }) };
+  for (const d of req.dims) per[d] = perDim(valid, d, req.now, perm, SURV_BOOT, req.lives);
+  return { id: req.id, used: valid.length, excluded: excluded.length, per, q3: q3Roles(valid, req.dims, { B: perm, now: req.now }) };
 }

@@ -13,6 +13,7 @@ import type {
   LineageRecord,
   LineagesResponse,
   LivesResponse,
+  LlmStatus,
   MapResponse,
   PlayerView,
   RunEvent,
@@ -52,6 +53,19 @@ export function normTraits(v: unknown): Traits | null {
 
 export const EMPTY_STATS: Stats = { alive: 0, totalBirths: 0, totalDeaths: 0, maxGeneration: 0, families: 0, llmCalls: 0, llmCostUsd: 0 };
 
+/** LLM provider health; null when the backend doesn't send it (older agents service, fixtures) */
+export function normLlmStatus(v: unknown): LlmStatus | null {
+  if (!isObj(v) || typeof v.ok !== "boolean") return null;
+  return {
+    ok: v.ok,
+    lastError: strOrNull(v.lastError),
+    since: numOrNull(v.since),
+    consecutiveFailures: num(v.consecutiveFailures),
+    retryAt: numOrNull(v.retryAt),
+    outageSince: numOrNull(v.outageSince),
+  };
+}
+
 function normRun(v: unknown): RunInfo {
   const r = isObj(v) ? v : {};
   const lim = isObj(r.limits) ? r.limits : {};
@@ -68,9 +82,11 @@ function normRun(v: unknown): RunInfo {
     haltReason: strOrNull(r.haltReason),
     limits: { maxGeneration: num(lim.maxGeneration), maxLives: num(lim.maxLives), maxRuntimeMin: num(lim.maxRuntimeMin), maxCostUsd: num(lim.maxCostUsd) },
     continuous: r.continuous === true,
+    pauseKind: r.pauseKind === "daily-cap" || r.pauseKind === "llm-outage" ? r.pauseKind : null,
     pauseReason: strOrNull(r.pauseReason),
     resumesAt: numOrNull(r.resumesAt),
     dailySpend: ds ? { last24hUsd: num(ds.last24hUsd), capUsd: num(ds.capUsd) } : undefined,
+    llmStatus: normLlmStatus(r.llmStatus) ?? undefined,
     timeScale: scaleOf(r.timeScale),
   };
 }
@@ -202,6 +218,8 @@ export function normLife(v: unknown): LifeRecord | null {
     status,
     childLifeIds: strArr(v.childLifeIds),
     activity: normActivity(v.activity),
+    outage: v.outage === true,
+    validForStudy: v.validForStudy !== false && v.outage !== true,
     updatedAt: num(v.updatedAt, num(v.bornAt)),
     // forward-compatible: a backend-written personality summary (see shared/personality.ts)
     ...(typeof v.personalitySummary === "string" ? { personalitySummary: v.personalitySummary } : {}),
@@ -257,6 +275,7 @@ export function normDeath(v: unknown): DeathRecord | null {
     deathReason: strOrNull(v.deathReason),
     traits: normTraits(v.traits),
     inherited: v.inherited === true,
+    validForStudy: v.validForStudy !== false,
   };
 }
 
