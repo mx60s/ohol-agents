@@ -183,3 +183,25 @@ function puOf(g: FakeGame, pid: number) {
     heldYum: false, heldLearned: false,
   };
 }
+
+test("birth wake-up: the server sends the newborn's PU before its LN; the mother is woken once the LN lands", () => {
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
+  g.start();
+  const { A } = agentFor(g, []);
+  A.checkWorld(g.world);
+  let woken = 0;
+  A.wake = () => woken++;
+  // the newborn appears: PU first, no lineage yet (the order captured live)
+  g.addPlayer({ id: 2, x: 0, y: 0, age: 0, held: 0, female: false });
+  g.world.handle({ type: "PU", updates: [puOf(g, 2)] });
+  A.checkWorld(g.world);
+  assert.equal(A.pending.length, 0, "not known as ours yet");
+  g.world.handle({ type: "LN", lineages: [{ id: 2, ancestors: [1], eveId: 1 }] });
+  A.checkWorld(g.world);
+  const birth = A.pending.find((p: { reason: string }) => /gave birth to #2/.test(p.reason));
+  assert.ok(birth && birth.urgent, "urgent birth event");
+  assert.ok(woken >= 1, "the mother was woken");
+  A.checkWorld(g.world);
+  assert.equal(A.pending.filter((p: { reason: string }) => /gave birth/.test(p.reason)).length, 1, "only once");
+});
