@@ -276,6 +276,7 @@ export class Body {
     const a = await this.approach(x, y);
     if (a !== "arrived") return `couldn't reach (${x},${y}): ${a}`;
     const target = this.world.objAt(x, y).id;
+    const heldId = this.world.self?.held.id ?? 0;
     const r = await this.act(`USE ${x} ${y}${target > 0 ? " " + target : ""}`, x, y);
     const out = this.summarize("use", x, y, r);
     // the age rule for picking things up (objects' minPickupAge) is visible in the client as a failed grab
@@ -283,6 +284,10 @@ export class Body {
     const o = this.gd.get(target);
     if (/nothing happened$/.test(out) && me && me.held.id === 0 && o && !o.permanent && this.world.currentAge(me) < o.minPickupAge)
       return `${out} (you're too young to pick up the ${this.gd.name(target)}: it needs age ${o.minPickupAge})`;
+    // the game has no transition for this pair (a human sees the same: the click does nothing); say so plainly
+    const held = heldId;
+    if (/nothing happened$/.test(out) && held > 0 && o && !(o.numSlots > 0) && !this.gd.transition(held, target) && !this.gd.transition(this.gd.base(held), this.gd.base(target)))
+      return `${out} (a ${this.gd.name(held).replace(/ \(\d+\/\d+ left\)$/, "")} does nothing on a ${this.gd.name(target)})`;
     return out;
   }
 

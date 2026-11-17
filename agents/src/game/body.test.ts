@@ -127,6 +127,17 @@ test("pick_up_baby with full hands says why instead of a silent 'nothing happene
   assert.equal(g.sent.filter((c) => c.startsWith("BABY")).length, 0, "nothing sent");
 });
 
+test("a use the game has no transition for says so; a real one doesn't", async () => {
+  const KINDLING = gd.idByName("Kindling")!, LFF = gd.idByName("Large Fast Fire")!, FIRE = gd.idByName("Fire")!;
+  const g = setup(KINDLING, [9, 9]);
+  g.setTile(1, 0, LFF);
+  g.setTile(0, 1, FIRE);
+  g.start();
+  const body = new Body(g.conn, g.world, gd);
+  assert.equal(await body.use(1, 0), "use at (1,0): nothing happened (a Kindling does nothing on a Large Fast Fire)");
+  assert.doesNotMatch(await body.use(0, 1), /does nothing/);
+});
+
 test("pick_up_baby under age 10 says why and sends nothing (server minPickupBabyAge)", async () => {
   const g = new FakeGame(gd);
   g.addPlayer({ id: 1, x: 0, y: 0, age: 7, held: 0, female: true });
