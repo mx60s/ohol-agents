@@ -471,6 +471,9 @@ export class Agent {
           return await b.useOnPerson(Number(a.person));
         case "jump":
           return b.jump();
+        case "say":
+          // accepted as an action too ({"type":"say","text":...}); speech is the whole turn
+          return b.say(a.text ?? "");
         case "wait": {
           // no model calls while waiting; a salient event (noteSalient) ends the wait early
           const turns = Math.min(Math.max(Math.round(Number(a.turns ?? 1)), 1), 4);
@@ -524,5 +527,6 @@ function describeAction(a: Action): string {
   const who = a.person ? ` #${a.person}` : "";
   if (a.type === "wait") return `wait ${a.turns ?? 1} turn${(a.turns ?? 1) === 1 ? "" : "s"}`;
   if (a.type === "craft") return `craft ${a.item ?? "?"}`;
+  if (a.type === "say") return `say "${a.text ?? ""}"`;
   return `${a.type}${pos}${who}`;
 }

@@ -70,7 +70,7 @@ test("every way an action can be wasted gets an explanation", () => {
     return c.error;
   };
   assert.match(err({ thought: "hm" }), /no "action"/);
-  assert.match(err({ action: "go" }), /must be an object/);
+  assert.match(err({ action: "go" }), /"go" needs numeric "x" and "y"/, "a bare string is a type without arguments");
   assert.match(err({ action: { x: 1 } }), /needs a "type"/);
   assert.match(err({ action: { type: "fly" } }), /unknown action type "fly"; valid types: use, drop/);
   assert.match(err({ action: { type: "go'; DROP" } }), /unknown action type/);
@@ -89,4 +89,66 @@ test("the prompt's action list names exactly the types the checker accepts", () 
     const listed = [...actionList({ craft }).matchAll(/"type":"([a-z_]+)"/g)].map((m) => m[1]);
     assert.deepEqual(listed.sort(), validActionTypes(craft).sort());
   }
+});
+
+// Reply shapes open models produce (audit finding 10): each must yield the final action.
+const FINAL = { type: "use", x: 3, y: -4 };
+const finalJson = JSON.stringify({ thought: "pick the stone", action: FINAL });
+const shapes: [string, string][] = [
+  ["<think> with a drafted JSON inside", `<think>maybe {"action":{"type":"go","x":1,"y":1}}? no, better the stone. {oops</think>\n${finalJson}`],
+  ["<think> with unbalanced braces", `<think>I could {go north... or not</think>${finalJson}`],
+  ["dangling </think> (provider dropped the opener)", `drafting {"action":{"type":"go","x":9,"y":9}} hmm</think>\n${finalJson}`],
+  ["<reasoning> block", `<reasoning>{"action":{"type":"eat"}}</reasoning>${finalJson}`],
+  ["prose with braces before", `I see {a stone} and {a rock}. ${finalJson}`],
+  ["prose with an unclosed brace before", `Plan { step one: stone. ${finalJson}`],
+  ["JSON then prose with braces", `${finalJson}\nExplanation: the {stone} is at {3,-4}.`],
+  ["drafted JSON, then the final one", `{"thought":"draft","action":{"type":"go","x":0,"y":0}}\nWait, correction:\n${finalJson}`],
+  ["final JSON followed by a note-only object", `${finalJson}\n{"note":"remember the rock"}`],
+  ["single quotes", `{'thought': 'it's my stone', 'action': {'type': 'use', 'x': 3, 'y': -4}}`],
+  ["bare keys and // comments", `{thought: "go", // why\n action: {type: "use", x: 3, y: -4,},}`],
+  ["fenced with trailing text", "```json\n" + finalJson + "\n```\nDone."],
+];
+for (const [name, text] of shapes) {
+  test(`parser: ${name}`, () => {
+    const r = parseReply(text);
+    assert.ok(r.ok, `${name}: ${"reason" in r ? r.reason : ""}`);
+    const c = checkAction(r.value, true);
+    assert.ok("action" in c, JSON.stringify(c));
+    assert.deepEqual(c.action, FINAL);
+  });
+}
+
+test("parser: reasoning only, or a reply cut off inside its reasoning, gets a clear reason", () => {
+  assert.match((parseReply("<think>let me think about {this") as { reason: string }).reason, /only reasoning/);
+  assert.match((parseReply("<think>hmm</think>") as { reason: string }).reason, /only reasoning/);
+});
+
+test("actions: case, spacing and aliases are accepted; intent is never guessed beyond them", () => {
+  const act = (a: unknown) => {
+    const c = checkAction({ action: a } as Record<string, unknown>, true);
+    assert.ok("action" in c, `${JSON.stringify(a)} -> ${JSON.stringify(c)}`);
+    return c.action;
+  };
+  assert.equal(act({ type: "Forage" }).type, "forage");
+  assert.equal(act({ type: " PICK-UP-BABY ", person: 12 }).type, "pick_up_baby");
+  assert.deepEqual(act({ type: "pick up", x: 3, y: 4 }), { type: "use", x: 3, y: 4 }, "pick up a thing = bare-hand use");
+  assert.deepEqual(act({ type: "pick up", person: "#12" }), { type: "pick_up_baby", person: 12 }, "pick up a person = pick_up_baby");
+  assert.equal(act({ type: "walk", x: 1, y: 2 }).type, "go");
+  assert.equal(act({ type: "Put Down" }).type, "drop");
+  assert.equal(act({ type: "wear" }).type, "eat");
+  assert.deepEqual(act({ type: "feed", person: "#12" }), { type: "feed", person: 12 });
+  assert.deepEqual(act({ type: "pick_up_baby", id: 7 }), { type: "pick_up_baby", person: 7 });
+  assert.deepEqual(act({ type: "go", pos: [3, -4] }), { type: "go", x: 3, y: -4 });
+  assert.deepEqual(act({ type: "go", target: { x: 3, y: -4 } }), { type: "go", x: 3, y: -4 });
+  assert.deepEqual(act({ type: "go", x: "(3, -4)" }), { type: "go", x: 3, y: -4 });
+  assert.deepEqual(act("forage"), { type: "forage" }, "a bare string action");
+  assert.deepEqual(act({ type: "say", text: "hello" }), { type: "say", text: "hello" });
+  // top-level action fields
+  const top = checkAction({ type: "go", x: 1, y: 2 }, true);
+  assert.ok("action" in top && top.action.type === "go");
+  // not aliases: rejected with what was sent
+  const bad = checkAction({ action: { type: "dance" } }, true);
+  assert.ok("error" in bad && /unknown action type "dance"/.test(bad.error));
+  const fly = checkAction({ action: "teleport home" }, true);
+  assert.ok("error" in fly && /unknown action type "teleport home"/.test(fly.error));
 });
