@@ -43,7 +43,15 @@ export class EventLog extends EventEmitter {
     this.recent.push(ev);
     if (this.recent.length > 5000) this.recent.splice(0, 1000);
     this.write("events.jsonl", ev);
-    this.emit("event", ev);
+    // listeners (life store, director, story, SSE) run inside agents' timers and socket handlers:
+    // one that throws must not skip the others or escape as an uncaught exception that kills the process
+    for (const fn of this.listeners("event")) {
+      try {
+        (fn as (e: RunEvent) => void)(ev);
+      } catch (err) {
+        console.error("event listener failed", kind, err);
+      }
+    }
     return ev;
   }
 

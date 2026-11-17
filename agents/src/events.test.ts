@@ -23,6 +23,22 @@ test("raw log files rotate at the size cap, so an always-on run can't fill the d
   }
 });
 
+test("a throwing listener neither skips the others nor escapes to the emitter (e.g. from a timer)", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "evlog-"));
+  try {
+    const log = new EventLog(dir, "t");
+    const seen: number[] = [];
+    log.on("event", () => {
+      throw new Error("boom");
+    });
+    log.on("event", (e) => seen.push(e.seq));
+    assert.doesNotThrow(() => log.emitEvent("system", { text: "x" }));
+    assert.deepEqual(seen, [1]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("rotation off (0) keeps appending", () => {
   const dir = mkdtempSync(path.join(tmpdir(), "evlog-"));
   try {
