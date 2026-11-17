@@ -73,3 +73,37 @@ test("a long walk stops on an urgent interrupt between legs", async () => {
   const r = await body.walkTo([[40, 0]]);
   assert.match(r, /stopped walking at .*your baby says F/);
 });
+
+test("pick_up_baby with full hands says why instead of a silent 'nothing happened'", async () => {
+  const g = setup(SHARP_STONE, [9, 9]);
+  g.addPlayer({ id: 2, x: 1, y: 0, age: 0.5, held: 0, female: false, motherId: 1 });
+  g.start();
+  const body = new Body(g.conn, g.world, gd);
+  const r = await body.pickUpBaby(2);
+  assert.equal(r, "tried to pick up #2: your hands are full (holding Sharp Stone); drop it first");
+  assert.equal(g.sent.filter((c) => c.startsWith("BABY")).length, 0, "nothing sent");
+});
+
+test("forage carrying a baby: a peel left in hand after eating is dropped so the baby can be picked back up", async () => {
+  const g = setup(-2, [4, 0]);
+  g.addPlayer({ id: 2, x: 0, y: 0, age: 0.5, held: 0, female: false, motherId: 1 });
+  g.eatLeaves.set(gd.idByName("Gooseberry")!, gd.idByName("Banana Peel")!);
+  g.food = 6;
+  g.start();
+  const body = new Body(g.conn, g.world, gd);
+  const r = await body.forage();
+  assert.match(r, /dropped the Banana Peel/);
+  assert.equal(g.world.self!.held.id, -2, `baby back in arms (${r})`);
+  assert.match(r, /picked up baby .* again/);
+});
+
+test("forage with a tool: a peel left in hand is dropped and the tool picked back up", async () => {
+  const g = setup(SHARP_STONE, [4, 0]);
+  g.eatLeaves.set(gd.idByName("Gooseberry")!, gd.idByName("Banana Peel")!);
+  g.food = 6;
+  g.start();
+  const body = new Body(g.conn, g.world, gd);
+  const r = await body.forage();
+  assert.equal(g.world.self!.held.id, SHARP_STONE, r);
+  assert.match(r, /dropped the Banana Peel.*picked Sharp Stone back up/);
+});

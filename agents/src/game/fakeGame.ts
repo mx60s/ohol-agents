@@ -26,6 +26,8 @@ export class FakeGame {
   readonly players = new Map<number, FakePlayer>();
   readonly tiles = new Map<string, number>();
   food = 10;
+  /** what is left in hand after eating a food (Banana -> Banana Peel) */
+  readonly eatLeaves = new Map<number, number>();
   cap = 20;
   /** ms timeline of when each baby was set down / picked up: [t, babyId, "down"|"up"] */
   readonly babyLog: [number, number, "down" | "up"][] = [];
@@ -153,7 +155,7 @@ export class FakeGame {
         if (f > 0 && this.food < this.cap) {
           const ate = me.held;
           this.food = Math.min(this.cap, this.food + f);
-          me.held = 0;
+          me.held = this.eatLeaves.get(ate) ?? 0;
           this.later(this.fx(ate), { type: "PU", updates: [this.pu(me)] });
         } else this.later({ type: "PU", updates: [this.pu(me)] });
         break;

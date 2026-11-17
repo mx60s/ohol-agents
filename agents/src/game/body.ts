@@ -314,6 +314,13 @@ export class Body {
     const held = this.world.self?.held.id ?? 0;
     if (held > 0 && this.gd.isFood(held)) parts.push(await this.self());
     else parts.push(`tried to get food at (${best.x},${best.y}): ${got}`);
+    // leftovers in hand (Banana Peel, husks) would block picking the baby or tool back up
+    const left = this.world.self?.held.id ?? 0;
+    if ((babyId != null || toolId) && left > 0 && left !== toolId) {
+      const leftName = this.heldName();
+      const r = await this.drop();
+      parts.push(this.world.self?.held.id === 0 ? `dropped the ${leftName}` : `couldn't drop the ${leftName} (${r})`);
+    }
     // pick back up what we set down
     if (babyId != null) {
       const r = await this.pickUpBaby(babyId);
@@ -354,6 +361,11 @@ export class Body {
 
   /** Pick up a baby (or anyone small enough). */
   async pickUpBaby(id: number): Promise<string> {
+    // the server only accepts BABY with empty hands, and says nothing otherwise
+    const held = this.world.self?.held.id ?? 0;
+    if (held === -id) return `you're already carrying #${id}`;
+    if (held < 0) return `tried to pick up #${id}: your arms are full (carrying ${this.heldName()}); put them down first`;
+    if (held > 0) return `tried to pick up #${id}: your hands are full (holding ${this.heldName()}); drop it first`;
     const n = await this.nearPlayer(id);
     if (typeof n === "string") return n;
     const r = await this.act(`BABY ${n.p[0]} ${n.p[1]} ${id}`, n.p[0], n.p[1]);
