@@ -21,8 +21,7 @@ Qwen3-32B FP8, no thinking, 20 slots at 10 s cadence fits one H100: ~$74/day (Ru
 ## Levers (Gemini, share saved)
 Flex tier ~61% (best-effort) · static-prefix restructure + caching 25% · event-driven calls 25% · shorter observations 17% · no-LLM babies 10% · combined ~49%. Reasoning-off only saves with a fixed cadence (otherwise more calls). Move narrator/director to a cheap model: ~$62/day.
 
-## Budget ($20k)
-Stipend 10,000 · Claude Code 400 · reserve 2,000 · **compute 7,600** (pilots/calibration 400, contingency 1,140, steering engineering 600 if B, 3 x 24 h runs + long run with the rest).
-Long run at median cost: Gemini 3.8 Flash ~4.7 days (12-20 with levers) · Claude Haiku 5.5 ~41 days · self-hosted Qwen3-32B + steering ~42 days (secure) / ~71 (community) · DeepSeek V4 Flash ~99 days (wall-clock-bound) · Sonnet doesn't fit.
+## Run-length planning
+Budget allocation is kept privately (docs/private/, gitignored). With a compute budget B, long-run days ≈ (B − pilots − contingency − 3×24h runs) / $-per-day for the chosen model (see tables).
 
 See `tables.md` for 80% intervals, caching-on figures and per-model calls/slot-hour.

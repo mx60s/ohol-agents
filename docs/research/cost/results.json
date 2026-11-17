@@ -2992,10 +2992,6 @@
   }
  },
  "budget": {
-  "total": 20000,
-  "stipend": 10000,
-  "claude_code": 400,
-  "reserve_other": 2000,
   "compute": 7600
  },
  "plan": {

@@ -92,7 +92,6 @@ Self-hosted:
 
 @8s cadence $/slot-h: {'DeepSeek V4 Flash': 0.11, 'DeepSeek V4.1 Flash': 0.201, 'Qwen3 32B': 0.091, 'Qwen3.6 35B-A3B': 0.311, 'gpt-oss-120b': 0.312, 'GLM-5.3': 0.242, 'Kimi K2.6': 0.787, 'Llama 4 Maverick': 0.539, 'Gemini 3.8 Flash (current)': 1.496, 'Gemini 3.1 Flash-Lite': 0.49, 'Claude Haiku 5.5': 0.161, 'GPT-5.4 mini': 1.62, 'Claude Sonnet 5.5': 3.254}
 
-Budget {'total': 20000, 'stipend': 10000, 'claude_code': 400, 'reserve_other': 2000, 'compute': 7600}
   DeepSeek V4 Flash                                       day p50 $60 p90 $82  3x24h $179  long run 98.7 d (at p90 cost 70.9 d)
   DeepSeek V4.1 Flash                                     day p50 $109 p90 $143  3x24h $327  long run 52.5 d (at p90 cost 39.4 d)
   Qwen3 32B                                               day p50 $51 p90 $66  3x24h $154  long run 114.7 d (at p90 cost 88.4 d)

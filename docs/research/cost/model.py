@@ -249,7 +249,8 @@ for c in CANDS:
     results[c["id"]]["calls_slot_h_8s"] = q(s8["calls"])
 
 # ---------------------------------------------------------------- budget: long run length
-BUDGET = {"total": 20000, "stipend": 10000, "claude_code": 400, "reserve_other": 2000}
+import os
+BUDGET = {"total": float(os.environ.get("BUDGET_TOTAL", 0)), "stipend": float(os.environ.get("BUDGET_STIPEND", 0)), "claude_code": float(os.environ.get("BUDGET_TOOLS", 0)), "reserve_other": float(os.environ.get("BUDGET_RESERVE", 0))}  # private; set via env
 BUDGET["compute"] = BUDGET["total"] - BUDGET["stipend"] - BUDGET["claude_code"] - BUDGET["reserve_other"]
 PILOTS = 400        # includes the $200 now: calibration runs per candidate model
 CONTINGENCY = 0.15
