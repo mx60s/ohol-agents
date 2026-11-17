@@ -146,8 +146,8 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
   L.push(...resourceLines(w, gd, pos, o.foodSources ?? []));
 
   // --- people
-  const people = [...w.players.values()].filter((p) => p.id !== me.id && dist(pos, w.posOf(p)) <= VIEW_RADIUS + 4);
-  people.sort((a, b) => dist(pos, w.posOf(a)) - dist(pos, w.posOf(b)));
+  const people = [...w.players.values()].filter((p) => p.id !== me.id && dist(pos, w.posOf(p, now)) <= VIEW_RADIUS + 4);
+  people.sort((a, b) => dist(pos, w.posOf(a, now)) - dist(pos, w.posOf(b, now)));
   L.push(``);
   L.push(`== PEOPLE ==`);
   if (!people.length) L.push(`Nobody in sight.`);
@@ -155,8 +155,8 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
     const rel = relation(w, p);
     const held = p.held.id && !gd.condition(p.held.id) ? `, holding ${heldText(w, gd, p)}` : "";
     const by = w.carrierOf(p);
-    const pp = w.posOf(p);
-    L.push(`- ${playerLabel(w, gd, p)}${rel ? ` [${rel}]` : ""} at (${pp[0]}, ${pp[1]}), ${dist(pos, pp)} away${held}${by ? `, carried by #${by.id}` : ""}${othersCondition(gd, p)}`);
+    const pp = w.posOf(p, now);
+    L.push(`- ${playerLabel(w, gd, p)}${rel ? ` [${rel}]` : ""} at (${pp[0]}, ${pp[1]}), ${dist(pos, pp)} away${held}${by ? `, carried by #${by.id}` : w.isWalking(p, now) ? `, walking to (${p.x}, ${p.y})` : ""}${othersCondition(gd, p)}`);
   }
   if (people.length > 10) L.push(`- ...and ${people.length - 10} more`);
   const myBabies = [...w.players.values()].filter((p) => p.ancestors[0] === me.id && w.currentAge(p) < 3);

@@ -127,6 +127,21 @@ test("a plant and the food it gives never share a name in the observation", () =
   assert.match(obs, /- Wild Carrot: \(3, 0\)/);
 });
 
+test("people are shown where they are now: carried babies with the carrier, walkers mid-walk with their destination", () => {
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
+  g.addPlayer({ id: 3, x: 2, y: 0, age: 30, held: 0, female: false });
+  g.addPlayer({ id: 4, x: 3, y: 3, age: 25, held: -5, female: true });
+  g.addPlayer({ id: 5, x: 9, y: 9, age: 0.5, held: 0, female: false, motherId: 4 }); // stale pick-up spot
+  g.start();
+  g.world.handle({ type: "PM", moves: [{ id: 3, start: [2, 0], totalSec: 6, etaSec: 6, truncated: false, path: [[3, 0], [4, 0], [5, 0], [6, 0], [7, 0], [8, 0]] }] });
+  const at = (ms: number) => buildObservation(g.world, gd, { recipeHints: false, history: [], notebook: [], pastLifeNotes: [], goal: null, clock, now: Date.now() + ms });
+  assert.match(at(3000), /#3 .* at \(5, 0\), 5 away, walking to \(8, 0\)/);
+  assert.match(at(0), /#3 .* at \(2, 0\), 2 away, walking to \(8, 0\)/);
+  assert.match(at(7000), /#3 .* at \(8, 0\), 8 away(?!, walking)/, "arrived");
+  assert.match(at(0), /#5 .* at \(3, 3\), 3 away, carried by #4/);
+});
+
 test("direction text", () => {
   assert.equal(direction([0, 0], [0, 0]), "here");
   assert.equal(direction([0, 0], [3, 3]), "3 tiles NE");

@@ -26,9 +26,11 @@ export interface Player {
   displayId: number;
   x: number;
   y: number;
-  /** destination if moving */
+  /** x,y are the destination while moving */
   moving: boolean;
   moveEndsAt: number;
+  /** the current walk (from PM): start tile, waypoints, wall ms it takes in total */
+  move?: { from: [number, number]; path: [number, number][]; totalMs: number };
   age: number;
   ageAt: number; // ms when age was reported
   /** wall seconds per game year, as the server reports it (60 x TIME_SCALE) */
@@ -166,10 +168,25 @@ export class World {
     return walkMs(tiles, this.self?.moveSpeed ?? 0, this.timeScale);
   }
 
-  /** Position, accounting for being carried (carried babies move with the carrier). */
-  posOf(p: Player): [number, number] {
+  /**
+   * Where someone is now: a carried baby is with its carrier; someone else
+   * mid-walk is at their interpolated spot along the path (x,y already hold
+   * the destination). Our own x,y is exact (actions wait for done_moving).
+   */
+  posOf(p: Player, now = Date.now()): [number, number] {
     const c = this.carrierOf(p);
-    return c ? [c.x, c.y] : [p.x, p.y];
+    if (c) return this.posOf(c, now);
+    if (p.id === this.selfId || !this.isWalking(p, now) || !p.move) return [p.x, p.y];
+    const { from, path, totalMs } = p.move;
+    const left = (p.moveEndsAt - now) / Math.max(1, totalMs);
+    const steps = path.length;
+    const done = Math.max(0, Math.min(steps, Math.floor((1 - left) * steps)));
+    return done === 0 ? from : path[done - 1];
+  }
+
+  /** someone else is walking right now (their x,y is where they're going) */
+  isWalking(p: Player, now = Date.now()): boolean {
+    return p.moving && now < p.moveEndsAt;
   }
 
   /**
@@ -234,6 +251,7 @@ export class World {
           p.y = dest[1];
           p.moving = true;
           p.moveEndsAt = now + mv.etaSec * 1000; // etaSec: wall seconds (TIME_SCALE applied by the server)
+          p.move = { from: mv.start, path: mv.path, totalMs: Math.max(mv.totalSec, mv.etaSec) * 1000 };
           p.lastSeen = now;
         }
         break;
@@ -385,9 +403,11 @@ export class World {
       p.x = u.x;
       p.y = u.y;
       p.moving = false;
-    } else if (!p.moving) {
+    } else if (!p.moving || now > p.moveEndsAt + 500) {
+      // a move the server ended without done_moving (e.g. picked up mid-crawl) mustn't freeze the position
       p.x = u.x;
       p.y = u.y;
+      p.moving = false;
     }
     if (u.id === this.selfId) {
       if (!this.birthPos) this.birthPos = [u.x, u.y];
