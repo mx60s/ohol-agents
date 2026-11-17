@@ -1,7 +1,7 @@
 // Keeps N agent slots running, and assembles the run-wide view for the API.
 
 import { Agent, type SpeechSink } from "./agent/agent.ts";
-import { Llm, type SpendGate } from "./agent/llm.ts";
+import { Llm, type LlmHealth, type SpendGate } from "./agent/llm.ts";
 import type { GameData } from "./game/gameData.ts";
 import type { Config } from "./config.ts";
 import type { EventLog } from "./events.ts";
@@ -16,6 +16,8 @@ export interface PopulationExtras {
   spend?: SpendGate & { last24hUsd(): number; resumesAt(): number | null };
   /** called once when the run halts */
   onHalt?: (reason: string) => void;
+  /** LLM provider health, shared across runs (backoff survives a run restart) */
+  llmHealth?: LlmHealth;
 }
 
 interface PendingSay {
@@ -41,9 +43,11 @@ export class Population implements SpeechSink {
   private limitTimer: NodeJS.Timeout | null = null;
   /** non-null while LLM calls are paused by the daily cap (for pause/resume events) */
   private pausedFor: string | null = null;
+  /** true while we've announced that the LLM provider is failing */
+  private llmDownAnnounced = false;
 
   constructor(private cfg: Config, private gd: GameData, private log: EventLog, private extras: PopulationExtras = {}) {
-    this.llm = new Llm(cfg, extras.spend);
+    this.llm = new Llm(cfg, extras.spend, extras.llmHealth);
     log.on("event", (e) => {
       if (e.kind === "birth") {
         this.births++;
@@ -88,6 +92,15 @@ export class Population implements SpeechSink {
     if (paused && !this.pausedFor) this.log.emitEvent("system", { text: `paused: ${paused}` });
     else if (!paused && this.pausedFor) this.log.emitEvent("system", { text: "resumed: daily spend window has room again" });
     this.pausedFor = paused;
+    const h = this.llm.health.status();
+    if (!h.ok && h.consecutiveFailures >= 2 && !this.llmDownAnnounced) {
+      this.llmDownAnnounced = true;
+      this.log.emitEvent("system", { text: `LLM provider failing (${h.lastError ?? "error"}); agents are idle until it recovers` });
+      console.error(`LLM provider failing: ${h.lastError}`);
+    } else if (h.ok && this.llmDownAnnounced) {
+      this.llmDownAnnounced = false;
+      this.log.emitEvent("system", { text: "LLM provider recovered" });
+    }
   }
 
   // Speech: the speaker's own echo and other agents' PS messages arrive within
@@ -200,6 +213,7 @@ export class Population implements SpeechSink {
         pauseReason: this.started ? pauseReason : null,
         resumesAt: this.started && pauseReason ? this.extras.spend?.resumesAt() ?? null : null,
         dailySpend: { last24hUsd: Math.round((this.extras.spend?.last24hUsd() ?? 0) * 10000) / 10000, capUsd: this.cfg.dailyCostUsd },
+        llmStatus: this.llm.health.status(),
       },
       traitDims: this.cfg.traitDims,
       traitSource: this.cfg.traitSource,

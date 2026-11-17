@@ -13,6 +13,7 @@ import { Director } from "./director.ts";
 import { StoryKeeper } from "./story.ts";
 import { LifeStore } from "./lifestore.ts";
 import { SpendLedger } from "./spend.ts";
+import { LlmHealth } from "./agent/llm.ts";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 
@@ -30,6 +31,8 @@ export class RunController extends EventEmitter {
   readonly lives: LifeStore;
   /** LLM spend, rolling 24h, across runs and restarts (LOG_DIR/research/spend.jsonl) */
   readonly spend: SpendLedger;
+  /** LLM provider health/backoff, shared by every run so a restart doesn't hammer a failing provider */
+  readonly llmHealth = new LlmHealth();
 
   private spendGate() {
     const cap = this.cfg.dailyCostUsd;
@@ -93,6 +96,7 @@ export class RunController extends EventEmitter {
     this.pop = new Population(cfg, this.gd, this.log, {
       lives: this.lives,
       spend: this.spendGate(),
+      llmHealth: this.llmHealth,
       // the run's characters stay in the world, unplayed
       onHalt: () => this.lives.markRunLost(runId),
     });

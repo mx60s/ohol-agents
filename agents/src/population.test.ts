@@ -10,6 +10,7 @@ import { config, type Config } from "./config.ts";
 import { EventLog } from "./events.ts";
 import { Population } from "./population.ts";
 import type { GameData } from "./game/gameData.ts";
+import { LlmHealth, LlmHttpError } from "./agent/llm.ts";
 
 const gd = {} as GameData;
 
@@ -64,6 +65,38 @@ test("daily cap shows status paused with reason and resume time, then running ag
     assert.equal(run.pauseReason, null);
     assert.equal(pop.state().traitSource, "mock");
   });
+});
+
+test("LLM provider failures: llmStatus in /api/state, one announcement each way, health shared across runs", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "pop-"));
+  try {
+    const cfg: Config = { ...config, logDir: dir, runId: "t", narratorIntervalMs: 0 };
+    const health = new LlmHealth();
+    const log = new EventLog(dir, "t");
+    const pop = new Population(cfg, gd, log, { llmHealth: health });
+    assert.deepEqual(pop.state().run.llmStatus, { ok: true, lastError: null, since: null, consecutiveFailures: 0, retryAt: null });
+    const sys = () => log.recent.filter((e) => e.kind === "system").map((e) => e.text);
+    health.failure(new LlmHttpError(402, "Insufficient credits"));
+    health.failure(new LlmHttpError(402, "Insufficient credits"));
+    const check = () => (pop as unknown as { checkLimits(): void }).checkLimits();
+    check();
+    check();
+    const st = pop.state().run.llmStatus!;
+    assert.equal(st.ok, false);
+    assert.equal(st.consecutiveFailures, 2);
+    assert.equal(st.lastError, "HTTP 402: Insufficient credits");
+    assert.equal(pop.llm.overBudget, true, "agents/narrator/director/story stop calling");
+    assert.deepEqual(sys(), ["LLM provider failing (HTTP 402: Insufficient credits); agents are idle until it recovers"]);
+    // a new run (new Population) keeps the backoff
+    const pop2 = new Population(cfg, gd, new EventLog(dir, "t2"), { llmHealth: health });
+    assert.equal(pop2.llm.overBudget, true);
+    health.success();
+    check();
+    assert.equal(sys().at(-1), "LLM provider recovered");
+    assert.equal(pop.state().run.llmStatus!.ok, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("config: CONTINUOUS=1 turns spend caps off by default; explicit values still apply", () => {

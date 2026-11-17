@@ -43,6 +43,27 @@ export interface RunInfo {
   resumesAt?: number | null;
   /** LLM spend over the last 24h, across all runs and restarts; capUsd 0 = no daily cap */
   dailySpend?: { last24hUsd: number; capUsd: number };
+  /** LLM provider health (see LlmStatus). Always sent by the agents service. */
+  llmStatus?: LlmStatus;
+}
+
+/**
+ * Health of the LLM provider, across runs. ok = the last call succeeded (or
+ * none failed yet). While !ok, agents stop thinking (their characters idle),
+ * the narrator and story pause and the director falls back to its heuristic;
+ * one probe call goes out at retryAt, with exponential backoff (out of
+ * credits / bad key: 1 min doubling to 30 min; rate limit: Retry-After;
+ * 5xx / timeouts: 2 s doubling to 5 min).
+ */
+export interface LlmStatus {
+  ok: boolean;
+  /** short, viewer-safe description of the last failure, e.g. "HTTP 402: Insufficient credits"; kept after recovery */
+  lastError: string | null;
+  /** ms epoch when the current state (ok or failing) began; null = no failure yet */
+  since: number | null;
+  consecutiveFailures: number;
+  /** ms epoch of the next probe call while failing, else null */
+  retryAt: number | null;
 }
 
 export interface AgentView {
