@@ -4,6 +4,12 @@
 
 import type { ServerMessage, ObjStack, PlayerUpdate } from "../protocol/types.ts";
 import type { GameData } from "./gameData.ts";
+import { cleanText } from "../safety.ts";
+
+/** names come from in-game speech; they reach the public API, the stream and prompts */
+const NAME_MAX = 60;
+/** heard speech, as stored (the server limits speech length by age anyway) */
+const SPEECH_MAX = 200;
 
 export interface Cell {
   biome: number;
@@ -191,12 +197,12 @@ export class World {
       case "PS":
         for (const s of m.says) {
           const p = this.players.get(s.id);
-          const h: Heard = { t: now, speakerId: s.id, x: p?.x ?? 0, y: p?.y ?? 0, text: s.text };
+          const h: Heard = { t: now, speakerId: s.id, x: p?.x ?? 0, y: p?.y ?? 0, text: cleanText(s.text, SPEECH_MAX) };
           this.pushHeard(h);
         }
         break;
       case "LS":
-        for (const s of m.says) this.pushHeard({ t: now, speakerId: null, x: s.x, y: s.y, text: s.text });
+        for (const s of m.says) this.pushHeard({ t: now, speakerId: null, x: s.x, y: s.y, text: cleanText(s.text, SPEECH_MAX) });
         break;
       case "FX":
         if (m.food.lastAteId > 0 && this.food !== m.food.food) this.ev.onAte?.(m.food.lastAteId);
@@ -210,9 +216,11 @@ export class World {
         break;
       case "NM":
         for (const n of m.names) {
+          const name = cleanText([n.first, n.last].filter(Boolean).join(" "), NAME_MAX) || null;
           const p = this.players.get(n.id);
-          if (p) p.name = [n.first, n.last].filter(Boolean).join(" ");
-          this.names.set(n.id, [n.first, n.last].filter(Boolean).join(" "));
+          if (p) p.name = name;
+          if (name) this.names.set(n.id, name);
+          else this.names.delete(n.id);
         }
         break;
       case "LN":

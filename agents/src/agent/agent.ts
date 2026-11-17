@@ -12,6 +12,7 @@ import type { AgentView } from "../api-types.ts";
 import { Llm, parseJsonReply, type ChatMessage } from "./llm.ts";
 import { buildObservation } from "./observe.ts";
 import { SYSTEM_PROMPT } from "./prompt.ts";
+import { cleanText } from "../safety.ts";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -248,24 +249,27 @@ export class Agent {
       completionTokens: llmRes.completionTokens, costUsd: llmRes.costUsd, model: llmRes.model,
     });
 
-    if (typeof reply.thought === "string") {
-      const thought: string = reply.thought.slice(0, 400);
+    // model output is untrusted: it reaches the public API, the stream and other prompts
+    if (reply == null || typeof reply !== "object") reply = {};
+    const thought = cleanText(reply.thought, 400);
+    if (thought) {
       this.lastThought = thought;
       this.ev("thought", thought);
     }
-    if (typeof reply.goal === "string" && reply.goal.trim() && reply.goal !== this.goal) {
-      this.goal = reply.goal.slice(0, 200);
-    }
-    if (typeof reply.note === "string" && reply.note.trim()) {
-      this.notebook.push(reply.note.slice(0, 200));
+    const goal = cleanText(reply.goal, 200);
+    if (goal && goal !== this.goal) this.goal = goal;
+    const note = cleanText(reply.note, 200);
+    if (note) {
+      this.notebook.push(note);
       if (this.notebook.length > 30) this.notebook.shift();
     }
-    if (typeof reply.say === "string" && reply.say.trim()) {
-      const r = body.say(reply.say);
-      this.record(`say "${reply.say}"`, r);
+    const say = cleanText(reply.say, 200);
+    if (say) {
+      const r = body.say(say);
+      this.record(`say "${say}"`, r);
     }
-    const action: Action | undefined = reply.action;
-    if (action && typeof action.type === "string") {
+    const action = sanitizeAction(reply.action);
+    if (action) {
       const desc = describeAction(action);
       this.lastAction = desc;
       const before = this.actionContext();
@@ -373,6 +377,25 @@ export class Agent {
       lastSaid: this.lastSaid,
     };
   }
+}
+
+/**
+ * The model's action reduced to known fields with sane types: type is a short
+ * identifier (an arbitrary string here used to flow, unquoted, into action
+ * event text and from there into the narrator's prompt and the stream).
+ */
+export function sanitizeAction(v: unknown): Action | null {
+  if (!v || typeof v !== "object") return null;
+  const a = v as Record<string, unknown>;
+  if (typeof a.type !== "string") return null;
+  const type = /^[a-z_]{1,24}$/.test(a.type.trim()) ? a.type.trim() : "invalid";
+  const out: Action = { type };
+  const n = (x: unknown) => (typeof x === "number" && Number.isFinite(x) ? x : typeof x === "string" && /^-?\d{1,9}(\.\d+)?$/.test(x.trim()) ? Number(x) : undefined);
+  for (const k of ["x", "y", "person", "slot", "seconds"] as const) {
+    const val = n(a[k]);
+    if (val !== undefined) out[k] = val;
+  }
+  return out;
 }
 
 function describeAction(a: Action): string {

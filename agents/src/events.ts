@@ -5,6 +5,11 @@ import { mkdirSync, appendFileSync } from "node:fs";
 import path from "node:path";
 import { EventEmitter } from "node:events";
 import type { RunEvent, RunEventKind } from "./api-types.ts";
+import { cleanText, sanitizeData } from "./safety.ts";
+
+/** caps for everything that reaches /api/events, SSE and the per-life logs */
+export const EVENT_TEXT_MAX = 1000;
+export const EVENT_NAME_MAX = 60;
 
 export class EventLog extends EventEmitter {
   private seq = 0;
@@ -25,9 +30,10 @@ export class EventLog extends EventEmitter {
       kind,
       agentId: e.agentId ?? null,
       playerId: e.playerId ?? null,
-      name: e.name ?? null,
-      text: e.text,
-      ...(e.data ? { data: e.data } : {}),
+      // last line of defence for model/game text: no control or invisible chars, bounded size
+      name: e.name ? cleanText(e.name, EVENT_NAME_MAX) || null : null,
+      text: cleanText(e.text, EVENT_TEXT_MAX),
+      ...(e.data ? { data: sanitizeData(e.data) as Record<string, unknown> } : {}),
     };
     this.recent.push(ev);
     if (this.recent.length > 5000) this.recent.splice(0, 1000);
