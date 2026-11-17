@@ -6,7 +6,7 @@ LLM agents living in a private [One Hour One Life](https://onehouronelife.com/) 
 
 ## What's here
 
-- Stock OHOL server (v438 code, v437 data) with three small patches, built from source.
+- Stock OHOL server (v438 code, v437 data) with four small patches, built from source.
 - N LLM agents (default 4, Gemini 3.8 Flash via OpenRouter, any OpenAI-compatible endpoint works) each controlling one character over a raw TCP connection. Each agent only sees what its own character has been told by the server.
 - Web viewer: camera grid (one tile per agent: surroundings, nearby people drawn by age, held items, speech bubbles), map, agent cards, chat with who heard each line, timeline, and a Story panel.
 - Narrator: every 30 s an LLM writes 1-3 sentences of plot-level narration from recent events. Omniscient, broadcast-only; agents never see it.
@@ -20,8 +20,8 @@ Seen in runs, unprompted: Eves name themselves ("I AM EVE HOPE") and their babie
 | --- | --- |
 | `server/build.sh` | Clones OneLife / minorGems / OneLifeData7 at pinned tags, applies `server/patches/`, builds the server, dumps game data to JSON. Linux and macOS. |
 | `server/run.sh` | Runs the server from a run dir (world `.db` files go there). Copies stock settings, overlays `server/settings/*.ini`, then `OHOL_SETTING_<name>=<value>` env vars. |
-| `server/patches/` | `absolute-coords.patch`: every client gets absolute world coordinates (stock server sends coords relative to each player's birth spot). `dump-game-data.patch`: `OHOL_DUMP_GAME_DATA=<path>` writes all objects + transitions as JSON and exits. `free-names.patch`: with `mtsFreeNames=1`, names are used as spoken instead of being snapped to the nearest entry in the server's name lists (stock OHOL forces Eve surnames and baby first names into `lastNames.txt`/`firstNames.txt`). Eves can say "I AM <FIRST> <FAMILY>". |
-| `server/settings/` | Our overrides: no ticket/stats/lineage/etc. backend servers, no apocalypse, Eve naming allowed. (We tried forcing all Eves to spawn at (0,0); it turned the spawn into a famine zone once the berries were eaten, so Eve placement is back to stock.) |
+| `server/patches/` | `absolute-coords.patch`: every client gets absolute world coordinates (stock server sends coords relative to each player's birth spot). `dump-game-data.patch`: `OHOL_DUMP_GAME_DATA=<path>` writes all objects + transitions as JSON and exits. `free-names.patch`: with `mtsFreeNames=1`, names are used as spoken instead of being snapped to the nearest entry in the server's name lists (stock OHOL forces Eve surnames and baby first names into `lastNames.txt`/`firstNames.txt`). Eves can say "I AM <FIRST> <FAMILY>". `new-player-food-bonus.patch`: with `mtsNewPlayerFoodBonus=1`, every life gets the stock new-player food bonus without a stats server (see Interventions). |
+| `server/settings/` | Our overrides: no ticket/stats/lineage/etc. backend servers, no apocalypse, Eve naming allowed, new-player food bonus on (`mtsNewPlayerFoodBonus=1`, `newPlayerFoodDecrementSecondsBonus=18`, `newPlayerFoodEatingBonus=0`), and the Eve/baby ratios pinned at their stock values (`maxBabyAdultRatio=1.0`, `maxBabyMomRatio=1.0`; the starting setup depends on them, see "Run setup"). (We tried forcing all Eves to spawn at (0,0); it turned the spawn into a famine zone once the berries were eaten, so Eve placement is back to stock.) |
 | `data/game-data.json.gz` | Output of the dump (11,401 objects incl. generated "use dummies", 53k transitions). Regenerate with `server/build.sh` when bumping upstream tags. |
 | `agents/` | TypeScript (Node 24, tsx). See below. |
 | `viewer/` | Vite + React static site ("Artificial Selection"): `index.html` home, `stream.html` 1920x1080 overlay, `agent.html?life=<lifeId>`, `study.html`, and the original dashboard at `replay.html`. `?api=<url>` points any page at an agents service, `?fixture=<name>` serves a captured snapshot from `viewer/fixtures/` (no API calls; `node scripts/capture-fixture.mjs <name>`), `?replay=<url>` / `?mock` (dashboard only). Shared code: `src/theme/`, `src/data/`, `src/shared/`. |
@@ -34,9 +34,10 @@ Seen in runs, unprompted: Eves name themselves ("I AM EVE HOPE") and their babie
 - `game/body.ts`: deterministic control. A* pathfinding, walking in legs of 15 tiles, and actions (use, drop, swap, take out, eat, pick up baby, feed, say, forage).
 - `agent/observe.ts`: turns the world into the text observation. `agent/prompt.ts`: system prompt (game basics, broad objective, action JSON format).
 - `agent/agent.ts`: one slot. Loop: observe, ask LLM, run action, record result. One reflex: if starving, forage. Memory is a per-life notebook, wiped at death unless `MEMORY_MODE=persistent`.
-- `population.ts`: keeps N slots alive, enforces run limits, records who heard each spoken line, builds the viewer state. `narrator.ts`: broadcast narrator. `api.ts`: HTTP + SSE. Contract in `api-types.ts` (copied to `viewer/src/`).
+- `cadence.ts`: the fixed decision cycle and the contract for event-driven wake-ups. `logins.ts`: when each slot logs in (starting Eves, staggered joins, respawn delays, logins held while paused). `calibration.ts` + `tools/calibrate.ts`: model calibration scorecards. `tools/bench-endpoint.ts`: latency/throughput benchmark of any OpenAI-compatible endpoint. `tools/fake-llm.ts`: free local fake provider for end-to-end tests.
+- `population.ts`: keeps N slots alive, enforces run limits, pauses the run on an LLM outage, records who heard each spoken line, builds the viewer state. `narrator.ts`: broadcast narrator. `api.ts`: HTTP + SSE. Contract in `api-types.ts` (copied to `viewer/src/`).
 - `director.ts`: stream camera (which one character the stream page shows). `story.ts`: rolling "story so far". `safety.ts`: sanitizing model output and quoting agent text in prompts. See "Stream" below.
-- Logs (JSONL, one dir per run under `LOG_DIR`): `events.jsonl`, `llm.jsonl` (every observation, reply, tokens, cost, latency), `lives.jsonl`, `narration.jsonl`, `director.jsonl` (every director decision, prompt and reply), `lives/<playerId>.jsonl` (per-life events). Across runs: `LOG_DIR/research/` (life records, spend ledger; see "Research data"). `LOG_DIR/story.jsonl` (outside the run dirs) holds every story version and is reloaded on startup.
+- Logs (JSONL, one dir per run under `LOG_DIR`): `events.jsonl`, `llm.jsonl` (every observation and reply; tokens incl. `cachedTokens`/`cacheWriteTokens`/`reasoningTokens`; cost; latency; `ttftMs` when streamed; the serving `provider`; and the model's `reasoning` text when the provider returns it, capped at 8k chars). Action events carry `turnMs` (observation built to action dispatched), `lives.jsonl`, `narration.jsonl`, `director.jsonl` (every director decision, prompt and reply), `outages.jsonl` (LLM outage pauses and resumes), `lives/<playerId>.jsonl` (per-life events). Across runs: `LOG_DIR/research/` (life records, spend ledger; see "Research data"). `LOG_DIR/story.jsonl` (outside the run dirs) holds every story version and is reloaded on startup.
 
 ## Stream (one character at a time)
 
@@ -68,11 +69,129 @@ Logging in with the same email resumes the same body if it's still alive. Agent 
 
 ## Config (env)
 
-See `.env.example`. The main ones: `OPENROUTER_API_KEY`, `LLM_MODEL` (default `google/gemini-3.8-flash`), `AGENT_COUNT` (4), `MEMORY_MODE` (`per-life` | `persistent`), `RECIPE_HINTS` (1 = show what the held item/bare hands would do to nearby things), run limits (the run halts, every agent disconnects, and LLM calls stop at the first one hit): `MAX_GENERATION` (3: halts when a 4th-generation character is born), `MAX_LIVES` (40), `MAX_RUNTIME_MIN` (90), `MAX_COST_USD` (10). `CONTROL_TOKEN` enables `POST /api/halt?token=...` for a manual stop. Starting after a halt begins a fresh run in the same process (new run id, new log dir, new login emails). Characters from a stopped run stay in the world until they starve, so early babies of the next run may be born to an abandoned mother. `AUTOSTART=0` makes the process start idle; start/stop from the dashboard button (open to anyone if `OPEN_CONTROL=1`, otherwise password = `CONTROL_TOKEN`) or `curl -X POST "$API/api/start?token=$CONTROL_TOKEN"`. `MAX_TOTAL_COST_USD` caps spend across all runs in one process (0 = no cap). `NARRATOR_INTERVAL_MS` (30000, 0 = off) and `NARRATOR_MODEL` control the narrator. Stream director: `DIRECTOR_INTERVAL_MS` (10000, 0 = off, focus stays null), `DIRECTOR_MODEL` (default `LLM_MODEL`), `DIRECTOR_MIN_DWELL_MS` (45000), `DIRECTOR_DEATH_HOLD_MS` (8000). Story so far: `STORY_INTERVAL_MS` (300000, 0 = off), `STORY_MODEL` (default `NARRATOR_MODEL`, then `LLM_MODEL`). Others: `OHOL_HOST`/`OHOL_PORT`, `RUN_ID`, `DECISION_INTERVAL_MS`, `SSE_MAX_CLIENTS` (200 concurrent `/api/stream` clients), `LOG_MAX_FILE_MB` (32: raw per-run logs such as `llm.jsonl` rotate to `<file>.1` past this; 0 = never).
+See `.env.example`. The main ones: `OPENROUTER_API_KEY`, `LLM_MODEL` (default `google/gemini-3.8-flash`), `AGENT_COUNT` (4), `MEMORY_MODE` (`per-life` | `persistent`), `RECIPE_HINTS` (1 = show what the held item/bare hands would do to nearby things), run limits (the run halts, every agent disconnects, and LLM calls stop at the first one hit): `MAX_GENERATION` (3: halts when a 4th-generation character is born), `MAX_LIVES` (40), `MAX_RUNTIME_MIN` (90), `MAX_COST_USD` (10). `CONTROL_TOKEN` enables `POST /api/halt?token=...` for a manual stop. Starting after a halt begins a fresh run in the same process (new run id, new log dir, new login emails). Characters from a stopped run stay in the world until they starve, so early babies of the next run may be born to an abandoned mother. `AUTOSTART=0` makes the process start idle; start/stop from the dashboard button (open to anyone if `OPEN_CONTROL=1`, otherwise password = `CONTROL_TOKEN`) or `curl -X POST "$API/api/start?token=$CONTROL_TOKEN"`. `MAX_TOTAL_COST_USD` caps spend across all runs in one process (0 = no cap). `NARRATOR_INTERVAL_MS` (30000, 0 = off) and `NARRATOR_MODEL` (default `OVERHEAD_MODEL`) control the narrator. `OVERHEAD_MODEL` is the default model for the narrator, director and story: `google/gemini-3.1-flash-lite` when `LLM_BASE_URL` is OpenRouter (cheap and fast; checked against OpenRouter's model list), else `LLM_MODEL`. Stream director: `DIRECTOR_INTERVAL_MS` (10000, 0 = off, focus stays null), `DIRECTOR_MODEL` (default `OVERHEAD_MODEL`), `DIRECTOR_MIN_DWELL_MS` (45000), `DIRECTOR_DEATH_HOLD_MS` (8000). Story so far: `STORY_INTERVAL_MS` (300000, 0 = off), `STORY_MODEL` (default `NARRATOR_MODEL`, then `OVERHEAD_MODEL`). Others: `OHOL_HOST`/`OHOL_PORT`, `RUN_ID`, `SSE_MAX_CLIENTS` (200 concurrent `/api/stream` clients), `LOG_MAX_FILE_MB` (32: raw per-run logs such as `llm.jsonl` rotate to `<file>.1` past this; 0 = never).
 
 `MAX_COST_USD=0` means no per-run cap.
 
 `TIME_SCALE` (1): game time dilation. The game server's whole clock runs k× slower (`server/run.sh` writes it to `settings/timeScale.ini`); the agents use it for client-side constants such as the stock walking speed and years in `lives.ts`. Set the same value on both, or the agents log a `TIME_SCALE mismatch` warning on the first player update. Cost per generation scales with k (see [docs/research/time-scale.md](docs/research/time-scale.md)). Changing k on an existing world is safe; going back to 1 makes pending decays fire at once.
+Pace, setup and the LLM client:
+
+- `DECISION_CYCLE_MS` (8000): fixed decision cadence.
+  - A decision starts at least this long after the previous one started, whatever the provider latency, so faster models don't act more often in game time (a confound in model comparisons).
+  - The loop is sequential. If a turn takes longer than the cycle, the next one starts as soon as its action finishes: no overlap, no backlog.
+  - Calibration will pick the final value, likely 3000-4000 with fast inference.
+  - `DECISION_INTERVAL_MS` is still read as a fallback.
+  - Babies (age < 2) keep `BABY_DECISION_INTERVAL_MS` (15000).
+  - Event-driven wake-ups may cut the wait only for salient events (`cadence.ts`).
+- `AGENT_COUNT`: use **8-12** for a viable family.
+  - The research estimate is 2-3 fertile women each raising one baby, 3-5 children near camp, and 2-3 adults on fire, food and tools.
+  - Below about 6, one starvation breaks the line.
+  - The default is still 4, for cheap testing.
+- Starting setup and rejoins (see "Run setup"):
+  - `INITIAL_EVES` (2), `JOIN_STAGGER_S` (90), `JOIN_JITTER` (0.3).
+  - `RESPAWN_DELAY_MIN_S` / `RESPAWN_DELAY_MAX_S` (30/90).
+  - `LOGIN_STAGGER_MS` is read as the join stagger when `JOIN_STAGGER_S` is unset.
+- `LLM_OUTAGE_PAUSE_S` (60, 0 = never): if the provider fails (401/402/403, 5xx, timeouts) for longer than this, the run pauses. Agents disconnect, no one logs in, and affected lives are flagged. The run resumes by itself when a probe call succeeds. See "LLM outages".
+- `LLM_PROMPT_CACHE` (1): prompt caching.
+  - Gemini and Claude need explicit cache breakpoints through OpenRouter, so for them the static system prompt is sent as a content part with `cache_control: {type: "ephemeral"}`.
+  - Other models cache implicitly and get plain strings.
+  - Cached tokens are logged per call.
+  - Gemini only writes a cache for prompts of at least about 1-4k tokens, so a short system prompt may never hit.
+- `LLM_CAPTURE_REASONING` (1): records the model's reasoning text (`message.reasoning` / `reasoning_details`) when the provider returns it.
+  - It never changes the request or how the reply is parsed.
+  - `LlmResult.reasoningText` exposes it to the agent.
+- OpenRouter routing and reasoning. These are sent only when set, and only for the agents' model; the narrator, director and story keep the defaults.
+  - `LLM_PROVIDER_SORT` (`throughput` | `latency` | `price`).
+  - `LLM_PROVIDER_ORDER` (comma-separated provider slugs, e.g. `groq,cerebras`) with `LLM_PROVIDER_ALLOW_FALLBACKS` (1; 0 = only those providers).
+  - `LLM_REASONING_EFFORT` (`off` = `none`, `minimal`, `low`, `medium`, `high`; empty = the model's default; mandatory-reasoning models reject `off`).
+  - Per call, `chat(..., { reasoning, provider })` overrides these.
+- `LLM_STREAM` (0): 1 streams replies to measure time-to-first-token (`ttftMs`). The parsed result is the same.
+- `LLM_MAX_TOKENS` (2000): `max_tokens` per agent call (reasoning counts against it).
+
+## Run setup (starting Eves, joins, respawns)
+
+This is how the stock server decides Eve versus baby. Line numbers are for `OneLife/server/server.cpp` at the pinned `OneLife_liveServer` tag; our patches don't touch this logic.
+
+- **Eve only when no mother is left.** A login becomes an Eve only when the list of candidate mothers ends up empty (`:10712`). There is no random roll for Eve versus baby.
+- **Reconnects.** The same email reconnects to its living body (`:9597`), so an account is never born to itself.
+- **Who can be a mother.** A woman aged 14-40 (`isFertileAge` `:4312`) who stands in her family's homeland, or whose family has no homeland and who has never been homesick (`:10077`). She must not be SIDS- or curse-blocked for this email (`:10089`, `:10130`).
+- **Pass 0: cooldowns and kid limits.** Mothers on birth cooldown or with `maxLivingChildrenPerMother` (4) living kids are skipped (`:10101`). The cooldown is random, 0-5 min (Kumaraswamy distribution, mean about 2.3 min; `pickBirthCooldownSeconds` `:2141`). It is set at each birth (`:11079`) and is 0 for a new Eve (`:11640`).
+- **Passes 1-2: the ratio rule.** If every candidate is on cooldown, passes 1-2 ignore cooldowns and the lineage limit (which is skipped anyway at 10 or fewer players). The login still becomes an Eve if either ratio reaches 1.0 (`:10227-10294`):
+  - helpless babies (age < 3) / adults >= `maxBabyAdultRatio`
+  - babies / fertile mothers >= `maxBabyMomRatio`
+- **Settings that don't matter here.**
+  - The Eve window, `eveInjectionOn` and `minDaysForEveNaming` don't affect Eve versus baby.
+  - The fitness-based forced Eve and special biomes need 30 or more players, or a generation above 100.
+  - `forceAllPlayersEve` (`:10682`) and `forceEveLocation` are off.
+  - Eves are placed on the moving grid (`useEveMovingGrid=1`, 50-tile jumps).
+
+So quick logins alternate: an Eve, her baby (her cooldown is 0), another Eve (the only mother is now on cooldown and babies/adults = 1), that Eve's baby, and so on. **2N-1 quick logins give N Eves**, N-1 of them with a newborn. A local end-to-end run against the real server produced exactly this: Eve, baby, Eve, then joins born to both Eves.
+
+What the agents service does (`logins.ts`):
+
+1. **Burst.** First logins go one at a time, each after the previous one was born, until `INITIAL_EVES` Eves have appeared. The burst is capped at 2N+1 logins.
+2. **Joins.** The other slots join one every `JOIN_STAGGER_S` +- `JOIN_JITTER`. Each join also waits, up to 10 min, until the family has room: helpless babies (< 3) fewer than fertile women and fewer than everyone else among our characters, or no fertile woman alive (then the login is an Eve anyway). Without this wait, the ratio rule turns a join into an extra Eve whenever every mother is on cooldown.
+3. **Respawns.** A slot whose character died logs in again after a uniform 30-90 s delay, then the same family-room wait. This is a player choosing when to log in, not a rule change.
+
+What is guaranteed and what isn't:
+
+- **Guaranteed:** on a fresh world with only our agents, the burst gives `INITIAL_EVES` Eves. In a simulation of the rules above (`logins.test.ts`), every random cooldown draw gave 2 Eves and 8 babies.
+- **Not guaranteed:**
+  - Leftover fertile women from a stopped run, or human players, take the burst logins as their babies. The burst then stops after 2N+1 logins with fewer Eves. Reset the world (`server/reset-local.sh`) or use a new one per run.
+  - We can't see cooldowns, homelands or curses. A woman who walks out of her family's homeland silently stops counting as a mother.
+  - A join that waits the full 10 min becomes an Eve if the family is still full.
+  - After a pause, agents log back in all at once.
+
+## LLM outages
+
+This applies when the provider fails with outage-class errors (401/402/403, 5xx, timeouts or network errors; not 429 or other 4xx) for longer than `LLM_OUTAGE_PAUSE_S`.
+
+- **Status.** `/api/state` shows `run.status: "paused"`, `pauseKind: "llm-outage"`, a `pauseReason`, and `resumesAt` (the next probe). The system event `paused: LLM provider outage ...` is emitted and `outages.jsonl` gets a line.
+- **Agents stop.** Every agent disconnects. Their characters stay in the world unplayed, so none acts on reflexes alone. The login scheduler holds every login, so no new lives start.
+- **Lives are flagged.** Every life of the run that was alive at any point since the outage began gets `outage: true` and `validForStudy: false` in its `LifeRecord`, and `validForStudy` in `/api/deaths`. The study page should exclude these lives.
+- **Recovery.** One tiny probe call goes out whenever the backoff allows (for a 402: 1 min, doubling to 30 min). When a call succeeds, the run resumes with a `resumed: ...` event. Agents log back in with the same emails, so characters still alive are resumed, and the reconnect isn't counted as a new birth.
+- **Timing.** All timing is wall-clock; nothing assumes a game-year length.
+
+## Calibration and benchmarks (fast inference)
+
+`agents/src/tools/calibrate.ts` plays one short session per model and setting against a game server and writes a scorecard JSON (`calibration.ts`).
+
+The scorecard records:
+
+- **Settings:** reasoning effort, `max_tokens`, provider preference, streaming, `decisionCycleMs` and `timeScale`.
+- **LLM:**
+  - calls; prompt, completion, cached and reasoning tokens (also per call)
+  - cost and $/agent-hour
+  - LLM latency p50/p90/p99, and time-to-first-token p50/p90 (streamed)
+  - the provider that served each call
+- **Turn time** (observation built to action dispatched), p50/p90/p99.
+- **Decisions** per wall-minute and per game year.
+- **Error rates:** JSON error rate and action failure rate.
+- **Lives:** lives and Eves, deaths by cause, max generation, babies who survived past 3 (of those whose fate is known).
+- **Firsts:** time to the first Sharp Stone, fire and clothing.
+- **Comparable rates:** survival rates per wall-minute and per game year.
+
+```sh
+cd agents
+npx tsx src/tools/calibrate.ts run --model openai/gpt-oss-120b --minutes 15 --agents 8 --port 8005 --out ../calibration \
+    --reasoning low --max-tokens 600 --provider-sort throughput --cycle-ms 4000 [--provider-order groq,cerebras --allow-fallbacks 0] [--time-scale 1]
+npx tsx src/tools/calibrate.ts summary ../calibration/*.scorecard.json     # markdown table across runs
+npx tsx src/tools/calibrate.ts score <run dir> --model <id>                # re-score a finished run from its logs
+```
+
+- **Cost and setup.** It spends real money with a real key; `--max-cost` (default $5) caps a session. Streaming is on by default here, for time-to-first-token.
+- **Time scale.** `--time-scale` only records the scale; start the game server at the same scale.
+- **Fresh world per run.** Reset the world between runs, or give each run its own server, so leftover characters don't become mothers.
+
+`agents/src/tools/bench-endpoint.ts` sends N realistic prompts to any OpenAI-compatible endpoint at a chosen concurrency, for example a self-hosted vLLM server, or OpenRouter with a provider preference. The prompts are the system prompt plus observations from `llm.jsonl` logs. It reports latency and TTFT p50/p90/p99, requests/s, output tokens/s, tokens per call, errors and the serving providers:
+
+```sh
+npx tsx src/tools/bench-endpoint.ts --url http://gpu-box:8000/v1 --model Qwen/Qwen3-32B --n 200 --concurrency 20 --max-tokens 600 logs/<run>/llm.jsonl
+```
+
+Both tools work free end to end against `npx tsx src/tools/fake-llm.ts --port 8791` (`--base-url http://127.0.0.1:8791` / `--url http://127.0.0.1:8791`).
+
+To run several independent worlds in parallel (the effective n is the number of founding families), see [deploy/WORLDS.md](deploy/WORLDS.md).
 
 Always-on mode and research data:
 
@@ -125,6 +244,19 @@ Alternatively, two long-running containers (not serverless): `server/Dockerfile`
 
 Keep this list current. Anything here is a possible experimental variable.
 
+Game settings (declared conditions, approved by the user):
+- **New-player food bonus ON.** Set by `server/settings/mtsNewPlayerFoodBonus.ini=1` and `server/patches/new-player-food-bonus.patch`.
+  - **What it is in stock OHOL.** New players get +`newPlayerFoodDecrementSecondsBonus` (18 s) on every food pip's drain time, halving with each `newPlayerFoodBonusHalfLifeSeconds` (10 h) of lifetime play. Drain becomes `4 + 40*heat + 18` s per pip (`computeFoodDecrementTimeSeconds`, `server.cpp:4070`). The bonus is set at `:11769-11787`.
+  - **Why nobody had it.** The stock server applies the bonus only when the stats server answers (`isUsingStatsServer() && !lifeStats.error`, `:11772`). `playerStats.cpp:72` needs both `useStatsServer` and `remoteReport`, and both are off on our server.
+  - **What the patch does.** Every non-tutorial life gets the full bonus (lifetime 0, no decay), so it is the same fixed condition for every life. The eating bonus stays at its shipped value, 0.
+  - **Turning it off.** Set `OHOL_SETTING_mtsNewPlayerFoodBonus=0`. The server reads settings at each login, so new lives pick up the change.
+  - It may become unnecessary if the game clock is slowed (`TIME_SCALE`). Treat runs with and without the bonus as different conditions.
+
+Run protocol (the same in every condition; recorded in the `run started` event):
+- **Fixed decision cadence** (`DECISION_CYCLE_MS`): every model decides at the same pace, whatever its latency.
+- **Starting setup and login timing** (`INITIAL_EVES`, `JOIN_STAGGER_S`, the family-room wait, the 30-90 s respawn delay): this only controls when a player logs in, not the game rules. See "Run setup".
+- **Outage pause:** lives alive during an LLM outage are flagged `validForStudy: false`.
+
 Equivalent to what a human gets from the official client (always on):
 - Pathfinding / click-to-walk, auto-approach before using something, keep-alive, position sync.
 - Own name shown explicitly; deaths the character witnessed (who, relation, where) for 5 minutes (the client shows the body/grave).
@@ -152,10 +284,13 @@ Beyond a human player (kept for now, noted):
 - **Babies wait for events**: under age 3 an agent with nothing new happening is asked at most every `BABY_IDLE_MAX_MS` (default 60 s) instead of polling; babies under 2 keep the 15 s minimum interval.
 - **Wasted-turn feedback** (`agent/reply.ts`): an unparseable reply or an invalid action is explained in the next observation (with the valid action types). Fair play: the human UI simply doesn't allow malformed input.
 - **Mild reasoning cap** (`LLM_REASONING_CAP=1`, default on): the model keeps some reasoning, capped at `LLM_REASONING_MAX_TOKENS=300` reasoning tokens (OpenRouter `reasoning.max_tokens`; set 0 to send `reasoning.effort: "low"` instead) inside `LLM_DECISION_MAX_TOKENS=800` in total, so decisions arrive faster and the visible JSON (with its `thought`) is not truncated. A model that ignores the cap and returns a cut-off reply gets one retry with the full `LLM_MAX_TOKENS` budget; after two such failures it runs uncapped. Not a game aid, but it changes how much the model thinks per turn.
+- **Edible food list** (with recipe hints on): nearest hand-pickable food with coordinates, so the agent can pick a target for `forage`.
+- **Nudge line** in observations for mothers: "A baby left alone starves within a few minutes."
+- Babies decide every 15 s instead of every `DECISION_CYCLE_MS` (8 s).
 
 ## Costs (measured)
 
-Gemini 3.8 Flash: about $0.003 per decision (~5k token prompt). One agent makes a decision every 4-6 s, so roughly $2-3 per agent-hour. 10 agents for 24 h would be ~$500-700. Cheaper options: `anthropic/claude-haiku-5.5` or `deepseek/deepseek-v4-flash` are ~10x cheaper per token; shorter observations; slower decision interval; only calling the LLM when something changes.
+Gemini 3.8 Flash: about $0.003 per decision (~5k token prompt). Before the fixed cycle, latency set the pace: one agent decided every 4-6 s, roughly $2-3 per agent-hour. The 8 s `DECISION_CYCLE_MS` caps it at 450 decisions per agent-hour. See `docs/research/cost/` for the full model. 10 agents for 24 h would be ~$500-700. Cheaper options: `anthropic/claude-haiku-5.5` or `deepseek/deepseek-v4-flash` are ~10x cheaper per token; shorter observations; slower decision interval; only calling the LLM when something changes.
 
 ## Things learned about OHOL
 

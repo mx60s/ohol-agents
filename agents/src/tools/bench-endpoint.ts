@@ -14,7 +14,8 @@
 // paid endpoints; test it free against src/tools/fake-llm.ts.
 
 import { readFileSync, writeFileSync } from "node:fs";
-import { SYSTEM_PROMPT } from "../agent/prompt.ts";
+import { systemPromptFor } from "../agent/prompt.ts";
+import { config } from "../config.ts";
 import { LlmHttpError, readStream, requestOptions, wireMessages, type ChatMessage } from "../agent/llm.ts";
 import { percentile } from "../calibration.ts";
 
@@ -69,7 +70,7 @@ export interface BenchReport {
 }
 
 /** Agent prompts (system + observation) from llm.jsonl files, in log order. */
-export function promptsFromLogs(files: string[], system = SYSTEM_PROMPT): ChatMessage[][] {
+export function promptsFromLogs(files: string[], system = systemPromptFor(config)): ChatMessage[][] {
   const out: ChatMessage[][] = [];
   for (const f of files) {
     for (const line of readFileSync(f, "utf8").split("\n")) {

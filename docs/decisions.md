@@ -14,3 +14,8 @@ Running log of design decisions, newest last. Each should be revisited if its "r
 - **2026-11-17 · Talk to models in turns, not seconds.** Every duration in the prompt and observation is expressed in decision turns ("a newborn can be set down for 1 turn").
 - **2026-11-17 · Fixed decision cadence (`DECISION_CYCLE_MS`, ~8 s) in every condition,** so faster models don't act more often in game time (a confound found by the cost model).
 - **2026-11-17 · Assume the model is competent.** Remove every harness barrier (parsing, action reliability, hearing, information, time to think) before blaming the model; don't script play.
+- **2026-11-17 · Fixed decision cadence.** `DECISION_CYCLE_MS` (default 8000, start-to-start) for every model, so latency doesn't set how often an agent acts in game time. Calibration (fast inference) will pick the final value, likely 3-4 s. *Revisit:* after calibration.
+- **2026-11-17 · Food bonus implemented as a fixed bonus.** `mtsNewPlayerFoodBonus=1` gives every life the full +18 s/pip (no lifetime decay), the same for every life. Configurable; may be dropped if `TIME_SCALE` is used.
+- **2026-11-17 · LLM outage = paused run, invalid lives.** Provider down > `LLM_OUTAGE_PAUSE_S` (60 s): agents disconnect, logins held, lives alive during the outage get `validForStudy: false`; auto-resume.
+- **2026-11-17 · Starting setup mechanics.** The stock server alternates Eve/baby for quick logins (cooldown + baby ratios), so `INITIAL_EVES` come from a one-at-a-time burst; joins wait for "family room" so the ratio rule doesn't create extra Eves. Not guaranteed with leftover characters in the world.
+- **2026-11-17 · Several worlds: independent server+agents pairs** (`deploy/WORLDS.md`), distinct `RUN_ID`/`LOG_DIR` per world.
