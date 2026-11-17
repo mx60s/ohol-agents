@@ -39,3 +39,11 @@ Settings: PROMPT_BASELINE new (controls, time/births, speech phrases, naming and
 ## 13:31 run pilot1-r3-mwl7ihsl started (the real start of this run's data)
 - Started 13:30:54, appVersion 20261117T212902Z-ab6b1b2. Log dir `/data/logs/pilot1-r3-mwl7ihsl-2026-11-17T21-30-54-750Z/`.
 - Eves a01 LUNA BREEZE and a03 JUNIPER GOOSE, both named at once (the new prompt line). a02 was born to LUNA at 13:30.
+
+## 13:33 false start ended: pilot1-r3-mwl7ihsl (13:30:54–13:33:23, 2.5 min)
+- The coordinator deployed afa90d9 and regenerated again. afa90d9 rewrites the prompt's "YOU ARE <FIRST>" line: it names the nameless baby you hold, or, with your arms empty, the nearest nameless person aged 5+ within 20 tiles. I checked this against server.cpp: the not-holding path uses `getClosestOtherPlayer(nextPlayer, babyAge=5, nameMustBeNULL)` with a 20-tile radius. **Discard r3.**
+- r3: 4 lives, all `lost` at the regen. **First baby naming:** LUNA BREEZE said "YOU ARE AURORA", and baby a02 became AURORA BREEZE (/api/lives). The 3a3468d naming line works. The baby then said "FEED AURORA" 7x. Other babies spelled single letters ("U", "R", "A", "O", "I").
+
+## 13:33 run pilot1-r4-mwl7lobm started (start of this run's data)
+- Started 13:33:23, appVersion 20261117T213254Z-afa90d9 (prompt = ab6b1b2 + afa90d9). Log dir `/data/logs/pilot1-r4-mwl7lobm-2026-11-17T21-33-23-181Z/`. My hourly hot-update window counts from this deploy: next no earlier than 14:33.
+- Eves a01 LUNA SAGE (49,-57) and a03 AURORA GOOSEBERRY (2,-150), both named on their first turn. Baby a02 (of LUNA) was born at 13:33, unheld at (48,-65), 8 tiles from her mother, food 2/4.
