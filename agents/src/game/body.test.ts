@@ -152,6 +152,13 @@ test("drop with a baby in arms sets it down on your own tile even when every til
   assert.ok(g.sent.some((c) => c.startsWith("DROP 0 0")), g.sent.join("|"));
 });
 
+test("drop onto an occupied tile says the tile is taken", async () => {
+  const g = setup(SHARP_STONE, [1, 0]);
+  g.start();
+  const body = new Body(g.conn, g.world, gd);
+  assert.match(await body.drop(1, 0), /nothing happened \(the tile has a Wild Gooseberry Bush.*; an item can only be put on an empty tile\)$/);
+});
+
 test("pick_up_baby under age 10 says why and sends nothing (server minPickupBabyAge)", async () => {
   const g = new FakeGame(gd);
   g.addPlayer({ id: 1, x: 0, y: 0, age: 7, held: 0, female: true });

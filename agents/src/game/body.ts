@@ -323,8 +323,14 @@ export class Body {
     }
     const a = await this.approach(x, y);
     if (a !== "arrived") return `couldn't reach (${x},${y}): ${a}`;
+    const heldId = this.world.self?.held.id ?? 0;
+    const there = this.world.objAt(x, y).id;
     const r = await this.act(`DROP ${x} ${y} -1`, x, y);
-    return this.summarize("drop", x, y, r);
+    const out = this.summarize("drop", x, y, r);
+    // server.cpp DROP: an item goes only onto an empty tile or into a container with room
+    const o = this.gd.get(there);
+    if (/nothing happened$/.test(out) && heldId > 0 && o && !(o.numSlots > 0)) return `${out} (the tile has a ${this.gd.name(there)}; an item can only be put on an empty tile)`;
+    return out;
   }
 
   /** Swap held item with the object on a tile. */
