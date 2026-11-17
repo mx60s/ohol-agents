@@ -183,7 +183,7 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
   const worn = me.clothing.map((c, i) => (c.id ? `${["hat", "tunic", "front shoe", "back shoe", "bottom", "backpack"][i]}: ${gd.describeStack(c)}` : null)).filter(Boolean);
   const cond = conditionLine(w, gd, me, clock);
   if (cond) L.push(cond);
-  const heldTimer = me.held.id > 0 && w.heldSince ? decayTimer(gd, me.held.id, w.heldSince, now, clock) : null;
+  const heldTimer = me.held.id > 0 && w.heldSince && !gd.condition(me.held.id) ? decayTimer(gd, me.held.id, w.heldSince, now, clock) : null;
   L.push(`Holding: ${heldText(w, gd, me)}${heldTimer ? ` (${heldTimer})` : ""}. Wearing: ${worn.length ? worn.join(", ") : "nothing"}.`);
   // the official client's speech box stops accepting letters at this length (getSayLimit)
   if (age < 20) L.push(`Speech: at your age you can say at most ${sayLimit(age)} letters.`);

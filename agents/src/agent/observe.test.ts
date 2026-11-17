@@ -375,7 +375,7 @@ test("danger line: dangerous animals in view with distance and direction; none, 
 });
 
 test("prompt facts checked against the game data: cooking, fire upkeep, regrowing bushes, food by generation", () => {
-  const p = systemPromptFor({ timeScale: 1, decisionCycleMs: 8000 });
+  const p = systemPromptFor({ timeScale: 1, decisionCycleMs: 8000 } as object);
   assert.doesNotMatch(p, /never regrows/);
   // Watered Wild Gooseberry Bush -> Wild Gooseberry Bush after 600 s
   assert.equal(gd.transition(-1, id("Watered Wild Gooseberry Bush"))?.autoDecaySeconds, 600);
