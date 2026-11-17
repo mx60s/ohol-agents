@@ -87,3 +87,44 @@ A `TurnCoordinator` in the Population replaces each agent's independent loop tim
 The world is still between act windows (characters freeze while everyone thinks, then move
 for ~2.4 s). The stream should show this honestly; an optional small "thinking..." /
 "turn 123" indicator is fine.
+
+## Notes for the agents half (from the server half)
+
+Implemented in `server/patches/turn-clock.patch` (extends `mtsGameTime.h` from
+time-scale.patch); local check: `server/tools/turn-clock-test.sh` (use a fresh run dir).
+
+- **File formats.** `mtsClockNow.txt` is `"%.6f %d\n"` (trailing newline). Game seconds
+  are Unix-epoch sized (about 1.79e9), so write the target with at least 3 decimals.
+  The server holds at exactly the parsed target, but it prints that value with 6 decimals, so
+  don't compare floats for equality. Treat "window over" as `paused == 1 && g >= target - 0.001`.
+- **Right after writing a target**, `mtsClockNow.txt` still says paused for up to about
+  20-40 ms, until the server's next stat. Don't read that as "window over" (use the
+  condition above).
+- **Boot is always paused.** A `mtsClockTarget.txt` left over from before the server
+  started is ignored until the file changes (new inode, size or mtime). After a server
+  restart, compute the next target from `mtsClockNow.txt` (`g + TURN_GAME_S`), not from the
+  last target you wrote, because the server may have restarted mid-window. Game time
+  is persisted in `mtsClockGame.txt`. A restart resumes at the same game time, and player
+  saves shift by about 0 s. World regeneration keeps the file, like timeScaleEpoch.txt.
+- A target below the current game time never moves the clock back. Deleting the target
+  file pauses the clock where it is.
+- **Walking.** The server computes positions from game time, so a walk freezes mid-path
+  while paused and continues on resume with no jump (tested: 8 tiles, 2.13 s walk, half
+  run, 30 s + 3 s paused, arrived 1.09 s after resume, expected 1.07). But `PM` total/eta
+  seconds (and `PU` age_r, `HX` food time) are wall seconds *assuming the clock runs*.
+  Client-side extrapolation such as `world.ts` `moveEndsAt = now + etaSec` is wrong
+  across pauses. Use `PU` done_moving for arrival. While paused mid-walk the server still
+  has the player on the in-between tile, so an action that needs the destination
+  must wait for done_moving.
+- **SAY, USE, DROP, login** are handled immediately while paused. The SAY flood gap
+  (stock: 1 game s) is **1 wall second** in turn mode. A second SAY within 1 s is silently
+  dropped, paused or not.
+- Housekeeping runs on the wall clock in turn mode. That covers the login timeout and
+  closing a dead player's socket (10 wall s after death, even while paused). The server
+  has no idle timeout on logged-in clients, and a client sat through a 30 s pause without
+  trouble. The stock periodic step (re-reading shutdownMode, periodic placements, the global
+  message queue) runs on game time, so it is frozen while paused.
+- CPU while paused: about 1.5% of one core (the loop wakes every 20 ms). Stock idle is about 0.5%.
+- With `TURN_CLOCK` off, `server/run.sh` moves `mtsClockGame.txt` aside, so turning it
+  back on starts from the normal game clock (no jump backwards). Turning it off jumps
+  game time forward to the normal clock (pending decays fire), as with time-scale.

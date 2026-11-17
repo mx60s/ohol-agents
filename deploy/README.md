@@ -272,6 +272,9 @@ Non-secret settings live in `[env]` in `fly.toml`. Edit them and run
   (180), `REGEN_TIMEOUT_S` (600); start.sh: `WORLD_ARCHIVE_KEEP` (10),
   `WORLD_ARCHIVE_MAX_MB` (1024), `WORLD_ARCHIVE_MIN_FREE_MB` (1024) (see
   [World regeneration](#world-regeneration))
+- `TIME_SCALE` (game clock k x slower), `TURN_CLOCK=1` (lockstep turns: the game
+  clock only runs up to the agents' target, see [docs/turn-clock.md](../docs/turn-clock.md);
+  default off). Both are read by the server (`server/run.sh`) and the agents service
 - the model
 - the narrator, director and story intervals
 - `DAILY_COST_USD` and `MAX_TOTAL_COST_USD`, both 0 (off)
