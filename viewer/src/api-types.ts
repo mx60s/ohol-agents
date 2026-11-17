@@ -489,3 +489,144 @@ export interface DeathsResponse {
   /** observed deaths only, newest first */
   deaths: DeathRecord[];
 }
+
+// ------------------------------------------------------------------ GET /api/agent-spec
+
+/**
+ * GET /api/agent-spec: what an agent is told and can do, rendered from the
+ * agents service's own code and config (agents/src/agentspec.ts), plus one
+ * real recent turn. Cached for about 60 s.
+ */
+export interface AgentSpecResponse {
+  now: number;
+  /** the current run (the example turn comes from its logs) */
+  runId: string | null;
+  /** the system prompt, exactly as sent on every decision (systemPromptFor(config)) */
+  systemPrompt: string;
+  /** appended after the observation in the one user message of every call */
+  userSuffix: string;
+  /** fields of the reply JSON object */
+  replyFields: { name: string; meaning: string }[];
+  /** every action, parsed from the prompt's own action list */
+  actions: AgentSpecAction[];
+  /** the action types the reply parser accepts (reply.ts) */
+  validActionTypes: string[];
+  settings: AgentSpecSettings;
+  /** observation and hearing limits, in tiles / seconds / lines */
+  limits: AgentSpecLimits;
+  /** letters a person can say at an age (the client's getSayLimit) */
+  sayLimits: { age: number; letters: number }[];
+  /** declared interventions on top of the original game (README "Interventions") */
+  interventions: AgentSpecIntervention[];
+  /** the most recent completed decision by an adult in this run; null if none yet */
+  example: AgentSpecExample | null;
+}
+
+export interface AgentSpecAction {
+  /** "use", "go", ... */
+  type: string;
+  /** the template the model reads, e.g. {"type":"use","x":X,"y":Y} */
+  template: string;
+  /** argument names in the template ("x", "y", "person", ...) */
+  fields: string[];
+  /** the prompt's one-line meaning */
+  meaning: string;
+  /** a temporary intervention (the craft macro) */
+  temporary?: boolean;
+}
+
+/** A game-server setting: OHOL_SETTING_<name> if set, else server/settings/<name>.ini as shipped. */
+export interface ServerSetting {
+  value: string | null;
+  source: "env" | "settings file" | "unknown";
+}
+
+export interface AgentSpecSettings {
+  /** the agents' model (every agent uses it) */
+  model: string;
+  /** models for the narrator / director / story (they never talk to agents); director null = heuristic */
+  overheadModels: { narrator: string; director: string | null; story: string };
+  /** one turn: ms from one decision's start to the next */
+  decisionCycleMs: number;
+  /** minimum ms between decisions under age 2 */
+  babyDecisionIntervalMs: number;
+  /** a baby with nothing happening is asked at most this often (ms) */
+  babyIdleMaxMs: number;
+  /** game clock slowdown k (1 = stock) */
+  timeScale: number;
+  /** game seconds that pass in one turn */
+  gameSecondsPerTurn: number;
+  /** turns per year of life (a year is 60 game seconds) */
+  turnsPerYear: number;
+  reasoningCap: boolean;
+  reasoningMaxTokens: number;
+  decisionMaxTokens: number;
+  /** the full token budget (uncapped calls and retries) */
+  maxTokens: number;
+  reasoningEffort: string | null;
+  actionListMax: number;
+  craftMacro: boolean;
+  recipeHints: boolean;
+  memoryMode: "per-life" | "persistent";
+  traitSource: TraitSource;
+  foodBonus: ServerSetting;
+  foodBonusSecondsPerPip: ServerSetting;
+  freeNames: ServerSetting;
+  playerSaves: ServerSetting;
+}
+
+export interface AgentSpecLimits {
+  viewRadius: number;
+  peopleRadius: number;
+  resourceRadius: number;
+  maxThingKinds: number;
+  maxHints: number;
+  maxPeople: number;
+  historyShown: number;
+  heardWindowS: number;
+  heardMax: number;
+  deathsWindowS: number;
+  deathsMax: number;
+  notebookShown: number;
+  notebookKept: number;
+  /** speech this close (tiles) wakes an agent before its turn */
+  wakeSpeechRadius: number;
+  /** the server delivers speech this far (tiles) */
+  hearingRadius: number;
+  /** the starvation reflex fires at this food or less */
+  reflexFood: number;
+}
+
+export type InterventionCategory = "human-ui" | "wiki" | "beyond-human" | "game-setting";
+
+export interface AgentSpecIntervention {
+  id: string;
+  name: string;
+  category: InterventionCategory;
+  /** null = unknown (a game-server setting the agents service can't see) */
+  on: boolean | null;
+  detail: string;
+}
+
+/** One real decision, cleaned (no control characters) and size-capped. Render as text only. */
+export interface AgentSpecExample {
+  /** when the reply arrived */
+  t: number;
+  agentId: string;
+  playerId: number | null;
+  lifeIndex: number | null;
+  model: string | null;
+  age: number;
+  /** the observation, as the model read it (multi-line) */
+  observation: string;
+  /** the model's reasoning text, when the provider returned it */
+  reasoning: string | null;
+  /** the reply as written */
+  replyText: string;
+  /** the reply as the harness read it: known fields only */
+  reply: { thought?: string; goal?: string; note?: string; say?: string; action?: Record<string, unknown>; actions?: Record<string, unknown>[] };
+  /** each step's result, as the agent is told next turn */
+  results: { action: string; result: string }[];
+  /** what was actually said (cut to the age limit by the server) */
+  said: string | null;
+}

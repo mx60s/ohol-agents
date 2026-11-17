@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import type { RunController } from "./runs.ts";
 import type { GameData } from "./game/gameData.ts";
 import { handleResearchApi } from "./research-api.ts";
+import { handleAgentSpecApi } from "./agentspec.ts";
 import { FLOWER_COLORS, FLOWER_SHAPES } from "./flowers.ts";
 import type { FlowersResponse, InventionsResponse } from "./api-types.ts";
 
@@ -127,6 +128,8 @@ export function startApi(port: number, runs: RunController, gd: GameData, cfgTok
         default:
           // research data: /api/lives*, /api/lineages, /api/deaths (research-api.ts)
           if (req.method === "GET" && handleResearchApi(url, res, runs.lives)) return;
+          // what agents are told and can do: /api/agent-spec (agentspec.ts)
+          if (req.method === "GET" && handleAgentSpecApi(url, res, () => ({ dir: runs.log?.dir ?? null, runId: runs.runId ?? null }))) return;
           if (!url.pathname.startsWith("/api/") && req.method === "GET" && serveStatic(url.pathname, res)) return;
           res.statusCode = 404;
           return json({ error: "not found" });

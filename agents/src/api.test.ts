@@ -228,3 +228,11 @@ test("malformed request targets don't crash the process", async () => {
   assert.equal((await raw("http://a:99999/api/state")).startsWith("HTTP/1.1 200"), true, "absolute-form targets are served by path");
   assert.equal((await get("/health")).body.ok, true, "still alive");
 });
+
+test("GET /api/agent-spec is mounted (no run dir: no example)", async () => {
+  const r = await get("/api/agent-spec");
+  assert.equal(r.status, 200);
+  assert.ok(r.body.systemPrompt.includes("One Hour One Life"));
+  assert.ok(Array.isArray(r.body.actions) && r.body.actions.length > 5);
+  assert.equal(r.body.example, null);
+});
