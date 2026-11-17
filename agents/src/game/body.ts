@@ -13,6 +13,8 @@ const DIRS4: Pos[] = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const CLOTHING_SLOTS = ["hat", "tunic", "front shoe", "back shoe", "bottom", "backpack"];
 /** server.cpp minPickupBabyAge */
 const MIN_PICKUP_BABY_AGE = 10;
+/** how far drop() looks for an empty tile when none is next to you */
+const DROP_SEARCH_RADIUS = 3;
 const MAX_STEP_RANGE = 15; // server rejects deltas beyond +/-16
 /** a detour around a dangerous animal is taken if it is at most this many tiles longer */
 const DANGER_DETOUR = 24;
@@ -317,8 +319,10 @@ export class Body {
     }
     if (x == null || y == null) {
       // nearest empty walkable neighbor, else own tile
-      const spot = [p, ...DIRS4.map(([dx, dy]) => [p[0] + dx, p[1] + dy] as Pos)].find(([sx, sy]) => this.world.objAt(sx, sy).id === 0);
-      if (!spot) return "no empty spot nearby to drop on";
+      let spot = [p, ...DIRS4.map(([dx, dy]) => [p[0] + dx, p[1] + dy] as Pos)].find(([sx, sy]) => this.world.objAt(sx, sy).id === 0);
+      // none right here: the nearest empty, walkable tile a few steps away (a player steps aside to put a thing down)
+      if (!spot) spot = this.nearestEmpty(p, DROP_SEARCH_RADIUS) ?? undefined;
+      if (!spot) return `no empty spot within ${DROP_SEARCH_RADIUS} tiles to drop on`;
       [x, y] = spot;
     }
     const a = await this.approach(x, y);
@@ -331,6 +335,20 @@ export class Body {
     const o = this.gd.get(there);
     if (/nothing happened$/.test(out) && heldId > 0 && o && !(o.numSlots > 0)) return `${out} (the tile has a ${this.gd.name(there)}; an item can only be put on an empty tile)`;
     return out;
+  }
+
+  /** Nearest empty tile that doesn't block walking, within r (by steps), or null. */
+  private nearestEmpty(p: Pos, r: number): Pos | null {
+    let best: Pos | null = null, bd = Infinity;
+    for (let dy = -r; dy <= r; dy++)
+      for (let dx = -r; dx <= r; dx++) {
+        const x = p[0] + dx, y = p[1] + dy, d = Math.abs(dx) + Math.abs(dy);
+        if (d < bd && this.world.objAt(x, y).id === 0 && this.world.walkable(x, y)) {
+          bd = d;
+          best = [x, y];
+        }
+      }
+    return best;
   }
 
   /** Swap held item with the object on a tile. */

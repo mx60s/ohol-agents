@@ -159,6 +159,30 @@ test("drop onto an occupied tile says the tile is taken", async () => {
   assert.match(await body.drop(1, 0), /nothing happened \(the tile has a Wild Gooseberry Bush.*; an item can only be put on an empty tile\)$/);
 });
 
+test("drop with every tile around taken steps to the nearest empty tile within 3", async () => {
+  const g = setup(SHARP_STONE, [9, 9]);
+  const STONE = gd.idByName("Stone")!;
+  for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) g.setTile(x, y, STONE);
+  g.start();
+  const body = new Body(g.conn, g.world, gd);
+  const r = await body.drop();
+  assert.doesNotMatch(r, /no empty spot/);
+  assert.equal(g.world.self!.held.id, 0, r);
+  assert.ok([[2, 0], [-2, 0], [0, 2], [0, -2]].some(([x, y]) => g.world.objAt(x, y).id === SHARP_STONE), r);
+});
+
+test("forage with a tool and no free tile beside the food still frees the hands", async () => {
+  const g = setup(SHARP_STONE, [4, 0]);
+  const STONE = gd.idByName("Stone")!;
+  for (let x = 2; x <= 6; x++) for (let y = -1; y <= 1; y++) if (!(x === 4 && y === 0)) g.setTile(x, y, STONE);
+  g.food = 8;
+  g.start();
+  const body = new Body(g.conn, g.world, gd);
+  const r = await body.forage();
+  assert.match(r, /ate Gooseberry/);
+  assert.match(r, /picked Sharp Stone back up/);
+});
+
 test("pick_up_baby under age 10 says why and sends nothing (server minPickupBabyAge)", async () => {
   const g = new FakeGame(gd);
   g.addPlayer({ id: 1, x: 0, y: 0, age: 7, held: 0, female: true });
