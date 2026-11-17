@@ -67,10 +67,12 @@ export function formatCount(n: number | null | undefined): string {
   return Math.round(n).toLocaleString("en-US");
 }
 
-/** Trait value "+1.32" / "-0.40"; absurd values become "+9.9e+8" instead of breaking layouts. */
+/** Trait value "+1.32" / "-0.40"; absurd values (bad data) become ">+99" / "<−99" instead of breaking layouts. */
 export function formatTrait(v: number | null | undefined, digits = 2): string {
   if (v == null || !Number.isFinite(v)) return "?";
-  const s = Math.abs(v) >= 1000 ? v.toExponential(1) : v.toFixed(digits);
+  // traits live in +-2.5; anything this big is bad data, shown short so it never overflows a column
+  if (Math.abs(v) >= 100) return v > 0 ? ">+99" : "<−99";
+  const s = v.toFixed(digits);
   return v > 0 ? `+${s}` : s;
 }
 

@@ -41,7 +41,10 @@ test("format helpers", () => {
   assert.equal(formatMoney(0.0041), "$0.004");
   assert.equal(formatMoney(98765.43), "$99k");
   assert.equal(formatTrait(1.3175), "+1.32");
-  assert.equal(formatTrait(1e300), "+1.0e+300");
+  // bad data (1e300, -1e12) stays short enough for a trait column
+  assert.equal(formatTrait(1e300), ">+99");
+  assert.equal(formatTrait(-1e12), "<−99");
+  assert.equal(formatTrait(99.5, 1), "+99.5");
   assert.equal(displayName("EVE DAWN"), "Eve Dawn");
   assert.equal(displayName(""), "Unnamed");
   assert.equal(truncate("👶🏽👶🏽👶🏽", 2), "👶…");
