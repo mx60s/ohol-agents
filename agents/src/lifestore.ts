@@ -86,6 +86,9 @@ export class LifeStore {
         }
       }
     }
+    // lives split by a missed reconnect (a ghost's) are merged back; the snapshot below persists it
+    const healed = this.book.healSplitReconnects();
+    if (healed.removed.length) console.log(`lives: merged ${healed.removed.length} split reconnects back (${healed.removed.join(", ")})`);
     this.book.rebuildEpochs();
     // records from before per-person flowers get one (persisted by the snapshot below)
     this.book.assignMissingFlowers();
