@@ -122,3 +122,64 @@ test("actions list: capped at ACTION_LIST_MAX; invalid later steps are not run a
   assert.match(r[0], /use \(2, 0\) -> use:/, "the valid first step ran (as a single action)");
   assert.match(r.at(-1), /step 2 and later not done: unknown action type "fly"/);
 });
+
+/** a map change the server would send when someone else (or time) changes a tile */
+function changeTile(g: FakeGame, x: number, y: number, objId: number, by = -1) {
+  g.setTile(x, y, objId);
+  g.world.handle({ type: "MX", changes: [{ x, y, floor: 0, obj: { id: objId, contained: [] }, responsibleId: by }] });
+}
+
+test("staleness: a target that changed while the model was thinking is not acted on, and the model is told", async () => {
+  const g = camp();
+  const { A, seen } = agentFor(g, [
+    () => {
+      changeTile(g, 2, 0, 0, 7); // someone else took the stone meanwhile
+      return '{"action":{"type":"use","x":2,"y":0}}';
+    },
+    () => {
+      changeTile(g, 4, 0, id("Stone")); // turned into something else (by time, say)
+      return '{"action":{"type":"use","x":4,"y":0}}';
+    },
+  ]);
+  await A.turn();
+  assert.match(seen[0], /Stone/, "the model saw the stone");
+  assert.match(A.history[0].result, /^the Stone at \(2,0\) is gone since you looked; you did nothing$/);
+  assert.equal(g.sent.filter((c) => c.startsWith("USE")).length, 0, "nothing was sent to the server");
+  await A.turn();
+  assert.match(A.history[1].result, /the Big Hard Rock at \(4,0\) changed since you looked: it is now Stone; you did nothing/);
+});
+
+test("staleness: changes made by our own earlier steps don't count; a person who moved is noted", async () => {
+  const g = camp();
+  const { A } = agentFor(g, ['{"actions":[{"type":"use","x":2,"y":0},{"type":"drop","x":2,"y":0},{"type":"use","x":2,"y":0}]}']);
+  await A.turn();
+  const r = results(A);
+  assert.equal(r.length, 3, r.join("\n"));
+  assert.doesNotMatch(r.join("\n"), /since you looked/);
+
+  const g2 = new FakeGame(gd);
+  g2.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
+  g2.addPlayer({ id: 2, x: 1, y: 0, age: 0.5, held: 0, female: false, motherId: 1 });
+  g2.start();
+  const { A: B } = agentFor(g2, [
+    () => {
+      // the baby crawled 3 tiles while the model was thinking
+      g2.players.get(2)!.x = 4;
+      g2.world.handle({ type: "PU", updates: [{ ...puOf(g2, 2), x: 4, y: 0 }] });
+      return '{"action":{"type":"pick_up_baby","person":2}}';
+    },
+  ]);
+  await B.turn();
+  assert.match(B.history[0].result, /^\(#2 had moved from \(1,0\) to \(4,0\) since you looked\) picked up/);
+});
+
+function puOf(g: FakeGame, pid: number) {
+  const p = g.players.get(pid)!;
+  return {
+    id: p.id, displayId: p.female ? 19 : 347, facing: 0, action: false, actionTarget: [0, 0] as [number, number],
+    held: { id: p.held, contained: [] }, heldOriginValid: false, heldOrigin: [0, 0] as [number, number], heldTransitionSourceId: 0,
+    heat: 0.5, doneMovingSeq: 0, forced: false, x: p.x, y: p.y, age: p.age, ageRate: 60, moveSpeed: 3.75,
+    clothing: Array.from({ length: 6 }, () => ({ id: 0, contained: [] })), justAte: false, lastAteId: 0, responsibleId: -1,
+    heldYum: false, heldLearned: false,
+  };
+}

@@ -17,6 +17,8 @@ export interface Cell {
   floor: number;
   obj: ObjStack;
   t: number; // ms when last updated
+  /** player whose action last changed this cell (MX responsible id), if any */
+  by?: number;
 }
 
 export interface Player {
@@ -201,7 +203,8 @@ export class World {
         for (const ch of m.changes) {
           const k = `${ch.x},${ch.y}`;
           const prev = this.cells.get(k);
-          this.cells.set(k, { biome: prev?.biome ?? -1, floor: ch.floor, obj: ch.obj, t: now });
+          const by = ch.responsibleId < -1 ? -ch.responsibleId : ch.responsibleId;
+          this.cells.set(k, { biome: prev?.biome ?? -1, floor: ch.floor, obj: ch.obj, t: now, by: by > 0 ? by : undefined });
           if (ch.from) {
             // moving object (animal) left its old cell
             const fk = `${ch.from.x},${ch.from.y}`;

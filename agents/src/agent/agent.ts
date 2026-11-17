@@ -13,7 +13,7 @@ import { Llm, llmLogFields, type ChatMessage, type LlmResult } from "./llm.ts";
 import { buildObservation } from "./observe.ts";
 import { systemPromptFor } from "./prompt.ts";
 import { parseReply, checkActions, sanitizeAction, type Action } from "./reply.ts";
-import { stepFailed, stepLabel } from "./steps.ts";
+import { stepFailed, stepLabel, seenSnapshot, staleness, type Seen } from "./steps.ts";
 import { snapshot, bodyEvents, speechEvent, deathEvent, birthEvent, type Salient, type BodySnapshot } from "./salience.ts";
 import { turnClock, realMs } from "./turns.ts";
 import { CraftPlanner, runCraft } from "../game/craft.ts";
@@ -71,6 +71,8 @@ export class Agent {
   private knownKids = new Set<number>();
   /** when the current action started; urgent events after this interrupt walks/crafts */
   private actionStartedAt = Infinity;
+  /** tiles and people as the model last saw them (built with the observation) */
+  private seen: Seen | null = null;
   private get clock() {
     return turnClock(this.cfg);
   }
@@ -313,6 +315,8 @@ export class Agent {
     });
     if (alerts.length) obs += `\n\n== JUST HAPPENED ==\n${[...new Set(alerts)].map((a) => `- ${a}`).join("\n")}`;
     const obsBuiltAt = Date.now(); // turn timing for calibration: observation built -> action dispatched
+    // what the model is about to see; checked again when its action runs (staleness)
+    this.seen = seenSnapshot(world);
     const messages: ChatMessage[] = [
       { role: "system", content: systemPromptFor(this.cfg) },
       { role: "user", content: obs + "\n\nWhat do you do next? Reply with JSON only." },
@@ -384,7 +388,8 @@ export class Agent {
       const startedAt = (this.actionStartedAt = Date.now());
       let result: string;
       try {
-        result = await this.execute(action);
+        const stale = this.seen ? staleness(this.world!, this.gd, this.seen, action) : null;
+        result = stale?.skip ? stale.text : `${stale?.text ?? ""}${await this.execute(action)}`;
       } finally {
         this.actionStartedAt = Infinity;
       }

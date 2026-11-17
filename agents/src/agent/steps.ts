@@ -3,6 +3,10 @@
 // first step that didn't do what it was meant to, or as soon as something
 // salient happens, and every step's result is reported.
 
+import type { World } from "../game/world.ts";
+import type { GameData } from "../game/gameData.ts";
+import type { Action } from "./reply.ts";
+
 /**
  * True if a step's result text (from Body / Agent.execute) means it didn't
  * achieve its purpose, so the following steps (which assume it did) must not
@@ -38,6 +42,66 @@ const FAIL: RegExp[] = [
   /wounded you/i,
   /tried to (get|pick)/i,
 ];
+
+// --- staleness: the world can change while the model thinks (several seconds)
+
+/** What the model saw: objects on tiles near it and where people were. */
+export interface Seen {
+  t: number;
+  tiles: Map<string, number>;
+  people: Map<number, [number, number]>;
+}
+
+const SEEN_RADIUS = 20;
+
+export function seenSnapshot(w: World, now = Date.now()): Seen {
+  const tiles = new Map<string, number>();
+  const people = new Map<number, [number, number]>();
+  const me = w.self;
+  if (me) {
+    const [px, py] = w.posOf(me);
+    for (let dy = -SEEN_RADIUS; dy <= SEEN_RADIUS; dy++)
+      for (let dx = -SEEN_RADIUS; dx <= SEEN_RADIUS; dx++) {
+        const c = w.cell(px + dx, py + dy);
+        if (c) tiles.set(`${px + dx},${py + dy}`, c.obj.id);
+      }
+    for (const p of w.players.values()) people.set(p.id, w.posOf(p));
+  }
+  return { t: now, tiles, people };
+}
+
+const TILE_ACTIONS = new Set(["use", "swap", "take_out", "forage"]);
+
+/**
+ * Compare an action's target with what the model saw. A target tile whose
+ * object is now a different thing (or gone), changed by someone else or by
+ * time, means the model decided on outdated information: the step is not
+ * run (skip) and it is told what changed. Changes our own earlier steps made
+ * don't count. A person who moved is only noted.
+ */
+export function staleness(w: World, gd: GameData, seen: Seen, a: Action): { skip: boolean; text: string } | null {
+  if (TILE_ACTIONS.has(a.type) && Number.isFinite(a.x) && Number.isFinite(a.y)) {
+    const x = Math.round(a.x!), y = Math.round(a.y!);
+    const was = seen.tiles.get(`${x},${y}`);
+    if (was === undefined) return null;
+    const cell = w.cell(x, y);
+    const now = cell?.obj.id ?? 0;
+    if (gd.base(was) === gd.base(now) || (cell?.by != null && cell.by === w.selfId)) return null;
+    if (!was) return null; // was empty: nothing the model could have meant there changed
+    const text = now
+      ? `the ${gd.name(was)} at (${x},${y}) changed since you looked: it is now ${gd.name(now)}; you did nothing`
+      : `the ${gd.name(was)} at (${x},${y}) is gone since you looked; you did nothing`;
+    return { skip: true, text };
+  }
+  if ((a.type === "pick_up_baby" || a.type === "feed") && a.person) {
+    const was = seen.people.get(a.person);
+    const p = w.players.get(a.person);
+    if (!was || !p) return null;
+    const now = w.posOf(p);
+    if (Math.max(Math.abs(now[0] - was[0]), Math.abs(now[1] - was[1])) >= 2) return { skip: false, text: `(#${a.person} had moved from (${was[0]},${was[1]}) to (${now[0]},${now[1]}) since you looked) ` };
+  }
+  return null;
+}
 
 /** "use (3, 4) [step 2/3]" */
 export function stepLabel(desc: string, i: number, n: number): string {
