@@ -1,17 +1,20 @@
 // 1920x1080 stream overlay (stream.html; <body class="stream">). Follows the director's focus.
 // Every piece of user/model text renders as React text (escaped), clamped by CSS.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { AgentView, LifeRecord, PlayerView, RunEvent } from "../api-types.ts";
+import type { AgentView, LifeRecord, MapCellTuple, PlayerView, RunEvent } from "../api-types.ts";
 import { getClient, useLives, useMap, useNow, useObjectNames, useWorldState } from "../data/index.ts";
 import { ageStage, deathReasonText, displayName, formatAge, formatRelative, LOST_IN_THOUGHT, lostInThought, PersonPortrait } from "../shared/index.ts";
 import { Sticker, Wordmark } from "../theme/index.ts";
 import { biomeName, headlineNumbers, latestNarrations, objectIdsByName, recentOf, runTimeParts, selectTicker, shortAgo, traitTags, warmthLabel, type TickerItem } from "../stream/logic.ts";
-import { WorldCamera, type Bubble } from "../stream/WorldCamera.tsx";
+import { CELL, FOCUS_DROP, WorldCamera, type Bubble } from "../stream/WorldCamera.tsx";
+import { MiniMap } from "../stream/MiniMap.tsx";
 import "../stream/stream.css";
 import { mount } from "./mount.tsx";
 
 const BUBBLE_MS = 6000;
 const EMPTY_PLAYERS: PlayerView[] = [];
+const EMPTY_AGENTS: AgentView[] = [];
+const EMPTY_CELLS: MapCellTuple[] = [];
 
 /** Scale the fixed 1920x1080 stage to fit any viewport (OBS uses 1920x1080 exactly). */
 function useFitScale(): number {
@@ -188,6 +191,15 @@ function Stream() {
                 {LOST_IN_THOUGHT}
               </div>
             )}
+            <MiniMap
+              cells={map.data?.cells ?? EMPTY_CELLS}
+              players={players}
+              agents={state?.agents ?? EMPTY_AGENTS}
+              focusPlayerId={nobody || focusDead ? null : focusPlayerId}
+              camera={nobody ? null : cell}
+              cellPx={CELL}
+              focusDrop={FOCUS_DROP}
+            />
             {offline && <div className="reconnect">reconnecting…</div>}
           </WorldCamera>
         </section>

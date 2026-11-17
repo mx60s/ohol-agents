@@ -9,17 +9,9 @@ import { appearanceFor, drawGround, drawObject, drawPerson, getOholAssets, loadO
 import { displayName } from "../shared/index.ts";
 import type { SiteData } from "./useSite.ts";
 
-/** muted biome colours that sit on the parchment palette */
-export const BIOME_FILL: Record<number, string> = {
-  0: "#8d985c", // grassland
-  1: "#5f6b48", // swamp
-  2: "#c4b46a", // prairie
-  3: "#9a8f80", // badlands
-  4: "#e2e5df", // tundra / snow
-  5: "#d8bb83", // desert
-  6: "#4f6f34", // jungle
-};
-const UNKNOWN_FILL = "#b9ab88";
+import { BIOME_FILL, UNKNOWN_FILL } from "./logic.ts";
+
+export { BIOME_FILL };
 
 /** px per tile above which we draw textures and sprites */
 const ART_ZOOM = 18;

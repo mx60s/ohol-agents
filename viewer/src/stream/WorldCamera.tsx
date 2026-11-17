@@ -19,7 +19,7 @@ import { cameraStep, fanOut, focusTransition, occluderAlpha, parseHeld, retarget
 export const CELL = 112;
 const SCALE = CELL / 128;
 /** focused character sits a little below centre: people extend upward */
-const FOCUS_DROP = 0.55;
+export const FOCUS_DROP = 0.55;
 /** map window kept indexed around the camera, in tiles (radius) */
 const WINDOW = 40;
 const FADE_MS = 260;

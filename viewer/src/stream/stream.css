@@ -75,11 +75,18 @@ body.stream { background: var(--grain), var(--parchment); }
 .camhud { position: absolute; right: 16px; top: 16px; display: flex; gap: 8px; }
 .camhud .pill { font-size: 17px; padding: 3px 13px 4px; }
 .reconnect {
-  position: absolute; right: 16px; bottom: 14px; padding: 2px 11px 3px; border-radius: var(--r-pill);
+  position: absolute; right: 16px; bottom: 196px; /* above the minimap */ padding: 2px 11px 3px; border-radius: var(--r-pill);
   background: rgba(31,26,20,.62); color: var(--paper-white); font-weight: 700; font-size: 15px;
   animation: pulse 2s ease-in-out infinite;
 }
 @keyframes pulse { 50% { opacity: .55; } }
+/* minimap inset, bottom right: clear of the biome pill (top right) and the outage caption (bottom centre) */
+.minimap {
+  position: absolute; right: 14px; bottom: 14px; z-index: 4; pointer-events: none;
+  padding: 4px; border: 2px solid var(--ink); border-radius: 12px;
+  background: rgba(246,240,225,.88); box-shadow: 0 2px 0 rgba(31,26,20,.35);
+}
+.minimap canvas { display: block; border-radius: 8px; }
 /* model provider down: quiet caption along the bottom of the camera, clear of the HUD and labels */
 .lost-in-thought {
   position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 5;

@@ -7,6 +7,18 @@ import type { LifeActivity, LifeRecord, Traits } from "../api-types.ts";
 
 export const TRAIT_LIMIT = 2.5;
 
+/** muted biome colours that sit on the parchment palette (site map, stream minimap) */
+export const BIOME_FILL: Record<number, string> = {
+  0: "#8d985c", // grassland
+  1: "#5f6b48", // swamp
+  2: "#c4b46a", // prairie
+  3: "#9a8f80", // badlands
+  4: "#e2e5df", // tundra / snow
+  5: "#d8bb83", // desert
+  6: "#4f6f34", // jungle
+};
+export const UNKNOWN_FILL = "#b9ab88";
+
 /** A trait value safe to plot: finite and within +-2.5, else null. */
 export function clampTrait(v: number | null | undefined): number | null {
   if (v == null || !Number.isFinite(v)) return null;
