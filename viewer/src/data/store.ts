@@ -87,7 +87,9 @@ export class Poller<T> {
       const data = await this.fetcher(c, this.snap.data);
       this.fetchedOnce = true;
       this.fails = 0;
-      this.set({ data, error: null, loading: false, updatedAt: Date.now() });
+      // same object back (e.g. an unchanged map, a lives poll with nothing new): no re-render
+      if (data === this.snap.data && !this.snap.error && !this.snap.loading) this.snap.updatedAt = Date.now();
+      else this.set({ data, error: null, loading: false, updatedAt: Date.now() });
     } catch (e) {
       this.fails++;
       this.set({ error: e instanceof Error ? e : new Error(String(e)), loading: false });

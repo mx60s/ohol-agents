@@ -189,7 +189,12 @@ const livesPoller = () =>
         }
         if (!r.more || !r.lives.length) break;
       }
-      if (!changed && prev) return { ...prev, ...meta };
+      if (!changed && prev) {
+        // nothing new: hand back the same object so 5000-life pages don't re-derive every 5 s
+        // (`now` is only informational; the wipe check above uses the fresh response)
+        if (prev.traitSource === meta.traitSource && prev.traitDims.join("|") === meta.traitDims.join("|")) return prev;
+        return { ...prev, ...meta };
+      }
       const lives = Object.values(byId).sort((a, b) => b.bornAt - a.bornAt || a.lifeId.localeCompare(b.lifeId));
       return { lives, byId, cursor, ...meta };
     },

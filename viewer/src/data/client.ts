@@ -87,14 +87,14 @@ export class HttpClient implements ApiClient {
     this.mode = { kind: "http", base };
   }
 
-  private async get(path: string, allow404 = false): Promise<unknown> {
+  private async get(path: string, allow404 = false, raw = false): Promise<unknown> {
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), this.timeoutMs);
     try {
       const res = await fetch(`${this.base}${path}`, { signal: ctl.signal, headers: { accept: "application/json" } });
       if (allow404 && res.status === 404) return null;
       if (!res.ok) throw new ApiError(`GET ${path} -> HTTP ${res.status}`, res.status);
-      return await res.json();
+      return raw ? await res.text() : await res.json();
     } catch (e) {
       if (e instanceof ApiError) throw e;
       throw new ApiError(`GET ${path} failed: ${(e as Error)?.message ?? e}`, null);
@@ -104,7 +104,25 @@ export class HttpClient implements ApiClient {
   }
 
   async state() { return normState(await this.get("/api/state")); }
-  async map() { return normMap(await this.get("/api/map")); }
+  private lastMap: { text: string; map: MapResponse } | null = null;
+  /**
+   * The map is re-sent whole every poll and grows all run (10^5 cells after a long run).
+   * An unchanged body returns the previous object, so nothing downstream re-parses,
+   * re-indexes or redraws it.
+   */
+  async map() {
+    const text = (await this.get("/api/map", false, true)) as string;
+    if (this.lastMap && this.lastMap.text === text) return this.lastMap.map;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch (e) {
+      throw new ApiError(`GET /api/map: bad JSON (${(e as Error).message})`, null);
+    }
+    const map = normMap(parsed);
+    this.lastMap = { text, map };
+    return map;
+  }
   async events(since = 0) { return normEvents(await this.get(`/api/events${qs({ since })}`)); }
   async objects() {
     const r = (await this.get("/api/objects")) as { names?: unknown } | null;
