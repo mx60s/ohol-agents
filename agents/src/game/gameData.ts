@@ -151,6 +151,62 @@ export class GameData {
     return this.byTarget.get(target) ?? [];
   }
 
+  /** Every transition (actor >= -2), in load order. */
+  allTransitions(): Transition[] {
+    if (!this.allCache) this.allCache = [...this.byActor.values()].flat();
+    return this.allCache;
+  }
+  private allCache: Transition[] | null = null;
+
+  /** Category / pattern placeholders ("@ Kindling Source") never exist in the world. */
+  isPlaceholder(id: number): boolean {
+    return id > 0 && (this.objects.get(id)?.name ?? "").trimStart().startsWith("@");
+  }
+
+  /** The Home Marker object (homeMarker=1 in the object file; only id 487 in OneLifeData7). */
+  isHomeMarker(id: number): boolean {
+    return id > 0 && /^home marker$/i.test(cleanName(this.objects.get(this.base(id))?.name ?? ""));
+  }
+
+  /** Radiant heat of an object (fire 8, hot coals 3, ...); 0 if none. */
+  heatOf(id: number): number {
+    return id > 0 ? this.objects.get(id)?.heat ?? 0 : 0;
+  }
+
+  /** Things an empty Clay Bowl can be filled with water from (ponds, springs, wells). */
+  isWaterSource(id: number): boolean {
+    if (!this.waterCache) {
+      this.waterCache = new Set();
+      const bowl = this.idByName("Clay Bowl");
+      const water = this.idByName("Bowl of Water");
+      if (bowl && water)
+        for (const t of this.usesAsActor(bowl)) if (t.newActor === water && t.target > 0 && !this.isPlaceholder(t.target)) this.waterCache.add(this.base(t.target));
+    }
+    return id > 0 && this.waterCache.has(this.base(id));
+  }
+  private waterCache: Set<number> | null = null;
+
+  /** Uses left on a multi-use object (a bush with 4 of 6 berries -> 4); 1 for ordinary objects. */
+  usesLeft(id: number): number {
+    const o = this.objects.get(id);
+    if (!o) return 0;
+    if (o.parent && o.useIndex >= 0) return o.useIndex + 1;
+    return Math.max(1, o.numUses);
+  }
+
+  /** First real (non-placeholder, base) object whose clean name matches exactly, case-insensitive. */
+  idByName(name: string): number | null {
+    const want = name.trim().toLowerCase();
+    let best: number | null = null;
+    for (const o of this.objects.values()) {
+      if (o.parent || o.person || this.isPlaceholder(o.id)) continue;
+      if (cleanName(o.name).toLowerCase() !== want) continue;
+      // prefer the plain object over "#variant" copies
+      if (best == null || (!o.name.includes("#") && (this.objects.get(best)?.name ?? "").includes("#"))) best = o.id;
+    }
+    return best;
+  }
+
   /** All object names, for the viewer. */
   allNames(): Record<number, string> {
     const out: Record<number, string> = {};

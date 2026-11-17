@@ -118,10 +118,19 @@ export class World {
   doneMovingSeq = 0;
   /** set when server forced our position; must FORCE-ack before acting */
   forcedPos: [number, number] | null = null;
+  /**
+   * Home, as the official client tracks it: the Home Marker nearest the
+   * centre of the first map chunk (within 16 tiles; a child born near its
+   * family's marker inherits it), or a marker this character placed itself.
+   */
+  home: { x: number; y: number } | null = null;
+  /** where this character's body first appeared (birth spot, or where an Eve spawned) */
+  birthPos: [number, number] | null = null;
   private firstPU = true;
   /** client-side copy of TIME_SCALE (the server's game clock slowdown) */
   timeScale = config.timeScale;
   private warnedTimeScale = false;
+  private firstChunk = true;
 
   constructor(private gd: GameData, private ev: WorldEvents = {}) {}
 
@@ -182,6 +191,10 @@ export class World {
             const c = chunk.cells[cy * chunk.w + cx];
             if (c) this.cells.set(`${chunk.x + cx},${chunk.y + cy}`, { biome: c.biome, floor: c.floor, obj: c.obj, t: now });
           }
+        if (this.firstChunk) {
+          this.firstChunk = false;
+          this.findStartingHome(chunk);
+        }
         break;
       }
       case "MX":
@@ -195,6 +208,7 @@ export class World {
             const fc = this.cells.get(fk);
             if (fc && fc.obj.id === ch.obj.id) this.cells.set(fk, { ...fc, obj: EMPTY, t: now });
           }
+          this.trackPlacedHome(ch.x, ch.y, prev?.obj.id ?? 0, ch.obj.id, ch.responsibleId);
           this.ev.onMapChange?.(ch.x, ch.y, prev?.obj ?? null, ch.obj, ch.responsibleId);
         }
         break;
@@ -285,6 +299,29 @@ export class World {
     }
   }
 
+  // LivingLifePage.cpp: "Found starting home marker" (closest to the birth chunk centre, dist^2 < 16*16)
+  private findStartingHome(chunk: { x: number; y: number; w: number; h: number }) {
+    const cx = chunk.x + Math.floor(chunk.w / 2), cy = chunk.y + Math.floor(chunk.h / 2);
+    let best = 16 * 16;
+    for (let y = chunk.y; y < chunk.y + chunk.h; y++)
+      for (let x = chunk.x; x < chunk.x + chunk.w; x++) {
+        if (!this.gd.isHomeMarker?.(this.objAt(x, y).id)) continue;
+        const d = (x - cx) ** 2 + (y - cy) ** 2;
+        if (d < best) {
+          best = d;
+          this.home = { x, y };
+        }
+      }
+  }
+
+  // the client adds a home when we place a marker, and drops it when we remove ours
+  private trackPlacedHome(x: number, y: number, before: number, after: number, responsibleId: number) {
+    const rid = responsibleId < -1 ? -responsibleId : responsibleId;
+    if (this.selfId == null || rid !== this.selfId || !this.gd.isHomeMarker) return;
+    if (this.gd.isHomeMarker(after)) this.home = { x, y };
+    else if (this.gd.isHomeMarker(before) && this.home?.x === x && this.home?.y === y) this.home = null;
+  }
+
   /** names and lineage persist even when players go out of range */
   names = new Map<number, string>();
   lineage = new Map<number, { ancestors: number[]; eveId: number }>();
@@ -350,6 +387,7 @@ export class World {
       p.y = u.y;
     }
     if (u.id === this.selfId) {
+      if (!this.birthPos) this.birthPos = [u.x, u.y];
       if (u.doneMovingSeq > 0) this.doneMovingSeq = u.doneMovingSeq;
       if (u.forced) this.forcedPos = [u.x, u.y];
       this.ev.onSelfUpdate?.(u);
