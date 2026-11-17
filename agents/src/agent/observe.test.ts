@@ -373,3 +373,24 @@ test("danger line: dangerous animals in view with distance and direction; none, 
   calm.start();
   assert.doesNotMatch(obsAt(calm, Date.now()), /DANGER/);
 });
+
+test("prompt facts checked against the game data: cooking, fire upkeep, regrowing bushes, food by generation", () => {
+  const p = systemPromptFor({ timeScale: 1, decisionCycleMs: 8000 });
+  assert.doesNotMatch(p, /never regrows/);
+  // Watered Wild Gooseberry Bush -> Wild Gooseberry Bush after 600 s
+  assert.equal(gd.transition(-1, id("Watered Wild Gooseberry Bush"))?.autoDecaySeconds, 600);
+  assert.equal(gd.transition(id("Bowl of Water"), id("Empty Wild Gooseberry Bush"))?.newTarget, id("Watered Wild Gooseberry Bush"));
+  assert.match(p, /an empty wild bush fruits again ~75 turns after you water it/);
+  // Fire 60 s -> Hot Coals 120 s -> Ashes; kindling refeeds fire and coals, not ashes
+  assert.equal(gd.transition(-1, id("Fire"))?.autoDecaySeconds, 60);
+  assert.equal(gd.transition(-1, id("Hot Coals"))?.autoDecaySeconds, 120);
+  assert.equal(gd.transition(id("Kindling"), id("Hot Coals"))?.newTarget, id("Fire"));
+  assert.equal(gd.transition(id("Kindling"), id("Ashes")), undefined);
+  assert.match(p, /A Fire burns down to Hot Coals in ~8 turns and the coals to Ashes in ~15 turns\. Kindling on Fire or Hot Coals keeps it going; Ashes can't be relit\./);
+  // skewered meat burns on Fire, cooks on Hot Coals
+  assert.equal(gd.name(gd.transition(id("Skewered Rabbit"), id("Fire"))!.newActor), "Burnt Rabbit");
+  assert.match(gd.name(gd.transition(id("Skewered Rabbit"), id("Hot Coals"))!.newActor), /^Cooked Rabbit/);
+  assert.match(p, /Cook skewered meat on Hot Coals: on open Fire it burns\./);
+  assert.match(p, /a picked domestic bush needs a Bowl of Soil, then water, to fruit again/);
+  assert.match(p, /gooseberry \+4 from generation 3, \+3 from 7, \+2 from 9, \+1 from 14/);
+});

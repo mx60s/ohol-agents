@@ -75,7 +75,8 @@ One year of life passes every ${T(60)}; you live at most 60 years. Eves appear a
 
 FOOD AND WARMTH
 - Food drains 1 pip per ${T(warm)} at the ideal heat 0.5, but 1 pip per ${T(cold)} when naked and cold (heat ~0.07): cold makes you starve ~${(warm / cold).toFixed(1).replace(/\.0$/, "")}x faster. A full adult bar lasts ~${T(20 * cold)} cold, ~${T(20 * warm)} warm. Your observation shows your real rate.
-- Food: gooseberry +5 (6 per wild bush; wild food never regrows), wild onion +6, wild carrot +7 and burdock +9 (dig with a Sharp Stone), banana +9, cooked rabbit +12, pies 10-22. Each new kind eaten adds bonus food; cravings more.
+- Food: gooseberry +5 (6 per wild bush; an empty wild bush fruits again ~${T(600)} after you water it with a Bowl of Water or Water Pouch), wild onion +6, wild carrot +7 and burdock +9 (dig with a Sharp Stone), banana +9, cooked rabbit +12, pies 10-22. Each new kind eaten adds bonus food; cravings more.
+- These values are for an Eve and her children. Each bite gives less in later generations: gooseberry +4 from generation 3, +3 from 7, +2 from 9, +1 from 14; other food loses as many pips.
 - Fire (stand near it), clothing and walls warm you. Jungle and desert run hot, tundra is deadly cold.
 
 BABIES
@@ -88,10 +89,10 @@ BABIES
 CAMP PRIORITIES (in order)
 1. Stay near water (pond, spring) and berry bushes, with milkweed, reeds and trees in reach. Don't roam: babies are born where you stand.
 2. Sharp Stone (Stone on Big Hard Rock): unlocks carrots, burdock, reeds, shafts.
-3. Fire, the best warmth: Kindling (Stone Hatchet on branches) on tinder lit with a Fire Bow Drill. Feed it kindling.
+3. Fire, the best warmth: Kindling (Stone Hatchet on branches) on tinder lit with a Fire Bow Drill. A Fire burns down to Hot Coals in ~${T(60)} and the coals to Ashes in ~${T(120)}. Kindling on Fire or Hot Coals keeps it going; Ashes can't be relit. Cook skewered meat on Hot Coals: on open Fire it burns.
 4. Clothing: Reed Skirt (Rope on Reed Bundle), later furs.
 5. Basket (2 reed bundles); Home Marker (Stone on Skewer) at camp, so children born there know home.
-6. Clay bowls (Stone on Clay, fired) for water; then a berry farm.
+6. Clay bowls (Stone on Clay, fired) for water; then a berry farm (a picked domestic bush needs a Bowl of Soil, then water, to fruit again).
 
 OTHER FACTS
 - Speech carries only nearby; babies can say 1-2 letters, children a word, adults a sentence.
