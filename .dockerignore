@@ -23,3 +23,8 @@ viewer/.ohol-cache
 # Not used by any image (Pages builds from the repo, not Docker)
 recordings
 design
+
+# agent worktrees, dev logs, docs
+.claude
+agents/logs-dev
+docs
