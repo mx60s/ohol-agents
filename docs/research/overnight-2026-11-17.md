@@ -105,3 +105,18 @@ Settings: TIME_SCALE 3, DECISION_CYCLE_MS 8000, ACTION_LIST_MAX 4, CRAFT_MACRO 1
 - Inventions: Two Shafts 05:07. LLM 1854 calls, p50 3.0 s / p90 3.8 s, 0 errors/empty; balance $81.54.
 - EMBER camp has had no fire for >1 h (heat 0.07). The failed uses are knowledge, now spelled out in the results: "Ember Leaf does nothing on a Juniper Tree" (19, wants Juniper Tinder), "Leaf does nothing on a Long Straight Shaft" (14, needs the Ember Shaft first), "Fire Bow Drill does nothing on a Ember Shaft" (10). Not harness.
 - Action: hot update 05:22 with 688989a (craft shortage reason); all 10 reconnected.
+
+## 05:53 check 12
+- Log dir `...T13-22-50-428Z`. Run running, llm ok. 9 alive + a02 waiting (family-room hold: CORALEI EMBER 22.0 is the only fertile woman). Ages: 4 at 54–60, AURORA II EMBER 44.9, 3 children. FERN line (2 women, 54.6 and 56.8) will end within ~10 min wall.
+- Births 1 (gen 4), deaths 2 (LORECE EMBER 60.0, AURORA EMBER 60.0, age). No inventions.
+- LLM 1622 calls, p50 2.9 s / p90 3.6 s, 0 errors/empty. vLLM ok; balance $78.88.
+- 688989a works: "craft Fire Bow Drill ... missing: more Milkweed" (24x), "craft Rope ... missing: more Milkweed".
+- Open item, not fixed: `craft Fire` still fails with no reason (9x), as do Kindling (4) and Long Straight Shaft (2). The usual-recipe walk finds nothing short, so the extraction search itself gives up (top-3 options per item, budget 3000, MAX_DEPTH, asActor/permanence rules). Offline with the radius-12 inventory from the observation I get a proper reason ("missing: Maple Tree (with branch)"), so the failing case depends on objects at radius 13–20. Needs the exact inventory logged to debug. For the morning.
+
+## 06:24 check 13
+- Run running, llm ok, 10/10 alive, all EMBER. **Gen 5 reached** (5 babies of AURORA III EMBER 22.1, the only fertile woman). Adults: AURORA II EMBER 55.2, LUMEN II EMBER 60 (see below). **FERN line extinct** (both daughters 60.0, age).
+- Births 7, deaths 6: age 4 (SOLA EMBER, AURORA III FERN, AURORA II FERN, ALEY EMBER), hunger 2 (CORALEI EMBER 25.0 at the EMBER home (-493,-63), "no food you can pick by hand within 20 tiles"; a03 child 2.8).
+- Inventions: Letter Stock 06:08.
+- LLM 1208 calls, p50 2.8 s / p90 3.3 s / max 5.1 s, 0 errors/empty. vLLM ok; balance $76.22.
+- LUMEN II EMBER has been "age 60.0" for >30 min and still acts ("Rest at the fire spot until death"). Server: allowGhosts=1, ghostChance=0.01 (stock), so she became a surviving ghost (age fixed at 60). Game feature, not harness. The observation still says "Age 60.0 of at most 60"; minor, left as is.
+- The famine pattern repeats at each home after ~1.5 h: hand food within 20 tiles runs out, no water to regrow bushes, and nobody moves.
