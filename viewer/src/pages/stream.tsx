@@ -25,6 +25,20 @@ function useFitScale(): number {
   return s;
 }
 
+/** prefers-reduced-motion: the ticker and the story stop scrolling (they still update). */
+function useReducedMotion(): boolean {
+  const q = typeof window !== "undefined" && window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
+  const [on, setOn] = useState(() => !!q?.matches);
+  useEffect(() => {
+    if (!q) return;
+    const f = () => setOn(q.matches);
+    q.addEventListener("change", f);
+    return () => q.removeEventListener("change", f);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return on;
+}
+
 function Stream() {
   const w = useWorldState();
   const lives = useLives();
@@ -448,6 +462,7 @@ function News({ events, agents, players, byId, runId, now }: { events: RunEvent[
 
 /** Marquee: new items are swapped in at the end of a loop, so the crawl never jumps. */
 function Ticker({ items }: { items: TickerItem[] }) {
+  const still = useReducedMotion();
   const [shown, setShown] = useState(items);
   const pending = useRef(items);
   pending.current = items;
@@ -464,8 +479,9 @@ function Ticker({ items }: { items: TickerItem[] }) {
     const run = runRef.current;
     if (!box || !run) return;
     const w = run.scrollWidth;
-    setDur(w > box.clientWidth ? Math.max(20, w / 70) : 0);
-  }, [shown]);
+    // reduced motion: no crawl (dur 0), so new items swap in directly instead of at the loop's end
+    setDur(!still && w > box.clientWidth ? Math.max(20, w / 70) : 0);
+  }, [shown, still]);
   const onLoop = () => {
     if (sig(pending.current) !== sig(shown)) setShown(pending.current);
   };
@@ -501,6 +517,7 @@ function Ticker({ items }: { items: TickerItem[] }) {
 // ------------------------------------------------------------------ story so far
 
 function Story({ text, updatedAt, now }: { text: string | null; updatedAt: number | null; now: number }) {
+  const still = useReducedMotion();
   const boxRef = useRef<HTMLDivElement>(null);
   const pRef = useRef<HTMLParagraphElement>(null);
   const [dist, setDist] = useState(0);
@@ -508,8 +525,8 @@ function Story({ text, updatedAt, now }: { text: string | null; updatedAt: numbe
     const b = boxRef.current;
     const p = pRef.current;
     if (!b || !p) return;
-    setDist(Math.max(0, p.scrollHeight - b.clientHeight + 12));
-  }, [text]);
+    setDist(still ? 0 : Math.max(0, p.scrollHeight - b.clientHeight + 12));
+  }, [text, still]);
   return (
     <section className="story">
       <div className="panel">
