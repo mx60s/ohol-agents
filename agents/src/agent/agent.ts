@@ -367,15 +367,19 @@ export class Agent {
   }
 
   /**
-   * One decision call. With LLM_REASONING_CAP=1 it asks for low reasoning
-   * effort and a short reply. Models that ignore the effort hint can burn
-   * the whole budget on reasoning and return nothing: then the call is
-   * retried once with the full budget, and that model stays uncapped.
+   * One decision call. With LLM_REASONING_CAP=1 the model keeps some
+   * reasoning, mildly capped: a reasoning budget of LLM_REASONING_MAX_TOKENS
+   * (OpenRouter reasoning.max_tokens; 0 = effort "low") inside a total of
+   * LLM_DECISION_MAX_TOKENS, leaving room for the visible JSON. Models that
+   * ignore the cap can burn the whole budget on reasoning and return nothing:
+   * then the call is retried once with the full budget, and after two such
+   * failures that model stays uncapped.
    */
   private async decide(messages: ChatMessage[]): Promise<LlmResult> {
     const model = this.cfg.llmModel;
     if (!this.cfg.llmReasoningCap || uncappedModels.has(model)) return this.llm.chat(messages);
-    const r = await this.llm.chat(messages, { maxTokens: this.cfg.llmDecisionMaxTokens, extra: { reasoning: { effort: "low" } } });
+    const reasoning = this.cfg.llmReasoningMaxTokens > 0 ? { max_tokens: this.cfg.llmReasoningMaxTokens } : { effort: "low" };
+    const r = await this.llm.chat(messages, { maxTokens: this.cfg.llmDecisionMaxTokens, extra: { reasoning } });
     if (r.finishReason === "length" && !parseReply(r.text).ok) {
       const strikes = (capStrikes.get(model) ?? 0) + 1;
       capStrikes.set(model, strikes);

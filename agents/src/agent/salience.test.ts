@@ -81,7 +81,7 @@ function fakeLog(): EventLog & { events: { kind: string; text: string }[] } {
 }
 
 const baseCfg = {
-  runId: "t", recipeHints: true, craftMacro: true, llmModel: "fake", llmReasoningCap: true, llmDecisionMaxTokens: 600,
+  runId: "t", recipeHints: true, craftMacro: true, llmModel: "fake", llmReasoningCap: true, llmDecisionMaxTokens: 800, llmReasoningMaxTokens: 300,
   decisionIntervalMs: 50, babyDecisionIntervalMs: 50, babyIdleMaxMs: 400, decisionCycleMs: 300, memoryMode: "per-life",
 };
 
@@ -163,7 +163,7 @@ test("wasted turns are explained in the next observation's history", async () =>
   assert.match(results[4], /"craft" needs "item"/);
 });
 
-test("reasoning cap: asks for low effort and 600 tokens; a model that ignores it gets one full retry", async () => {
+test("reasoning cap: a mild reasoning budget (300) inside 800 tokens, effort low when the budget is 0; a model that ignores it gets one full retry", async () => {
   const g = family();
   const calls: { maxTokens?: number; extra?: Record<string, unknown> }[] = [];
   const queue = [reply('{"thought":"I am thinking a lot', "length"), reply('{"thought":"ok","action":{"type":"wait","turns":1}}')];
@@ -174,7 +174,17 @@ test("reasoning cap: asks for low effort and 600 tokens; a model that ignores it
     },
   }, { llmModel: "fake-ignores-effort" });
   const r = await A.decide([]);
-  assert.deepEqual(calls[0], { maxTokens: 600, extra: { reasoning: { effort: "low" } } });
+  assert.deepEqual(calls[0], { maxTokens: 800, extra: { reasoning: { max_tokens: 300 } } });
   assert.deepEqual(calls[1], {}, "retried without the cap");
   assert.match(r.text, /wait/);
+
+  const calls2: { extra?: Record<string, unknown> }[] = [];
+  const { A: B } = agentFor(g, {
+    chat: async (_m: ChatMessage[], opts: { extra?: Record<string, unknown> } = {}) => {
+      calls2.push(opts);
+      return reply('{"action":{"type":"eat"}}');
+    },
+  }, { llmModel: "fake-2", llmReasoningMaxTokens: 0 });
+  await B.decide([]);
+  assert.deepEqual(calls2[0].extra, { reasoning: { effort: "low" } });
 });

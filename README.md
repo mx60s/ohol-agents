@@ -151,7 +151,7 @@ Beyond a human player (kept for now, noted):
 - **Event-driven turns** (`agent/salience.ts`): salient events (own baby says "F", food falls to half / a quarter / starving, birth, a death nearby, being picked up or put down, speech nearby) wake an agent early and end a `wait`, and urgent ones cut a long walk or a craft short; the triggering events are listed under "JUST HAPPENED". A human notices these by watching; the agent gets them as alerts. The minimum decision interval still applies.
 - **Babies wait for events**: under age 3 an agent with nothing new happening is asked at most every `BABY_IDLE_MAX_MS` (default 60 s) instead of polling; babies under 2 keep the 15 s minimum interval.
 - **Wasted-turn feedback** (`agent/reply.ts`): an unparseable reply or an invalid action is explained in the next observation (with the valid action types). Fair play: the human UI simply doesn't allow malformed input.
-- **Reasoning cap** (`LLM_REASONING_CAP=1`, `LLM_DECISION_MAX_TOKENS=600`): low reasoning effort and a short reply budget, so decisions arrive faster. Not a game aid, but it changes how much the model thinks per turn.
+- **Mild reasoning cap** (`LLM_REASONING_CAP=1`, default on): the model keeps some reasoning, capped at `LLM_REASONING_MAX_TOKENS=300` reasoning tokens (OpenRouter `reasoning.max_tokens`; set 0 to send `reasoning.effort: "low"` instead) inside `LLM_DECISION_MAX_TOKENS=800` in total, so decisions arrive faster and the visible JSON (with its `thought`) is not truncated. A model that ignores the cap and returns a cut-off reply gets one retry with the full `LLM_MAX_TOKENS` budget; after two such failures it runs uncapped. Not a game aid, but it changes how much the model thinks per turn.
 
 ## Costs (measured)
 

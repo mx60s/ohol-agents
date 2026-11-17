@@ -104,10 +104,16 @@ export const config = {
   // --- agent-side survival aids (see README "Interventions")
   /** 1 = the `craft <item>` macro (plans over the recipe graph and runs the steps). TEMPORARY intervention. */
   craftMacro: env.CRAFT_MACRO !== "0",
-  /** 1 = ask the model for low reasoning effort and cap the decision reply at LLM_DECISION_MAX_TOKENS */
+  /**
+   * 1 = mild reasoning cap on agent decisions: keep some reasoning, but at most
+   * LLM_REASONING_MAX_TOKENS of it (0 = ask for effort "low" instead), within
+   * LLM_DECISION_MAX_TOKENS in total so the visible JSON isn't truncated
+   */
   llmReasoningCap: env.LLM_REASONING_CAP !== "0",
-  /** max_tokens for an agent decision when LLM_REASONING_CAP=1 */
-  llmDecisionMaxTokens: num("LLM_DECISION_MAX_TOKENS", 600),
+  /** reasoning-token budget per decision (OpenRouter reasoning.max_tokens); 0 = use effort "low" */
+  llmReasoningMaxTokens: num("LLM_REASONING_MAX_TOKENS", 300),
+  /** total max_tokens for an agent decision when LLM_REASONING_CAP=1 (reasoning + visible reply) */
+  llmDecisionMaxTokens: num("LLM_DECISION_MAX_TOKENS", 800),
   /** a baby with nothing new happening is re-asked at most this often (ms); salient events wake it sooner */
   babyIdleMaxMs: num("BABY_IDLE_MAX_MS", 60000),
 };
