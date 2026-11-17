@@ -187,3 +187,9 @@ test("selectTicker: strips bidi overrides and zero-width marks from names and mo
   const [it] = selectTicker(evs);
   assert.equal(it.text, "Eve Hope made a basket");
 });
+
+test("tickerItem: very long names are cut short", () => {
+  const it = tickerItem(ev("death", { name: "A".repeat(200), data: { age: 30, reason: "reason_hunger" } }));
+  assert.ok(it.text.length < 70, it.text);
+  assert.ok(it.text.includes("…"));
+});

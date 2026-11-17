@@ -3,7 +3,7 @@
 // selection. Tested in tests/stream.test.mjs.
 
 import type { RunEvent, Traits } from "../api-types.ts";
-import { cleanText, deathReasonText, displayName } from "../shared/format.ts";
+import { cleanText, deathReasonText, displayName, truncate } from "../shared/format.ts";
 
 // ================================================================== trait tags
 
@@ -232,7 +232,8 @@ export interface TickerContext {
 
 function who(e: RunEvent, ctx: TickerContext): string {
   const n = e.name ?? (e.agentId ? ctx.agentNames?.[e.agentId] : null) ?? (e.playerId != null ? ctx.playerName?.(e.playerId) : null);
-  return displayName(n, "Someone");
+  // a 200-character name would fill the whole crawl
+  return truncate(displayName(n, "Someone"), 32);
 }
 
 /** One event -> a ticker line, or null if not notable. */
