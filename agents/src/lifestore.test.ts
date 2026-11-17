@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, appendFileSync, readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, appendFileSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { LifeStore } from "./lifestore.ts";
@@ -113,6 +113,58 @@ test("readLog paginates newest first", () => {
     assert.equal(p2.nextBefore, null);
     assert.equal(p2.events.at(-1)!.kind, "birth");
     assert.equal(s.readLog("r:999", null, 5), null);
+  } finally {
+    cleanup();
+  }
+});
+
+test("a corrupt snapshot is kept aside and the previous one used, instead of being overwritten", () => {
+  const { dir, f, mk, cleanup } = setup();
+  try {
+    const runDir = path.join(dir, "r");
+    const a = mk();
+    a.load();
+    for (let i = 1; i <= 5; i++) a.handle("r", runDir, f.eve(`a0${i}`, i));
+    a.snapshot(); // snapshot 1: lives 1-5
+    a.handle("r", runDir, f.eve("a06", 6));
+    a.snapshot(); // snapshot 2: lives 1-6 (snapshot 1 becomes .prev)
+    a.handle("r", runDir, f.eve("a07", 7));
+    a.flush(); // life 7 only in the journal
+    const research = path.join(dir, "research");
+    writeFileSync(path.join(research, "lives.snapshot.json"), '[{"lifeId":"r:1", "trunc'); // bit rot / bad manual edit
+
+    const b = mk();
+    const n = b.load();
+    assert.equal(n, 6, "previous snapshot (1-5) + journal (7); only 6 is lost, not everything");
+    assert.ok(b.get("r:1") && b.get("r:5") && b.get("r:7"));
+    assert.ok(readdirSync(research).some((x) => x.startsWith("lives.snapshot.json.corrupt-")), "corrupt file preserved for recovery");
+    // the fresh snapshot is good
+    const c = mk();
+    assert.equal(c.load(), 6);
+  } finally {
+    cleanup();
+  }
+});
+
+test("journal append failure (disk full): records stay dirty and a torn line doesn't swallow the next", () => {
+  const { dir, f, mk, cleanup } = setup();
+  try {
+    const runDir = path.join(dir, "r");
+    const a = mk();
+    a.load();
+    const journal = path.join(dir, "research", "lives.journal.jsonl");
+    // make appends fail
+    rmSync(journal, { force: true });
+    mkdirSync(journal);
+    a.handle("r", runDir, f.eve("a01", 1)); // birth is important: flushed at once -> fails
+    // disk has room again; the failed write left half a line behind
+    rmSync(journal, { recursive: true });
+    writeFileSync(journal, '{"lifeId":"r:1","runId":"r","agen');
+    a.handle("r", runDir, f.eve("a02", 2));
+    const lines = readFileSync(journal, "utf8").split("\n").filter(Boolean);
+    assert.equal(lines.length, 3, "torn line, then each record on its own line");
+    const b = mk();
+    assert.equal(b.load(), 2, "both lives recovered from the journal (no snapshot written)");
   } finally {
     cleanup();
   }

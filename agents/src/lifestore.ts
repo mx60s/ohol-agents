@@ -41,6 +41,8 @@ export class LifeStore {
   private journalLines = 0;
   private changedSinceSnapshot = false;
   private timers: NodeJS.Timeout[] = [];
+  /** a journal append failed (e.g. disk full) and may have left a partial line */
+  private journalTorn = false;
 
   constructor(opts: LifeStoreOptions) {
     this.logDir = path.resolve(opts.logDir);
@@ -55,20 +57,17 @@ export class LifeStore {
   private get snapshotFile() {
     return path.join(this.dir, "lives.snapshot.json");
   }
+  /** the snapshot before the current one (fallback if the current one is unreadable) */
+  private get prevSnapshotFile() {
+    return path.join(this.dir, "lives.snapshot.prev.json");
+  }
   private get journalFile() {
     return path.join(this.dir, "lives.journal.jsonl");
   }
 
   /** Rebuild from disk. Returns the number of lives loaded. */
   load(): number {
-    if (existsSync(this.snapshotFile)) {
-      try {
-        const arr = JSON.parse(readFileSync(this.snapshotFile, "utf8")) as LifeCore[];
-        for (const l of arr) this.book.load(l);
-      } catch (e) {
-        console.error("lives snapshot unreadable, relying on journal", e);
-      }
-    }
+    if (!this.loadSnapshot(this.snapshotFile, true)) this.loadSnapshot(this.prevSnapshotFile, false);
     if (existsSync(this.journalFile)) {
       for (const line of readFileSync(this.journalFile, "utf8").split("\n")) {
         if (!line.trim()) continue;
@@ -83,6 +82,30 @@ export class LifeStore {
     this.book.markLost(() => true, null);
     this.snapshot(true);
     return this.book.lives.size;
+  }
+
+  /**
+   * Load one snapshot file. An unreadable snapshot is moved aside, never
+   * overwritten: load() ends with a snapshot, which used to replace a corrupt
+   * file with just the journal's few records, losing the history for good.
+   */
+  private loadSnapshot(file: string, current: boolean): boolean {
+    if (!existsSync(file)) return false;
+    try {
+      const arr = JSON.parse(readFileSync(file, "utf8"));
+      if (!Array.isArray(arr)) throw new Error("not an array");
+      for (const l of arr) if (l && typeof l.lifeId === "string") this.book.load(l as LifeCore);
+      return true;
+    } catch (e) {
+      const aside = `${file}.corrupt-${this.now()}`;
+      console.error(`lives snapshot ${path.basename(file)} unreadable; kept as ${path.basename(aside)}${current ? ", trying the previous snapshot" : ""}`, e);
+      try {
+        renameSync(file, aside);
+      } catch {
+        // leave it
+      }
+      return false;
+    }
   }
 
   /** Periodic journal flush (activity counters) and snapshot/compaction. */
@@ -137,17 +160,24 @@ export class LifeStore {
   flush() {
     if (!this.dirty.size) return;
     const lines: string[] = [];
-    for (const id of this.dirty) {
+    const ids = [...this.dirty];
+    for (const id of ids) {
       const l = this.book.get(id);
       if (l) lines.push(JSON.stringify(l));
     }
     this.dirty.clear();
     try {
-      appendFileSync(this.journalFile, lines.join("\n") + "\n");
+      // after a failed (possibly partial) append, start on a fresh line so the torn one doesn't swallow this one
+      appendFileSync(this.journalFile, (this.journalTorn ? "\n" : "") + lines.join("\n") + "\n");
+      this.journalTorn = false;
       this.journalLines += lines.length;
       this.changedSinceSnapshot = true;
     } catch (e) {
+      this.journalTorn = true;
+      // keep the records dirty so they're written again once the disk has room
+      for (const id of ids) this.dirty.add(id);
       console.error("lives journal write failed", e);
+      return;
     }
     if (this.journalLines > 50_000) this.snapshot();
   }
@@ -159,6 +189,7 @@ export class LifeStore {
     try {
       const tmp = this.snapshotFile + ".tmp";
       writeFileSync(tmp, JSON.stringify([...this.book.lives.values()]));
+      if (existsSync(this.snapshotFile)) renameSync(this.snapshotFile, this.prevSnapshotFile);
       renameSync(tmp, this.snapshotFile);
       writeFileSync(this.journalFile, "");
       this.journalLines = 0;
