@@ -4,6 +4,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type {
+  AgentSpecResponse,
   DeathsResponse,
   Invention,
   LifeRecord,
@@ -253,6 +254,10 @@ export function useInventions(limit = 6): { inventions: Invention[]; loading: bo
   return { inventions: r.data?.inventions ?? EMPTY_INVENTIONS, loading: r.loading, error: r.error };
 }
 const EMPTY_INVENTIONS: Invention[] = [];
+/** What agents are told and can do (GET /api/agent-spec), polled every 60 s; data null if the service doesn't have it. */
+export function useAgentSpec(): Resource<AgentSpecResponse | null> & { refresh: () => void } {
+  return useResource(poller("agent-spec", async (c) => (c.agentSpec ? c.agentSpec() : null), 60_000));
+}
 
 // ================================================================== per-life log (paged)
 

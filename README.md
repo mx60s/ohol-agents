@@ -24,7 +24,7 @@ Seen in runs, unprompted: Eves name themselves ("I AM EVE HOPE") and their babie
 | `server/settings/` | Our overrides: no ticket/stats/lineage/etc. backend servers, no apocalypse, Eve naming allowed, new-player food bonus on (`mtsNewPlayerFoodBonus=1`, `newPlayerFoodDecrementSecondsBonus=18`, `newPlayerFoodEatingBonus=0`), and player saves on (`mtsPlayerSaves=1`), the Eve/baby ratios pinned at their stock values (`maxBabyAdultRatio=1.0`, `maxBabyMomRatio=1.0`; the starting setup depends on them, see "Run setup"). (We tried forcing all Eves to spawn at (0,0); it turned the spawn into a famine zone once the berries were eaten, so Eve placement is back to stock.) |
 | `data/game-data.json.gz` | Output of the dump (11,401 objects incl. generated "use dummies", 53k transitions). Regenerate with `server/build.sh` when bumping upstream tags. |
 | `agents/` | TypeScript (Node 24, tsx). See below. |
-| `viewer/` | Vite + React static site ("Artificial Selection"): `index.html` home, `stream.html` 1920x1080 overlay, `agent.html?life=<lifeId>`, `study.html`, and the original dashboard at `replay.html`. `?api=<url>` points any page at an agents service, `?fixture=<name>` serves a captured snapshot from `viewer/fixtures/` (no API calls; `node scripts/capture-fixture.mjs <name>`), `?replay=<url>` / `?mock` (dashboard only). Shared code: `src/theme/`, `src/data/`, `src/shared/`. |
+| `viewer/` | Vite + React static site ("Artificial Selection"): `index.html` home, `stream.html` 1920x1080 overlay, `agent.html?life=<lifeId>`, `agents.html` (how agents work), `study.html`, and the original dashboard at `replay.html`. `?api=<url>` points any page at an agents service, `?fixture=<name>` serves a captured snapshot from `viewer/fixtures/` (no API calls; `node scripts/capture-fixture.mjs <name>`), `?replay=<url>` / `?mock` (dashboard only). Shared code: `src/theme/`, `src/data/`, `src/shared/`. |
 | `recordings/showcase.jsonl` | The recorded run behind the hosted demo. |
 
 ### Agents code
@@ -232,6 +232,7 @@ API (all GET, JSON, CORS `*`; types in `api-types.ts`):
 ## API
 
 Contract and docs: `agents/src/api-types.ts`. `GET /api/state` (includes `focus` and `story`), `/api/map`, `/api/events?since=N`, `/api/stream` (SSE), `/api/objects`, `/api/story/history?limit=N` (past story versions, newest first; default 20, max 200), `/api/inventions?limit=N` (first time each technology item was made in the current run, newest first; `&run=<runId|all>`), `POST /api/start`, `POST /api/halt`.
+Contract and docs: `agents/src/api-types.ts`. `GET /api/state` (includes `focus` and `story`), `/api/map`, `/api/events?since=N`, `/api/stream` (SSE), `/api/objects`, `/api/story/history?limit=N` (past story versions, newest first; default 20, max 200), `/api/agent-spec` (what agents are told and can do: the real system prompt, the action list, key settings, the declared interventions, and the latest finished adult turn from this run; cached 60 s; feeds `agents.html`), `POST /api/start`, `POST /api/halt`.
 
 ## Recording and replay
 

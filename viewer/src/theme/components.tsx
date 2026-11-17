@@ -159,11 +159,12 @@ export function Wordmark({ size, text = SITE_NAME }: { size?: "sm" | "md" | "lg"
   );
 }
 
-export type NavKey = "live" | "people" | "families" | "study" | "about";
+export type NavKey = "live" | "people" | "families" | "agents" | "study" | "about";
 export const NAV_ITEMS: { key: NavKey; label: string; page: SitePage; hash?: string }[] = [
   { key: "live", label: "Live", page: "home" },
   { key: "people", label: "People", page: "people" },
   { key: "families", label: "Families", page: "families" },
+  { key: "agents", label: "How agents work", page: "agents" },
   { key: "study", label: "Study", page: "study" },
   { key: "about", label: "About", page: "about" },
 ];
