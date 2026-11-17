@@ -363,6 +363,7 @@ export class Population implements SpeechSink {
         resumesAt: !this.started || !pauseKind ? null : pauseKind === "llm-outage" ? this.llm.health.status().retryAt : this.extras.spend?.resumesAt() ?? null,
         dailySpend: { last24hUsd: Math.round((this.extras.spend?.last24hUsd() ?? 0) * 10000) / 10000, capUsd: this.cfg.dailyCostUsd },
         llmStatus: this.llm.health.status(),
+        timeScale: this.cfg.timeScale ?? 1,
       },
       traitDims: this.cfg.traitDims,
       traitSource: this.cfg.traitSource,

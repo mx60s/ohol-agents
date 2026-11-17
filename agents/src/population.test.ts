@@ -47,6 +47,10 @@ test("continuous mode: no generation/lives halts", () => {
   });
 });
 
+test("RunInfo.timeScale reports TIME_SCALE (game year = 60 s x k)", () => {
+  withPop({ timeScale: 3 }, { paused: null }, (pop) => assert.equal(pop.state().run.timeScale, 3));
+});
+
 test("daily cap shows status paused with reason and resume time, then running again", () => {
   const gate = { paused: "daily spend cap reached" as string | null };
   withPop({ continuous: true, dailyCostUsd: 10 }, gate, (pop) => {

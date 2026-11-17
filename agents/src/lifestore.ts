@@ -22,6 +22,8 @@ export interface LifeStoreOptions {
   traitSource: TraitSource;
   rng?: Rng;
   now?: () => number;
+  /** game clock slowdown k stamped on new lives (default config.timeScale) */
+  timeScale?: number;
 }
 
 /** Anything that emits RunEvents and has a run dir (EventLog). */
@@ -51,7 +53,7 @@ export class LifeStore {
     this.dims = opts.dims;
     this.traitSource = opts.traitSource;
     this.now = opts.now ?? Date.now;
-    this.book = new LifeBook({ dims: opts.dims, mutationSd: opts.mutationSd, traitSource: opts.traitSource, rng: opts.rng ?? Math.random });
+    this.book = new LifeBook({ dims: opts.dims, mutationSd: opts.mutationSd, traitSource: opts.traitSource, rng: opts.rng ?? Math.random, timeScale: opts.timeScale });
   }
 
   private get snapshotFile() {

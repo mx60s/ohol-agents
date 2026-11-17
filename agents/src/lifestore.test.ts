@@ -193,3 +193,22 @@ test("journal append failure (disk full): records stay dirty and a torn line doe
     cleanup();
   }
 });
+
+test("a life's time scale is persisted and survives a reload", () => {
+  const { dir, f, cleanup } = setup();
+  try {
+    const mk = (k: number) => new LifeStore({ logDir: dir, dims: DIMS, mutationSd: 0.15, traitSource: "mock", rng: seededRng(1), now: () => f.t, timeScale: k });
+    const a = mk(2);
+    a.load();
+    a.handle("runA", path.join(dir, "runA"), f.eve("a01", 10));
+    a.close();
+    const b = mk(1); // the service restarted with another TIME_SCALE
+    b.load();
+    b.handle("runB", path.join(dir, "runB"), f.eve("a01", 50));
+    assert.equal(b.get("runA:10")!.timeScale, 2);
+    assert.equal(b.get("runB:50")!.timeScale, 1);
+    b.close();
+  } finally {
+    cleanup();
+  }
+});

@@ -34,6 +34,8 @@ const numOrNull = (v: unknown): number | null => (typeof v === "number" && Numbe
 const str = (v: unknown, d = ""): string => (typeof v === "string" ? v : d);
 const strOrNull = (v: unknown): string | null => (typeof v === "string" ? v : null);
 const boolOrNull = (v: unknown): boolean | null => (typeof v === "boolean" ? v : null);
+/** a positive time scale (game clock slowdown), else 1 */
+const scaleOf = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 1);
 const strArr = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
 
 export function normTraitSource(v: unknown): TraitSource {
@@ -69,6 +71,7 @@ function normRun(v: unknown): RunInfo {
     pauseReason: strOrNull(r.pauseReason),
     resumesAt: numOrNull(r.resumesAt),
     dailySpend: ds ? { last24hUsd: num(ds.last24hUsd), capUsd: num(ds.capUsd) } : undefined,
+    timeScale: scaleOf(r.timeScale),
   };
 }
 
@@ -187,6 +190,7 @@ export function normLife(v: unknown): LifeRecord | null {
     inherited: v.inherited === true,
     traitSource: normTraitSource(v.traitSource),
     bornAt: num(v.bornAt),
+    timeScale: scaleOf(v.timeScale),
     ageAtBirth: numOrNull(v.ageAtBirth),
     birthX: numOrNull(v.birthX),
     birthY: numOrNull(v.birthY),
@@ -248,6 +252,7 @@ export function normDeath(v: unknown): DeathRecord | null {
     generation: num(v.generation, 1),
     bornAt: num(v.bornAt),
     diedAt: num(v.diedAt),
+    timeScale: scaleOf(v.timeScale),
     ageAtDeath: numOrNull(v.ageAtDeath),
     deathReason: strOrNull(v.deathReason),
     traits: normTraits(v.traits),

@@ -63,7 +63,7 @@ export class RunController extends EventEmitter {
     mkdirSync(researchDir, { recursive: true });
     this.spend = new SpendLedger({ file: path.join(researchDir, "spend.jsonl") });
     this.spend.load();
-    this.lives = new LifeStore({ logDir: cfg.logDir, dims: cfg.traitDims, mutationSd: cfg.traitMutationSd, traitSource: cfg.traitSource });
+    this.lives = new LifeStore({ logDir: cfg.logDir, dims: cfg.traitDims, mutationSd: cfg.traitMutationSd, traitSource: cfg.traitSource, timeScale: cfg.timeScale });
     const n = this.lives.load();
     this.lives.startTimers();
     console.log(`research: ${n} lives loaded; $${this.spend.spent().toFixed(2)} spent in the last 24h${cfg.continuous ? "; CONTINUOUS mode" : ""}`);

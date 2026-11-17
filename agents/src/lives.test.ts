@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { LifeBook, classifyAction, computeLineages, presumedEndAt, toRecord } from "./lives.ts";
+import { LifeBook, classifyAction, computeLineages, presumedEndAt, toDeath, toRecord, yearMsOf } from "./lives.ts";
 import { seededRng } from "./traits.ts";
 import { FakeEvents } from "./test-helpers.ts";
 
@@ -227,4 +227,37 @@ test("age at death is capped at 60 (live data had 82 and 84 after a server stall
   const b2 = book();
   b2.load(stored);
   assert.equal(b2.get("run1:11")!.ageAtDeath, 60);
+});
+
+test("time scale: each life keeps the k it was born under; presumedEnd and reconnect ages use it; old records = 1", () => {
+  const f = new FakeEvents();
+  const slow = new LifeBook({ dims: DIMS, mutationSd: 0.15, traitSource: "mock", rng: seededRng(1), timeScale: 3 });
+  slow.apply("slowRun", f.eve("a01", 10));
+  const eve = slow.get("slowRun:10")!;
+  assert.equal(eve.timeScale, 3);
+  assert.equal(yearMsOf(eve), 180_000);
+  assert.equal(toRecord(eve).timeScale, 3);
+  // Eve (age 14) lost: may live on for 46 more game years of 3 wall minutes each
+  slow.markLost(() => true, f.t);
+  assert.equal(presumedEndAt(eve), eve.bornAt + 46 * 180_000);
+  assert.equal(toRecord(eve).presumedEndAt, eve.bornAt + 46 * 180_000);
+
+  // reconnect 10 wall minutes later at k=3: 14 + 3.33 years (k=1 would expect 24)
+  const b = new LifeBook({ dims: DIMS, mutationSd: 0.15, traitSource: "mock", rng: seededRng(1), timeScale: 3 });
+  b.apply(R, f.eve("a01", 20));
+  f.wait(10 * 60_000);
+  b.apply(R, f.ev("birth", "a01", 20, { playerId: 20, motherId: null, eve: true, generation: 1, age: 17.4 }));
+  assert.equal(b.lives.size, 1, "same body under the life's own clock");
+
+  // a record written before lives carried a time scale loads as k = 1, next to a k = 3 life
+  const { timeScale: _drop, ...old } = { ...eve, lifeId: "old:1", runId: "old", playerId: 1 };
+  const mixed = book();
+  mixed.load(old as typeof eve);
+  mixed.load({ ...eve });
+  assert.equal(mixed.get("old:1")!.timeScale, 1);
+  assert.equal(presumedEndAt(mixed.get("old:1")!), eve.bornAt + 46 * 60_000);
+  assert.equal(presumedEndAt(mixed.get("slowRun:10")!), eve.bornAt + 46 * 180_000);
+
+  slow.apply("slowRun", f.death("a01", 10, 40));
+  assert.equal(toDeath(slow.get("slowRun:10")!).timeScale, 3);
 });

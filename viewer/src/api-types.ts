@@ -58,6 +58,11 @@ export interface RunInfo {
   dailySpend?: { last24hUsd: number; capUsd: number };
   /** LLM provider health (see LlmStatus). Always sent by the agents service. */
   llmStatus?: LlmStatus;
+  /**
+   * Game clock slowdown k (TIME_SCALE): one game year = 60 s x timeScale of
+   * wall time (stock OHOL: 1). Always sent by the agents service; treat missing as 1.
+   */
+  timeScale?: number;
 }
 
 /**
@@ -318,6 +323,12 @@ export interface LifeRecord {
   traitSource: TraitSource;
   /** ms epoch */
   bornAt: number;
+  /**
+   * game clock slowdown k in force when this life was born (RunInfo.timeScale):
+   * one game year of this life = 60 s x timeScale of wall time. Lives from
+   * different runs can differ. Always sent by the agents service; older records = 1.
+   */
+  timeScale?: number;
   /** in-game age at birth (0 for babies, ~14 for Eves); null if unknown */
   ageAtBirth: number | null;
   birthX: number | null;
@@ -333,7 +344,7 @@ export interface LifeRecord {
    * still become a mother, until presumedEndAt.
    */
   lostAt: number | null;
-  /** latest time a lost character can still be alive (birth + rest of a 60-year lifespan); null if not lost */
+  /** latest time a lost character can still be alive (birth + rest of a 60-year lifespan, in this life's timeScale); null if not lost */
   presumedEndAt: number | null;
   /** alive = being played; dead = observed death; lost = see lostAt */
   status: "alive" | "dead" | "lost";
@@ -417,6 +428,8 @@ export interface DeathRecord {
   generation: number;
   bornAt: number;
   diedAt: number;
+  /** as LifeRecord.timeScale. Always sent by the agents service; missing = 1. */
+  timeScale?: number;
   ageAtDeath: number | null;
   deathReason: string | null;
   traits: Traits | null;

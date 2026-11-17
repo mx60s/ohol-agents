@@ -30,8 +30,28 @@ import {
 
 // ------------------------------------------------------------------ constants
 
-/** OHOL: one game year per real minute */
-export const YEAR_MS = 60_000;
+/** stock OHOL: one game year per real minute (TIME_SCALE 1) */
+export const BASE_YEAR_MS = 60_000;
+/** @deprecated stock year only; use yearMs(life), since runs can slow the game clock (TIME_SCALE) */
+export const YEAR_MS = BASE_YEAR_MS;
+
+/** game clock slowdown k of a life (LifeRecord.timeScale); missing / invalid = 1 (records before it existed) */
+export function timeScaleOf(l: Pick<LifeRecord, "timeScale">): number {
+  const k = l.timeScale;
+  return typeof k === "number" && Number.isFinite(k) && k > 0 ? k : 1;
+}
+
+/** wall ms per game year of this life: 60 s x its timeScale */
+export function yearMs(l: Pick<LifeRecord, "timeScale">): number {
+  return BASE_YEAR_MS * timeScaleOf(l);
+}
+
+/** shortest game year among these lives (stock if none): how often ages can change by a year */
+export function shortestYearMs(lives: readonly Pick<LifeRecord, "timeScale">[]): number {
+  let m = Infinity;
+  for (const l of lives) m = Math.min(m, yearMs(l));
+  return Number.isFinite(m) ? m : BASE_YEAR_MS;
+}
 /** OHOL adulthood (fertile, can raise children) */
 export const ADULT_AGE = 14;
 /** OHOL old-age death */
@@ -76,7 +96,7 @@ export function startAge(l: LifeRecord): number {
 
 /** game age at wall-clock time t, from birth time (capped to the 60-year lifespan) */
 export function ageAt(l: LifeRecord, t: number): number {
-  return Math.min(LIFESPAN_YEARS, Math.max(0, startAge(l) + (t - l.bornAt) / YEAR_MS));
+  return Math.min(LIFESPAN_YEARS, Math.max(0, startAge(l) + (t - l.bornAt) / yearMs(l)));
 }
 
 /**
@@ -100,7 +120,7 @@ export type AdultOutcome = "yes" | "no" | "too-young" | "lost" | "born-adult";
 export function adultOutcome(l: LifeRecord, now: number): AdultOutcome {
   const a0 = startAge(l);
   if (a0 >= ADULT_AGE) return "born-adult";
-  if (a0 + (now - l.bornAt) / YEAR_MS < ADULT_AGE) return "too-young";
+  if (a0 + (now - l.bornAt) / yearMs(l) < ADULT_AGE) return "too-young";
   const o = observedAge(l, now);
   if (o.age >= ADULT_AGE) return "yes";
   return o.event ? "no" : "lost";
@@ -354,7 +374,7 @@ export interface Q2Result {
 }
 
 /** her children can no longer change: she died, or she is (would be, if lost) past FERTILE_END now */
-const fertilityClosed = (l: LifeRecord, now: number) => l.status === "dead" || startAge(l) + (now - l.bornAt) / YEAR_MS >= FERTILE_END;
+const fertilityClosed = (l: LifeRecord, now: number) => l.status === "dead" || startAge(l) + (now - l.bornAt) / yearMs(l) >= FERTILE_END;
 
 /**
  * Women observed past ADULT_AGE (incl. Eves). Children = our recorded lives whose mother she is.
