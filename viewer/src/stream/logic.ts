@@ -321,3 +321,37 @@ export function recentOf(events: readonly RunEvent[], agentId: string | null | u
   }
   return out;
 }
+
+// ================================================================== headline numbers
+
+export interface HeadlineNumbers {
+  alive: number;
+  births: number;
+  deaths: number;
+  /** deepest generation reached this run */
+  generation: number;
+}
+
+/**
+ * Headline tiles. Births, deaths and the deepest generation come from the run's life
+ * records (one per life, the same source as the website), so the stream and the site
+ * agree; the server's running counters count every birth/death *event* (re-sent events
+ * included) and its maxGeneration is only the deepest among the living. Falls back to the
+ * counters until the lives have loaded. `alive` is always the live count.
+ */
+export function headlineNumbers(
+  stats: { alive: number; totalBirths: number; totalDeaths: number; maxGeneration: number } | null | undefined,
+  lives: readonly { runId: string; status: string; generation: number }[],
+  runId: string | null | undefined,
+): HeadlineNumbers {
+  const alive = stats?.alive ?? 0;
+  const run = runId ? lives.filter((l) => l.runId === runId) : [];
+  if (!run.length) return { alive, births: stats?.totalBirths ?? 0, deaths: stats?.totalDeaths ?? 0, generation: stats?.maxGeneration ?? 0 };
+  let deaths = 0;
+  let generation = 0;
+  for (const l of run) {
+    if (l.status === "dead") deaths++;
+    if (Number.isFinite(l.generation) && l.generation > generation) generation = l.generation;
+  }
+  return { alive, births: run.length, deaths, generation: Math.max(generation, stats?.maxGeneration ?? 0) };
+}

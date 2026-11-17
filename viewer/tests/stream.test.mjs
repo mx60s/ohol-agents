@@ -9,6 +9,7 @@ import {
   cameraStep,
   fanOut,
   focusTransition,
+  headlineNumbers,
   latestNarrations,
   objectIdsByName,
   parseHeld,
@@ -164,4 +165,19 @@ test("narrations and per-agent recents", () => {
   assert.deepEqual(recentOf(events, "a1", "say", 0, 4).map((e) => e.text), ["BYE", "HI"]);
   assert.deepEqual(recentOf(events, "a1", "say", events[3].t, 4).map((e) => e.text), ["BYE"]);
   assert.deepEqual(recentOf(events, null, "say", 0, 4), []);
+});
+
+test("headlineNumbers: births/deaths/generation from this run's lives, counters as fallback", () => {
+  const stats = { alive: 4, totalBirths: 165, totalDeaths: 157, maxGeneration: 2 };
+  const lives = [
+    { runId: "r1", status: "dead", generation: 1 },
+    { runId: "r1", status: "dead", generation: 4 },
+    { runId: "r1", status: "alive", generation: 2 },
+    { runId: "old", status: "dead", generation: 9 },
+  ];
+  assert.deepEqual(headlineNumbers(stats, lives, "r1"), { alive: 4, births: 3, deaths: 2, generation: 4 });
+  // lives not loaded yet / other run only: the server counters
+  assert.deepEqual(headlineNumbers(stats, [], "r1"), { alive: 4, births: 165, deaths: 157, generation: 2 });
+  assert.deepEqual(headlineNumbers(stats, lives, "r2"), { alive: 4, births: 165, deaths: 157, generation: 2 });
+  assert.deepEqual(headlineNumbers(null, [], null), { alive: 0, births: 0, deaths: 0, generation: 0 });
 });

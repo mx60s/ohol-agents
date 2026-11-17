@@ -5,7 +5,7 @@ import type { AgentView, LifeRecord, PlayerView, RunEvent } from "../api-types.t
 import { getClient, useLives, useMap, useNow, useObjectNames, useWorldState } from "../data/index.ts";
 import { ageStage, deathReasonText, displayName, formatAge, formatRelative, PersonPortrait } from "../shared/index.ts";
 import { Sticker, Wordmark } from "../theme/index.ts";
-import { biomeName, latestNarrations, objectIdsByName, recentOf, runTimeParts, selectTicker, shortAgo, traitTags, warmthLabel, type TickerItem } from "../stream/logic.ts";
+import { biomeName, headlineNumbers, latestNarrations, objectIdsByName, recentOf, runTimeParts, selectTicker, shortAgo, traitTags, warmthLabel, type TickerItem } from "../stream/logic.ts";
 import { WorldCamera, type Bubble } from "../stream/WorldCamera.tsx";
 import "../stream/stream.css";
 import { mount } from "./mount.tsx";
@@ -133,7 +133,7 @@ function Stream() {
   return (
     <div className="stage-fit" style={{ transform: `scale(${scale})` }}>
       <div className="frame">
-        <Headline state={state} now={serverNow} />
+        <Headline state={state} lives={lives.lives} now={serverNow} />
         <section className="cam" aria-label="camera">
           <WorldCamera
             key={w.runId ?? "none"}
@@ -185,8 +185,8 @@ function Stream() {
 
 // ------------------------------------------------------------------ headline
 
-function Headline({ state, now }: { state: ReturnType<typeof useWorldState>["state"]; now: number }) {
-  const s = state?.stats;
+function Headline({ state, lives, now }: { state: ReturnType<typeof useWorldState>["state"]; lives: LifeRecord[]; now: number }) {
+  const s = useMemo(() => (state ? headlineNumbers(state.stats, lives, state.run.id) : null), [state, lives]);
   const [big, small] = runTimeParts(state ? now - state.run.startedAt : 0);
   return (
     <header className="top">
@@ -202,16 +202,16 @@ function Headline({ state, now }: { state: ReturnType<typeof useWorldState>["sta
           <div className="k">♥ Players</div>
         </div>
         <div className="chip">
-          <div className="n">{s?.totalBirths ?? 0}</div>
+          <div className="n">{s?.births ?? 0}</div>
           <div className="k">Births</div>
         </div>
         <div className="chip dead">
-          <div className="n">{s?.totalDeaths ?? 0}</div>
+          <div className="n">{s?.deaths ?? 0}</div>
           <div className="k">Deaths</div>
         </div>
         <div className="chip gen">
           <div className="n">
-            {s?.maxGeneration ?? 0} <small>deepest</small>
+            {s?.generation ?? 0} <small>deepest</small>
           </div>
           <div className="k">Generations</div>
         </div>
