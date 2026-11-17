@@ -116,6 +116,9 @@ export function buildNarratorInput(agents: AgentView[], events: RunEvent[], hist
         `, holding ${quoteData(a.held, 40)}, at (${a.x}, ${a.y})${moved}; near: ${near.length ? near.join(", ") : "no one"}; goal: ${quoteData(a.goal, 120)}`,
     );
   }
+  // one entry per life otherwise, forever (always-on)
+  const aliveKeys = new Set(alive.map((a) => `${a.agentId}:${a.playerId}`));
+  for (const k of lastPos.keys()) if (!aliveKeys.has(k)) lastPos.delete(k);
   const gone = agents.filter((a) => a.status !== "alive").length;
   if (gone) L.push(`(${gone} slot(s) between lives)`);
 

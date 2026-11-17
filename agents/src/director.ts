@@ -106,6 +106,8 @@ export class Director {
       const v = views.find((a) => a.agentId === e.agentId);
       const life = v ? lifeIdOf(v) : null;
       if (life) this.deadLives.add(life);
+      // only recent deaths matter (a slot's next life has a new id); don't grow forever
+      if (this.deadLives.size > 500) this.deadLives = new Set([...this.deadLives].slice(-250));
       if (e.agentId === this.focus.agentId && this.deathAt == null) {
         this.deathAt = t;
         const who = cleanPhrase(e.name, 40) || "Our character";
