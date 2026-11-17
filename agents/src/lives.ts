@@ -29,6 +29,11 @@ export function emptyActivity(): LifeActivity {
   };
 }
 
+/** Ages are 0..60 in OHOL; anything above is wall-clock drift (stalled server, sleeping host). */
+export function clampAge(age: number): number {
+  return Math.round(Math.min(LIFESPAN_YEARS, Math.max(0, age)) * 100) / 100;
+}
+
 export function lifeIdOf(runId: string, playerId: number) {
   return `${runId}:${playerId}`;
 }
@@ -166,6 +171,8 @@ export class LifeBook {
 
   /** Insert or replace a stored record (rebuild from disk). Children links are taken as stored. */
   load(l: LifeCore) {
+    // records written before ages were capped
+    if (l.ageAtDeath != null && l.ageAtDeath > LIFESPAN_YEARS) l.ageAtDeath = LIFESPAN_YEARS;
     const prev = this.lives.get(l.lifeId);
     this.lives.set(l.lifeId, l);
     if (!prev) {
@@ -215,7 +222,7 @@ export class LifeBook {
         if (life.diedAt == null) {
           life.diedAt = ev.t;
           const age = Number(ev.data?.age);
-          life.ageAtDeath = Number.isFinite(age) ? Math.round(age * 100) / 100 : null;
+          life.ageAtDeath = Number.isFinite(age) ? clampAge(age) : null;
           const reason = ev.data?.reason;
           life.deathReason = typeof reason === "string" ? reason.replace(/^reason_/, "") : null;
           important = true;
@@ -301,7 +308,7 @@ export class LifeBook {
       generation: gen ?? (mother ? mother.generation + 1 : 1),
       traits, inherited, traitSource: this.opts.traitSource,
       bornAt: ev.t,
-      ageAtBirth: age != null ? Math.round(age * 100) / 100 : null,
+      ageAtBirth: age != null ? clampAge(age) : null,
       birthX: num(d.x), birthY: num(d.y),
       diedAt: null, ageAtDeath: null, deathReason: null, lostAt: null,
       childLifeIds: [],

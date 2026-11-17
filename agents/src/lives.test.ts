@@ -156,3 +156,15 @@ test("a lost mother from an earlier run can still pass on traits", () => {
   b.apply("new", f.child("a02", 12, 10));
   assert.equal(b.get("new:12")!.inherited, false);
 });
+
+test("age at death is capped at 60 (live data had 82 and 84 after a server stall); old records are repaired on load", () => {
+  const b = book();
+  const f = new FakeEvents();
+  b.apply(R, f.eve("a01", 10));
+  b.apply(R, f.death("a01", 10, 84.33868, "reason_age"));
+  assert.equal(b.get("run1:10")!.ageAtDeath, 60);
+  const stored = { ...b.get("run1:10")!, lifeId: "run1:11", playerId: 11, ageAtDeath: 82.06 };
+  const b2 = book();
+  b2.load(stored);
+  assert.equal(b2.get("run1:11")!.ageAtDeath, 60);
+});
