@@ -250,8 +250,8 @@ for c in CANDS:
 
 # ---------------------------------------------------------------- budget: long run length
 import os
-BUDGET = {"total": float(os.environ.get("BUDGET_TOTAL", 0)), "stipend": float(os.environ.get("BUDGET_STIPEND", 0)), "claude_code": float(os.environ.get("BUDGET_TOOLS", 0)), "reserve_other": float(os.environ.get("BUDGET_RESERVE", 0))}  # private; set via env
-BUDGET["compute"] = BUDGET["total"] - BUDGET["stipend"] - BUDGET["claude_code"] - BUDGET["reserve_other"]
+BUDGET = {"total": float(os.environ.get("BUDGET_TOTAL", 0)), "personnel": float(os.environ.get("BUDGET_PERSONNEL", 0)), "claude_code": float(os.environ.get("BUDGET_TOOLS", 0)), "reserve_other": float(os.environ.get("BUDGET_RESERVE", 0))}  # private; set via env
+BUDGET["compute"] = BUDGET["total"] - BUDGET["personnel"] - BUDGET["claude_code"] - BUDGET["reserve_other"]
 PILOTS = 400        # includes the $200 now: calibration runs per candidate model
 CONTINGENCY = 0.15
 plan = {}
