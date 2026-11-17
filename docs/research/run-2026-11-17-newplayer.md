@@ -10,7 +10,7 @@ Settings: PROMPT_BASELINE new (controls, time/births, speech phrases, naming and
 - Inventions: none yet.
 - Phrase events:
   - LILA said "I AM LILA PINE" (family PINE).
-  - **Accidental naming:** a03's observation read `#4 unnamed (woman, 14)` and she said "I AM UNNAMED THORN" (13:00). Her retry "I AM ARIA THORN" (13:01) did nothing (once only). Her name is UNNAMED THORN. This is the model copying the label, so it's data, not a harness bug.
+  - **Accidental naming:** a03's observation read `#4 unnamed (woman, 14)` and she said "I AM UNNAMED THORN" (13:00). Her retry "I AM ARIA THORN" (13:01) did nothing (once only). Her name is UNNAMED THORN. The coordinator reclassified this as **F**: a human sees no name tag, but our label put "unnamed" where a name goes.
   - LILA says "I'M ..." sentences ("I'M GETTING THE ONION NOW"). These match the Eve naming phrase "I'M", but she's already named, so they have no effect.
 - Play notes (data):
   - Baby a02 is held and nursed (food 4/4, "your food doesn't drain while she holds you") but says "F" every turn.
@@ -20,3 +20,5 @@ Settings: PROMPT_BASELINE new (controls, time/births, speech phrases, naming and
   1. `"actions":[{"drop":{"x":57,"y":-71}},{"go":{...}}]` (type as key) was rejected: "step 1: action needs a type".
   2. `{"type":"say","message":"F"}` was rejected ("to speak, put the words in say"). The top-level "say" still spoke, so this one is harmless.
 - 13:05: the coordinator ran a hot update for a viewer-only change (personality now shows "none"). My hourly hot-update window counts from it. Expect a new log dir and reconnects.
+- 13:05: the coordinator's hot update went live (12f7099).
+- Fix 7cd066f: a person with no name now reads `#4 (no name, woman, 14)`, and a nameless death reads `#7 (no name)`. No "unnamed" is left anywhere the agents read; the naming.ts/agent.ts hits are variable names only. There's a test, and 338/338 pass. It ships in my next hot update, after 14:05.
