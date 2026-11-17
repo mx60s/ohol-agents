@@ -26,6 +26,24 @@ const images = new Map<number, HTMLImageElement>();
 const ready = new Set<number>();
 const failed = new Set<number>();
 const variants = new Map<string, HTMLCanvasElement>();
+/** Tinted / hair-recoloured sprite copies are an LRU: every new life (hair colour) and every elder age step adds some, so an always-on page must not keep them all. */
+const MAX_VARIANTS = 800;
+function variantGet(key: string): HTMLCanvasElement | undefined {
+  const c = variants.get(key);
+  if (c) {
+    variants.delete(key);
+    variants.set(key, c);
+  }
+  return c;
+}
+function variantSet(key: string, c: HTMLCanvasElement): void {
+  variants.set(key, c);
+  while (variants.size > MAX_VARIANTS) {
+    const oldest = variants.keys().next().value;
+    if (oldest === undefined) break;
+    variants.delete(oldest);
+  }
+}
 const listeners = new Set<() => void>();
 const groundImages = new Map<string, HTMLImageElement>();
 
@@ -119,7 +137,7 @@ function canvasFor(img: HTMLImageElement): [HTMLCanvasElement, CanvasRenderingCo
 /** Colour-multiplied copy of a sprite (the game's per-layer `color=`), cached. */
 function tinted(id: number, img: HTMLImageElement, hex: string): HTMLCanvasElement {
   const key = `${id}|c|${hex}`;
-  let c = variants.get(key);
+  let c = variantGet(key);
   if (c) return c;
   const [cv, g] = canvasFor(img);
   g.drawImage(img, 0, 0);
@@ -128,7 +146,7 @@ function tinted(id: number, img: HTMLImageElement, hex: string): HTMLCanvasEleme
   g.fillRect(0, 0, cv.width, cv.height);
   g.globalCompositeOperation = "destination-in";
   g.drawImage(img, 0, 0);
-  variants.set(key, cv);
+  variantSet(key, cv);
   c = cv;
   return c;
 }
@@ -136,7 +154,7 @@ function tinted(id: number, img: HTMLImageElement, hex: string): HTMLCanvasEleme
 /** Hair-recoloured copy of a sprite, cached per tint. */
 function hairRecolored(id: number, img: HTMLImageElement, tint: string, multiply: boolean): HTMLCanvasElement {
   const key = `${id}|h|${tint}|${multiply ? 1 : 0}`;
-  const hit = variants.get(key);
+  const hit = variantGet(key);
   if (hit) return hit;
   const [cv, g] = canvasFor(img);
   g.drawImage(img, 0, 0);
@@ -145,7 +163,7 @@ function hairRecolored(id: number, img: HTMLImageElement, tint: string, multiply
   const rgb: [number, number, number] = [0, 2, 4].map((i) => Number.parseInt(t.slice(i, i + 2), 16) / 255) as [number, number, number];
   recolorHairPixels(data.data, cv.width, cv.height, rgb, { multiply });
   g.putImageData(data, 0, 0);
-  variants.set(key, cv);
+  variantSet(key, cv);
   return cv;
 }
 
