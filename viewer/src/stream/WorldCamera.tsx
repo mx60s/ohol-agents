@@ -3,9 +3,10 @@
 // name labels and speech bubbles positioned every frame.
 //
 // One requestAnimationFrame loop; it only repaints when something moved (camera,
-// a walking figure, a fade, freshly loaded sprites, new data), so an idle scene
-// costs next to nothing in OBS. All per-player state is pruned to the players
-// currently in view; the map index is bounded to a window around the camera.
+// a walking figure in view, a fade, freshly loaded sprites, new data), at most
+// MAX_FPS times a second, so an idle scene costs next to nothing in OBS. All
+// per-player state is pruned to the players currently in view; the map index is
+// bounded to a window around the camera.
 
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { LifeRecord, MapCellTuple, PlayerView } from "../api-types.ts";
@@ -23,6 +24,8 @@ const FOCUS_DROP = 0.55;
 const WINDOW = 40;
 const FADE_MS = 260;
 const GHOST_MS = 2600;
+/** repaint cap: the overlay streams at 30 fps, and a full repaint is the costly part of a frame */
+const MAX_FPS = 30;
 
 export interface Bubble {
   key: string;
@@ -262,6 +265,7 @@ function WorldCameraImpl(props: CameraProps) {
     let raf = 0;
     let last = performance.now();
     let lastCamKey = "";
+    let lastDraw = -Infinity;
     const screen = new Map<number, { x: number; y: number; head: number }>();
 
     const frame = () => {
@@ -276,11 +280,11 @@ function WorldCameraImpl(props: CameraProps) {
       // positions (with crowd fan-out), and the camera target
       const fan = fanOut(P.players);
       const pos = new Map<number, { x: number; y: number }>();
-      let moving = false;
+      const walking: number[] = [];
       for (const p of P.players) {
         const m = mm.get(p.id);
         if (!m) continue;
-        if (now < m.t0 + m.dur) moving = true;
+        if (now < m.t0 + m.dur) walking.push(p.id);
         const s = sampleMotion(m, now);
         pos.set(p.id, { x: s.x + (fan.get(p.id) ?? 0), y: s.y });
       }
@@ -298,9 +302,25 @@ function WorldCameraImpl(props: CameraProps) {
         pendingSnap.current = false;
       } else if (target && cam.current) cam.current = cameraStep(cam.current, target, dt);
       const c = cam.current;
+      // only walks inside the view (plus a margin) need repaints; off-screen walkers cost nothing
+      let moving = false;
+      if (c) {
+        const hx = W / 2 / CELL + 2;
+        const hy = H / 2 / CELL + 3;
+        for (const id of walking) {
+          const q = pos.get(id)!;
+          if (Math.abs(q.x - c.x) <= hx && Math.abs(q.y - c.y) <= hy) {
+            moving = true;
+            break;
+          }
+        }
+      }
       const ghostAlive = !!g && P.focusDead && now - g.t0 < GHOST_MS + 400;
       const camKey = c ? `${c.x.toFixed(4)},${c.y.toFixed(4)},${W},${H}` : "none";
       if (!dirty.current && !moving && camKey === lastCamKey && !ghostAlive) return;
+      // walking and panning repaint at most MAX_FPS (a full-scene repaint is the expensive part)
+      if (now - lastDraw < 1000 / MAX_FPS - 2) return;
+      lastDraw = now;
       dirty.current = false;
       lastCamKey = camKey;
 
