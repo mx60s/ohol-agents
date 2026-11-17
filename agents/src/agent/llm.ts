@@ -34,6 +34,10 @@ export interface LlmResult {
    * or LLM_CAPTURE_REASONING=0. Untrusted model output, like `text`.
    */
   reasoningText?: string | null;
+  /** ms from request to the first streamed token (LLM_STREAM=1); null when not streamed */
+  ttftMs?: number | null;
+  /** the upstream provider that served the call (OpenRouter's top-level `provider`), if reported */
+  provider?: string | null;
 }
 
 /** max chars of reasoning written per llm.jsonl line */
@@ -48,7 +52,7 @@ export function llmLogFields(r: LlmResult) {
   return {
     latencyMs: r.latencyMs, promptTokens: r.promptTokens, completionTokens: r.completionTokens,
     cachedTokens: r.cachedTokens ?? 0, cacheWriteTokens: r.cacheWriteTokens ?? 0, reasoningTokens: r.reasoningTokens ?? 0,
-    costUsd: r.costUsd, model: r.model,
+    costUsd: r.costUsd, model: r.model, provider: r.provider ?? null, ttftMs: r.ttftMs ?? null,
     ...(r.reasoningText ? { reasoning: r.reasoningText.slice(0, REASONING_LOG_MAX_CHARS) } : {}),
   };
 }
@@ -253,11 +257,12 @@ export class Llm {
    * `extra`: optional provider fields merged into the request (e.g. OpenRouter
    * `reasoning`); dropped along with response_format if the provider rejects the request (400).
    */
-  async chat(messages: ChatMessage[], opts: { maxTokens?: number; model?: string; json?: boolean; extra?: Record<string, unknown> } = {}): Promise<LlmResult> {
+  async chat(messages: ChatMessage[], opts: ChatOptions = {}): Promise<LlmResult> {
     if (this.overRunBudget || this.pausedReason != null) throw new Error(`LLM calls stopped: ${this.pausedReason ?? "run spend cap reached"}`);
     if (!this.health.begin()) throw new Error(`LLM backing off after errors: ${this.health.status().lastError ?? "unavailable"}`);
     const t0 = Date.now();
     const model = opts.model ?? this.cfg.llmModel;
+    const stream = this.cfg.llmStream === true;
     const body: Record<string, unknown> = {
       model,
       messages: wireMessages(messages, model, this.cfg.llmPromptCache ?? true),
@@ -265,6 +270,10 @@ export class Llm {
       temperature: 0.8,
       ...(opts.json === false ? {} : { response_format: { type: "json_object" } }),
       usage: { include: true },
+      // routing/reasoning config is for the agents' model only; overhead models (narrator, director, story) keep defaults
+      ...requestOptions(model === this.cfg.llmModel ? this.cfg : {}, opts),
+      ...(stream ? { stream: true, stream_options: { include_usage: true } } : {}),
+      // agent-supplied fields (e.g. the reasoning cap) win over config defaults
       ...(opts.extra ?? {}),
     };
     let lastErr: unknown;
@@ -295,7 +304,7 @@ export class Llm {
           }
           throw new LlmHttpError(res.status, errorMessage(errText), retryAfterMs(res.headers.get("retry-after")));
         }
-        const j: any = await res.json();
+        const { j, ttftMs } = stream ? await readStream(res, t0) : { j: (await res.json()) as any, ttftMs: null };
         const message = j.choices?.[0]?.message;
         const text: string = message?.content ?? "";
         const u = j.usage ?? {};
@@ -316,6 +325,8 @@ export class Llm {
           cacheWriteTokens: Number(u.prompt_tokens_details?.cache_write_tokens) || 0,
           reasoningTokens: Number(u.completion_tokens_details?.reasoning_tokens) || 0,
           reasoningText: this.cfg.llmCaptureReasoning === false ? null : reasoningOf(message),
+          ttftMs,
+          provider: typeof j.provider === "string" ? j.provider : null,
         };
       } catch (e) {
         lastErr = e;
@@ -330,6 +341,101 @@ export class Llm {
     this.health.failure(lastErr);
     throw lastErr;
   }
+}
+
+/**
+ * Read an SSE chat-completions stream into the non-streaming response shape
+ * ({ model, provider, choices: [{ message, finish_reason }], usage }), so the
+ * caller parses both the same way. ttftMs = first content or reasoning delta.
+ */
+export async function readStream(res: Response, t0: number): Promise<{ j: any; ttftMs: number | null }> {
+  let content = "";
+  let reasoning = "";
+  const details: any[] = [];
+  let ttftMs: number | null = null;
+  const j: any = { choices: [{ message: {}, finish_reason: null }] };
+  const decoder = new TextDecoder();
+  let buf = "";
+  const handle = (line: string) => {
+    if (!line.startsWith("data:")) return; // ": OPENROUTER PROCESSING" keep-alives, blank lines
+    const data = line.slice(5).trim();
+    if (!data || data === "[DONE]") return;
+    let c: any;
+    try {
+      c = JSON.parse(data);
+    } catch {
+      return;
+    }
+    if (c.error) {
+      const code = Number(c.error.code);
+      throw new LlmHttpError(Number.isFinite(code) && code >= 400 ? code : 502, String(c.error.message ?? "stream error").slice(0, 200));
+    }
+    if (c.model) j.model = c.model;
+    if (typeof c.provider === "string") j.provider = c.provider;
+    if (c.usage) j.usage = c.usage;
+    const ch = c.choices?.[0];
+    if (!ch) return;
+    const d = ch.delta ?? {};
+    const got = (typeof d.content === "string" && d.content) || (typeof d.reasoning === "string" && d.reasoning) || (Array.isArray(d.reasoning_details) && d.reasoning_details.length);
+    if (got && ttftMs == null) ttftMs = Date.now() - t0;
+    if (typeof d.content === "string") content += d.content;
+    if (typeof d.reasoning === "string") reasoning += d.reasoning;
+    if (Array.isArray(d.reasoning_details)) details.push(...d.reasoning_details);
+    if (ch.finish_reason) j.choices[0].finish_reason = ch.finish_reason;
+  };
+  for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+    buf += decoder.decode(chunk, { stream: true });
+    let i;
+    while ((i = buf.indexOf("\n")) >= 0) {
+      handle(buf.slice(0, i).replace(/\r$/, ""));
+      buf = buf.slice(i + 1);
+    }
+  }
+  if (buf) handle(buf);
+  j.choices[0].message = { role: "assistant", content, ...(reasoning ? { reasoning } : {}), ...(details.length ? { reasoning_details: details } : {}) };
+  return { j, ttftMs };
+}
+
+/** Per-call options. reasoning / provider override the config (LLM_REASONING_EFFORT, LLM_PROVIDER_*); null = send none. */
+export interface ChatOptions {
+  maxTokens?: number;
+  model?: string;
+  json?: boolean;
+  /** OpenRouter `reasoning` object, e.g. { effort: "low" } or { max_tokens: 200 } */
+  reasoning?: Record<string, unknown> | null;
+  /** OpenRouter `provider` routing object, e.g. { sort: "throughput" } */
+  provider?: Record<string, unknown> | null;
+  /** extra provider fields merged last into the request (dropped on a 400 like response_format) */
+  extra?: Record<string, unknown>;
+}
+
+/**
+ * OpenRouter request extras from config, added only when set (so a plain
+ * OpenAI-compatible endpoint sees an unchanged request):
+ * - LLM_REASONING_EFFORT -> reasoning: { effort } ("off" is sent as "none";
+ *   mandatory-reasoning models reject "none")
+ * - LLM_PROVIDER_SORT / LLM_PROVIDER_ORDER / LLM_PROVIDER_ALLOW_FALLBACKS -> provider: { sort, order, allow_fallbacks }
+ */
+export function requestOptions(
+  cfg: Partial<Pick<Config, "llmReasoningEffort" | "llmProviderSort" | "llmProviderOrder" | "llmProviderAllowFallbacks">>,
+  opts: Pick<ChatOptions, "reasoning" | "provider"> = {},
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  const effort = cfg.llmReasoningEffort?.trim();
+  const reasoning = opts.reasoning !== undefined ? opts.reasoning : effort ? { effort: effort === "off" ? "none" : effort } : null;
+  if (reasoning) out.reasoning = reasoning;
+  let provider = opts.provider !== undefined ? opts.provider : null;
+  if (opts.provider === undefined) {
+    const p: Record<string, unknown> = {};
+    if (cfg.llmProviderSort) p.sort = cfg.llmProviderSort;
+    if (cfg.llmProviderOrder?.length) {
+      p.order = cfg.llmProviderOrder;
+      p.allow_fallbacks = cfg.llmProviderAllowFallbacks !== false;
+    }
+    if (Object.keys(p).length) provider = p;
+  }
+  if (provider) out.provider = provider;
+  return out;
 }
 
 /** Pull the first JSON object out of a model reply. */

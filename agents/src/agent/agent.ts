@@ -311,6 +311,7 @@ export class Agent {
       clock: this.clock,
     });
     if (alerts.length) obs += `\n\n== JUST HAPPENED ==\n${[...new Set(alerts)].map((a) => `- ${a}`).join("\n")}`;
+    const obsBuiltAt = Date.now(); // turn timing for calibration: observation built -> action dispatched
     const messages: ChatMessage[] = [
       { role: "system", content: systemPromptFor(this.cfg) },
       { role: "user", content: obs + "\n\nWhat do you do next? Reply with JSON only." },
@@ -373,7 +374,7 @@ export class Agent {
       this.actionStartedAt = Infinity;
     }
     this.record(desc, result);
-    if (action.type !== "wait") this.ev("action", `${desc} -> ${result}`, { action, ...this.actionData(before) });
+    if (action.type !== "wait") this.ev("action", `${desc} -> ${result}`, { action, turnMs: this.actionStartedAt - obsBuiltAt, ...this.actionData(before) });
   }
 
   /**

@@ -8,7 +8,10 @@
 //   after the start of the previous one, whatever the latency.
 //
 // Babies (age < 2) use BABY_DECISION_INTERVAL_MS instead. A turn that takes
-// longer than the cycle (slow provider, long walk) starts the next one at once.
+// longer than the cycle (slow provider, long walk) starts the next one at once
+// after its action: the loop is sequential (observe -> LLM -> act -> wait), so
+// a cycle shorter than the latency never overlaps turns or queues requests;
+// the agent just decides as fast as the provider allows.
 //
 // Contract for event-driven wake-ups (agent loop, agent/agent.ts): a wake-up
 // may cut the wait short ONLY for a salient event (see SALIENT_WAKE_REASONS),

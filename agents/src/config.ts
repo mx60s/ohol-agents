@@ -122,6 +122,17 @@ export const config = {
   llmPromptCache: env.LLM_PROMPT_CACHE !== "0",
   /** 1 = record the model's reasoning text when the provider returns it (never changes the request) */
   llmCaptureReasoning: env.LLM_CAPTURE_REASONING !== "0",
+  // --- OpenRouter routing and reasoning (sent only when set; see agent/llm.ts requestOptions)
+  /** provider.sort: "throughput" | "latency" | "price"; "" = OpenRouter's default routing */
+  llmProviderSort: env.LLM_PROVIDER_SORT ?? "",
+  /** provider.order: comma-separated provider slugs to try first, e.g. "groq,cerebras" */
+  llmProviderOrder: (env.LLM_PROVIDER_ORDER ?? "").split(",").map((s) => s.trim()).filter(Boolean),
+  /** provider.allow_fallbacks (with an order): 0 = only the listed providers */
+  llmProviderAllowFallbacks: env.LLM_PROVIDER_ALLOW_FALLBACKS !== "0",
+  /** reasoning.effort: "off" (sent as "none") | "minimal" | "low" | "medium" | "high"; "" = the model's default */
+  llmReasoningEffort: env.LLM_REASONING_EFFORT ?? "",
+  /** 1 = stream replies (measures time-to-first-token); the parsed result is the same */
+  llmStream: env.LLM_STREAM === "1",
   // --- always-on mode and research data (see README "Research data")
   continuous,
   /** rolling-24h LLM spend cap across runs and restarts; past it LLM calls pause until the window has room. 0 = off */

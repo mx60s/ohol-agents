@@ -31,6 +31,23 @@ test("cycle is start-to-start: a 1 s model and a 6 s model make the same number 
   assert.equal(decisionWaitMs(cfg, 0, 20, 3000), 5000);
 });
 
+test("cycle shorter than the latency degrades gracefully: next turn right after the action, no overlap, no backlog", () => {
+  const short = { decisionCycleMs: 3000, babyDecisionIntervalMs: 15000 };
+  const starts: number[] = [];
+  let t = 0;
+  while (t < 60_000) {
+    const start = t;
+    starts.push(start);
+    t += 5000 + 1500; // latency 5 s + action 1.5 s, longer than the 3 s cycle
+    const wait = decisionWaitMs(short, start, 20, t);
+    assert.equal(wait, 0);
+    t += wait;
+  }
+  // one turn at a time, each starting exactly when the previous finished: 60 s / 6.5 s
+  assert.equal(starts.length, Math.ceil(60_000 / 6500));
+  for (let i = 1; i < starts.length; i++) assert.equal(starts[i] - starts[i - 1], 6500);
+});
+
 test("babies keep their own interval", () => {
   assert.equal(decisionCycleFor(cfg, 1.5), 15000);
   assert.equal(decisionCycleFor(cfg, 2), 8000);
