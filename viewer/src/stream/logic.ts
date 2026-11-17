@@ -358,3 +358,38 @@ export function headlineNumbers(
   }
   return { alive, births: run.length, deaths, generation: Math.max(generation, stats?.maxGeneration ?? 0) };
 }
+
+// ------------------------------------------------------------------ occlusion (trees in front of the focus)
+
+/** screen box, canvas px (y down) */
+export interface ScreenBox {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+/** an object in front of the focused character that hides part of them is drawn at this alpha */
+export const OCCLUDER_ALPHA = 0.35;
+/**
+ * ...when it covers at least this share of the character's box: a bush grazing a heel or the tip
+ * of a branch crossing a shoulder stays solid; a canopy over the body fades.
+ */
+export const OCCLUDE_MIN_SHARE = 0.12;
+
+/** share of `target`'s area covered by `box` (0..1) */
+export function coverShare(box: ScreenBox, target: ScreenBox): number {
+  const w = Math.min(box.x1, target.x1) - Math.max(box.x0, target.x0);
+  const h = Math.min(box.y1, target.y1) - Math.max(box.y0, target.y0);
+  const area = (target.x1 - target.x0) * (target.y1 - target.y0);
+  return w > 0 && h > 0 && area > 0 ? (w * h) / area : 0;
+}
+
+/**
+ * Alpha to draw an object with: OCCLUDER_ALPHA if it is drawn after the focused character (in
+ * front of them) and covers enough of their on-screen box, else 1 (normal drawing).
+ */
+export function occluderAlpha(obj: ScreenBox | null, focus: ScreenBox | null, drawnAfterFocus: boolean): number {
+  if (!drawnAfterFocus || !obj || !focus) return 1;
+  return coverShare(obj, focus) >= OCCLUDE_MIN_SHARE ? OCCLUDER_ALPHA : 1;
+}

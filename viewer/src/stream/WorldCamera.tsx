@@ -10,10 +10,10 @@
 
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { LifeRecord, MapCellTuple, PlayerView } from "../api-types.ts";
-import { appearanceFor, drawGround, drawObject, drawPerson, getOholAssets, loadOholAssets, onOholSpriteLoaded } from "../ohol/index.ts";
+import { appearanceFor, drawGround, drawObject, drawPerson, getOholAssets, loadOholAssets, objectBounds, onOholSpriteLoaded, personBounds } from "../ohol/index.ts";
 import type { Appearance } from "../ohol/index.ts";
 import { displayName } from "../shared/format.ts";
-import { cameraStep, fanOut, focusTransition, parseHeld, retarget, sampleMotion, type Cam, type Motion } from "./logic.ts";
+import { cameraStep, fanOut, focusTransition, occluderAlpha, parseHeld, retarget, sampleMotion, type Cam, type Motion, type ScreenBox } from "./logic.ts";
 
 /** screen px per world tile (the game uses 128) */
 export const CELL = 112;
@@ -398,23 +398,36 @@ function WorldCameraImpl(props: CameraProps) {
       const focusSx = fid != null && pos.has(fid) ? sx(pos.get(fid)!.x) : null;
       const focusSy = fid != null && pos.has(fid) ? sy(pos.get(fid)!.y) : null;
       const motionOf = (id: number) => mm.get(id);
-      for (const d of list) {
+      const isFocusFig = (f: Figure) => !P.focusDead && fid != null && (f.id === fid || f.carrying.includes(fid));
+      const specOf = (f: Figure) => ({ displayId: f.displayId, age: f.age, facingLeft: motionOf(f.id)?.facingLeft ?? false, heldObjectId: f.heldObjectId, appearance: f.appearance });
+      // the focused figure (or whoever carries them, or their fading ghost): objects drawn after it
+      // that cover it (tree canopies...) are drawn see-through so the character stays visible
+      const fi = list.findIndex((d) => d.kind === "person" && (d.ghost || isFocusFig(d.fig)));
+      const fd = fi >= 0 ? list[fi] : null;
+      const focusBox: ScreenBox | null = fd?.kind === "person" ? personBounds(specOf(fd.fig), fd.sx, fd.sy, SCALE) : null;
+      list.forEach((d, i) => {
         if (d.kind === "obj") {
-          drawObject(ctx, d.id, d.sx, d.sy, SCALE);
-          continue;
+          // cheap pre-check before composing bounds: in front of the focus and within reach of its box
+          const near = focusBox != null && i > fi && d.sx > focusBox.x0 - 3 * CELL && d.sx < focusBox.x1 + 3 * CELL && d.sy - 6 * CELL < focusBox.y1;
+          const a = near ? occluderAlpha(objectBounds(d.id, d.sx, d.sy, SCALE), focusBox, true) : 1;
+          if (a < 1) {
+            ctx.save();
+            ctx.globalAlpha = a;
+            drawObject(ctx, d.id, d.sx, d.sy, SCALE);
+            ctx.restore();
+          } else drawObject(ctx, d.id, d.sx, d.sy, SCALE);
+          return;
         }
         const f = d.fig;
-        const isFocus = !P.focusDead && fid != null && (f.id === fid || f.carrying.includes(fid));
-        if (isFocus && focusSx != null && focusSy != null) focusRing(ctx, d.sx, d.sy);
-        const m = motionOf(f.id);
+        if (isFocusFig(f) && focusSx != null && focusSy != null) focusRing(ctx, d.sx, d.sy);
         ctx.save();
         if (d.ghost) {
           ctx.globalAlpha = d.alpha;
           ctx.filter = "grayscale(1) sepia(.25)";
         }
-        drawPerson(ctx, { displayId: f.displayId, age: f.age, facingLeft: m?.facingLeft ?? false, heldObjectId: f.heldObjectId, appearance: f.appearance }, d.sx, d.sy, SCALE);
+        drawPerson(ctx, specOf(f), d.sx, d.sy, SCALE);
         ctx.restore();
-      }
+      });
       ctx.globalAlpha = 1;
       ctx.filter = "none";
 

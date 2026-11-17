@@ -103,6 +103,51 @@ export function composeObject(m: OholManifest, id: number, opts: ObjectOpts = {}
   return ops;
 }
 
+/** screen-space axis-aligned box (canvas px, y down) */
+export interface Box {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+const CORNERS = [[-1, -1], [1, -1], [1, 1], [-1, 1]] as const;
+
+/**
+ * Screen bounds of the visible pixels of `ops` drawn with the object origin at canvas (x, y), as
+ * render.ts drawOps places them (translate, rotate, scale with flip). Multiplicative sprites
+ * (shadows, tints) are left out: they don't cover anything. null if nothing visible.
+ */
+export function opsBounds(m: Pick<OholManifest, "sprites">, ops: readonly DrawOp[], x: number, y: number, scale: number): Box | null {
+  let x0 = Infinity;
+  let y0 = Infinity;
+  let x1 = -Infinity;
+  let y1 = -Infinity;
+  for (const op of ops) {
+    const sm = m.sprites[op.sprite];
+    if (!sm || sm.m || op.blend === "multiply" || !(sm.vw > 0) || !(sm.vh > 0)) continue;
+    const a = op.rot ? op.rot * 2 * Math.PI : 0;
+    const cos = Math.cos(a);
+    const sin = Math.sin(a);
+    const tx = x + op.x * scale;
+    const ty = y - op.y * scale;
+    const cx = -sm.ax + sm.cx;
+    const cy = -sm.ay + sm.cy;
+    for (const [dx, dy] of CORNERS) {
+      // local (y-down) corner of the visible rect, then flip+scale, rotate, translate
+      const lx = (cx + (dx * sm.vw) / 2) * (op.flip ? -scale : scale);
+      const ly = (cy + (dy * sm.vh) / 2) * scale;
+      const px = tx + lx * cos - ly * sin;
+      const py = ty + lx * sin + ly * cos;
+      if (px < x0) x0 = px;
+      if (px > x1) x1 = px;
+      if (py < y0) y0 = py;
+      if (py > y1) y1 = py;
+    }
+  }
+  return x0 < x1 && y0 < y1 ? { x0, y0, x1, y1 } : null;
+}
+
 /** getObjectCenterOffset (objectBank.cpp): centre of the widest non-multiplicative sprite. */
 export function objectCenterOffset(m: OholManifest, rec: ObjectRec): [number, number] {
   let best = -1;

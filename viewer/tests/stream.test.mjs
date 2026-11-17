@@ -193,3 +193,25 @@ test("tickerItem: very long names are cut short", () => {
   assert.ok(it.text.length < 70, it.text);
   assert.ok(it.text.includes("…"));
 });
+
+test("occluders: objects in front of the focus that cover enough of them are faded, nothing else", async () => {
+  const { coverShare, occluderAlpha, OCCLUDER_ALPHA, OCCLUDE_MIN_SHARE } = await import("../src/stream/logic.ts");
+  const focus = { x0: 100, y0: 100, x1: 150, y1: 220 }; // 50 x 120
+  const canopy = { x0: 60, y0: 40, x1: 200, y1: 180 }; // covers the top 80 of 120 px
+  assert.equal(coverShare(canopy, focus), 80 / 120);
+  assert.equal(coverShare({ x0: 0, y0: 0, x1: 10, y1: 10 }, focus), 0);
+  assert.equal(coverShare(focus, focus), 1);
+  assert.equal(occluderAlpha(canopy, focus, true), OCCLUDER_ALPHA);
+  assert.ok(OCCLUDER_ALPHA > 0.2 && OCCLUDER_ALPHA < 0.5);
+  // drawn before the focus (behind them): normal
+  assert.equal(occluderAlpha(canopy, focus, false), 1);
+  // grazing a heel: normal
+  const heel = { x0: 140, y0: 210, x1: 170, y1: 240 };
+  assert.ok(coverShare(heel, focus) < OCCLUDE_MIN_SHARE);
+  assert.equal(occluderAlpha(heel, focus, true), 1);
+  // unknown bounds (sprites not loaded) or no focus: normal
+  assert.equal(occluderAlpha(null, focus, true), 1);
+  assert.equal(occluderAlpha(canopy, null, true), 1);
+  // degenerate focus box
+  assert.equal(coverShare(canopy, { x0: 5, y0: 5, x1: 5, y1: 5 }), 0);
+});

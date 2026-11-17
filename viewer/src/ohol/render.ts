@@ -10,8 +10,8 @@
 
 import { appearanceFor } from "./appearance.ts";
 import type { Appearance, AppearanceInput } from "./appearance.ts";
-import { composeObject, composePerson } from "./compose.ts";
-import type { DrawOp, ObjectOpts, PersonSpec } from "./compose.ts";
+import { composeObject, composePerson, opsBounds } from "./compose.ts";
+import type { Box, DrawOp, ObjectOpts, PersonSpec } from "./compose.ts";
 import { recolorHairPixels } from "./hairTint.ts";
 import type { OholManifest } from "./types.ts";
 
@@ -232,6 +232,22 @@ export interface DrawPersonSpec extends PersonSpec {}
 export function drawPerson(ctx: CanvasRenderingContext2D, spec: DrawPersonSpec, x: number, y: number, scale = 1): boolean {
   if (!assets) return false;
   return drawOps(ctx, composePerson(assets.manifest, spec), x, y, scale);
+}
+
+/** Screen bounds of an object drawn by drawObject at (x, y) (visible pixels; null if unknown / not loaded). */
+export function objectBounds(objectId: number, x: number, y: number, scale = 1, opts: DrawObjectOpts = {}): Box | null {
+  if (!assets) return null;
+  const rec = assets.manifest.objects[objectId];
+  const ops =
+    rec?.person && opts.age !== undefined
+      ? composePerson(assets.manifest, { displayId: objectId, age: opts.age, facingLeft: opts.flipH })
+      : composeObject(assets.manifest, objectId, opts);
+  return opsBounds(assets.manifest, ops, x, y, scale);
+}
+
+/** Screen bounds of a person drawn by drawPerson at (x, y). */
+export function personBounds(spec: DrawPersonSpec, x: number, y: number, scale = 1): Box | null {
+  return assets ? opsBounds(assets.manifest, composePerson(assets.manifest, spec), x, y, scale) : null;
 }
 
 /** Resolve when all sprites a person/object needs are loaded (for one-shot renders). */
