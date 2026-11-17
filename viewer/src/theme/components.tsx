@@ -1,7 +1,7 @@
 // Small React components matching the approved design (design/*.html). Styles: tokens.css, site.css, components.css.
 // All text props render as React text (escaped); never inject raw HTML.
 
-import type { CSSProperties, ReactNode } from "react";
+import { useEffect, type CSSProperties, type ReactNode } from "react";
 import { pageHref, type SitePage } from "../data/config.ts";
 import { getClient } from "../data/client.ts";
 import { useNow, useWorldState } from "../data/hooks.ts";
@@ -258,8 +258,39 @@ export function Footer({ disclaimer = null }: { disclaimer?: string | null }) {
   );
 }
 
+/**
+ * Links like families.html#deaths point at panels that only render once data has loaded, after
+ * the browser has already given up on the hash. Scroll to the target when it appears (once,
+ * within a few seconds, and not if the reader has scrolled meanwhile).
+ */
+function useLateHashScroll() {
+  useEffect(() => {
+    const id = decodeURIComponent(window.location.hash.slice(1));
+    if (!id) return;
+    let done = false;
+    const tryScroll = () => {
+      if (done) return;
+      const el = document.getElementById(id);
+      if (!el) return;
+      done = true;
+      if (window.scrollY < 40) el.scrollIntoView({ block: "start" });
+      stop();
+    };
+    const mo = new MutationObserver(tryScroll);
+    mo.observe(document.body, { childList: true, subtree: true });
+    const t = setTimeout(() => stop(), 8000);
+    function stop() {
+      mo.disconnect();
+      clearTimeout(t);
+    }
+    tryScroll();
+    return stop;
+  }, []);
+}
+
 /** Header + run bar + <main className="page"> + footer. */
 export function SiteLayout({ active, children, runbar = true, wide }: { active?: NavKey; children: ReactNode; runbar?: boolean; wide?: boolean }) {
+  useLateHashScroll();
   return (
     <>
       <SiteHeader active={active} />
