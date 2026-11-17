@@ -169,6 +169,10 @@ test("actions lists: an \"actions\" array (or an array under \"action\"), bare s
   const wrapped = checkActions({ action: { type: "actions", actions: [{ type: "drop" }, { type: "pick_up_baby", person: 5 }] } }, true, 4);
   assert.ok("steps" in wrapped);
   assert.deepEqual(wrapped.steps.map((s) => s.type), ["drop", "pick_up_baby"]);
+  for (const k of ["steps", "items"]) {
+    const w = checkActions({ action: { type: "actions", [k]: [{ type: "drop" }, { type: "eat" }] } }, true, 4);
+    assert.ok("steps" in w && w.steps.length === 2, k);
+  }
   const empty = checkActions({ actions: [] }, true, 3);
   assert.ok("error" in empty && /empty/.test(empty.error));
   const bad1 = checkActions({ actions: [{ type: "go" }, "eat"] }, true, 3);
