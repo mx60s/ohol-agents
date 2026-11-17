@@ -21,6 +21,8 @@ kill_timeout = "60s"
 [env]
   # always-on: no generation/lives/runtime limits, run starts at boot
   CONTINUOUS = "1"
+  # the game server saves living characters (mtsPlayerSaves), so a server restart keeps the run and agents log back in
+  RESUME_ACROSS_SERVER_RESTART = "1"
   AUTOSTART = "1"
   # start/stop from the dashboard needs CONTROL_TOKEN
   OPEN_CONTROL = "0"
