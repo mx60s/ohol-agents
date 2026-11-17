@@ -311,6 +311,10 @@ export class Body {
     if (this.world.self?.held.id === 0) return "not holding anything";
     const blocked = this.conditionBlock();
     if (blocked) return `can't drop: ${blocked}`;
+    if ((x == null || y == null) && (this.world.self?.held.id ?? 0) < 0) {
+      // server.cpp DROP: a baby can be set down on any tile that doesn't block walking, so on your own tile
+      [x, y] = p;
+    }
     if (x == null || y == null) {
       // nearest empty walkable neighbor, else own tile
       const spot = [p, ...DIRS4.map(([dx, dy]) => [p[0] + dx, p[1] + dy] as Pos)].find(([sx, sy]) => this.world.objAt(sx, sy).id === 0);

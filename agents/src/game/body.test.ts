@@ -138,6 +138,20 @@ test("a use the game has no transition for says so; a real one doesn't", async (
   assert.doesNotMatch(await body.use(0, 1), /does nothing/);
 });
 
+test("drop with a baby in arms sets it down on your own tile even when every tile around is taken", async () => {
+  const g = setup(SHARP_STONE, [9, 9]);
+  g.addPlayer({ id: 2, x: 0, y: 0, age: 0.5, held: 0, female: false, motherId: 1 });
+  g.start();
+  const body = new Body(g.conn, g.world, gd);
+  assert.match(await body.pickUpBaby(2), /drop it first/);
+  g.world.self!.held = { id: -2, contained: [] } as never;
+  const STONE = gd.idByName("Stone")!;
+  for (const [x, y] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) g.setTile(x, y, STONE);
+  const r = await body.drop();
+  assert.doesNotMatch(r, /no empty spot/);
+  assert.ok(g.sent.some((c) => c.startsWith("DROP 0 0")), g.sent.join("|"));
+});
+
 test("pick_up_baby under age 10 says why and sends nothing (server minPickupBabyAge)", async () => {
   const g = new FakeGame(gd);
   g.addPlayer({ id: 1, x: 0, y: 0, age: 7, held: 0, female: true });
