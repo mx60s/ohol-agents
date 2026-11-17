@@ -272,3 +272,35 @@ test("flowers: persisted across save/load; old records get one on load, persiste
     cleanup();
   }
 });
+
+test("naming rules: taken surnames across restarts (living or extinct), first names per lineage", () => {
+  const { dir, f, mk, cleanup } = setup();
+  try {
+    const runDir = path.join(dir, "runA-2026");
+    const a = mk();
+    a.load();
+    const named = (agentId: string, pid: number, name: string) => a.handle("runA", runDir, f.ev("thought", agentId, pid, undefined, { name, text: "hm" }));
+    a.handle("runA", runDir, f.eve("a01", 10));
+    named("a01", 10, "MIRA DAWN");
+    a.handle("runA", runDir, f.child("a02", 11, 10));
+    named("a02", 11, "AURORA DAWN");
+    a.handle("runA", runDir, f.child("a03", 12, 10));
+    named("a03", 12, "AURORA II DAWN");
+    a.handle("runA", runDir, f.death("a01", 10));
+    a.handle("runA", runDir, f.eve("a04", 20));
+    named("a04", 20, "EVE SOL");
+    a.handle("runA", runDir, f.child("a05", 21, 20));
+    named("a05", 21, "AURORA"); // named before the family had a name: no surname
+    a.close();
+
+    const b = mk(2);
+    b.load();
+    assert.deepEqual(b.takenSurnames(), ["SOL", "DAWN"], "most recent first");
+    assert.deepEqual(b.familyFirstNames("runA", 11).sort(), ["AURORA", "AURORA II", "MIRA"]);
+    assert.deepEqual(b.familyFirstNames("runA", 21).sort(), ["AURORA", "EVE"]);
+    assert.deepEqual(b.familyFirstNames("runA", 99), []);
+    b.close();
+  } finally {
+    cleanup();
+  }
+});

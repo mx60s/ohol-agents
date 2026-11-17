@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { GameData } from "../game/gameData.ts";
 import { FakeGame } from "../game/fakeGame.ts";
 import { Body } from "../game/body.ts";
-import { Agent } from "./agent.ts";
+import { Agent, type AgentHooks } from "./agent.ts";
 import type { Config } from "../config.ts";
 import type { Llm, LlmResult, ChatMessage } from "./llm.ts";
 import type { EventLog } from "../events.ts";
@@ -23,7 +23,7 @@ function reply(text: string): LlmResult {
 }
 
 /** an agent on a fake world; the LLM answers from `replies` (strings or functions of the observation) */
-export function agentFor(g: FakeGame, replies: (string | ((obs: string) => string) | Error)[], cfg: Record<string, unknown> = {}) {
+export function agentFor(g: FakeGame, replies: (string | ((obs: string) => string) | Error)[], cfg: Record<string, unknown> = {}, hooks: AgentHooks = {}) {
   const logged: Record<string, unknown>[] = [];
   const log = { emitEvent: () => {}, write: (_f: string, rec: Record<string, unknown>) => logged.push(rec) } as unknown as EventLog;
   const seen: string[] = [];
@@ -37,7 +37,7 @@ export function agentFor(g: FakeGame, replies: (string | ((obs: string) => strin
       return reply(typeof r === "function" ? r(obs) : r ?? '{"action":{"type":"wait"}}');
     },
   } as unknown as Llm;
-  const a = new Agent("a1", { ...baseCfg, ...cfg } as unknown as Config, gd, llm, log);
+  const a = new Agent("a1", { ...baseCfg, ...cfg } as unknown as Config, gd, llm, log, undefined, hooks);
   const A = a as unknown as Record<string, any>;
   A.world = g.world;
   A.conn = { closed: false, close() {} };
@@ -264,4 +264,87 @@ test("eat while holding clothing puts it on even when full (as the real client d
   await b.A.turn();
   assert.equal(results(b.A)[0], "eat -> you're full, can't eat now");
   assert.ok(!g2.sent.some((c) => c.startsWith("SELF ")));
+});
+
+/** an Eve (#1) holding her unnamed newborn (#2); #3 is her grown daughter; #9 is another family's Eve */
+function family(motherName: string | null, daughterName: string | null) {
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 30, held: -2, female: true });
+  g.addPlayer({ id: 2, x: 0, y: 0, age: 0.1, held: 0, female: true, motherId: 1 });
+  g.addPlayer({ id: 3, x: 1, y: 0, age: 16, held: 0, female: true, motherId: 1 });
+  g.addPlayer({ id: 9, x: 3, y: 0, age: 25, held: 0, female: true });
+  g.start();
+  g.world.handle({ type: "LN", lineages: [{ id: 1, ancestors: [], eveId: 1 }, { id: 2, ancestors: [1], eveId: 1 }, { id: 3, ancestors: [1], eveId: 1 }, { id: 9, ancestors: [], eveId: 9 }] });
+  const nm = (pid: number, name: string | null) => {
+    if (!name) return;
+    const [first, ...last] = name.split(" ");
+    g.world.handle({ type: "NM", names: [{ id: pid, first, ...(last.length ? { last: last.join(" ") } : {}) }] });
+  };
+  nm(1, motherName);
+  nm(3, daughterName);
+  nm(9, "AURORA HOPE"); // another family's Aurora doesn't count
+  return g;
+}
+
+const says = (g: FakeGame) => g.sent.filter((c) => c.startsWith("SAY ")).map((c) => c.slice("SAY 0 0 ".length));
+
+test("naming: an unnamed Eve can't found a family with a surname any family has used; she is told which are taken", async () => {
+  const g = family(null, null);
+  const taken = ["DAWN", "SOL"];
+  const { A, seen } = agentFor(g, ['{"say":"I am Aurora Dawn","action":{"type":"wait"}}', '{"say":"I AM AURORA REED","action":{"type":"wait"}}'], {}, { takenSurnames: () => taken });
+  A.sleepInterruptible = async () => {};
+  await A.turn();
+  assert.deepEqual(says(g), [], "the naming is not sent");
+  // HOPE: seen on #9 (AURORA HOPE), not in the records yet
+  assert.equal(results(A)[0], 'say "I am Aurora Dawn" -> family name DAWN is already taken by an earlier family; choose a new one (taken: DAWN, SOL, HOPE)');
+  assert.match(seen[0], /No name yet: found your family by saying "I AM <FIRST NAME> <FAMILY NAME>" \(once only\)\. Family names already taken \(pick a new one\): DAWN, SOL, HOPE\./);
+  await A.turn();
+  assert.match(seen[1], /DAWN is already taken/, "the refusal reaches the next observation");
+  assert.deepEqual(says(g), ["I AM AURORA REED"]);
+});
+
+test("naming: 'I AM HOPE' founds EVE HOPE, so it is checked too; at most 15 taken names are listed", async () => {
+  const g = family(null, null);
+  const many = Array.from({ length: 20 }, (_, i) => `FAM${String.fromCharCode(65 + i)}`);
+  const { A } = agentFor(g, ['{"say":"I AM HOPE","action":{"type":"wait"}}'], {}, { takenSurnames: () => many });
+  A.sleepInterruptible = async () => {};
+  await A.turn();
+  assert.deepEqual(says(g), []);
+  const r = results(A)[0];
+  assert.match(r, /family name HOPE is already taken by an earlier family; choose a new one \(taken: FAMA, FAMB, .*FAMO, \.\.\.\)$/);
+  assert.equal((r.match(/FAM[A-Z]/g) ?? []).length, 15);
+});
+
+test("naming: a repeated first name in the family gets the next numeral, and the mother is told", async () => {
+  const g = family("MIRA DAWN", "AURORA DAWN");
+  const { A } = agentFor(g, ['{"say":"YOU ARE AURORA","action":{"type":"wait"}}'], {}, { familyFirstNames: () => [] });
+  A.sleepInterruptible = async () => {};
+  await A.turn();
+  assert.deepEqual(says(g), ["YOU ARE AURORA II"]);
+  assert.equal(results(A)[0], 'say "YOU ARE AURORA" -> said "YOU ARE AURORA II": named her AURORA II; AURORA was taken in your family');
+});
+
+test("naming: dead and out-of-sight relatives from the lineage records count; III after II; a new name passes unchanged", async () => {
+  const g = family("MIRA DAWN", null);
+  const { A } = agentFor(g, ['{"say":"you are aurora","action":{"type":"wait"}}'], {}, { familyFirstNames: () => ["AURORA", "AURORA II", "MIRA"] });
+  A.sleepInterruptible = async () => {};
+  await A.turn();
+  assert.deepEqual(says(g), ["YOU ARE AURORA III"]);
+
+  const g2 = family("MIRA DAWN", "AURORA DAWN");
+  const b = agentFor(g2, ['{"say":"YOU ARE LUNA","action":{"type":"wait"}}'], {}, { familyFirstNames: () => ["AURORA"] });
+  b.A.sleepInterruptible = async () => {};
+  await b.A.turn();
+  assert.deepEqual(says(g2), ["YOU ARE LUNA"]);
+  assert.equal(results(b.A)[0], 'say "YOU ARE LUNA" -> said "YOU ARE LUNA"');
+});
+
+test("naming: a named Eve's 'I AM ...' and naming an already named baby are left alone; 'AURORA II DAWN' parses whole", async () => {
+  const g = family("MIRA DAWN", "AURORA DAWN");
+  g.world.handle({ type: "NM", names: [{ id: 2, first: "AURORA", last: "II DAWN" }] });
+  const { A } = agentFor(g, ['{"say":"I AM MIRA DAWN. YOU ARE AURORA","action":{"type":"wait"}}'], {}, { takenSurnames: () => ["DAWN"], familyFirstNames: () => ["AURORA"] });
+  A.sleepInterruptible = async () => {};
+  await A.turn();
+  assert.deepEqual(says(g), ["I AM MIRA DAWN. YOU ARE AURORA"]);
+  assert.equal(g.world.players.get(2)!.name, "AURORA II DAWN", "client parsing keeps the numeral in the name");
 });

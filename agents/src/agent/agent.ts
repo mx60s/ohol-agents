@@ -12,6 +12,7 @@ import type { AgentView } from "../api-types.ts";
 import { Llm, llmLogFields, type ChatMessage, type LlmResult } from "./llm.ts";
 import { buildObservation } from "./observe.ts";
 import { foodBonusOf, systemPromptFor } from "./prompt.ts";
+import { firstNameKey, mergeSurnames, reviewSpeech, surnameOf, type NamingContext } from "./naming.ts";
 import { parseReply, checkActions, sanitizeAction, type Action } from "./reply.ts";
 import { stepFailed, stepLabel, seenSnapshot, staleness, type Seen } from "./steps.ts";
 import { snapshot, bodyEvents, speechEvent, deathEvent, birthEvent, type Salient, type BodySnapshot } from "./salience.ts";
@@ -50,6 +51,10 @@ export interface AgentHooks {
    * (then only a same-process reconnect to the same player id counts).
    */
   reconnect?(agent: Agent, playerId: number, age: number): { lifeIndex: number | null } | null | undefined;
+  /** family surnames any of our lives ever carried, most recent first (LifeStore; naming rule 1, see naming.ts) */
+  takenSurnames?(): string[];
+  /** first names used in the family of our life with this player id (LifeStore; naming rule 2) */
+  familyFirstNames?(playerId: number): string[];
   /** was this heard line scrambled by the server's family languages? null = unknown (see observe.ts) */
   speechScrambled?(speakerId: number, text: string): boolean | null;
 }
@@ -406,6 +411,7 @@ export class Agent {
       foodBonusS: foodBonusOf(this.cfg),
       flowerOf: this.hooks.flowerOf,
       speechScrambled: this.hooks.speechScrambled,
+      takenSurnames: me.ancestors.length === 0 && !me.name ? this.takenSurnames() : undefined,
     });
     if (alerts.length) obs += `\n\n== JUST HAPPENED ==\n${[...new Set(alerts)].map((a) => `- ${a}`).join("\n")}`;
     const obsBuiltAt = Date.now(); // turn timing for calibration: observation built -> action dispatched
@@ -452,10 +458,7 @@ export class Agent {
       if (this.notebook.length > 30) this.notebook.shift();
     }
     const say = cleanText(reply.say, 200);
-    if (say) {
-      const r = body.say(say);
-      this.record(`say "${say}"`, r);
-    }
+    if (say) this.record(`say "${say}"`, this.speak(say));
     const checked = checkActions(reply, this.cfg.craftMacro, this.cfg.actionListMax ?? 3);
     if ("error" in checked) {
       this.record("(no valid action)", checked.error);
@@ -511,6 +514,53 @@ export class Agent {
     return cappedDecision(this.llm, messages, this.cfg, capState, (model) =>
       this.log.emitEvent("system", { agentId: this.id, text: `model ${model} keeps running out of tokens under the reasoning cap; using the full budget for it from now on` }),
     );
+  }
+
+  /** Say something, after the naming rules (naming.ts): a refused family name isn't sent; a repeated baby name gets a numeral. */
+  private speak(text: string): string {
+    const r = reviewSpeech(text, this.namingContext());
+    if (!r.ok) return r.reason;
+    const said = this.body!.say(r.say);
+    return r.note ? `${said}: ${r.note}` : said;
+  }
+
+  private namingContext(): NamingContext {
+    const w = this.world!;
+    const me = w.self!;
+    const unnamedEve = me.ancestors.length === 0 && !me.name;
+    const baby = me.held.id < 0 ? w.players.get(-me.held.id) : undefined;
+    const unnamedBaby = baby && !baby.name ? { female: baby.female } : null;
+    return {
+      unnamedEve,
+      unnamedBaby,
+      takenSurnames: unnamedEve ? this.takenSurnames() : [],
+      familyFirstNames: unnamedBaby ? this.familyFirstNames() : new Set(),
+    };
+  }
+
+  /** Family surnames used before: our lineage records (all runs) plus every name this character has seen. */
+  private takenSurnames(): string[] {
+    const w = this.world!;
+    const seen = [...w.names.values(), ...w.deaths.map((d) => d.name)].map(surnameOf);
+    return mergeSurnames(this.hooks.takenSurnames?.() ?? [], seen);
+  }
+
+  /** First names used in this character's family: lineage records plus family members this character has seen. */
+  private familyFirstNames(): Set<string> {
+    const w = this.world!;
+    const me = w.self!;
+    const out = new Set<string>(this.hooks.familyFirstNames?.(me.id) ?? []);
+    const add = (name: string | null | undefined) => {
+      const k = firstNameKey(name);
+      if (k) out.add(k);
+    };
+    add(me.name);
+    for (const p of w.players.values()) if (me.eveId != null && p.eveId === me.eveId) add(p.name ?? w.names.get(p.id));
+    for (const d of w.deaths) if (me.eveId != null && d.eveId === me.eveId) add(d.name);
+    // out of sight now, but named into our family
+    const mySurname = surnameOf(me.name);
+    if (mySurname) for (const n of w.names.values()) if (surnameOf(n) === mySurname) add(n);
+    return out;
   }
 
   private holdingClothing(): boolean {
@@ -589,7 +639,7 @@ export class Agent {
           return b.jump();
         case "say":
           // accepted as an action too ({"type":"say","text":...}); speech is the whole turn
-          return b.say(a.text ?? "");
+          return this.speak(a.text ?? "");
         case "wait": {
           // no model calls while waiting; a salient event (noteSalient) ends the wait early
           const turns = Math.min(Math.max(Math.round(Number(a.turns ?? 1)), 1), 4);

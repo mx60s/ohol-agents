@@ -15,6 +15,7 @@ import path from "node:path";
 import type { LifeLogResponse, LifeRecord, LineageRecord, DeathRecord, RunEvent, TraitSource } from "./api-types.ts";
 import { LifeBook, computeLineages, possiblyAlive, toDeath, toRecord, type LifeCore } from "./lives.ts";
 import type { Rng } from "./traits.ts";
+import { firstNameKey, surnameOf } from "./agent/naming.ts";
 
 export interface LifeStoreOptions {
   logDir: string;
@@ -240,6 +241,32 @@ export class LifeStore {
 
   lineages(): LineageRecord[] {
     return computeLineages(this.book.lives.values(), this.dims, this.now());
+  }
+
+  /**
+   * Every family surname any of our lives ever carried (living or dead, all
+   * runs), most recently born first. The naming rule: no family name twice.
+   */
+  takenSurnames(): string[] {
+    const out = new Set<string>();
+    for (const l of [...this.book.lives.values()].sort((a, b) => b.bornAt - a.bornAt)) {
+      const s = surnameOf(l.name);
+      if (s) out.add(s);
+    }
+    return [...out];
+  }
+
+  /** First names ("AURORA", "AURORA II") used in the lineage of our life with this player id in this run. */
+  familyFirstNames(runId: string, playerId: number): string[] {
+    const me = this.book.byRunPlayer(runId, playerId);
+    if (!me) return [];
+    const out = new Set<string>();
+    for (const l of this.book.lives.values()) {
+      if (l.lineageId !== me.lineageId) continue;
+      const k = firstNameKey(l.name);
+      if (k) out.add(k);
+    }
+    return [...out];
   }
 
   deaths(limit: number): DeathRecord[] {

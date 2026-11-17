@@ -96,7 +96,7 @@ CAMP PRIORITIES (in order)
 OTHER FACTS
 - Speech carries only nearby; babies can say 1-2 letters, children a word, adults a sentence.
 - Each family (an Eve's line) has its own language once 15 or more people are alive: speech between families arrives as scrambled words.
-- Naming: an Eve says "I AM <FIRST> <FAMILY>" once. A mother holding her baby says "YOU ARE <FIRST>".
+- Naming: an Eve says "I AM <FIRST> <FAMILY>" once, with a family name no family has used before. A mother holding her baby says "YOU ARE <FIRST>"; a first name already used in the family gets a number (AURORA II).
 - Everyone wears a unique flower in their hair that others can see.
 - "I FOLLOW YOU" makes someone your leader; "I GIVE YOU THIS" gives what you hold.
 - A held item used on a thing transforms one or both. You hold one thing at a time; trees and bushes can't be carried. Walking next to a target is automatic.

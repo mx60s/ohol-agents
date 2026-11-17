@@ -8,6 +8,7 @@ import type { World, Player } from "../game/world.ts";
 import type { GameData } from "../game/gameData.ts";
 import { DEFAULT_FOOD_BONUS_S, drainSecondsPerPip, newbornWindowSeconds } from "./prompt.ts";
 import { sayLimit } from "../game/body.ts";
+import { takenList } from "./naming.ts";
 import { turnsAgo, turnsForWall, turnsText, turnsTextWall, type TurnClock } from "./turns.ts";
 
 export const BIOMES: Record<number, string> = {
@@ -43,6 +44,8 @@ export interface ObservationOptions {
   /** converts durations to turns; default 8 s per turn, no time dilation */
   clock?: TurnClock;
   now?: number;
+  /** family surnames used before, most recent first; shown to an unnamed Eve (naming.ts) */
+  takenSurnames?: string[];
   /** game seconds the server adds to every food pip (FOOD_BONUS_S); default DEFAULT_FOOD_BONUS_S */
   foodBonusS?: number;
   /**
@@ -165,7 +168,7 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
   L.push(`${playerLabel(w, gd, me)}, ${isEve ? "an Eve (first of a family)" : `generation ${me.ancestors.length + 1}`}.`);
   const myFlower = o.flowerOf?.(me.id);
   if (myFlower) L.push(`You wear ${withArticle(myFlower)} in your hair.`);
-  if (!me.name) L.push(isEve ? `No name yet: found your family by saying "I AM <FIRST NAME> <FAMILY NAME>" (once only).` : `No name yet; usually your mother names you.`);
+  if (!me.name) L.push(isEve ? `No name yet: found your family by saying "I AM <FIRST NAME> <FAMILY NAME>" (once only).${o.takenSurnames?.length ? ` Family names already taken (pick a new one): ${takenList(o.takenSurnames)}.` : ""}` : `No name yet; usually your mother names you.`);
   if (o.goal) L.push(`Your goal: ${o.goal}`);
   L.push(homeLine(w, pos, isEve));
 

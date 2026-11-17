@@ -147,6 +147,8 @@ export class Population implements SpeechSink {
         const l = lives.book.reconnectOf(this.cfg.runId, a.id, playerId, Date.now(), age);
         return l ? { lifeIndex: l.lifeIndex } : null;
       },
+      takenSurnames: () => this.extras.lives?.takenSurnames() ?? [],
+      familyFirstNames: (playerId: number) => this.extras.lives?.familyFirstNames(this.cfg.runId, playerId) ?? [],
       speechScrambled: (speakerId: number, text: string) => this.speechScrambled(speakerId, text),
     };
     for (let i = 0; i < c.agentCount && !this.halted; i++) {
