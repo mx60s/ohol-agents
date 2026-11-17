@@ -10,8 +10,9 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import type { RunEvent } from "./api-types.ts";
 import { classifyAction } from "./lives.ts";
+import { parseReply } from "./agent/reply.ts";
 
-export const SCORECARD_VERSION = 1;
+export const SCORECARD_VERSION = 2;
 /** stock OHOL: one game year per real minute (times TIME_SCALE when the clock is dilated) */
 export const BASE_YEAR_MS = 60_000;
 
@@ -69,6 +70,19 @@ export interface Scorecard {
     /** replies that weren't valid JSON / calls */
     jsonErrors: number;
     jsonErrorRate: number;
+    /**
+     * Replies that gave the agent nothing to do (a wasted turn): empty,
+     * cut off by max_tokens before any usable JSON, or unparseable.
+     * failedReplies = emptyReplies + truncatedReplies + jsonErrors (each reply counts once).
+     */
+    failedReplies: number;
+    failedReplyRate: number;
+    /** empty visible reply (typically the whole budget went to reasoning: finish_reason "length") */
+    emptyReplies: number;
+    /** non-empty but cut off (finish_reason "length") and not parseable */
+    truncatedReplies: number;
+    /** cut off (finish_reason "length") but the JSON was still usable: not a failure, shown for the cap's cost */
+    truncatedButUsable: number;
   };
   decisions: { total: number; perWallMinute: number; perAgentWallMinute: number; perGameYear: number; perAgentGameYear: number };
   actions: { total: number; failed: number; failureRate: number; reflex: number };
@@ -170,10 +184,22 @@ export function scoreRecords(llm: any[], events: RunEvent[], meta: ScoreMeta): S
   // --- LLM
   const replies = llm.filter((r) => typeof r.reply === "string");
   const errorLines = llm.filter((r) => r.error != null);
-  // agent.ts logs a reply that didn't parse as { error, raw }: the call itself succeeded
-  const jsonErrors = errorLines.filter((r) => typeof r.raw === "string").length;
-  const callErrors = errorLines.length - jsonErrors;
-  const calls = replies.length + jsonErrors;
+  // older agents logged a reply that didn't parse as { error, raw }: the call itself succeeded
+  const rawErrors = errorLines.filter((r) => typeof r.raw === "string").length;
+  const callErrors = errorLines.length - rawErrors;
+  const calls = replies.length + rawErrors;
+  // agent.ts now logs every reply (with finishReason) and parses it afterwards: classify each one
+  let emptyReplies = 0, truncatedReplies = 0, truncatedButUsable = 0, unparseable = 0;
+  for (const r of replies) {
+    const cut = r.finishReason === "length" || r.finishReason === "max_tokens";
+    if (!String(r.reply).trim()) emptyReplies++;
+    else if (parseReply(r.reply).ok) {
+      if (cut) truncatedButUsable++;
+    } else if (cut) truncatedReplies++;
+    else unparseable++;
+  }
+  const jsonErrors = rawErrors + unparseable;
+  const failedReplies = emptyReplies + truncatedReplies + jsonErrors;
   const sum = (k: string) => replies.reduce((a, r) => a + (Number(r[k]) || 0), 0);
   const promptTokens = sum("promptTokens");
   const cachedTokens = sum("cachedTokens");
@@ -266,6 +292,8 @@ export function scoreRecords(llm: any[], events: RunEvent[], meta: ScoreMeta): S
       completionTokensPerCall: replies.length ? round(sum("completionTokens") / replies.length, 1) : 0,
       providers,
       jsonErrors, jsonErrorRate: calls ? round(jsonErrors / calls, 4) : 0,
+      failedReplies, failedReplyRate: calls ? round(failedReplies / calls, 4) : 0,
+      emptyReplies, truncatedReplies, truncatedButUsable,
     },
     decisions: {
       total: calls,
@@ -298,7 +326,7 @@ const yrs = (m: Milestone | null) => (m ? m.gameYears.toFixed(1) : "-");
 export function summaryTable(cards: Scorecard[]): string {
   const head = [
     "model", "reasoning", "max tok", "provider pref", "served by", "time scale", "cycle s", "wall min", "game yrs", "agents", "calls", "cost $", "$/agent-h", "cache hit", "latency p50/p90 s", "TTFT p50 s", "turn p50/p90/p99 s", "reasoning tok/call",
-    "decisions/agent-min", "decisions/agent-yr", "JSON err", "action fail", "lives (Eves)", "deaths/game-yr", "top death causes", "max gen",
+    "decisions/agent-min", "decisions/agent-yr", "failed replies (empty/cut/JSON)", "JSON err", "action fail", "lives (Eves)", "deaths/game-yr", "top death causes", "max gen",
     "babies >3 (n/at risk)", "first Sharp Stone (yr)", "first fire (yr)", "first clothing (yr)",
   ];
   const rows = cards.map((c) => {
@@ -311,6 +339,7 @@ export function summaryTable(cards: Scorecard[]): string {
       c.model, st.reasoningEffort ?? "default", st.maxTokens ?? "-", pref, served, c.timeScale, c.decisionCycleMs / 1000, c.wallMinutes, c.gameYears, c.agentCount, c.llm.calls,
       (c.llm.totalCostUsd ?? c.llm.costUsd).toFixed(3), c.llm.costPerAgentHourUsd.toFixed(3), pct(c.llm.cacheHitRate),
       `${sec(c.llm.latencyMsP50)}/${sec(c.llm.latencyMsP90)}`, sec(c.llm.ttftMsP50 ?? null), `${sec(t.p50)}/${sec(t.p90)}/${sec(t.p99)}`, c.llm.reasoningTokensPerCall ?? "-", c.decisions.perAgentWallMinute, c.decisions.perAgentGameYear,
+      c.llm.failedReplyRate == null ? "-" : `${pct(c.llm.failedReplyRate)} (${c.llm.emptyReplies}/${c.llm.truncatedReplies}/${c.llm.jsonErrors})`,
       pct(c.llm.jsonErrorRate), pct(c.actions.failureRate), `${c.lives.lives} (${c.lives.eves})`, c.lives.perGameYear.deaths, causes,
       c.lives.maxGeneration, `${c.lives.babiesSurvivedPast3}/${c.lives.babiesAtRisk}`, yrs(c.firsts.sharpStone), yrs(c.firsts.fire), yrs(c.firsts.clothing),
     ].map(String);

@@ -119,6 +119,30 @@ test("scoreRun reads the run dir (incl. a rotated .1 file); summary table has on
   }
 });
 
+test("scorecard: empty and cut-off replies are failed decisions, reported separately (Kimi: 0% JSON errors, 18% wasted)", () => {
+  const ok = '{"thought":"eat","action":{"type":"eat"}}';
+  const lines = [
+    { reply: ok, finishReason: "stop", completionTokens: 300 },
+    { reply: ok, finishReason: "stop", completionTokens: 300 },
+    { reply: "", finishReason: "length", completionTokens: 2000, reasoningTokens: 2000 }, // reasoning ate the budget
+    { reply: "  ", finishReason: "length", completionTokens: 800 },
+    { reply: '{"thought":"I need the berries before the', finishReason: "length", completionTokens: 800 }, // cut, unusable
+    { reply: '{"thought":"eat","action":{"type":"eat"},"note":"the berr', finishReason: "length", completionTokens: 800 }, // cut, still usable
+    { reply: "I will forage now.", finishReason: "stop", completionTokens: 20 }, // plain JSON error
+    { error: "Error: no JSON in reply", raw: "legacy line" }, // older log format
+    { error: "LlmHttpError: HTTP 502" }, // call error, not a reply
+  ];
+  const c = scoreRecords(lines, [], { model: "m", runId: "r", startedAt: T0, endedAt: T0 + 60_000, agentCount: 1, timeScale: 1, decisionCycleMs: 8000 });
+  assert.equal(c.llm.calls, 8);
+  assert.equal(c.llm.callErrors, 1);
+  assert.deepEqual(
+    { empty: c.llm.emptyReplies, cut: c.llm.truncatedReplies, usable: c.llm.truncatedButUsable, json: c.llm.jsonErrors, failed: c.llm.failedReplies },
+    { empty: 2, cut: 1, usable: 1, json: 2, failed: 5 },
+  );
+  assert.equal(c.llm.failedReplyRate, 0.625);
+  assert.match(summaryTable([c]), /\| 62\.5% \(2\/1\/2\) \|/);
+});
+
 test("percentile", () => {
   assert.equal(percentile([], 50), null);
   assert.equal(percentile([5], 90), 5);
