@@ -4,7 +4,9 @@
 # See deploy/README.md for the commands, secrets and costs.
 #
 # Secrets (fly secrets set, never in this file):
-#   OPENROUTER_API_KEY   required; the agents service exits without it
+#   OPENROUTER_API_KEY   narrator, story, director (Jev); also the agents' key when LLM_BASE_URL is unset
+#   LLM_BASE_URL         the agents' endpoint, e.g. https://<pod>-8000.proxy.runpod.net/v1 (unset = OpenRouter)
+#   LLM_API_KEY          the agents' endpoint key (the vLLM --api-key)
 #   CONTROL_TOKEN        password for POST /api/start and /api/halt
 
 app = "artificial-selection"
@@ -26,8 +28,19 @@ kill_timeout = "60s"
   AUTOSTART = "1"
   # start/stop from the dashboard needs CONTROL_TOKEN
   OPEN_CONTROL = "0"
-  AGENT_COUNT = "4"
-  LLM_MODEL = "google/gemini-3.8-flash"
+  AGENT_COUNT = "10"
+  INITIAL_EVES = "2"
+  # agents: self-hosted Qwen3.8-27B-FP8 + MTP on one RunPod H200 (deploy/gpu/launch-qwen.sh,
+  # docs/research/selfhost-optimize.md). LLM_BASE_URL and LLM_API_KEY are secrets (pod URL changes per pod).
+  # Narrator, story and director stay on OpenRouter (OPENROUTER_API_KEY): Gemini 3.1 Flash-Lite and Jev.
+  LLM_MODEL = "m"
+  # mild reasoning: thinking on, 300-token thinking budget inside 800 tokens (vLLM thinking_token_budget)
+  LLM_REASONING_MAX_TOKENS = "300"
+  LLM_DECISION_MAX_TOKENS = "800"
+  # the whole game clock runs 3x slower (server and agents read the same value)
+  TIME_SCALE = "3"
+  DECISION_CYCLE_MS = "8000"
+  CRAFT_MACRO = "1"
   MEMORY_MODE = "per-life"
   RECIPE_HINTS = "1"
   # actions per reply, back to back: 4 fits the ember chain (drill, swap, leaf, tinder) in one list
