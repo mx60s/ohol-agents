@@ -3,7 +3,7 @@
 // selection. Tested in tests/stream.test.mjs.
 
 import type { RunEvent, Traits } from "../api-types.ts";
-import { deathReasonText, displayName } from "../shared/format.ts";
+import { cleanText, deathReasonText, displayName } from "../shared/format.ts";
 
 // ================================================================== trait tags
 
@@ -291,7 +291,9 @@ export function selectTicker(events: readonly RunEvent[], ctx: TickerContext = {
   const seen = new Set<string>();
   let crafts = 0;
   for (let i = events.length - 1; i >= Math.max(0, events.length - win) && out.length < max; i--) {
-    const it = tickerItem(events[i], ctx);
+    const raw = tickerItem(events[i], ctx);
+    // the ticker is one line of mixed names and model text: no bidi overrides or invisible marks
+    const it = raw && { ...raw, text: cleanText(raw.text) };
     if (!it || seen.has(it.text)) continue;
     if (it.kind === "craft") {
       if (crafts >= maxCrafts) continue;

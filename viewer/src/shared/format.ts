@@ -76,9 +76,22 @@ export function formatTrait(v: number | null | undefined, digits = 2): string {
   return v > 0 ? `+${s}` : s;
 }
 
-/** Game names arrive upper-case ("EVE DAWN"): -> "Eve Dawn". Unnamed -> fallback. */
+/**
+ * Bidi overrides/isolates, invisible zero-width marks and control characters. A name with an
+ * unterminated U+202E would flip the rest of the line it sits in (ticker, tables), and
+ * zero-width-only names would look blank. U+200D (ZWJ) stays: emoji sequences need it.
+ */
+// eslint-disable-next-line no-control-regex
+const INVISIBLE = /[\u0000-\u001f\u007f-\u009f\u200b\u200c\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g;
+
+/** Strip bidi controls and invisible characters from model/user text before display. */
+export function cleanText(s: string): string {
+  return s.replace(INVISIBLE, "");
+}
+
+/** Game names arrive upper-case ("EVE DAWN"): -> "Eve Dawn". Unnamed (or nothing visible) -> fallback. */
 export function displayName(name: string | null | undefined, fallback = "Unnamed"): string {
-  const n = (name ?? "").trim();
+  const n = cleanText(name ?? "").trim();
   if (!n) return fallback;
   return n.toLowerCase().replace(/(^|[\s\-'])(\p{L})/gu, (_m, pre: string, ch: string) => pre + ch.toUpperCase());
 }

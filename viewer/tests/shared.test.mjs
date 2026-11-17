@@ -47,6 +47,12 @@ test("format helpers", () => {
   assert.equal(formatTrait(99.5, 1), "+99.5");
   assert.equal(displayName("EVE DAWN"), "Eve Dawn");
   assert.equal(displayName(""), "Unnamed");
+  // bidi overrides, zero-width and control characters are stripped; ZWJ emoji survive
+  assert.equal(displayName("\u202EEVIL DAWN"), "Evil Dawn");
+  assert.equal(displayName("ZE\u200BRO\uFEFF \u2066HOPE\u2069"), "Zero Hope");
+  assert.equal(displayName("\u200B\u200B"), "Unnamed");
+  assert.equal(displayName("\u0007BELL"), "Bell");
+  assert.equal(displayName("🧑\u200D🌾 ADA"), "🧑\u200D🌾 Ada");
   assert.equal(truncate("👶🏽👶🏽👶🏽", 2), "👶…");
   assert.equal(deathReasonText("hunger"), "starved");
   assert.equal(deathReasonText("killed_418"), "killed");

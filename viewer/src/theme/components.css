@@ -58,4 +58,5 @@ a.wordmark-link { text-decoration: none; }
 .placeholder h2 { font-size: 26px; margin-bottom: 8px; color: var(--ink); }
 
 /* user/model text: never let a long unbroken string blow out a layout */
-.ugc { overflow-wrap: anywhere; word-break: break-word; }
+/* user/model text: wrap anywhere, and keep any bidi trickery inside its own element */
+.ugc { overflow-wrap: anywhere; word-break: break-word; unicode-bidi: isolate; }

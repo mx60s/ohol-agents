@@ -181,3 +181,9 @@ test("headlineNumbers: births/deaths/generation from this run's lives, counters 
   assert.deepEqual(headlineNumbers(stats, lives, "r2"), { alive: 4, births: 165, deaths: 157, generation: 2 });
   assert.deepEqual(headlineNumbers(null, [], null), { alive: 0, births: 0, deaths: 0, generation: 0 });
 });
+
+test("selectTicker: strips bidi overrides and zero-width marks from names and model text", () => {
+  const evs = [ev("craft", { name: "\u202EEVE\u200B HOPE", text: "made a \u202Ebasket" })];
+  const [it] = selectTicker(evs);
+  assert.equal(it.text, "Eve Hope made a basket");
+});
