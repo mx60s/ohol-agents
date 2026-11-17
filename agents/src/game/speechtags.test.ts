@@ -7,6 +7,7 @@ test("an order keeps its words and names the nearest follower; tags are stripped
   assert.deepEqual(readSpeechTags("ORDER, PICK UP BABY *follower 3 *map 82 15 0"), { text: "ORDER, PICK UP BABY", notice: null, followerId: 3 });
   assert.deepEqual(readSpeechTags("HELLO THERE"), { text: "HELLO THERE", notice: null, followerId: null });
   assert.deepEqual(readSpeechTags("THIS WAY *map 4 -9 1794900000"), { text: "THIS WAY", notice: null, followerId: null });
+  assert.equal(readSpeechTags("MY LADY *leader 2 *map 82 15").pointerId, 2);
 });
 
 test("private pointer lines become notices: leader, new baby, others", () => {
