@@ -172,6 +172,17 @@ export class LifeStore {
     this.flush();
   }
 
+  /** How many lives a run has had, and how many of them are alive or possibly alive now (world regeneration, regen.ts). */
+  runPopulation(runId: string, now = this.now()): { total: number; living: number } {
+    let total = 0, living = 0;
+    for (const l of this.book.lives.values()) {
+      if (l.runId !== runId) continue;
+      total++;
+      if (possiblyAlive(l, now)) living++;
+    }
+    return { total, living };
+  }
+
   /**
    * An LLM outage paused the run: flag the run's lives that were alive at any
    * point from `from` (outage start) to `to` (now). Idempotent. Returns how
