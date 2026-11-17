@@ -17,7 +17,7 @@ import { parseReply, checkActions, sanitizeAction, type Action } from "./reply.t
 import { stepFailed, stepLabel, seenSnapshot, staleness, type Seen } from "./steps.ts";
 import { snapshot, bodyEvents, speechEvent, deathEvent, birthEvent, type Salient, type BodySnapshot } from "./salience.ts";
 import { turnClock, realMs } from "./turns.ts";
-import { CraftPlanner, runCraft } from "../game/craft.ts";
+import { CraftPlanner, craftBudgetMs, runCraft } from "../game/craft.ts";
 import { cleanText } from "../safety.ts";
 
 export { sanitizeAction, type Action };
@@ -622,7 +622,7 @@ export class Agent {
           const goal = planner.resolve(a.item ?? "");
           if ("error" in goal) return goal.error;
           return await runCraft(b, this.world!, this.gd, planner, goal.id, {
-            maxMs: Math.max(30_000, 8 * this.clock.cycleMs),
+            maxMs: craftBudgetMs(this.clock.cycleMs, this.clock.timeScale),
             waitMs: (s) => realMs(s, this.clock),
           });
         }

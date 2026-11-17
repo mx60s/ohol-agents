@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { GameData } from "./gameData.ts";
-import { CraftPlanner, runCraft, type Inventory } from "./craft.ts";
+import { CraftPlanner, craftBudgetMs, estimateGameSeconds, runCraft, type Inventory } from "./craft.ts";
 import { Body } from "./body.ts";
 import { FakeGame } from "./fakeGame.ts";
 
@@ -74,6 +74,48 @@ test("Fire: the full chain, with kindling ready before the tinder burns out", ()
   assert.ok(kindling < ember, "kindling is made before the ember (Burning Tinder lasts 10 s)");
   assert.equal(s.at(-2), "wait for Smoldering Tinder to become Burning Tinder");
   assert.equal(s.at(-1), "Kindling on Burning Tinder -> Fire");
+  // Juniper Tinder rots 120 s after gathering: gathered right before the ember, not 20 steps earlier
+  assert.equal(s[ember - 1], "bare hands on Juniper Tree -> Juniper Tinder");
+});
+
+test("Fire without a Leaf in view: Leaf and Juniper Tinder are gathered last, just before the ember", () => {
+  const s = steps("Fire", inv("Sharp Stone", [...MILKWEED4, ...MILKWEED4, POPLAR, MAPLE, MAPLE, MAPLE, MAPLE, "Juniper Tree", "Stone", "Big Hard Rock"]));
+  const ember = s.indexOf("Fire Bow Drill on Long Straight Shaft -> Ember Shaft");
+  assert.deepEqual(s.slice(ember - 2, ember).sort(), ["bare hands on Juniper Tree -> Juniper Tinder", "bare hands on Lombardy Poplar Tree -> Leaf"]);
+  assert.equal(s[ember - 3], "Short Shaft on Bow Drill Bow -> Fire Bow Drill");
+  assert.equal(s[ember + 1], "Leaf on Ember Shaft -> Ember Leaf + Long Straight Shaft", "the ember chain itself is not reordered");
+});
+
+test("perishable ingredients are used well within their decay time, for any goal", () => {
+  const cases: [string, Inventory][] = [
+    ["Fire", inv("Sharp Stone", [...MILKWEED4, ...MILKWEED4, POPLAR, MAPLE, MAPLE, MAPLE, MAPLE, "Juniper Tree", "Stone", "Big Hard Rock"])],
+    ["Fire", inv(null, [...MILKWEED4, ...MILKWEED4, POPLAR, MAPLE, MAPLE, MAPLE, MAPLE, "Juniper Tree", "Stone", "Big Hard Rock", "Stone"])],
+    ["Kindling", inv(null, ["Stone", "Big Hard Rock", ...MILKWEED4, MAPLE, MAPLE])],
+    ["Reed Skirt", inv(null, ["Stone", "Big Hard Rock", "Tule Reeds", ...MILKWEED4])],
+  ];
+  let checked = 0;
+  for (const [goal, i] of cases) {
+    const r = planner.plan(id(goal), i);
+    assert.ok(r.ok, goal);
+    const st = r.plan.steps;
+    st.forEach((s, k) => {
+      for (const p of [s.t.newActor, s.t.newTarget]) {
+        const d = planner.decaySeconds(p);
+        if (!(d > 0) || p === s.t.actor || p === s.t.target) continue;
+        const use = st.findIndex((u, m) => m > k && (u.t.actor === p || u.t.target === p));
+        if (use < 0) continue;
+        checked++;
+        assert.ok(estimateGameSeconds(use - k - 1) * 2 < d, `${goal}: ${planner.describeStep(s)} at step ${k}, used at step ${use} (decays in ${d} s)`);
+      }
+    });
+  }
+  assert.ok(checked >= 4, "the cases include perishables");
+});
+
+test("the craft time budget is game time: it scales with TIME_SCALE", () => {
+  assert.equal(craftBudgetMs(8000, 1), 64_000);
+  assert.equal(craftBudgetMs(8000, 3), 192_000);
+  assert.equal(craftBudgetMs(2000, 2), 60_000, "at least 30 game seconds");
 });
 
 test("Home Marker: skewer from a sapling, then a stone on it", () => {

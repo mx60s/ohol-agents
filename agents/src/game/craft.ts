@@ -13,6 +13,8 @@
 // 2. Extraction: from the goal, take the cheapest producing transition,
 //    obtain its target first (it must lie on the ground), then its actor (it
 //    must end up in hand), counting copies so "2 Reed Bundles" needs two.
+// 3. Perishables (Leaf, Juniper Tinder: 2 minutes) are gathered as late as
+//    possible, right before the step that uses them (gatherPerishablesLate).
 // The executor runs only the FIRST transition, then re-plans from the live
 // world, so surprises (someone took the stone) are handled by the next plan.
 
@@ -199,7 +201,47 @@ export class CraftPlanner {
 
     const steps = extract(goal, false, new Map(have), 0, true);
     if (!steps) return { ok: false, reason: this.explainMissing(goal, cost) };
-    return { ok: true, plan: { goal, steps } };
+    return { ok: true, plan: { goal, steps: this.gatherPerishablesLate(steps, have) } };
+  }
+
+  /** Game seconds until `id` turns into something else on its own (0 = it doesn't, or only after hours). */
+  decaySeconds(id: number): number {
+    const t = id > 0 ? this.gd.transition(-1, id) : null;
+    return t && t.autoDecaySeconds > 0 ? t.autoDecaySeconds : 0;
+  }
+
+  /**
+   * Extraction builds each ingredient's whole subtree before the next one, so
+   * something gathered early (Leaf, Juniper Tinder: 120 s, held or not) can
+   * rot before the step that uses it. Move each step that makes a perishable
+   * ingredient as late as it can go: just before the step that consumes it,
+   * when the estimated time in between is not well inside its decay time. It
+   * never moves past a step that makes a fast-decaying thing (that order is
+   * deliberate, see decaysFast) and every reordering is checked by replaying
+   * the plan against what is in view.
+   */
+  private gatherPerishablesLate(steps: CraftStep[], have: Map<number, number>): CraftStep[] {
+    const out = [...steps];
+    for (let i = out.length - 2; i >= 0; i--) {
+      const s = out[i];
+      const made = products(s.t).filter((p) => this.decaySeconds(p) > 0);
+      if (!made.length) continue;
+      const j = out.findIndex((u, k) => k > i && made.some((p) => u.t.actor === p || u.t.target === p));
+      if (j < 0) continue;
+      const d = Math.min(...made.filter((p) => out[j].t.actor === p || out[j].t.target === p).map((p) => this.decaySeconds(p)));
+      if (estimateGameSeconds(j - i - 1) * PERISHABLE_SAFETY < d) continue;
+      // latest slot before j that doesn't jump over a fast-decay step
+      let at = j;
+      while (at - 1 > i && products(out[at - 1].t).some((p) => this.decaysFast(p))) at--;
+      for (; at - 1 > i; at--) {
+        const moved = [...out.slice(0, i), ...out.slice(i + 1, at), s, ...out.slice(at)];
+        if (replays(moved, have)) {
+          out.splice(0, out.length, ...moved);
+          break;
+        }
+      }
+    }
+    return out;
   }
 
   /** "missing: Long Straight Shaft (none in view)" style explanation. */
@@ -246,6 +288,33 @@ export class CraftPlanner {
     const what = t.target === -1 ? `${gd.name(t.actor)} on the ground` : t.actor === 0 ? `bare hands on ${gd.name(t.target)}` : `${gd.name(t.actor)} on ${gd.name(t.target)}`;
     return `${what}${out.length ? ` -> ${out.join(" + ")}` : ""}`;
   }
+}
+
+/** game seconds one planned transition takes: ~2 protocol actions plus walking (techtree-audit: ~0.8 s walking per action) */
+const STEP_GAME_S = 4;
+/** game seconds lost between two macro calls (one decision, at TIME_SCALE 1 the worst case) */
+const CALL_GAP_GAME_S = 10;
+/** gather a perishable late unless the estimated wait is under 1/PERISHABLE_SAFETY of its decay time */
+const PERISHABLE_SAFETY = 2;
+
+/** Estimated game seconds for `n` planned transitions, including the decisions between macro calls of 12 steps. */
+export function estimateGameSeconds(n: number): number {
+  return n * STEP_GAME_S + Math.floor(n / 12) * CALL_GAP_GAME_S;
+}
+
+/** Can the steps run in this order from what is in view (each actor and target present when needed)? */
+function replays(steps: CraftStep[], have: Map<number, number>): boolean {
+  const n = new Map(have);
+  for (const { t } of steps) {
+    for (const id of [t.actor, t.target]) {
+      if (!(id > 0)) continue;
+      const k = n.get(id) ?? 0;
+      if (k <= 0) return false;
+      n.set(id, k - 1);
+    }
+    for (const p of [t.newActor, t.newTarget]) if (p > 0) n.set(p, (n.get(p) ?? 0) + 1);
+  }
+  return true;
 }
 
 function products(t: Transition): number[] {
@@ -297,6 +366,15 @@ export interface CraftOptions {
 }
 
 const realSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/**
+ * Real ms one craft call may take: 8 decision cycles (at least 30 s) of GAME
+ * time. Walking and timed changes run timeScale x slower in wall time
+ * (TIME_SCALE), so an unscaled budget runs out on walking alone at k > 1.
+ */
+export function craftBudgetMs(cycleMs: number, timeScale: number): number {
+  return Math.max(30_000, 8 * cycleMs) * timeScale;
+}
 
 /**
  * Make `goal` from what is around, one transition at a time, re-planning
