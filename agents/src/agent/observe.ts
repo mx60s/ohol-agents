@@ -408,7 +408,9 @@ export function conditionLine(w: World, gd: GameData, me: Player, clock: TurnClo
   const from = c?.from.length ? ` from a ${c.from[0]}` : "";
   if (c?.kind === "sickness") return `You are SICK: ${name}. It passes with time if you survive; until then it fills your hands (it can't be dropped).`;
   if (c?.kind === "wound") {
-    const dying = me.dying ? ` You are bleeding: you die within ~${turnsText(WOUND_DEATH_SECONDS, clock).replace("about ", "")} unless someone heals you.` : "";
+    const h = gd.healers(me.held.id);
+    const heal = h.length ? ` heals you (only ${h.slice(0, 3).map((n) => `a ${n}`).join(" or ")} used on you treats a ${name})` : " heals you";
+    const dying = me.dying ? ` You are bleeding: you die within ~${turnsText(WOUND_DEATH_SECONDS, clock).replace("about ", "")} unless someone${heal}.` : "";
     return `You are WOUNDED: ${name}${from}. A wound fills your hands; it can't be dropped or eaten.${dying}`;
   }
   if (me.dying) return `You are DYING unless someone heals you (within ~${turnsText(WOUND_DEATH_SECONDS, clock).replace("about ", "")}).`;
@@ -418,7 +420,10 @@ export function conditionLine(w: World, gd: GameData, me: Player, clock: TurnClo
 /** "WOUNDED (Hog Cut)", "SICK (Yellow Fever)", "DYING" for someone else, or "" */
 function othersCondition(gd: GameData, p: Player): string {
   const c = gd.condition(p.held.id);
-  if (c?.kind === "wound") return `, WOUNDED (${gd.name(p.held.id)})${p.dying ? ", bleeding" : ""}`;
+  if (c?.kind === "wound") {
+    const h = gd.healers(p.held.id);
+    return `, WOUNDED (${gd.name(p.held.id)}${h.length ? `; treated only by ${h.slice(0, 3).map((n) => `a ${n}`).join(" or ")}` : ""})${p.dying ? ", bleeding" : ""}`;
+  }
   if (c?.kind === "sickness") return `, SICK (${gd.name(p.held.id)})`;
   return p.dying ? ", DYING" : "";
 }

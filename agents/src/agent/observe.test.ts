@@ -149,7 +149,7 @@ test("your own wound is a condition, not a held thing; others' wounds are shown 
   g.start();
   g.world.handle({ type: "DY", ids: [1] });
   const obs = buildObservation(g.world, gd, { recipeHints: true, history: [], notebook: [], pastLifeNotes: [], goal: null, clock });
-  assert.match(obs, /You are WOUNDED: Hog Cut from a Wild Boar\. A wound fills your hands; it can't be dropped or eaten\. You are bleeding: you die within ~3 turns unless someone heals you\./);
+  assert.match(obs, /You are WOUNDED: Hog Cut from a Wild Boar\. A wound fills your hands; it can't be dropped or eaten\. You are bleeding: you die within ~3 turns unless someone heals you \(only a Sterile Wool Pad used on you treats a Hog Cut\)\./);
   assert.match(obs, /Holding: nothing \(hands taken by a wound: Hog Cut\)/);
   assert.doesNotMatch(obs, /eat the Hog Cut/);
   assert.match(obs, /#2 .*, SICK \(Yellow Fever\)/);
@@ -157,6 +157,21 @@ test("your own wound is a condition, not a held thing; others' wounds are shown 
   assert.match(await body.drop(), /can't drop: your hands are taken by your wound \(Hog Cut\); it can't be put down/);
   assert.match(await body.self(), /can't: your hands are taken by your wound/);
   assert.equal(body.heldName(), "Hog Cut (wound)");
+});
+
+test("a tree with its branch and without it have different names (the client draws the branch)", () => {
+  assert.equal(gd.name(63), "Maple Tree (with branch)");
+  assert.equal(gd.name(48), "Maple Tree");
+  assert.equal(gd.idByName("Maple Tree"), 48);
+});
+
+test("others' wounds name what treats them", () => {
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
+  g.addPlayer({ id: 2, x: 2, y: 0, age: 30, held: id("Bite Wound"), female: false });
+  g.start();
+  const obs = buildObservation(g.world, gd, { recipeHints: true, history: [], notebook: [], pastLifeNotes: [], goal: null, clock });
+  assert.match(obs, /#2 .*, WOUNDED \(Bite Wound; treated only by a Sterile Wool Pad\)/);
 });
 
 test("a plant and the food it gives never share a name in the observation", () => {

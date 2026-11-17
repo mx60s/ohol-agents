@@ -81,7 +81,7 @@ export class GameData {
     const cached = this.nameCache.get(id);
     if (cached) return cached;
     const o = this.objects.get(id);
-    let n = o ? cleanName(o.name) + this.clashSuffix(id) : `object ${id}`;
+    let n = o ? cleanName(o.name) + this.clashSuffix(id) + (o.name.split("#")[1]?.trim() === "Branch" ? " (with branch)" : "") : `object ${id}`;
     if (o && o.parent && o.useIndex >= 0 && o.numUses <= 1) {
       // use dummy: name comes from parent; show uses left
       const p = this.objects.get(o.parent);
@@ -227,6 +227,17 @@ export class GameData {
     return id > 0 && this.waterCache.has(this.base(id));
   }
   private waterCache: Set<number> | null = null;
+
+  /** Items that treat a wound when used on the wounded person (Sterile Wool Pad on Bite Wound), by name. */
+  healers(woundId: number): string[] {
+    const out: string[] = [];
+    for (const t of this.usesAsTarget(woundId)) {
+      if (!(t.actor > 0) || t.newTarget === woundId || this.isPlaceholder(t.actor)) continue;
+      const n = this.name(this.base(t.actor)).replace(/ \(\d+\/\d+ left\)$/, "");
+      if (!out.includes(n)) out.push(n);
+    }
+    return out;
+  }
 
   /**
    * Things that sit in a player's hands but are a body condition, not an
