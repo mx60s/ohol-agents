@@ -47,3 +47,14 @@ Settings: PROMPT_BASELINE new (controls, time/births, speech phrases, naming and
 ## 13:33 run pilot1-r4-mwl7lobm started (start of this run's data)
 - Started 13:33:23, appVersion 20261117T213254Z-afa90d9 (prompt = ab6b1b2 + afa90d9). Log dir `/data/logs/pilot1-r4-mwl7lobm-2026-11-17T21-33-23-181Z/`. My hourly hot-update window counts from this deploy: next no earlier than 14:33.
 - Eves a01 LUNA SAGE (49,-57) and a03 AURORA GOOSEBERRY (2,-150), both named on their first turn. Baby a02 (of LUNA) was born at 13:33, unheld at (48,-65), 8 tiles from her mother, food 2/4.
+
+## 13:36 check 1 (r4, 3 min old)
+- Run running, llm ok. Alive 4/28: Eves LUNA SAGE, AURORA GOOSEBERRY; babies a02 (LUNA), a04 (GOOSEBERRY, 13:34). Heat 0.43–0.57 (warmer biome than r2).
+- vLLM ok; balance $145.15, spend $5.32/h. LLM 33 calls, p50 3.2 s / p90 3.5 s / max 3.7 s, 0 errors/empty, reasoning 400.
+- Post-deploy checks:
+  1. **Site**: the deployed home-page chunk `useSite-WPoE3yWz.js` filters lives with `l.runId===currentRun` whenever the current run has any lives, so it counts only pilot1-r4-mwl7lobm, which is 4 lives now. (I checked the served bundle, not a rendered page. The current run is r4, not r2: two regens happened since the request.)
+  2. **"Your name is"**: 22 of 33 observations have it (all named agents), e.g. `Your name is LUNA SAGE.`
+  3. **Speech tags**: 0 say events contain *leader/*follower/*map (r4 so far; no follows yet).
+  4. **Baby naming**: r3 had LUNA BREEZE "YOU ARE AURORA" -> AURORA BREEZE. In r4, AURORA GOOSEBERRY said "YOU ARE LUNA" at 13:34; her baby a04 is still unnamed in /api/lives. Re-check next time.
+- Parser: `"action":{"wait":{"turns":1}}` (type as the only key) was rejected 3x by baby a02 in 2 min (plus once as an actions list in r2). F (parser). Fix 66c358c accepts a single known type key with an object or null value; unknown or multiple keys are still errors. Tests 343/343. Deploy after 14:33.
+- Other invalid replies: "say"-only replies with no action (babies, 2x) and one empty `{ }` (a01). These are the model's own, so left alone.
