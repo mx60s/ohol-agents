@@ -41,7 +41,7 @@ export function RecentDeaths({ site, limit = 5 }: { site: SiteData; limit?: numb
                   {why}
                 </div>
               </div>
-              <time title={l.diedAt ? new Date(l.diedAt).toLocaleString() : undefined}>{formatRelative(l.diedAt, now)}</time>
+              <time title={l.diedAt ? new Date(l.diedAt).toLocaleString() : undefined}>{formatRelative(l.diedAt == null ? null : Math.min(l.diedAt, now), now)}</time>
             </a>
           </li>
         );
@@ -161,7 +161,7 @@ export function DeathsTable({ site, pageSize = 25 }: { site: SiteData; pageSize?
                     {why}
                   </td>
                   <td className="when" title={l.diedAt ? new Date(l.diedAt).toLocaleString() : undefined}>
-                    {formatClock(l.diedAt)} <span className="muted">· {formatRelative(l.diedAt, now)}</span>
+                    {formatClock(l.diedAt)} <span className="muted">· {formatRelative(l.diedAt == null ? null : Math.min(l.diedAt, now), now)}</span>
                   </td>
                 </tr>
               );

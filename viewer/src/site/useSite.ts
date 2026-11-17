@@ -4,7 +4,7 @@
 import { useMemo } from "react";
 import type { AgentView, LifeRecord, LineageRecord, PlayerView } from "../api-types.ts";
 import { getClient, useLineages, useLives, useWorldState } from "../data/index.ts";
-import { lineageName, lineageOrder } from "../shared/index.ts";
+import { displayName, lineageName, lineageOrder } from "../shared/index.ts";
 import { lifeAge } from "./logic.ts";
 
 export interface SiteData {
@@ -51,15 +51,26 @@ export function useSite(): SiteData {
     return { lineages: ls, lineageById, order, agentByLife, playerByLife };
   }, [lineages, agents, players]);
 
+  // surname of the first named member, for families whose founder never got a name
+  const surnameByLineage = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const l of [...lv.lives].sort((a, b) => a.bornAt - b.bornAt)) {
+      if (m.has(l.lineageId)) continue;
+      const parts = displayName(l.name, "").split(/\s+/).filter(Boolean);
+      if (parts.length >= 2) m.set(l.lineageId, parts[parts.length - 1]);
+    }
+    return m;
+  }, [lv.lives]);
+
   return useMemo(() => {
     const { lineageById, agentByLife, playerByLife } = derived;
     const famName = (id: string | null | undefined) => {
       if (!id) return "Unknown";
       const l = lineageById.get(id);
-      if (l) return lineageName(l);
-      // lineage list not loaded yet: fall back to the founder's life record
-      const f = lv.byId[id];
-      return lineageName({ lineageId: id, eveName: f?.name ?? null });
+      const founder = l?.eveName ?? lv.byId[id]?.name ?? null;
+      // unnamed founder: borrow the surname of the first named member
+      if (!displayName(founder, "")) return surnameByLineage.get(id) ?? lineageName({ lineageId: id, eveName: null });
+      return lineageName({ lineageId: id, eveName: founder });
     };
     const ageOf = (l: LifeRecord) => {
       if (l.status !== "alive") return lifeAge(l);
@@ -81,5 +92,5 @@ export function useSite(): SiteData {
       isStatic: getClient().isStatic,
       serverNow: lv.now,
     };
-  }, [derived, lv.lives, lv.byId, lv.traitDims, lv.loading, lv.error, lv.now, lin.error, w.online]);
+  }, [derived, surnameByLineage, lv.lives, lv.byId, lv.traitDims, lv.loading, lv.error, lv.now, lin.error, w.online]);
 }

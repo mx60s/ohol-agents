@@ -196,10 +196,12 @@ function FamilySnippet({ life, site }: { life: LifeRecord; site: SiteData }) {
     ? [{ life: fam.mother, depth: 0, children: fam.siblings.map((s) => (s.lifeId === life.lifeId ? me : { life: s, depth: 1, children: [] })) }]
     : [me];
   const gens = (fam.mother ? 1 : 0) + 1 + (fam.children.length ? 1 : 0);
+  // many siblings or kids: smaller nodes so the row fits the narrow column
+  const dense = Math.max(fam.children.length, fam.siblings.length) > 4;
   return (
     <Panel title="Family" variant="green" sub={gens > 1 ? `${gens} generations` : undefined}>
-      <TreeScroll resetKey={life.lifeId}>
-        <FamilyTree roots={roots} site={site} me={life.lifeId} portrait={44} />
+      <TreeScroll resetKey={life.lifeId} className={dense ? "dense" : undefined}>
+        <FamilyTree roots={roots} site={site} me={life.lifeId} portrait={dense ? 32 : 44} />
       </TreeScroll>
       <p className="more center">
         <a href={pageHref("families", { family: life.lineageId })} className="ugc">

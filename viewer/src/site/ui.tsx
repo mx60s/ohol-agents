@@ -55,7 +55,7 @@ export function Lazy({ width, height, children, className, style }: { width: num
       setSeen(true);
       return;
     }
-    const io = new IntersectionObserver((es) => es.some((e) => e.isIntersecting) && setSeen(true), { rootMargin: "1200px" });
+    const io = new IntersectionObserver((es) => es.some((e) => e.isIntersecting) && setSeen(true), { rootMargin: "2000px" });
     io.observe(el);
     return () => io.disconnect();
   }, [seen]);

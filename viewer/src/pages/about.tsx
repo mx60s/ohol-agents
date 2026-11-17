@@ -1,7 +1,7 @@
 // About (about.html): a short, plain page.
 import { pageHref } from "../data/index.ts";
 import "../site/site.css";
-import { ART_CREDIT, MockBadge, Panel, SiteLayout } from "../theme/index.ts";
+import { ART_CREDIT, Panel, SiteLayout } from "../theme/index.ts";
 import { mount } from "./mount.tsx";
 
 const REPO = "https://github.com/mx60s/ohol-agents";
@@ -51,7 +51,7 @@ function About() {
             </Panel>
           </div>
           <div className="span-4 stack">
-            <Panel title="Current status" variant="pink" badge={<MockBadge title="Traits are mock for now" />}>
+            <Panel title="Current status" variant="pink">
               <p>
                 <b>The traits are mock.</b> Every life's traits are assigned and inherited exactly as the study design says, but nothing steers the agents with them yet. They don't
                 change how anyone behaves.

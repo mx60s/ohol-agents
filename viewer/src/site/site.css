@@ -328,3 +328,11 @@ dl.kv dd { margin: 0; font-weight: 700; min-width: 0; overflow-wrap: anywhere; }
   .roster { grid-template-columns: 1fr; }
 }
 .as { min-height: calc(100vh - 260px); }
+/* the agent page's family snippet sits in a narrow column */
+.tree-scroll:not(.big) .fbody { width: 62px; }
+.tree-scroll:not(.big) .fbody .fn { max-width: 62px; }
+.tree-scroll:not(.big) .ftree li { padding-left: 2px; padding-right: 2px; }
+.tree-scroll.dense .fbody { width: 50px; }
+.tree-scroll.dense .fbody .fn { max-width: 50px; font-size: 10.5px; }
+.tree-scroll.dense .fbody em { font-size: 9.5px; }
+.tree-scroll.dense .ftree li { padding-left: 1px; padding-right: 1px; }

@@ -47,7 +47,8 @@ export function WorldMap({ site, height = 360, focusLifeId }: { site: SiteData; 
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [size, setSize] = useState({ w: 400, h: height });
-  const [view, setView] = useState<View | null>(null);
+  // null = auto-fit (follows the data) until the user pans or zooms
+  const [userView, setView] = useState<View | null>(null);
   const [artReady, setArtReady] = useState(() => getOholAssets() != null);
   const [hoverName, setHoverName] = useState<{ name: string; x: number; y: number } | null>(null);
   const markers = useRef<Marker[]>([]);
@@ -100,13 +101,11 @@ export function WorldMap({ site, height = 360, focusLifeId }: { site: SiteData; 
     return { cx: (bx0 + bx1) / 2, cy: (by0 + by1) / 2, z };
   }, [index.bbox, players, size.w, size.h, focusLifeId]);
 
-  // initial view once there's something to show
-  useEffect(() => {
-    if (!view) {
-      const v = fit();
-      if (v) setView(v);
-    }
-  }, [view, fit]);
+  const autoView = useMemo(() => fit(), [fit]);
+  const view = userView ?? autoView;
+
+  const viewRef = useRef<View | null>(null);
+  viewRef.current = view;
 
   const draw = useCallback(() => {
     const cv = canvasRef.current;
@@ -209,10 +208,17 @@ export function WorldMap({ site, height = 360, focusLifeId }: { site: SiteData; 
     // name labels (ours only)
     g.font = "700 11px Lexend, system-ui, sans-serif";
     g.textAlign = "center";
+    const placed: { x0: number; x1: number; y0: number; y1: number }[] = [];
     for (const mk of ms) {
       if (!mk.p.lifeId) continue;
       const nm = shortName(mk.p.name, site.byId[mk.p.lifeId]?.name);
+      if (!nm) continue;
       const ty = art ? mk.sy - z * 0.75 : mk.sy - mk.r - 3;
+      // skip a label that would overprint one already drawn (people standing together, babies held)
+      const tw = g.measureText(nm).width / 2 + 2;
+      const box = { x0: mk.sx - tw, x1: mk.sx + tw, y0: ty - 11, y1: ty + 2 };
+      if (placed.some((b) => b.x0 < box.x1 && box.x0 < b.x1 && b.y0 < box.y1 && box.y0 < b.y1)) continue;
+      placed.push(box);
       g.lineWidth = 3.5;
       g.strokeStyle = "rgba(255,253,247,.92)";
       g.strokeText(nm, mk.sx, ty);
@@ -237,7 +243,10 @@ export function WorldMap({ site, height = 360, focusLifeId }: { site: SiteData; 
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       const r = cv.getBoundingClientRect();
-      setView((v) => (v ? zoomAt(v, Math.exp(-e.deltaY * 0.0015), e.clientX - r.left, e.clientY - r.top, size.w, size.h) : v));
+      setView((v) => {
+        const base = v ?? viewRef.current;
+        return base ? zoomAt(base, Math.exp(-e.deltaY * 0.0015), e.clientX - r.left, e.clientY - r.top, size.w, size.h) : base;
+      });
     };
     cv.addEventListener("wheel", onWheel, { passive: false });
     return () => cv.removeEventListener("wheel", onWheel);
@@ -304,13 +313,13 @@ export function WorldMap({ site, height = 360, focusLifeId }: { site: SiteData; 
         </div>
       )}
       <div className="wmap-ctl">
-        <button type="button" aria-label="Zoom in" onClick={() => setView((v) => (v ? zoomAt(v, 1.6, size.w / 2, size.h / 2, size.w, size.h) : v))}>
+        <button type="button" aria-label="Zoom in" onClick={() => setView(() => (view ? zoomAt(view, 1.6, size.w / 2, size.h / 2, size.w, size.h) : null))}>
           +
         </button>
-        <button type="button" aria-label="Zoom out" onClick={() => setView((v) => (v ? zoomAt(v, 1 / 1.6, size.w / 2, size.h / 2, size.w, size.h) : v))}>
+        <button type="button" aria-label="Zoom out" onClick={() => setView(() => (view ? zoomAt(view, 1 / 1.6, size.w / 2, size.h / 2, size.w, size.h) : null))}>
           −
         </button>
-        <button type="button" aria-label="Reset view" onClick={() => setView(fit())}>
+        <button type="button" aria-label="Reset view" onClick={() => setView(null)}>
           ⟲
         </button>
       </div>
@@ -327,7 +336,8 @@ function zoomAt(v: View, f: number, mx: number, my: number, W: number, H: number
 }
 
 function shortName(live: string | null, rec: string | null | undefined): string {
-  const n = displayName(rec ?? live, "?");
+  const n = displayName(rec ?? live, "");
+  if (!n) return "";
   const first = Array.from(n.split(/\s+/)[0] ?? n);
   return first.length > 12 ? `${first.slice(0, 11).join("")}…` : first.join("");
 }
