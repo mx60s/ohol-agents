@@ -302,12 +302,6 @@ dl.kv dd { margin: 0; font-weight: 700; min-width: 0; overflow-wrap: anywhere; }
 }
 @media (max-width: 760px) {
   .page { padding: 14px 10px 32px; }
-  .site-top .in { padding: 10px 12px; gap: 10px; }
-  .site-top .wordmark { font-size: 30px; }
-  .site-top .navbar { margin-left: 0; order: 3; width: 100%; overflow-x: auto; }
-  .site-top .navbar a { padding: 6px 11px; font-size: 13px; }
-  .site-top .watch { margin-left: auto; padding: 5px 10px; font-size: 12.5px; }
-  .runbar .in { padding: 5px 12px; gap: 8px 12px; font-size: 12px; }
   .hero { height: 200px; }
   .hero-people { left: 0; right: 0; top: 4px; bottom: auto; height: 110px; }
   .hero-people .hp { transform: scale(.75) !important; transform-origin: bottom; }
