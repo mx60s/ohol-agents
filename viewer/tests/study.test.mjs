@@ -132,6 +132,69 @@ test("role concentration: specialists sit above the shuffle band, generalists in
   assert.ok(g.results.filter((r) => r.p < 0.05).length <= 1);
 });
 
+test("role concentration within strata: group differences alone are not 'specialisation'", () => {
+  // children only forage/explore, adults also care; nobody specialises within their group
+  const R = S.rng(4);
+  const draw = (w) => {
+    const c = [0, 0, 0];
+    for (let k = 0; k < 40; k++) {
+      let u = R() * w.reduce((a, b) => a + b, 0);
+      let j = 0;
+      while (u >= w[j]) u -= w[j++];
+      c[j]++;
+    }
+    return c;
+  };
+  const counts = [...Array.from({ length: 30 }, () => draw([1, 1, 0])), ...Array.from({ length: 30 }, () => draw([1, 1, 2]))];
+  const strata = counts.map((_, i) => (i < 30 ? "child" : "adult"));
+  const pooled = S.roleConcentration(counts, 3, 300, 1);
+  assert.ok(pooled.results[2].p < 0.01, "unstratified shuffle flags caregiving");
+  const strat = S.roleConcentration(counts, 3, 300, 1, strata);
+  assert.equal(strat.strata, 2);
+  assert.ok(strat.results[2].p > 0.05, `stratified caregiving p = ${strat.results[2].p}`);
+});
+
+test("Kaplan-Meier with delayed entry and martingale residuals match lifelines / direct risk sets", () => {
+  // reference: lifelines 0.30 KaplanMeierFitter(entry=...), residuals from explicit risk sets (tests/ comments in ref)
+  const entry = [0, 0, 0, 0, 0, 0, 14, 14, 14, 0, 0, 14];
+  const exit = [2, 5, 5, 16, 30, 40, 20, 30, 55, 9, 60, 25.5];
+  const ev = [1, 1, 0, 1, 1, 0, 1, 1, 1, 0, 1, 0];
+  const spells = entry.map((e, i) => ({ entry: e, exit: exit[i], event: ev[i] === 1 }));
+  const km = S.kaplanMeier(spells);
+  assert.deepEqual(km.slice(1).map((s) => s.t), [2, 5, 16, 20, 30, 55, 60]);
+  [0.875, 0.75, 0.65625, 0.5625, 0.3375, 0.16875, 0].forEach((v, i) => close(km[i + 1].s, v, 1e-12, `S(${km[i + 1].t})`));
+  close(S.kmAt(km, 25), 0.5625, 1e-12);
+  const M = S.martingaleResiduals(spells);
+  [0.875, 0.7321428571428572, -0.26785714285714285, 0.6071428571428572, 0.06428571428571433, -0.9357142857142857, 0.7321428571428572, 0.3321428571428572, -0.16785714285714282, -0.26785714285714285, -1.4357142857142857, -0.26785714285714285].forEach((v, i) => close(M[i], v, 1e-12, `M[${i}]`));
+  close(M.reduce((a, b) => a + b, 0), 0, 1e-12, "residuals sum to 0");
+  const x = [0.3, -1.2, 0.5, 1.1, -0.4, 0.9, -2.0, 0.1, 1.7, -0.6, 2.2, 0.0];
+  close(S.clusterPermCorr(x, M, x.map((_, i) => `f${i % 6}`), { B: 100 }).stat, -0.5397786942759605, 1e-12, "log-rank trend r");
+});
+
+test("family permutation: exact enumeration for few families, sequential stopping, fast ranks agree", () => {
+  const xs = [-1, -0.9, 0.1, 0.2, 1, 1.1, 2, 2.1];
+  const ys = [1, 2, 3, 4, 5, 6, 7, 8];
+  const fam = ["a", "a", "b", "b", "c", "c", "d", "d"];
+  const r = S.clusterPermSpearman(xs, ys, fam, 2000, 1);
+  assert.equal(r.exact, true);
+  assert.equal(r.B, 24); // 4! arrangements
+  close(r.minP, 1 / 24, 1e-12);
+  close(r.p, 1 / 24, 1e-12); // only the observed order is as extreme (reversed, the within-family slopes break rho = -1)
+  // 3 families can never give p < 1/6: the page must not claim anything
+  const three = S.clusterPermSpearman(xs.slice(0, 6), ys.slice(0, 6), fam.slice(0, 6), 2000, 1);
+  assert.ok(three.p >= 1 / 6 && three.exact);
+  // sequential: a null test stops early with p = hits / used
+  const R = S.rng(2);
+  const nx = Array.from({ length: 200 }, () => R());
+  const ny = Array.from({ length: 200 }, () => R());
+  const nf = nx.map((_, i) => `f${i % 40}`);
+  const seq = S.clusterPermSpearman(nx, ny, nf, { B: 5000, stopAfter: 50 }, 3);
+  assert.ok(seq.B < 5000 && Math.abs(seq.p - 50 / seq.B) < 1e-12);
+  // the fast rank path gives the same rho as the reference Spearman (with ties at the +-2.5 clip)
+  const tx = nx.map((v, i) => (i % 7 === 0 ? 2.5 : v));
+  close(S.clusterPermSpearman(tx, ny, nf, 10, 1).stat, S.spearman(tx, ny), 1e-12);
+});
+
 // ------------------------------------------------------------------ definitions
 
 const life = (o) => ({
@@ -146,10 +209,14 @@ test("censoring and adulthood definitions", () => {
   assert.deepEqual(A.observedAge(life({ status: "dead", diedAt: 5 * Y, ageAtDeath: 5 }), 99 * Y), { age: 5, event: true });
   assert.deepEqual(A.observedAge(life({}), 10 * Y), { age: 10, event: false });
   assert.deepEqual(A.observedAge(life({ status: "lost", lostAt: 3 * Y }), 50 * Y), { age: 3, event: false });
-  assert.equal(A.adultOutcome(life({}), 10 * Y), "unknown"); // alive child, born 10 years ago
+  assert.equal(A.adultOutcome(life({}), 10 * Y), "too-young"); // alive child, born 10 years ago
   assert.equal(A.adultOutcome(life({}), 15 * Y), "yes");
-  assert.equal(A.adultOutcome(life({ status: "dead", diedAt: 2 * Y, ageAtDeath: 2 }), 3 * Y), "no");
-  assert.equal(A.adultOutcome(life({ status: "lost", lostAt: 4 * Y }), 40 * Y), "unknown");
+  // complete cohorts only: a recent birth that already died is NOT counted (its surviving peers aren't either)
+  assert.equal(A.adultOutcome(life({ status: "dead", diedAt: 2 * Y, ageAtDeath: 2 }), 3 * Y), "too-young");
+  assert.equal(A.adultOutcome(life({ status: "dead", diedAt: 2 * Y, ageAtDeath: 2 }), 14 * Y), "no");
+  assert.equal(A.adultOutcome(life({ status: "lost", lostAt: 4 * Y }), 40 * Y), "lost");
+  assert.equal(A.adultOutcome(life({ status: "lost", lostAt: 20 * Y }), 40 * Y), "yes");
+  assert.deepEqual(A.spellOf(life({ ageAtBirth: 14, generation: 1, inherited: false, status: "dead", diedAt: 10 * Y, ageAtDeath: 24 }), 99 * Y), { entry: 14, exit: 24, event: true });
   assert.equal(A.adultOutcome(life({ ageAtBirth: 14, generation: 1, inherited: false }), 1), "born-adult");
   assert.equal(A.observedAge(life({}), 500 * Y).age, A.LIFESPAN_YEARS);
 });
@@ -160,7 +227,7 @@ test("out-of-range traits are ignored; small samples get no fit or clustered CI"
   assert.equal(A.dataWindow([life({ traits: { t: 1e9, u: 0 } })]).outOfRange, 1);
   const edge = fixtureLives("edge");
   const s = A.q1Survival(edge.lives, edge.traitDims[0], edge.now, 50);
-  assert.ok(s.points.every((p) => Math.abs(p.x) <= A.MAX_ABS_TRAIT));
+  assert.ok(s.curves.every((c) => c.min == null || (Math.abs(c.min) <= A.MAX_ABS_TRAIT && Math.abs(c.max) <= A.MAX_ABS_TRAIT)));
   // two mothers: the sandwich SE would collapse to 0, so no clustered CI
   const fam = [
     life({ lifeId: "m1", lineageId: "m1", traits: { t: -1 } }), life({ lifeId: "m2", lineageId: "m2", traits: { t: 1 } }),
@@ -186,8 +253,8 @@ test("analyses cope with no data, one life and all-equal traits", () => {
   const same = Array.from({ length: 10 }, (_, i) => life({ lifeId: `r:${i}`, lineageId: `r:${i % 3}`, status: "dead", ageAtDeath: i, diedAt: i * A.YEAR_MS }));
   for (const L of [empty, one, same]) {
     const s = A.q1Survival(L, "t", 1e9, 50);
-    assert.equal(s.fit, null);
     assert.equal(s.test, null);
+    for (const c of s.curves) for (const v of [...c.steps.map((x) => x.s), ...c.atRisk]) assert.ok(Number.isFinite(v));
     const ad = A.q1Adulthood(L, "t", 1e9, 50);
     assert.equal(ad.trend, null);
     for (const b of ad.bars) assert.ok(b.n === 0 ? b.p === null : Number.isFinite(b.p));
@@ -300,4 +367,61 @@ test("banner verdict switches with n and significance", () => {
   const tests = A.traitTests(per, A.q3Roles(s.lives, s.traitDims, { B: 100, shuffles: 50 }));
   assert.ok(tests.length > s.traitDims.length * 3);
   assert.ok(tests.every((x) => x.q >= x.p && x.q <= 1));
+});
+
+// ------------------------------------------------------------------ independent reference values (numpy / scipy / lifelines)
+
+test("synthetic n = 400 seed 1 matches the Python reference", () => {
+  // computed from the exported lives with scipy.stats.spearmanr, lifelines KaplanMeierFitter(entry=)
+  // and explicit risk-set martingale residuals; every value agreed to < 1e-14
+  const s = generateSynthetic({ n: 400, seed: 1, effects: PLANTED });
+  const surv = A.q1Survival(s.lives, "curiosity", s.now, 50, 0);
+  close(surv.test.stat, -0.27043133089874183, 1e-12, "log-rank trend r");
+  assert.deepEqual(surv.curves.map((c) => [c.n, c.deaths]), [[134, 122], [133, 102], [133, 111]]);
+  const ad = A.q1Adulthood(s.lives, "curiosity", s.now, 50);
+  assert.equal(ad.n, 348);
+  close(ad.trend.stat, 0.3752850758690617, 1e-12);
+  const q2 = A.q2Descendants(s.lives, "diligence", s.now, 50);
+  assert.equal(q2.closed, 118);
+  close(q2.children.stat, 0.37252669700584423, 1e-12);
+});
+
+test("Q2 tests only use women whose counts are final", () => {
+  const Y = A.YEAR_MS;
+  const now = 100 * Y;
+  const mk = (id, o) => life({ lifeId: id, lineageId: id, female: true, ...o });
+  const L = [
+    mk("dead", { status: "dead", bornAt: 0, ageAtDeath: 50, diedAt: 50 * Y }),
+    mk("old", { bornAt: 50 * Y }), // alive, 50 now: past 40
+    mk("young", { bornAt: 80 * Y }), // alive, 20 now: still open
+  ];
+  const r = A.q2Descendants(L, "t", now, 10);
+  assert.deepEqual(r.rows.map((x) => [x.lifeId, x.closed]).sort(), [["dead", true], ["old", true], ["young", false]]);
+  assert.equal(r.closed, 2);
+});
+
+test("whole page copes with n = 0, 1, 2, all-equal traits and 20 arbitrary trait names", () => {
+  const Y = A.YEAR_MS;
+  const names = Array.from({ length: 20 }, (_, i) => (i === 3 ? "a very long trait name that goes on and on" : i === 7 ? "Ünïcode → trait" : `dim_${i}`));
+  const s = generateSynthetic({ n: 150, seed: 3, dims: names });
+  const cases = [
+    { lives: [], dims: names },
+    { lives: s.lives.slice(0, 1), dims: names },
+    { lives: s.lives.slice(0, 2), dims: names },
+    { lives: Array.from({ length: 12 }, (_, i) => life({ lifeId: `r:${i}`, lineageId: `r:${i % 4}`, status: "dead", ageAtDeath: i + 1, diedAt: (i + 1) * Y, traits: { t: 0.5 } })), dims: ["t"] },
+    { lives: s.lives, dims: names },
+  ];
+  for (const c of cases) {
+    const res = A.computeStudy({ id: 1, lives: c.lives, dims: c.dims, now: c.lives.length ? Math.max(...c.lives.map((l) => l.updatedAt)) + Y : 0 });
+    const walk = (v, path) => {
+      if (typeof v === "number") assert.ok(!Number.isNaN(v), `NaN at ${path}`);
+      else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) walk(x, `${path}.${k}`);
+    };
+    walk(res, `n=${c.lives.length}`);
+    const tests = A.traitTests(res.per, res.q3);
+    const v = A.verdict(tests, c.lives.length, new Set(c.lives.map((l) => l.lineageId)).size);
+    assert.ok(["too-small", "none", "some"].includes(v.state));
+  }
+  // with 20 traits there are 180 tests; the permutation budget still lets a lone effect reach q < .05
+  assert.ok(1 / (A.permBudget(20) + 1) <= 0.05 / (20 * A.TESTS_PER_TRAIT));
 });

@@ -1,84 +1,93 @@
 // Q1: do traits affect survival and reaching adulthood?
-import { ADULT_AGE, LIFESPAN_YEARS, type Q1Adult, type Q1Survival } from "./analysis.ts";
-import { Axes, barPath, extent, fmt, fmtP, fmtSigned, linear, NotEnough, pointColorer, Svg } from "./charts.tsx";
+import { ADULT_AGE, LIFESPAN_YEARS, RISK_AGES, SURV_GRID, type Q1Adult, type Q1Survival } from "./analysis.ts";
+import { Axes, barPath, fmt, fmtP, fmtSigned, linear, NotEnough, Svg } from "./charts.tsx";
 import { Figure } from "./Figure.tsx";
-import { olsBand } from "./stats.ts";
 
-export function AgeAtDeath({ res, dim }: { res: Q1Survival; dim: string }) {
+/** low / middle / high third: diverging, so the middle reads as neutral */
+export const THIRD_COLORS = ["var(--clay)", "var(--ink-3)", "var(--berry)"];
+
+export function Survival({ res, dim }: { res: Q1Survival; dim: string }) {
   const W = 640;
   const H = 330;
-  const m = { l: 50, r: 16, t: 14, b: 44 };
-  const pts = res.points;
-  const color = pointColorer(pts.map((p) => p.lineageId));
-  const f = res.fit;
+  const m = { l: 50, r: 16, t: 14, b: 74 };
   const t = res.test;
+  const dir = t && t.p < 0.05 ? (t.stat < 0 ? ` · higher ${dim}, longer lives` : ` · higher ${dim}, shorter lives`) : "";
+
   return (
     <Figure
       variant="navy"
       className="span-7"
-      head="Age at death vs trait"
-      title={`${dim} vs age`}
-      n={`n = ${pts.length} · ${res.deaths} died · ${res.censored} censored`}
+      head="Survival by trait third"
+      title={`Kaplan–Meier, by ${dim}`}
+      n={`n = ${res.n} · ${res.deaths} died · ${res.censored} alive or lost (censored) · ${res.families} famil${res.families === 1 ? "y" : "ies"}`}
       foot={
         <>
-          <span>fit (deaths only): {f ? `${fmtSigned(f.b, 1)} y per unit, 95% CI [${fmt(f.ciB[0], 1)}, ${fmt(f.ciB[1], 1)}]` : "needs ≥ 5 deaths with spread"}</span>
-          <span>ρ = {fmtSigned(t?.stat)} · {fmtP(t?.p)}{t ? ` · ${t.clusters} families` : ""}</span>
+          <span>bands: 95% family bootstrap{res.boot ? ` (${res.boot})` : ""}</span>
+          <span>
+            log-rank trend {fmtP(t?.p)}
+            {dir}
+          </span>
         </>
       }
     >
-      {!pts.length ? (
-        <NotEnough w={W} h={H} why="no lives with this trait yet" />
+      {res.deaths < 1 || res.n < 3 ? (
+        <NotEnough w={W} h={H} why={res.n ? "no deaths yet" : "no lives with this trait yet"} />
       ) : (
         (() => {
-          const x = linear(...extent(pts.map((p) => p.x)), m.l, W - m.r);
-          const yMax = Math.max(LIFESPAN_YEARS, Math.ceil(Math.max(0, ...pts.map((p) => p.age)) / 5) * 5);
-          const y = linear(0, yMax, H - m.b, m.t);
-          const deadX = pts.filter((p) => p.event).map((p) => p.x);
-          let band = "";
-          let line: [number, number, number, number] | null = null;
-          if (f && deadX.length) {
-            const lo = Math.min(...deadX);
-            const hi = Math.max(...deadX);
-            const steps = 40;
-            const xs = Array.from({ length: steps + 1 }, (_, i) => lo + ((hi - lo) * i) / steps);
-            const clampY = (v: number) => y(Math.max(0, Math.min(yMax, v)));
-            const up = xs.map((v) => `${x(v)},${clampY(olsBand(f, v)[1])}`);
-            const dn = xs.map((v) => `${x(v)},${clampY(olsBand(f, v)[0])}`).reverse();
-            band = [...up, ...dn].join(" ");
-            line = [x(lo), clampY(f.a + f.b * lo), x(hi), clampY(f.a + f.b * hi)];
-          }
+          const x = linear(0, LIFESPAN_YEARS, m.l, W - m.r);
+          const y = linear(0, 1, H - m.b, m.t);
+          const rowY = (i: number) => H - m.b + 34 + i * 12;
           return (
-            <Svg w={W} h={H} label={`${dim} vs age at death`}>
-              <Axes x={x} y={y} m={m} w={W} h={H} yTicks={[0, 14, 30, 45, 60, ...(yMax > 60 ? [yMax] : [])]} xTitle={`${dim} (trait units)`} yTitle="Age (game years)" xFmt={(v) => fmt(v, 1)} />
-              <line x1={m.l} x2={W - m.r} y1={y(ADULT_AGE)} y2={y(ADULT_AGE)} className="ref-line" />
-              <text x={W - m.r - 4} y={y(ADULT_AGE) - 5} textAnchor="end" className="ref-label">
-                adult ({ADULT_AGE})
-              </text>
-              {band && <polygon points={band} className="ci-band" />}
-              {line && <line x1={line[0]} y1={line[1]} x2={line[2]} y2={line[3]} className="fit-line" />}
-              {pts.map((p) => {
-                const cx = x(p.x);
-                const cy = y(p.age);
-                const c = color(p.lineageId);
+            <Svg w={W} h={H} label={`survival by ${dim} third`}>
+              <Axes x={x} y={y} m={m} w={W} h={H} xTicks={[0, 14, 30, 45, 60]} yTicks={[0, 0.25, 0.5, 0.75, 1]} yFmt={(v) => `${Math.round(v * 100)}%`} xTitle="" yTitle="Still alive" />
+              <line x1={x(ADULT_AGE)} x2={x(ADULT_AGE)} y1={m.t} y2={H - m.b} className="ref-line" />
+              {res.curves.map((c, g) => {
+                const pts: string[] = [];
+                const band: [number, number, number][] = [];
+                SURV_GRID.forEach((a, j) => {
+                  const lo = c.lo[j];
+                  const hi = c.hi[j];
+                  if (a <= c.last && lo != null && hi != null) band.push([a, lo, hi]);
+                });
+                let prev = 1;
+                pts.push(`${x(0)},${y(1)}`);
+                for (const s of c.steps) {
+                  if (s.t > c.last) break;
+                  pts.push(`${x(s.t)},${y(prev)}`, `${x(s.t)},${y(s.s)}`);
+                  prev = s.s;
+                }
+                pts.push(`${x(c.last)},${y(prev)}`);
+                const poly = band.length > 1 ? [...band.map(([a, , hi]) => `${x(a)},${y(hi)}`), ...band.map(([a, lo]) => `${x(a)},${y(lo)}`).reverse()].join(" ") : "";
                 return (
-                  <g key={p.lifeId}>
-                    <title>{`${p.name ?? p.lifeId} · ${dim} ${fmtSigned(p.x)} · ${p.event ? `died at ${fmt(p.age, 1)}` : `${p.status}, age ${fmt(p.age, 1)} so far`}`}</title>
-                    {p.event ? (
-                      <circle cx={cx} cy={cy} r={4.5} fill={c} className="pt" />
-                    ) : (
-                      <>
-                        <circle cx={cx} cy={cy} r={4} fill="var(--parchment-hi)" stroke={c} strokeWidth={2} />
-                        <path d={`M${cx - 3.5} ${cy - 7} L${cx} ${cy - 11} L${cx + 3.5} ${cy - 7}`} fill="none" stroke={c} strokeWidth={1.6} />
-                      </>
-                    )}
+                  <g key={c.label}>
+                    {poly && <polygon points={poly} fill={THIRD_COLORS[g]} fillOpacity={0.12} stroke="none" />}
+                    <polyline points={pts.join(" ")} fill="none" stroke={THIRD_COLORS[g]} strokeWidth={2.4}>
+                      <title>{`${c.label} third (${fmt(c.min, 1)} to ${fmt(c.max, 1)}): n = ${c.n}, ${c.deaths} died`}</title>
+                    </polyline>
                   </g>
                 );
               })}
+              {res.curves.map((c, g) => (
+                <g key={c.label} style={{ fill: THIRD_COLORS[g] }}>
+                  {RISK_AGES.map((a, j) => (
+                    <text key={a} x={x(a) + (j === 0 ? 6 : 0)} y={rowY(g)} textAnchor="middle" className="mono-label small" style={{ fill: "inherit" }}>
+                      {c.atRisk[j]}
+                    </text>
+                  ))}
+                </g>
+              ))}
             </Svg>
           );
         })()
       )}
-      <div className="key">● died · ○↑ alive or lost: age so far, a lower bound, left out of the fit</div>
+      <div className="key">
+        {res.curves.map((c, g) => c.n > 0 && (
+          <span key={c.label} style={{ color: THIRD_COLORS[g], fontWeight: 800, marginRight: 12 }}>
+            ━ {c.label} {fmt(c.min, 1)} to {fmt(c.max, 1)} (n {c.n}, {c.deaths} died)
+          </span>
+        ))}
+      </div>
+      <div className="key">x = age (game years) · numbers under it: lives still observed at that age · curves stop at the oldest age seen in each third · lives starting as adults enter at {ADULT_AGE}</div>
     </Figure>
   );
 }
@@ -94,11 +103,11 @@ export function Adulthood({ res, dim }: { res: Q1Adult; dim: string }) {
       className="span-5"
       head="Reached adulthood, by trait third"
       title={`Share reaching ${ADULT_AGE}`}
-      n={`n = ${res.n} · excl. ${res.bornAdult} born adult, ${res.unknown} still children`}
+      n={`n = ${res.n} born ≥ ${ADULT_AGE} y ago · excl. ${res.bornAdult} born adult, ${res.tooYoung} younger${res.lost ? `, ${res.lost} lost as children` : ""}`}
       foot={
         <>
-          <span>95% Wilson intervals</span>
-          <span>trend ρ = {fmtSigned(t?.stat)} · {fmtP(t?.p)}</span>
+          <span>95% Wilson (lives as independent)</span>
+          <span>trend ρ = {fmtSigned(t?.stat)} · {fmtP(t?.p)}{t ? ` · ${t.clusters} families` : ""}</span>
         </>
       }
     >

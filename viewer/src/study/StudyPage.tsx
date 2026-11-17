@@ -8,7 +8,7 @@ import { ADULT_AGE, computeStudy, dataWindow, MIN_FAMILIES, MIN_N_FOR_CLAIMS, tr
 import { fmt } from "./charts.tsx";
 import { downloadText, livesCsv } from "./csv.ts";
 import { Ribbon } from "./Figure.tsx";
-import { AgeAtDeath, Adulthood } from "./Q1.tsx";
+import { Adulthood, Survival } from "./Q1.tsx";
 import { Descendants } from "./Q2.tsx";
 import { RoleConcentration, RoleMatrix } from "./Q3.tsx";
 import { GenerationStrips, MotherChild, Trajectories } from "./Q4.tsx";
@@ -81,10 +81,12 @@ export function StudyPage() {
   const q3 = study?.q3 ?? null;
   const win = useMemo(() => dataWindow(lives), [lives]);
   const families = useMemo(() => new Set(lives.filter((l) => l.traits).map((l) => l.lineageId)).size, [lives]);
-  const v = useMemo(() => {
-    const n = Math.max(0, ...Object.values(per).map((r) => r.adult.n));
-    return verdict(traitTests(per, q3), n, families);
-  }, [per, q3, families]);
+  const tests = useMemo(() => traitTests(per, q3), [per, q3]);
+  const v = useMemo(() => verdict(tests, Math.max(0, ...Object.values(per).map((r) => r.surv.n)), families), [tests, per, families]);
+  const pageQ = useMemo(() => {
+    const m = new Map(tests.map((t) => [`${t.dim}\u0000${t.outcome}`, t.q]));
+    return (dim: string, outcome: string) => m.get(`${dim}\u0000${outcome}`) ?? null;
+  }, [tests]);
 
   const nameOf = useMemo(() => {
     const byLin = new Map((lin.data?.lineages ?? []).map((l) => [l.lineageId, lineageName(l)]));
@@ -127,12 +129,12 @@ export function StudyPage() {
             "Loading lives…"
           ) : v.state === "too-small" ? (
             <>
-              <b>Nothing here is significant at this n.</b> {v.n} lives with a known outcome in {v.families} famil{v.families === 1 ? "y" : "ies"} (claims need ≥ {MIN_N_FOR_CLAIMS} and ≥ {MIN_FAMILIES})
-              {v.minR != null && <>; only |ρ| &gt; {fmt(v.minR)} could be detected</>}.
+              <b>Nothing here is significant at this n.</b> {v.n} lives in {v.families} famil{v.families === 1 ? "y" : "ies"} (claims need ≥ {MIN_N_FOR_CLAIMS} and ≥ {MIN_FAMILIES})
+              {v.minR != null && <>; a single real effect would need a family-level |r| above ~{fmt(v.minR)} to show</>}.
             </>
           ) : v.state === "none" ? (
             <>
-              <b>Nothing is significant yet:</b> 0 of {v.tests} trait tests pass FDR 5%. With {v.families} families, |ρ| below ~{fmt(v.minR)} would go unseen.
+              <b>Nothing is significant yet:</b> 0 of {v.tests} trait tests pass FDR 5%. With {v.families} families, a single real effect needs a family-level |r| above ~{fmt(v.minR)} to show (80% power).
             </>
           ) : (
             <>
@@ -146,7 +148,7 @@ export function StudyPage() {
               {v.significant.length > 4 ? ` +${v.significant.length - 4} more` : ""}.
             </>
           )}{" "}
-          <span className="muted">p-values shuffle family trait centres between families.</span>
+          <span className="muted">p-values permute family trait centres between families, so n is effectively the number of families.</span>
           {win.outOfRange > 0 && <span className="muted"> {win.outOfRange} out-of-range trait values ignored.</span>}
         </p>
         <button type="button" className="btn is-ghost csv" disabled={!lives.length} onClick={() => downloadText(`artificial-selection-lives-${new Date(now || Date.now()).toISOString().slice(0, 10)}.csv`, livesCsv(lives, dims, nowBucket))}>
@@ -171,7 +173,7 @@ export function StudyPage() {
           <section className="q">
             <Ribbon q="Q1">Do traits affect survival and reaching adulthood?</Ribbon>
             <div className="grid">
-              <AgeAtDeath res={r.surv} dim={sel} />
+              <Survival res={r.surv} dim={sel} />
               <Adulthood res={r.adult} dim={sel} />
             </div>
           </section>
@@ -186,7 +188,7 @@ export function StudyPage() {
           <section className="q">
             <Ribbon q="Q3">Who takes which role, beyond chance?</Ribbon>
             <div className="grid">
-              <RoleMatrix res={q3} dims={dims} />
+              <RoleMatrix res={q3} dims={dims} pageQ={pageQ} />
               <RoleConcentration res={q3} />
             </div>
           </section>
@@ -199,14 +201,14 @@ export function StudyPage() {
               <MotherChild res={r.hered} dim={sel} />
             </div>
             <p className="note q4-note">
-              Traits are assigned, not measured: a child gets its mother's values plus small random noise. So change across generations here is only that noise plus selection (who survives and has children), and selection is a real signal; drift from social pressure could only show once behaviour or activations are measured.
+              Traits are assigned, not measured: a child gets its mother's values plus small random noise. So change across generations here is only that noise (clipped at ±2.5) plus selection (who survives and has children, and which families grow), and selection is a real signal; drift from social pressure could only show once behaviour or activations are measured.
             </p>
           </section>
         </>
       ) : (
         <section className="panel placeholder">
           <h2>{loading ? "Computing…" : "Not enough data yet"}</h2>
-          <p>{L.error ? `Can't reach the data: ${L.error.message}` : `No lives with traits recorded yet. Charts appear once the first lives are in (adult = ${ADULT_AGE}).`}</p>
+          <p>{L.error ? `Can't reach the data: ${L.error.message}` : loading ? `Running the permutation tests on ${win.lives} lives…` : `No lives with traits recorded yet. Charts appear once the first lives are in (adult = ${ADULT_AGE}).`}</p>
         </section>
       )}
     </SiteLayout>

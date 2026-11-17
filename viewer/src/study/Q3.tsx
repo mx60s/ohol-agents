@@ -3,21 +3,24 @@ import { MIN_ACTIONS, MIN_FIT_N, ROLES, type Q3Result } from "./analysis.ts";
 import { divergingFill, fmt, fmtP, fmtSigned, linear, NotEnough, Svg } from "./charts.tsx";
 import { Figure } from "./Figure.tsx";
 import { niceTicks } from "./stats.ts";
+import { truncate } from "../shared/format.ts";
 
-export function RoleMatrix({ res, dims }: { res: Q3Result; dims: string[] }) {
+export function RoleMatrix({ res, dims, pageQ }: { res: Q3Result; dims: string[]; pageQ?: (dim: string, role: string) => number | null }) {
   const cw = 92;
-  const ch = 38;
+  const ch = dims.length > 10 ? 26 : 38;
   const m = { l: 150, t: 30, r: 8, b: 8 };
   const W = m.l + ROLES.length * cw + m.r;
   const H = m.t + Math.max(1, dims.length) * ch + m.b;
+  // stars use the same page-wide BH as the banner (falls back to BH within the matrix)
+  const qOf = (c: Q3Result["cells"][number] | undefined) => (c ? (pageQ ? pageQ(c.dim, c.role) : c.q) : null);
   const sig = res.cells.filter((c) => c.p != null && c.p < 0.05).length;
-  const fdr = res.cells.filter((c) => c.q != null && c.q < 0.05).length;
+  const fdr = res.cells.filter((c) => (qOf(c) ?? 1) < 0.05).length;
   return (
     <Figure
       variant="berry"
       className="span-6"
       head="Trait × role correlation"
-      title="Spearman ρ, trait vs role share"
+      title="Spearman ρ, trait vs role share (within sex × child/adult)"
       n={`n = ${res.n} lives with ≥ ${MIN_ACTIONS} actions · ${res.families} famil${res.families === 1 ? "y" : "ies"}`}
       foot={
         <>
@@ -27,7 +30,7 @@ export function RoleMatrix({ res, dims }: { res: Q3Result; dims: string[] }) {
           <span>
             {res.tests > 0 ? (
               <>
-                ● p &lt; .05 ({sig} of {res.tests}; ~{fmt(res.tests * 0.05, 1)} expected by chance) · ★ FDR q &lt; .05 ({fdr})
+                ● p &lt; .05 ({sig} of {res.tests}; ~{fmt(res.tests * 0.05, 1)} expected by chance) · ★ page FDR q &lt; .05 ({fdr})
               </>
             ) : (
               "● p < .05 · ★ FDR q < .05"
@@ -48,16 +51,17 @@ export function RoleMatrix({ res, dims }: { res: Q3Result; dims: string[] }) {
           {dims.map((d, i) => (
             <g key={d}>
               <text x={m.l - 10} y={m.t + i * ch + ch / 2 + 4} textAnchor="end" className="cat-label">
-                {d}
+                {truncate(d, 18)}
+                <title>{d}</title>
               </text>
               {ROLES.map((r, j) => {
                 const c = res.cells.find((x) => x.dim === d && x.role === r);
                 const v = c?.rho ?? null;
                 const dark = v != null && Math.abs(v) > 0.38;
-                const mark = c?.q != null && c.q < 0.05 ? " ★" : c?.p != null && c.p < 0.05 ? " ●" : "";
+                const mark = (qOf(c) ?? 1) < 0.05 ? " ★" : c?.p != null && c.p < 0.05 ? " ●" : "";
                 return (
                   <g key={r}>
-                    <title>{`${d} × ${r}: ρ = ${fmtSigned(v)}, ${fmtP(c?.p)}, FDR q = ${fmt(c?.q, 3)}`}</title>
+                    <title>{`${d} × ${r}: ρ = ${fmtSigned(v)}, ${fmtP(c?.p)}, page FDR q = ${fmt(qOf(c), 3)}`}</title>
                     <rect x={m.l + j * cw + 1} y={m.t + i * ch + 1} width={cw - 2} height={ch - 2} rx={5} fill={divergingFill(v)} className="cell" />
                     <text x={m.l + j * cw + cw / 2} y={m.t + i * ch + ch / 2 + 4} textAnchor="middle" className="cell-label" style={{ fill: dark ? "#fff" : "var(--ink)" }}>
                       {fmtSigned(v)}
@@ -88,10 +92,10 @@ export function RoleConcentration({ res }: { res: Q3Result }) {
     <Figure
       variant="berry"
       className="span-6"
-      head="Role concentration vs a shuffled world"
+      head="Do people specialise?"
       title="How unevenly each role is spread across people"
-      n={`n = ${res.n} · ${res.shuffles.toLocaleString("en-US")} shuffles`}
-      foot={<span>grey = 95% of shuffles (role labels shuffled between people, each keeps their total) · ◆ observed</span>}
+      n={`n = ${res.n} · ${res.shuffles.toLocaleString("en-US")} shuffles within ${res.strata} sex × child/adult group${res.strata === 1 ? "" : "s"}`}
+      foot={<span>grey = 95% of shuffles (role labels shuffled between people of the same sex and stage, each keeps their total) · ◆ observed · about people, not traits</span>}
     >
       {!ok ? (
         <NotEnough w={W} h={H} why={`needs 2+ lives with ${MIN_ACTIONS}+ actions`} />

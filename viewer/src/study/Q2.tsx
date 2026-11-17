@@ -1,5 +1,5 @@
 // Q2: who leaves descendants?
-import { ADULT_AGE, type Q2Result } from "./analysis.ts";
+import { ADULT_AGE, FERTILE_END, type Q2Result } from "./analysis.ts";
 import { barPath, fmt, fmtP, fmtSigned, linear, NotEnough, Svg } from "./charts.tsx";
 import { Figure } from "./Figure.tsx";
 import { niceTicks } from "./stats.ts";
@@ -19,13 +19,13 @@ export function Descendants({ res, dim }: { res: Q2Result; dim: string }) {
       title={`Sorted by ${dim}, low → high`}
       n={
         <>
-          n = {rows.length} women who reached {ADULT_AGE} · {res.open} still open · <i className="sw sw-kids" /> children <i className="sw sw-grand" /> grandchildren
+          n = {rows.length} women who reached {ADULT_AGE} · {rows.length - res.closed} still open · <i className="sw sw-kids" /> children <i className="sw sw-grand" /> grandchildren
         </>
       }
       foot={
         <>
-          <span>children: ρ = {fmtSigned(c?.stat)} · {fmtP(c?.p)}</span>
-          <span>children + grandchildren: ρ = {fmtSigned(d?.stat)} · {fmtP(d?.p)}{c ? ` · ${c.clusters} families` : ""}</span>
+          <span>children (n = {res.closed} closed: dead or past {FERTILE_END}): ρ = {fmtSigned(c?.stat)} · {fmtP(c?.p)}{c ? ` · ${c.clusters} families` : ""}</span>
+          <span>+ grandchildren (n = {res.complete} whose daughters are closed too): ρ = {fmtSigned(d?.stat)} · {fmtP(d?.p)}{d ? ` · ${d.clusters} families` : ""}</span>
         </>
       }
     >
@@ -59,13 +59,13 @@ export function Descendants({ res, dim }: { res: Q2Result; dim: string }) {
                 const yc = y(r.children);
                 const yg = y(r.children + r.grandchildren);
                 return (
-                  <g key={r.lifeId} className={r.open ? "open" : undefined}>
-                    <title>{`${r.name ?? r.lifeId} · ${dim} ${fmtSigned(r.x)} · ${r.children} children, ${r.grandchildren} grandchildren${r.open ? " · still open" : ""}`}</title>
+                  <g key={r.lifeId} className={!r.closed ? "open" : undefined}>
+                    <title>{`${r.name ?? r.lifeId} · ${dim} ${fmtSigned(r.x)} · ${r.children} children, ${r.grandchildren} grandchildren${!r.closed ? " · still open (alive or under " + FERTILE_END + ")" : ""}`}</title>
                     <rect x={m.l + i * slot} y={m.t} width={slot} height={H - m.b - m.t} fill="transparent" />
                     {r.children > 0 && <path d={r.grandchildren ? `M${x0(i)} ${y(0)} V${yc} H${x0(i) + bw} V${y(0)} Z` : barPath(x0(i), bw, yc, y(0))} className="bar-kids" />}
                     {r.grandchildren > 0 && <path d={barPath(x0(i), bw, yg, yc - (r.children ? Math.min(2, (yc - yg) / 2) : 0))} className="bar-grand" />}
                     {r.children + r.grandchildren === 0 && <line x1={x0(i)} x2={x0(i) + bw} y1={y(0) - 1} y2={y(0) - 1} className="zero-tick" />}
-                    {r.open && <line x1={x0(i)} x2={x0(i) + bw} y1={y(0) + 4} y2={y(0) + 4} className="open-tick" />}
+                    {!r.closed && <line x1={x0(i)} x2={x0(i) + bw} y1={y(0) + 4} y2={y(0) + 4} className="open-tick" />}
                   </g>
                 );
               })}
@@ -79,7 +79,7 @@ export function Descendants({ res, dim }: { res: Q2Result; dim: string }) {
                 </text>
               ))}
               <text className="axis-title" x={(m.l + W - m.r) / 2} y={H - 8} textAnchor="middle">
-                {`Women, by ${dim} (value shown under some bars) · underline = still open`}
+                {`Women, by ${dim} (value shown under some bars) · underline = still open (not in the tests)`}
               </text>
               <text className="axis-title" transform={`translate(13 ${(m.t + H - m.b) / 2}) rotate(-90)`} textAnchor="middle">
                 Descendants

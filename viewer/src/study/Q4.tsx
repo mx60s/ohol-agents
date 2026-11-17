@@ -2,7 +2,7 @@
 import { truncate } from "../shared/format.ts";
 import { lineageColor } from "../shared/lineage.ts";
 import type { GenGroup, LineageTrack, Q4Heredity } from "./analysis.ts";
-import { Axes, extent, fmt, fmtP, fmtSigned, jitter, linear, NotEnough, pointColorer, Svg } from "./charts.tsx";
+import { Axes, extent, fmt, fmtSigned, jitter, linear, NotEnough, pointColorer, Svg } from "./charts.tsx";
 import { Figure } from "./Figure.tsx";
 import { olsBand } from "./stats.ts";
 
@@ -83,7 +83,7 @@ export function Trajectories({ tracks, dim, nameOf }: { tracks: LineageTrack[]; 
       className="span-6"
       head="Lineage mean trajectories"
       title={`${dim}: family mean by generation`}
-      n={`${shown.length} largest of ${tracks.length} families · mean ± 1 SE`}
+      n={`${shown.length} largest of ${tracks.length} families · mean ± 1 SE where n ≥ 3 (relatives counted as independent, so too narrow)`}
     >
       {!shown.length ? (
         <NotEnough w={W} h={H} why="no family spans 2 generations yet" />
@@ -155,7 +155,7 @@ export function MotherChild({ res, dim }: { res: Q4Heredity; dim: string }) {
       foot={
         <>
           <span>slope {fmt(f?.b)} · 95% CI [{fmt(f?.ciB[0])}, {fmt(f?.ciB[1])}]</span>
-          <span>{c ? <>clustered by mother [{fmt(c.ciB[0])}, {fmt(c.ciB[1])}] · {fmtP(c.p)}</> : "clustered CI needs ≥ 5 mothers"}</span>
+          <span>{c ? <>clustered by mother [{fmt(c.ciB[0])}, {fmt(c.ciB[1])}] · 1 = copied exactly</> : "clustered CI needs ≥ 5 mothers"}</span>
         </>
       }
     >
