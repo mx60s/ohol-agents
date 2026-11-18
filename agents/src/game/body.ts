@@ -480,6 +480,25 @@ export class Body {
     return { p: [o2.x, o2.y] };
   }
 
+  /**
+   * Put what we hold down on an empty tile next to a person, for them to pick up (the game has no
+   * direct handover: a player sets it at the other's feet). Returns the result and where it landed.
+   */
+  async give(id: number): Promise<{ text: string; at: Pos | null; item: string | null }> {
+    const held = this.world.self?.held.id ?? 0;
+    if (held === 0) return { text: "not holding anything to give", at: null, item: null };
+    const blocked = this.conditionBlock();
+    if (blocked) return { text: `can't give: ${blocked}`, at: null, item: null };
+    const item = this.heldName();
+    const n = await this.nearPlayer(id);
+    if (typeof n === "string") return { text: n, at: null, item: null };
+    const spot = [n.p, ...DIRS8.map(([dx, dy]) => [n.p[0] + dx, n.p[1] + dy] as Pos)].find(([x, y]) => this.world.objAt(x, y).id === 0 && this.world.walkable(x, y)) ?? this.nearestEmpty(n.p, DROP_SEARCH_RADIUS);
+    if (!spot) return { text: `no empty tile next to #${id} to put the ${item} down`, at: null, item: null };
+    const r = await this.drop(spot[0], spot[1]);
+    if ((this.world.self?.held.id ?? 0) !== 0) return { text: `couldn't put the ${item} down next to #${id}: ${r}`, at: null, item: null };
+    return { text: `put the ${item} down next to #${id} at (${spot[0]},${spot[1]}); they can pick it up`, at: spot, item };
+  }
+
   /** Hand-pickable food near us: loose food, or things that yield food by hand. */
   foodSources(maxDist = 20): { x: number; y: number; d: number; id: number; gives: number }[] {
     const s = this.world.self;
