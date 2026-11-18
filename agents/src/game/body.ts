@@ -148,8 +148,6 @@ export class Body {
         if (dx && dy && (!this.world.walkable(cur.x + dx, cur.y) || !this.world.walkable(cur.x, cur.y + dy))) continue;
         const nk = `${nx},${ny}`;
         if (avoid?.has(nk) && !goalSet.has(nk)) continue;
-        // a crossing would set off the tile's default transition (server: autoDefaultTrans objects on the path)
-        if (!goalSet.has(nk) && this.gd.changesWhenCrossed(this.world.objAt(nx, ny).id)) continue;
         const g = cur.g + (dx && dy ? 1.4 : 1);
         if (g >= (gScore.get(nk) ?? Infinity)) continue;
         gScore.set(nk, g);
