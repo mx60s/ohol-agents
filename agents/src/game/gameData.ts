@@ -285,6 +285,20 @@ export class GameData {
     return id > 0 && /^home marker$/i.test(cleanName(this.objects.get(this.base(id))?.name ?? ""));
   }
 
+  /** "+autoDefaultTrans" in the object's description (objectBank setupAutoDefaultTrans): Fence Gate, Follower Gate, springy doors. */
+  autoDefaultTrans(id: number): boolean {
+    return id > 0 && (this.objects.get(id)?.name ?? "").includes("+autoDefaultTrans");
+  }
+
+  /**
+   * A path crossing this tile changes it (server.cpp, after a MOVE: each
+   * path tile holding an autoDefaultTrans object gets its -2 "default"
+   * transition applied).
+   */
+  changesWhenCrossed(id: number): boolean {
+    return this.autoDefaultTrans(id) && !!this.transition(-2, id);
+  }
+
   /** Radiant heat of an object (fire 8, hot coals 3, ...); 0 if none. */
   heatOf(id: number): number {
     return id > 0 ? this.objects.get(id)?.heat ?? 0 : 0;

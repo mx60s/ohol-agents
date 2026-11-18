@@ -471,3 +471,21 @@ test("names take a/an by their first letter", () => {
   assert.equal(withArticle("Stone"), "a Stone");
   assert.equal(withArticle("orange tulip"), "an orange tulip");
 });
+
+test("routing goes around a tile a crossing would change (autoDefaultTrans with a -2 transition), unless it is the goal", () => {
+  // generalised from the data: every object the rule covers is tagged +autoDefaultTrans and has a -2 transition
+  const covered = [...gd.objects.values()].filter((o) => gd.changesWhenCrossed(o.id));
+  assert.ok(covered.length > 0);
+  for (const o of covered) assert.ok(o.name.includes("+autoDefaultTrans") && gd.transition(-2, o.id), o.name);
+  const gate = covered.find((o) => !o.blocksWalking)!;
+  assert.ok(gate, "a walkable one exists (Follower Gate)");
+  assert.equal(gd.changesWhenCrossed(gd.idByName("Bear Cave")!), false, "Bear Cave: no +autoDefaultTrans in the data (and it blocks walking)");
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
+  g.setTile(1, 0, gate.id);
+  g.start();
+  const body = new Body(g.conn, g.world, gd);
+  const around = body.findPath([0, 0], [[2, 0]])!;
+  assert.ok(around.length >= 2 && !around.some(([x, y]) => x === 1 && y === 0), `around the gate: ${JSON.stringify(around)}`);
+  assert.deepEqual(body.findPath([0, 0], [[1, 0]]), [[1, 0]], "onto it when it is the destination");
+});
