@@ -532,7 +532,7 @@ function recipeHints(w: World, gd: GameData, positions: [number, number][], now:
     const key = `${held},${target}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push(`- ${held ? "use on" : "bare hands on"} ${gd.name(target)} (${pos[0]}, ${pos[1]}): ${useResult(gd, t, held, target)}`);
+    out.push(`- ${held ? "use on" : "bare hands on"} ${held && gd.name(held) === gd.name(target) ? "another " : ""}${gd.name(target)} (${pos[0]}, ${pos[1]}): ${useResult(gd, t, held, target)}`);
   }
 
   // the thing our last use just made, next to us (the client's hint follows it)
@@ -554,7 +554,7 @@ function recipeHints(w: World, gd: GameData, positions: [number, number][], now:
   if (made && made.id !== held && sameHand(made)) {
     const uses = gd.hints(made.id).filter((t) => t.target === made!.id && !(t.actor === held && seen.has(`${held},${made!.id}`)));
     for (const t of uses.slice(0, MADE_HINTS))
-      out.push(`- on the ${gd.name(made.id)} you just made (${made.x}, ${made.y}): ${t.actor ? withArticle(gd.name(t.actor)) : "bare hands"} -> ${useResult(gd, t, t.actor, made.id)}`);
+      out.push(`- on the ${gd.name(made.id)} you just made (${made.x}, ${made.y}): ${t.actor ? gd.articleName(t.actor, made.id) : "bare hands"} -> ${useResult(gd, t, t.actor, made.id)}`);
   }
 
   // the held object's hint list, minus what is shown above
@@ -564,10 +564,11 @@ function recipeHints(w: World, gd: GameData, positions: [number, number][], now:
       if (n >= HELD_HINTS) break;
       if (t.actor === held) {
         if (t.target > 0 && inView.has(t.target)) continue; // in view: shown above with its place, or not usable from here
-        const where = t.target === -1 ? "on empty ground" : `on ${withArticle(gd.name(t.target))} (none in view)`;
+        // a thing the world never places shows up only where someone made it
+        const where = t.target === -1 ? "on empty ground" : `on ${gd.articleName(t.target, held)} (${gd.madeOnly(t.target) ? "not found in the wild: it is made" : "none in view"})`;
         out.push(`- use it ${where}: ${useResult(gd, t, held, t.target)}`);
       } else {
-        out.push(`- ${t.actor ? `${withArticle(gd.name(t.actor))} used` : "bare hands"} on it, once it is on the ground: ${useResult(gd, t, t.actor, held)}`);
+        out.push(`- ${t.actor ? `${gd.articleName(t.actor, held)} used` : "bare hands"} on it, once it is on the ground: ${useResult(gd, t, t.actor, held)}`);
       }
       n++;
     }

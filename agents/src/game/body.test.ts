@@ -147,7 +147,7 @@ test("a use the game has no transition for says so; a real one doesn't", async (
   g.setTile(0, 1, FIRE);
   g.start();
   const body = new Body(g.conn, g.world, gd);
-  assert.equal(await body.use(1, 0), "use at (1,0): nothing happened (a Kindling does nothing on a Large Fast Fire; what works on it: a Long Straight Shaft (you get Firebrand); a Skewered Goose (you get Burnt Goose); a Skewered Rabbit (you get Burnt Rabbit))");
+  assert.equal(await body.use(1, 0), "use at (1,0): nothing happened (a Kindling does nothing on a Large Fast Fire; what works on it: a Long Straight Shaft (not found in the wild: it is made; you get Firebrand); a Skewered Goose (not found in the wild: it is made; you get Burnt Goose); a Skewered Rabbit (not found in the wild: it is made; you get Burnt Rabbit))");
   assert.doesNotMatch(await body.use(0, 1), /does nothing/);
 });
 
@@ -159,10 +159,19 @@ test("a click that does nothing names what works on the clicked thing, as the cl
   g.setTile(-1, 0, id("Big Hard Rock"));
   g.start();
   const body = new Body(g.conn, g.world, gd);
-  assert.equal(await body.use(1, 0), "use at (1,0): nothing happened (a Leaf does nothing on a Burning Tinder; what works on it: a Kindling (uses up the Kindling, it becomes Fire))");
+  assert.equal(await body.use(1, 0), "use at (1,0): nothing happened (a Leaf does nothing on a Burning Tinder; what works on it: a Kindling (not found in the wild: it is made; uses up the Kindling, it becomes Fire))");
   assert.equal(await body.use(0, 1), "use at (0,1): nothing happened (a Leaf does nothing on a Smoldering Tinder)", "nothing works on it: it changes on its own");
   await body.drop(0, -1);
-  assert.equal(await body.use(-1, 0), "use at (-1,0): nothing happened (bare hands do nothing on a Big Hard Rock; it's fixed in place and can't be carried; what works on it: a Stone (you get Sharp Stone); a Shovel (you get Shovel (4/5 left), it becomes Dug Big Rock))");
+  assert.equal(await body.use(-1, 0), "use at (-1,0): nothing happened (bare hands do nothing on a Big Hard Rock; it's fixed in place and can't be carried; what works on it: a Stone (you get Sharp Stone); a Shovel (not found in the wild: it is made; you get Shovel (4/5 left), it becomes Dug Big Rock))");
+});
+
+test("what works on it: another of the same kind says 'another'", async () => {
+  const id = (n: string) => gd.idByName(n)!;
+  const g = setup(id("Stone"), [9, 9]);
+  g.setTile(1, 0, id("Milkweed Stalk"));
+  g.start();
+  const body = new Body(g.conn, g.world, gd);
+  assert.match(await body.use(1, 0), /what works on it: .*another Milkweed Stalk \(not found in the wild: it is made; uses up the Milkweed Stalk, it becomes Thread\)/);
 });
 
 test("drop with a baby in arms sets it down on your own tile even when every tile around is taken", async () => {

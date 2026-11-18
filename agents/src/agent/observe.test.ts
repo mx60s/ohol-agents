@@ -178,6 +178,25 @@ test("a wound with no attacker seen lists every animal that gives it", () => {
   assert.match(obs, /Bite Wound from a Wolf or a Shot Wolf or a Grizzly Bear or a Hungry Grizzly Bear or .*a Sleepy Grizzly Bear\./);
 });
 
+test("hints: the same kind as the held thing is 'another'; a made-only thing is 'not found in the wild', a natural one 'none in view'", () => {
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: id("Milkweed Stalk"), female: true });
+  g.start();
+  const obs = () => buildObservation(g.world, gd, { recipeHints: true, history: [], pastLifeNotes: [], goal: null, clock });
+  assert.match(obs(), /^- use it on another Milkweed Stalk \(not found in the wild: it is made\): .*Thread/m);
+  assert.doesNotMatch(obs(), /a Milkweed Stalk/);
+  g.world.handle({ type: "MX", changes: [{ x: 1, y: 0, floor: 0, obj: { id: id("Milkweed Stalk"), contained: [] }, responsibleId: -1 }] });
+  assert.match(obs(), /^- use on another Milkweed Stalk \(1, 0\): /m);
+  // a natural thing keeps "none in view"
+  assert.equal(gd.madeOnly(id("Stone")), false);
+  assert.equal(gd.madeOnly(id("Sharp Stone")), true);
+  const g2 = new FakeGame(gd);
+  g2.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: id("Sharp Stone"), female: true });
+  g2.start();
+  const o2 = buildObservation(g2.world, gd, { recipeHints: true, history: [], pastLifeNotes: [], goal: null, clock });
+  assert.match(o2, /\(none in view\)/, o2.split("YOU COULD")[1]);
+});
+
 test("a tree with its branch and without it have different names (the client draws the branch)", () => {
   assert.equal(gd.name(63), "Maple Tree (with branch)");
   assert.equal(gd.name(48), "Maple Tree");
@@ -486,13 +505,13 @@ test("hints: the ignition chain can be found one click at a time from the observ
   // no tinder in view: the held Ember Leaf's hint still names its one use
   o = obs();
   assert.match(o, /Holding: Ember Leaf \(becomes Leaf in about 4 turns\)/);
-  assert.match(o, /^- use it on a Juniper Tinder \(none in view\): get Leaf, it becomes Smoldering Tinder$/m);
+  assert.match(o, /^- use it on a Juniper Tinder \(not found in the wild: it is made\): get Leaf, it becomes Smoldering Tinder$/m);
   assert.doesNotMatch(o, /you just made/, "this use changed what we hold: the hint follows the Ember Leaf, not the shaft");
 
   set(-1, 0, "Juniper Tinder");
   o = obs();
   assert.match(o, /^- use on Juniper Tinder \(-1, 0\): get Leaf, it becomes Smoldering Tinder$/m);
-  assert.doesNotMatch(o, /none in view/, "shown once, with its place");
+  assert.doesNotMatch(o, /use it on a Juniper Tinder/, "shown once, with its place");
   await body.use(-1, 0);
   assert.equal(g.world.objAt(-1, 0).id, id("Smoldering Tinder"));
 
@@ -501,7 +520,7 @@ test("hints: the ignition chain can be found one click at a time from the observ
   g.setTile(0, 1, id("Kindling"));
   set(0, 1, "Kindling");
   await body.use(0, 1);
-  assert.match(obs(), /^- use it on a Burning Tinder \(none in view\): uses up Kindling, it becomes Fire$/m);
+  assert.match(obs(), /^- use it on a Burning Tinder \(not found in the wild: it is made\): uses up Kindling, it becomes Fire$/m);
   set(-1, 0, "Burning Tinder");
   assert.match(obs(), /^- use on Burning Tinder \(-1, 0\): uses up Kindling, it becomes Fire$/m);
   await body.use(-1, 0);

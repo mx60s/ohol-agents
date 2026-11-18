@@ -359,7 +359,7 @@ export class Body {
     return ` (${now})`;
   }
 
-  /** "; what works on it: a Kindling (it becomes Fire)", from the client's hint list for the target */
+  /** "; what works on it: a Kindling (not found in the wild: it is made; it becomes Fire)", from the client's hint list for the target */
   private worksOn(target: number, held: number): string {
     const name = (id: number) => this.gd.name(id);
     const uses = this.gd.hints(target).filter((t) => t.target === target && t.actor !== held).slice(0, 3);
@@ -368,7 +368,9 @@ export class Body {
       const r: string[] = [];
       if (t.newActor !== t.actor) r.push(t.newActor ? `you get ${name(t.newActor)}` : `uses up the ${name(t.actor)}`);
       if (t.newTarget !== target && name(t.newTarget) !== name(target)) r.push(t.newTarget ? `it becomes ${name(t.newTarget)}` : "it's gone");
-      return `${t.actor ? withArticle(name(t.actor)) : "bare hands"}${r.length ? ` (${r.join(", ")})` : ""}`;
+      const made = t.actor > 0 && this.gd.madeOnly(t.actor) ? "not found in the wild: it is made" : "";
+      const note = [made, r.join(", ")].filter(Boolean).join("; ");
+      return `${t.actor ? this.gd.articleName(t.actor, target) : "bare hands"}${note ? ` (${note})` : ""}`;
     };
     return `; what works on it: ${uses.map(one).join("; ")}`;
   }

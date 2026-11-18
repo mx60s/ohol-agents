@@ -229,6 +229,23 @@ export class GameData {
   private depthCache: Map<number, number> | null = null;
 
   /**
+   * Never placed on the map by the world generator (no mapChance, for it or
+   * its parent), but some transition from natural things produces it: it
+   * exists only where someone made it.
+   */
+  madeOnly(id: number): boolean {
+    if (!(id > 0)) return false;
+    const d = Math.min(this.depth(id), this.depth(this.base(id)));
+    return d > 0 && Number.isFinite(d);
+  }
+
+  /** "a Stone", or "another Stone" when it is the same kind as `other` (a Milkweed Stalk on a Milkweed Stalk) */
+  articleName(id: number, other: number): string {
+    const n = this.name(id);
+    return other > 0 && this.name(other) === n ? `another ${n}` : withArticle(n);
+  }
+
+  /**
    * The client's hint list for an object (LivingLifePage getNumHints): the
    * transitions it takes part in, as actor or target, that the hint pane
    * shows (getTransHintable: no last-use variants, no decay, no categories),
