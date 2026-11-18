@@ -386,6 +386,9 @@ export class Body {
     return `the ${what} at (${x},${y}) blocks walking; you're next to it at (${p[0]},${p[1]})`;
   }
 
+  /** the tile the last drop was sent to and what was on it just before (give reads it) */
+  private lastDrop: { at: Pos; there: number } | null = null;
+
   /** Drop held item onto a tile (or into a container there). */
   async drop(x?: number, y?: number): Promise<string> {
     const p = this.pos;
@@ -425,6 +428,7 @@ export class Body {
     if (a !== "arrived") return `couldn't reach (${x},${y}): ${a}`;
     const heldId = this.world.self?.held.id ?? 0;
     const there = this.world.objAt(x, y).id;
+    this.lastDrop = { at: [x, y], there };
     const r = await this.act(`DROP ${x} ${y} -1`, x, y);
     const out = this.summarize("drop", x, y, r) + moved;
     // server.cpp DROP: an item goes only onto an empty tile or into a container with room
@@ -571,9 +575,23 @@ export class Body {
     if (typeof n === "string") return { text: n, at: null, item: null };
     const spot = [n.p, ...DIRS8.map(([dx, dy]) => [n.p[0] + dx, n.p[1] + dy] as Pos)].find(([x, y]) => this.world.objAt(x, y).id === 0 && this.world.walkable(x, y)) ?? this.nearestEmpty(n.p, DROP_SEARCH_RADIUS);
     if (!spot) return { text: `no empty tile next to #${id} to put the ${item} down`, at: null, item: null };
+    this.lastDrop = null;
     const r = await this.drop(spot[0], spot[1]);
-    if ((this.world.self?.held.id ?? 0) !== 0) return { text: `couldn't put the ${item} down next to #${id}: ${r}`, at: null, item: null };
-    return { text: `put the ${item} down next to #${id} at (${spot[0]},${spot[1]}); they can pick it up`, at: spot, item };
+    // drop may have put it on another empty tile; the result says what happened to the tile and the hand
+    const d = this.lastDrop as { at: Pos; there: number } | null;
+    const at = d?.at ?? spot;
+    const nowHeld = this.world.self?.held.id ?? 0;
+    const onTile = this.world.objAt(at[0], at[1]).id;
+    if (nowHeld === 0) return { text: `put the ${item} down next to #${id} at (${at[0]},${at[1]}); they can pick it up`, at, item };
+    // the tile had a loose item by the time we dropped: the game swapped them
+    if (held > 0 && nowHeld !== held && onTile === held)
+      return {
+        text: `swapped next to #${id} at (${at[0]},${at[1]}): you put down the ${item} and picked up the ${this.gd.name(nowHeld)} that was lying there (dropping onto an item swaps them); they can pick up the ${item}`,
+        at,
+        item,
+      };
+    if (nowHeld === held && (!d || onTile === d.there)) return { text: `couldn't put the ${item} down next to #${id}: ${r}`, at: null, item: null };
+    return { text: `give to #${id}: ${r}`, at: null, item: null };
   }
 
   /** Hand-pickable food near us: loose food, or things that yield food by hand. */
