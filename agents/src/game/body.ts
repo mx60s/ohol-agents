@@ -208,13 +208,13 @@ export class Body {
     return `still on the way (trip too long): you're now at (${p[0]},${p[1]}), ${went} tile${went === 1 ? "" : "s"} from where you started`;
   }
 
-  /** "a Wild Boar wounded you at (3,4) (Hog Cut)" if we now hold a wound we didn't before */
+  /** "a Wild Boar wounded you at (3,4) (Hog Cut)" (every possible attacker if none was seen next to us) if we now hold a wound we didn't before */
   private newWound(heldBefore: number): string | null {
     const s = this.world.self;
     if (!s || s.held.id === heldBefore) return null;
     const c = this.gd.condition(s.held.id);
     if (!c || c.kind !== "wound") return null;
-    return `stopped: ${c.from.length ? withArticle(c.from[0]) : "something"} wounded you at (${s.x},${s.y}) (${this.gd.name(s.held.id)})`;
+    return `stopped: ${this.world.woundSource() ?? "something"} wounded you at (${s.x},${s.y}) (${this.gd.name(s.held.id)})`;
   }
 
   private async move(start: Pos, path: Pos[]): Promise<boolean> {

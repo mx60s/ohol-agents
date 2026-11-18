@@ -142,7 +142,8 @@ test("your own wound is a condition, not a held thing; others' wounds are shown 
   g.start();
   g.world.handle({ type: "DY", ids: [1] });
   const obs = buildObservation(g.world, gd, { recipeHints: true, history: [], pastLifeNotes: [], goal: null, clock });
-  assert.match(obs, /You are WOUNDED: Hog Cut from a Wild Boar\. A wound fills your hands; it can't be dropped or eaten\. You are bleeding: you die within ~3 turns unless someone heals you \(only a Sterile Wool Pad used on you treats a Hog Cut\)\./);
+  // no boar was seen next to us: every animal that gives a Hog Cut, not one guess
+  assert.match(obs, /You are WOUNDED: Hog Cut from a Wild Boar or a Wild Boar with Piglet or a Domestic Boar or a Domestic Boar with Piglet\. A wound fills your hands; it can't be dropped or eaten\. You are bleeding: you die within ~3 turns unless someone heals you \(only a Sterile Wool Pad used on you treats a Hog Cut\)\./);
   assert.match(obs, /Holding: nothing \(hands taken by a wound: Hog Cut\)/);
   assert.doesNotMatch(obs, /eat the Hog Cut/);
   assert.match(obs, /#2 .*, SICK \(Yellow Fever; hands taken\)/);
@@ -150,6 +151,31 @@ test("your own wound is a condition, not a held thing; others' wounds are shown 
   assert.match(await body.drop(), /can't drop: your hands are taken by your wound \(Hog Cut\); it can't be put down/);
   assert.match(await body.self(), /can't: your hands are taken by your wound/);
   assert.equal(body.heldName(), "Hog Cut (wound)");
+});
+
+test("a wound names the attacker next to you when it appeared, not the first animal that gives it", () => {
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
+  g.setTile(1, 1, id("Hungry Grizzly Bear"));
+  g.setTile(-3, 0, id("Wolf"));
+  g.start();
+  const obs = () => buildObservation(g.world, gd, { recipeHints: true, history: [], pastLifeNotes: [], goal: null, clock });
+  const self = { id: 1, displayId: 19, facing: 0, action: false, actionTarget: [0, 0] as [number, number], heldOriginValid: false, heldOrigin: [0, 0] as [number, number],
+    heldTransitionSourceId: 0, heat: 0.07, doneMovingSeq: 0, forced: false, x: 0, y: 0, age: 20, ageRate: 60, moveSpeed: 3.75, clothing: [],
+    justAte: false, lastAteId: 0, responsibleId: -1, heldYum: false, heldLearned: false };
+  g.world.handle({ type: "PU", updates: [{ ...self, held: { id: id("Bite Wound"), contained: [] } }] });
+  assert.match(obs(), /You are WOUNDED: Bite Wound from a Hungry Grizzly Bear\./);
+  // the bear walks off: the wound still names it
+  g.world.handle({ type: "MX", changes: [{ x: 1, y: 1, floor: 0, obj: { id: 0, contained: [] }, responsibleId: -1 }] });
+  assert.match(obs(), /Bite Wound from a Hungry Grizzly Bear\./);
+});
+
+test("a wound with no attacker seen lists every animal that gives it", () => {
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: id("Bite Wound"), female: true });
+  g.start();
+  const obs = buildObservation(g.world, gd, { recipeHints: true, history: [], pastLifeNotes: [], goal: null, clock });
+  assert.match(obs, /Bite Wound from a Wolf or a Shot Wolf or a Grizzly Bear or a Hungry Grizzly Bear or .*a Sleepy Grizzly Bear\./);
 });
 
 test("a tree with its branch and without it have different names (the client draws the branch)", () => {

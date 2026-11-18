@@ -468,7 +468,8 @@ const WOUND_DEATH_SECONDS = 20;
 export function conditionLine(w: World, gd: GameData, me: Player, clock: TurnClock): string | null {
   const c = gd.condition(me.held.id);
   const name = gd.name(me.held.id);
-  const from = c?.from.length ? ` from ${withArticle(c.from[0])}` : "";
+  const src = c?.kind === "wound" ? w.woundSource() : null;
+  const from = src ? ` from ${src}` : "";
   if (c?.kind === "sickness") return `You are SICK: ${name}. It passes with time if you survive; until then it fills your hands (it can't be dropped).`;
   if (c?.kind === "wound") {
     const h = gd.healers(me.held.id);

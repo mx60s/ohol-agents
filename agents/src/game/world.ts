@@ -3,7 +3,7 @@
 // connection received, so it's exactly what that character could perceive.
 
 import type { ServerMessage, ObjStack, PlayerUpdate } from "../protocol/types.ts";
-import type { GameData } from "./gameData.ts";
+import { withArticle, type Condition, type GameData } from "./gameData.ts";
 import { cleanText } from "../safety.ts";
 import { config } from "../config.ts";
 
@@ -138,6 +138,8 @@ export function walkMs(tiles: number, speed: number, timeScale = config.timeScal
 }
 
 const EMPTY: ObjStack = { id: 0, contained: [] };
+/** how long after a wound appears the attacker's map update is still taken as the attack (wall ms) */
+const WOUND_SOURCE_MS = 3000;
 
 export class World {
   cells = new Map<string, Cell>();
@@ -179,6 +181,12 @@ export class World {
   private firstChunk = true;
   /** when our held object became the one we hold (decay timers; a picked-up item keeps its timer) */
   heldSince: Since | null = null;
+  /**
+   * Our current wound: where we stood when it appeared and the attacker seen
+   * next to us then (null while none has been seen). Kept while the wound
+   * changes on the body (Hog Cut -> Clean Hog Cut).
+   */
+  private wound: { at: [number, number]; t: number; by: string | null } | null = null;
   /** objects that just left a cell or our hands, by id: their timers carry over when they turn up again */
   private handoff = new Map<number, Since & { at: number }>();
 
@@ -216,6 +224,42 @@ export class World {
           if (c && c.obj.id === id && c.since != null) return { t: c.since, exact: !!c.sinceExact };
         }
     return { t: now, exact: true };
+  }
+
+  /**
+   * Who gave our current wound: the attacker that was next to us when it
+   * appeared ("a Wild Boar"); if none was seen, every animal or weapon that
+   * gives this wound ("a Wolf or a Grizzly Bear or ..."). Null if we have no
+   * wound or nothing is known to give it.
+   */
+  woundSource(): string | null {
+    const me = this.self;
+    const c = me ? this.gd.condition(me.held.id) : null;
+    if (!me || c?.kind !== "wound") return null;
+    if (!this.wound) this.wound = { at: [me.x, me.y], t: this.now(), by: null };
+    // the attacker's map update can arrive just after the wound
+    if (!this.wound.by && this.now() - this.wound.t <= WOUND_SOURCE_MS) this.wound.by = this.attackerNear(this.wound.at, c);
+    if (this.wound.by) return this.wound.by;
+    return c.from.length ? c.from.map(withArticle).join(" or ") : null;
+  }
+
+  /** attackers that give this condition on or next to `at`, as they are now or were just before their last change */
+  private attackerNear(at: [number, number], c: Condition): string | null {
+    const names: string[] = [];
+    const now = this.now();
+    for (let dy = -1; dy <= 1; dy++)
+      for (let dx = -1; dx <= 1; dx++) {
+        const cell = this.cell(at[0] + dx, at[1] + dy);
+        if (!cell) continue;
+        const ids = [cell.obj.id];
+        if (cell.prev && now - cell.t <= WOUND_SOURCE_MS) ids.push(cell.prev);
+        for (const id of ids) {
+          if (!(id > 0) || !c.attackers.has(this.gd.base(id))) continue;
+          const n = withArticle(this.gd.name(this.gd.base(id)));
+          if (!names.includes(n)) names.push(n);
+        }
+      }
+    return names.length ? names.join(" or ") : null;
   }
 
   /** When the object at x,y came to be (null if unknown). */
@@ -560,6 +604,11 @@ export class World {
     if (u.id === this.selfId && (isNew || p.held.id !== u.held.id || !this.heldSince)) {
       if (!isNew && p.held.id > 0 && this.heldSince) this.handoff.set(p.held.id, { ...this.heldSince, at: now });
       this.heldSince = isNew && u.held.id > 0 ? { t: now, exact: false } : this.arrivalOf(u.held.id, now, [u.x, u.y]);
+    }
+    if (u.id === this.selfId) {
+      const c = this.gd.condition(u.held.id);
+      if (c?.kind !== "wound") this.wound = null;
+      else if (!this.wound) this.wound = { at: [u.x, u.y], t: now, by: this.attackerNear([u.x, u.y], c) };
     }
     p.held = u.held;
     p.clothing = u.clothing;
