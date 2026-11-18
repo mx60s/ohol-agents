@@ -79,7 +79,7 @@ const shownMs = (wallMs: number, clock: TurnClock) => (clock.lockstep ? Math.rou
 
 export function playerLabel(w: World, gd: GameData, p: Player, flower?: string | null): string {
   const age = w.currentAge(p);
-  const sex = p.female == null ? "person" : age < 3 ? (p.female ? "baby girl" : "baby boy") : p.female ? "woman" : "man";
+  const sex = p.female == null ? "person" : age < 3 ? (p.female ? "baby girl" : "baby boy") : age < 14 ? (p.female ? "girl" : "boy") : p.female ? "woman" : "man";
   // no name: say so inside the parentheses; a bare "unnamed" in name position got copied as a name ("I AM UNNAMED THORN")
   const name = p.name ? `${p.name} ` : "";
   return `#${p.id} ${name}(${p.name ? "" : "no name, "}${sex}, ${age.toFixed(age < 3 ? 1 : 0)}${flower ? `, ${flower}` : ""})`;

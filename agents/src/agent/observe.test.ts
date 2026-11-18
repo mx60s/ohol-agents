@@ -534,3 +534,17 @@ test("leadership from the server's FW messages: who you follow and who follows y
   g.world.handle({ type: "FW", follows: [{ followerId: 1, leaderId: -1, colorIndex: 0 }] });
   assert.doesNotMatch(buildObservation(g.world, gd, base), /You follow/);
 });
+
+test("children 3-13 are girls and boys, not women and men (a mother asked her 4-year-old 'woman' to carry the baby)", () => {
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 21, held: 0, female: true });
+  g.addPlayer({ id: 2, x: 1, y: 0, age: 4, held: 0, female: true });
+  g.addPlayer({ id: 3, x: 2, y: 0, age: 13, held: 0, female: false });
+  g.addPlayer({ id: 4, x: 3, y: 0, age: 14, held: 0, female: false });
+  g.start();
+  const obs = buildObservation(g.world, gd, { recipeHints: false, history: [], pastLifeNotes: [], goal: null, clock });
+  assert.match(obs, /^#1 \(no name, woman, 21\)/m);
+  assert.match(obs, /^- #2 \(no name, girl, 4\) /m);
+  assert.match(obs, /^- #3 \(no name, boy, 13\) /m);
+  assert.match(obs, /^- #4 \(no name, man, 14\) /m);
+});
