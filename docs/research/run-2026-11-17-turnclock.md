@@ -118,3 +118,8 @@ Turn metrics come from sampling the server's `/data/world/mtsClockNow.txt` + `mt
 - Births per mother before the birth cap: LUNA THISTLE 6, SHALEI CHEVALLIER 5, LILY THISTLE 5, MARLIENE 4, AURORA 3, SERAPHINA 3 (so far), LUNA VALLEY 2. Eves: the 2 start Eves only.
 - Talk: orders dominate (181 phrase lines). LILY "ORDER, SERAPHINA GUARD BABIES WHILE I FORAGE" (x8 in 1 min); SERAPHINA "YOU ARE AURORA II" (x5, repeating while it does nothing). Kids: "MIGOLD GIVE FLINT NOW O", "LET'S GET MORE BANANAS". Adoption: none new.
 - Inventions: none since 15:41. No fire.
+
+## 16:30 full deploy: early birth cap (image 20261118T002941Z)
+- Server 65dcffa caps women of generations 1–5 at 2 babies. The agents' logins mirror the cap: a capped mother isn't counted as room, and joins are held 5 min after an unexpected Eve, so there are no Eve floods. Live ~16:30:20 (last snapshot 16:30:08, version change seen 16:30:38).
+- **Verified 16:31–16:33:** same run, all 20 open lives back with the same ids, 0 lost, 0 new. The only /api/lives changes are names (LILY V THISTLE p70, VIOLET THISTLE p71, mothers' naming). Every player has a lifeId. Game time continued: 1794957354.3 (pre, turn 61) -> 1794957376.7 (turn 10 after the restart). Turns running.
+- Baseline for the cap: births per mother so far are in check 3. From now on no gen-1–5 mother should go past 2 counting new births only (earlier births stay). Eves/hour: 2 so far (both at the start).
