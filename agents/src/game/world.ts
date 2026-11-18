@@ -606,7 +606,7 @@ export class World {
       this.heldSince = isNew && u.held.id > 0 ? { t: now, exact: false } : this.arrivalOf(u.held.id, now, [u.x, u.y]);
     }
     if (u.id === this.selfId) {
-      const c = this.gd.condition(u.held.id);
+      const c = this.gd.condition?.(u.held.id);
       if (c?.kind !== "wound") this.wound = null;
       else if (!this.wound) this.wound = { at: [u.x, u.y], t: now, by: this.attackerNear([u.x, u.y], c) };
     }
