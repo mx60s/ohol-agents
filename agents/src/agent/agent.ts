@@ -10,7 +10,7 @@ import type { Config } from "../config.ts";
 import type { EventLog } from "../events.ts";
 import type { AgentView } from "../api-types.ts";
 import { Llm, llmLogFields, type ChatMessage, type ChatOptions, type LlmResult } from "./llm.ts";
-import { YearMemory } from "./memory.ts";
+import { YearMemory, summaryMaxTokens } from "./memory.ts";
 import { buildObservation } from "./observe.ts";
 import { foodBonusOf, systemPromptFor } from "./prompt.ts";
 import { firstNameKey, mergeSurnames, namingSayAfterStep, reviewSpeech, surnameOf, type NamingContext } from "./naming.ts";
@@ -213,7 +213,11 @@ export class Agent implements TurnAgent<TurnPlan> {
       lockstep: !!clock.lockstep,
       cycleMs: clock.cycleMs,
       // the agents' own model, under the same reasoning cap as decisions; plain text, not JSON
-      call: (messages) => this.llm.chat(messages, { ...(capOptions(this.cfg) ?? {}), json: false }),
+      // max_tokens leaves room for the 8 lines after the reasoning budget
+      call: (messages) => {
+        const cap = capOptions(this.cfg);
+        return this.llm.chat(messages, { ...(cap ? { ...cap, maxTokens: summaryMaxTokens(this.cfg.llmDecisionMaxTokens, this.cfg.llmReasoningMaxTokens) } : {}), json: false });
+      },
       onDone: (r) =>
         this.log.write("llm.jsonl", {
           t: Date.now(), kind: "summary", agentId: this.id, playerId: this.world?.selfId ?? null, lifeIndex: this.lifeIndex, input: r.input,

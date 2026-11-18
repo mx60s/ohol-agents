@@ -11,7 +11,7 @@ import type { EventLog } from "../events.ts";
 import { buildObservation } from "./observe.ts";
 import { buildSystemPrompt } from "./prompt.ts";
 import { parseReply, checkActions } from "./reply.ts";
-import { YearMemory, trimSummary, summaryInput, SUMMARY_SYSTEM } from "./memory.ts";
+import { YearMemory, trimSummary, summaryInput, summaryMaxTokens, looksLikeReasoning, SUMMARY_SYSTEM, SUMMARY_REPLY_TOKENS } from "./memory.ts";
 
 const gd = new GameData();
 const clock = { cycleMs: 8000, timeScale: 1 };
@@ -212,6 +212,41 @@ function agent(cfg: Record<string, unknown>, summary: (m: ChatMessage[], o?: Cha
 
 const SAY = '{"thought":"call for help","goal":"find berries","note":"strike flint near tinder","say":"HELP","action":{"type":"wait","turns":1}}';
 
+test("YearMemory: a reply cut by the token limit or one that is reasoning keeps the old memory; the entries are retried", async () => {
+  let reply: LlmResult = res("old fact");
+  const inputs: string[] = [];
+  const { m, done } = memWith(async (msgs) => {
+    inputs.push(msgs[1].content);
+    return reply;
+  }, { everyTurns: 1 });
+  m.add("a");
+  await m.tick(0);
+  assert.deepEqual(m.memory, ["old fact"]);
+  const bad: [string, LlmResult][] = [
+    ["cut", { ...res("- Pond at (5, 10)\n- berries ea"), finishReason: "length" }],
+    ["fragment", res(")")],
+    ["reasoning", res("Need interpret: the results say the flint failed, so")],
+    ["unclosed think", res("<think>The pond is west, so")],
+  ];
+  for (const [k, r] of bad) {
+    reply = r;
+    m.add(`during ${k}`);
+    await m.tick(0);
+    assert.deepEqual(m.memory, ["old fact"], k);
+  }
+  assert.match(inputs.at(-1)!, /during cut[\s\S]*during fragment[\s\S]*during reasoning[\s\S]*during unclosed think/, "the year's entries are kept for the next try");
+  assert.deepEqual(done.map((d) => d.ok), [true, false, false, false, false]);
+  assert.match((done[1] as unknown as { error: string }).error, /cut off \(finish_reason length\)/);
+  assert.equal(looksLikeReasoning("Pond at (5, 10)\nflint failed: tinder was wet"), false, "facts are not reasoning");
+  assert.equal(looksLikeReasoning("<think>x</think>\nPond at (5, 10)"), false, "a closed think block is stripped");
+});
+
+test("summaryMaxTokens: the reasoning budget plus room for 8 lines, never below a decision's", () => {
+  assert.equal(summaryMaxTokens(1600, 1200), 1200 + SUMMARY_REPLY_TOKENS, "fly.toml: 1600 total left only 400 after 1200 of reasoning");
+  assert.equal(summaryMaxTokens(2000, 300), 2000);
+  assert.ok(SUMMARY_REPLY_TOKENS * 3 >= 8 * 160, "8 lines of 160 chars at ~3 chars per token");
+});
+
 test("agent: the summary is fired every N decisions in the background; a slow one never delays a decision", async () => {
   const d = deferred<LlmResult>();
   const { a, A, seen, logged, summaryCalls } = agent({}, () => d.promise, () => SAY);
@@ -221,7 +256,7 @@ test("agent: the summary is fired every N decisions in the background; a slow on
     assert.ok(Date.now() - t0 < 1500, `decision ${i + 1} was not held up`);
   }
   assert.equal(summaryCalls.length, 1, "one summary in flight, however many years pass");
-  assert.deepEqual(summaryCalls[0], { maxTokens: 800, extra: { reasoning: { max_tokens: 300 } }, json: false }, "same model and reasoning cap, plain text");
+  assert.deepEqual(summaryCalls[0], { maxTokens: 300 + SUMMARY_REPLY_TOKENS, extra: { reasoning: { max_tokens: 300 } }, json: false }, "same model and reasoning cap, plain text, room for the lines after it");
   assert.equal((a as unknown as Record<string, unknown>).notebook, undefined, "no notebook");
   assert.doesNotMatch(seen.join("\n"), /NOTEBOOK|strike flint/);
   assert.doesNotMatch(seen.at(-1)!, /WHAT YOU REMEMBER/);

@@ -5,8 +5,9 @@
 // actions and their results (what happened) and, apart, what others said
 // (claims, not checked). The agent's own thoughts are left out: summarized,
 // plans and guesses came back as facts. Fire and forget: it never delays
-// a decide or act phase, and at most one is in flight per agent. A failure or
-// timeout keeps the old memory.
+// a decide or act phase, and at most one is in flight per agent. A failure,
+// timeout, reply cut by the token limit or reply that is reasoning keeps the
+// old memory and the year's entries for the next try.
 
 import type { ChatMessage, LlmResult } from "./llm.ts";
 import { cleanText } from "../safety.ts";
@@ -19,6 +20,29 @@ export const MEMORY_LINE_CHARS = 160;
 /** input budget for the year's entries plus the previous memory (~2,500 tokens at ~4 chars per token) */
 export const SUMMARY_INPUT_CHARS = 10_000;
 export const SUMMARY_TIMEOUT_MS = 30_000;
+/** visible reply room for a summary: 8 lines of 160 chars at ~3 chars per token, plus margin */
+export const SUMMARY_REPLY_TOKENS = 600;
+
+/** max_tokens for a summary call: the reasoning budget plus room for the 8 lines, never below a decision's */
+export function summaryMaxTokens(decisionMaxTokens: number, reasoningMaxTokens: number): number {
+  return Math.max(decisionMaxTokens, reasoningMaxTokens + SUMMARY_REPLY_TOKENS);
+}
+
+/** the reply was cut by the token limit */
+function cutOff(r: LlmResult): boolean {
+  return r.finishReason === "length" || r.finishReason === "max_tokens";
+}
+
+/**
+ * The reply reads as the model's reasoning, not lines of facts: an unclosed
+ * <think>, or a first line like "Need interpret: ...", "We need to ...",
+ * "Okay, so ...", "Let me ...". (r7: such replies were stored as memory.)
+ */
+export function looksLikeReasoning(text: string): boolean {
+  if (/<think>/i.test(text.replace(/<think>[\s\S]*?<\/think>/gi, ""))) return true;
+  const first = text.replace(/<think>[\s\S]*?<\/think>/gi, "").split(/\r?\n/).find((l) => l.trim()) ?? "";
+  return /^\s*(?:need\b|we need\b|i need\b|we have to\b|we should\b|we must\b|let me\b|let's\b|lets\b|okay\b|ok,|alright\b|hmm\b|so,|wait\b|the user\b|i should\b|i will\b|i'll\b|first,|thinking\b)/i.test(first);
+}
 /** entries kept between summaries (oldest dropped first) */
 const LOG_MAX = 400;
 const ENTRY_CHARS = 300;
@@ -32,7 +56,8 @@ export function trimSummary(text: string): string[] {
   for (const raw of text.replace(/<think>[\s\S]*?<\/think>/g, "").split(/\r?\n/)) {
     if (/^\s*```/.test(raw)) continue;
     const line = cleanText(raw.replace(/^\s*(?:[-*•·–—]+|\d+[.)]|#+)\s*/, "").replace(/^\*\*(.*)\*\*$/, "$1"), MEMORY_LINE_CHARS);
-    if (!line) continue;
+    // a fragment with no words (")") is not a fact
+    if (!line || !/\p{L}/u.test(line)) continue;
     out.push(line);
     if (out.length >= MEMORY_MAX_LINES) break;
   }
@@ -151,6 +176,9 @@ export class YearMemory {
         await Promise.resolve();
         const result = await Promise.race([this.o.call(messages), timeout]);
         if (gen !== this.gen) return;
+        // a reply cut by the token limit or reasoning in place of facts is not stored
+        if (cutOff(result)) throw new Error(`summary cut off (finish_reason ${result.finishReason})`);
+        if (looksLikeReasoning(result.text)) throw new Error("summary is reasoning, not lines of facts");
         const lines = trimSummary(result.text);
         if (!lines.length) throw new Error("empty summary");
         this.memory = lines;
