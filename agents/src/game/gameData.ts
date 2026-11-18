@@ -397,3 +397,8 @@ export function cleanName(raw: string): string {
   n = n.replace(/\$\S*/g, "").replace(/\s+/g, " ").trim();
   return n || raw.trim();
 }
+
+/** "a Stone", "an Ember Leaf", "an orange tulip": the indefinite article by the first letter */
+export function withArticle(s: string): string {
+  return `${/^[aeiou]/i.test(s) ? "an" : "a"} ${s}`;
+}

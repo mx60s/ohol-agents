@@ -25,6 +25,8 @@ import type { TurnAgent, TurnLink, TurnStatus } from "../turnclock.ts";
 export { sanitizeAction, type Action };
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** how long to wait for the server's FW (who follows whom) after saying "I FOLLOW ..." */
+const FOLLOW_WAIT_MS = 1500;
 
 /** Collects who heard each spoken line (see Population). */
 export interface SpeechSink {
@@ -283,8 +285,13 @@ export class Agent implements TurnAgent<TurnPlan> {
           this.speech?.spoke(this, h.text, h.x, h.y);
         } else {
           if (h.speakerId != null) this.speech?.heard(this, h.speakerId, h.text);
-          const who = h.speakerId != null ? world.names.get(h.speakerId) ?? world.players.get(h.speakerId)?.name ?? `#${h.speakerId}` : "someone";
-          this.mem.add(`heard ${who}: "${h.text}"`);
+          // a game notice is what the game says; speech and writing are claims (kept apart in the summary)
+          if (h.notice) this.mem.add(`notice from the game: "${h.text}"`);
+          else {
+            const name = h.speakerId != null ? world.names.get(h.speakerId) ?? world.players.get(h.speakerId)?.name : null;
+            const who = h.speakerId != null ? `#${h.speakerId}${name ? ` ${name}` : ""}` : `written words at (${h.x}, ${h.y})`;
+            this.mem.heard(`${who}${h.speakerId != null ? " said" : ""}: "${h.text}"`);
+          }
           this.noteSalient(speechEvent(world, h));
         }
       },
@@ -591,7 +598,6 @@ export class Agent implements TurnAgent<TurnPlan> {
     const thought = cleanText(reply.thought, 400);
     if (thought) {
       this.lastThought = thought;
-      this.mem.add(`you thought: ${thought}`);
       this.ev("thought", thought);
     }
     const goal = cleanText(reply.goal, 200);
@@ -603,7 +609,12 @@ export class Agent implements TurnAgent<TurnPlan> {
     const checked = checkActions(reply, this.cfg.craftMacro, this.cfg.actionListMax ?? 4);
     // "YOU ARE X" + pick_up_baby: spoken once the baby is in our arms (naming.ts)
     const sayAfter = say && !("error" in checked) ? namingSayAfterStep(say, checked.steps, (this.world?.self?.held.id ?? 0) < 0) : -1;
-    if (say && sayAfter < 0) this.record(`say "${say}"`, await this.speakSpaced(say));
+    this.spokeThisTurn = false;
+    if (say && sayAfter < 0) {
+      const said = await this.speakSpaced(say);
+      this.spokeThisTurn = /^said "/.test(said);
+      this.record(`say "${say}"`, said);
+    }
     if ("error" in checked) {
       this.record("(no valid action)", checked.error);
       this.ev("system", `invalid action: ${checked.error}`, { invalidAction: true });
@@ -686,9 +697,31 @@ export class Agent implements TurnAgent<TurnPlan> {
       if (gap > 0) await sleep(gap);
       this.lastSayAt = Date.now();
     }
-    return this.speak(text);
+    const me = this.world?.self;
+    const leaderBefore = me ? this.world!.leaders.get(me.id) : undefined;
+    const said = this.speak(text);
+    if (!me || !/^said "I FOLLOW\b/.test(said)) return said;
+    return said + (await this.followedWhom(me.id, leaderBefore));
+  }
+
+  /** After "I FOLLOW ...": whom the server's FW message says we now follow (nothing if none came). */
+  private async followedWhom(myId: number, before: number | undefined): Promise<string> {
+    const w = this.world!;
+    const t0 = Date.now();
+    while (Date.now() - t0 < FOLLOW_WAIT_MS && w.leaders.get(myId) === before) await sleep(50);
+    const l = w.leaders.get(myId);
+    if (l == null || l === before) return "";
+    const p = w.players.get(l);
+    const name = p?.name ?? w.names.get(l);
+    const lin = p ?? w.lineage.get(l);
+    const me = w.self;
+    const rel = !lin || !me ? "" : lin.ancestors[0] === myId ? (p && w.currentAge(p) < 3 ? ", your baby" : ", your child") : me.ancestors[0] === l ? ", your mother" : "";
+    const age = p ? `, age ${Math.floor(w.currentAge(p))}` : "";
+    return `; you now follow #${l}${name ? ` ${name}` : ""}${age || rel ? ` (${(age + rel).slice(2)})` : ""}`;
   }
   private lastSayAt = 0;
+  /** this reply's top-level "say" was spoken (a say-only reply records "spoke", not "did nothing") */
+  private spokeThisTurn = false;
 
   /** Say something, after the naming rules (naming.ts): a refused family name isn't sent; a repeated baby name gets a numeral. */
   private speak(text: string): string {
@@ -823,7 +856,7 @@ export class Agent implements TurnAgent<TurnPlan> {
         case "say":
           // accepted as an action too ({"type":"say","text":...}); speech is the whole turn.
           // Without text, the reply's top-level "say" carried the words (already spoken)
-          if (!a.text) return "spoke (your \"say\")";
+          if (!a.text) return this.spokeThisTurn ? "spoke; no other action this turn" : "nothing said; no other action this turn";
           return await this.speakSpaced(a.text);
         case "wait": {
           // no model calls while waiting; a salient event (noteSalient) ends the wait early
@@ -884,6 +917,7 @@ function describeAction(a: Action): string {
   const who = a.person ? ` #${a.person}` : "";
   if (a.type === "wait") return `wait ${a.turns ?? 1} turn${(a.turns ?? 1) === 1 ? "" : "s"}`;
   if (a.type === "craft") return `craft ${a.item ?? "?"}`;
-  if (a.type === "say") return `say "${a.text ?? ""}"`;
+  // the reply's top-level "say" carried the words (recorded on its own)
+  if (a.type === "say") return a.text ? `say "${a.text}"` : "(no other action)";
   return `${a.type}${pos}${who}`;
 }

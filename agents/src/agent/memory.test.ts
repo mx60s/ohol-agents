@@ -81,7 +81,7 @@ test("trimSummary: bullets and numbering stripped, at most 8 lines of 160 chars,
 
 test("summaryInput: previous memory first, the year's entries trimmed oldest first to the budget", () => {
   const entries = Array.from({ length: 500 }, (_, i) => `entry ${i} ${"y".repeat(40)}`);
-  const s = summaryInput(["old fact"], entries, 2000);
+  const s = summaryInput(["old fact"], entries, [], 2000);
   assert.ok(s.length <= 2000, String(s.length));
   assert.ok(s.startsWith("Your memory so far:\n- old fact"));
   assert.match(s, /entry 499/);
@@ -233,7 +233,8 @@ test("agent: the summary is fired every N decisions in the background; a slow on
   await A.turn();
   assert.match(seen.at(-1)!, /== WHAT YOU REMEMBER \(this life\) ==\n- you called HELP and nobody came\n- no berries in view/);
   const s = logged.find((r) => r.kind === "summary");
-  assert.ok(s && s.costUsd === 0.002 && /say "HELP"/.test(s.input) && /you thought: call for help/.test(s.input), "summary logged with its cost and input");
+  assert.ok(s && s.costUsd === 0.002 && /say "HELP"/.test(s.input), "summary logged with its cost and input");
+  assert.doesNotMatch(s.input, /call for help/, "the agent's own thoughts are not summary input");
 });
 
 test("agent: MEMORY_SUMMARY=0 makes no summary calls and shows no memory section", async () => {
@@ -254,4 +255,46 @@ test("agent: the goal age counts from when it was set or changed, not when it wa
   for (let i = 0; i < 5; i++) await A.turn();
   assert.match(seen[2], /Your goal \(set 2 turns ago\): make fire/);
   assert.match(seen[3], /Your goal \(set 1 turn ago\): eat/);
+});
+
+test("summaryInput: what happened (actions and results), then what others said apart as claims, at most 15 lines", () => {
+  const heard = Array.from({ length: 20 }, (_, i) => `#3 LUNA said: "LINE ${i}"`);
+  const s = summaryInput(["old fact"], ["go (1, 1) -> arrived"], heard);
+  assert.match(s, /What happened since \(your actions and their results, oldest first\):\n- go \(1, 1\) -> arrived\n\nWhat others said \(claims, not checked\):\n- #3 LUNA said: "LINE 5"\n/);
+  assert.equal((s.match(/LUNA said/g) ?? []).length, 15);
+  assert.doesNotMatch(summaryInput([], ["x"]), /What others said/, "no heading without heard lines");
+  assert.match(SUMMARY_SYSTEM, /facts only from the results of actions/i);
+  assert.match(SUMMARY_SYSTEM, /said/);
+});
+
+test("agent: heard speech goes to the summary as a claim, the agent's thoughts not at all", async () => {
+  const calls: ChatMessage[][] = [];
+  const { A } = agent({ memorySummaryTurns: 2 }, async (m) => (calls.push(m), res("- fact")), () => '{"thought":"the berries are poisoned","action":{"type":"wait","turns":1}}');
+  A.mem.heard('#2 MIRA said: "THE POND IS NORTH"');
+  for (let i = 0; i < 3; i++) await A.turn();
+  await new Promise((r) => setTimeout(r, 10));
+  const input = String(calls[0]?.[1]?.content);
+  assert.match(input, /What others said \(claims, not checked\):\n- #2 MIRA said: "THE POND IS NORTH"/);
+  assert.doesNotMatch(input, /poisoned/);
+});
+
+test("agent: a reply that only speaks records 'spoke; no other action this turn', not a failed reply; an empty say records nothing said", async () => {
+  const replies = ['{"thought":"x","say":"HELLO"}', '{"say":"123","action":{"type":"say"}}'];
+  const { A } = agent({ memorySummary: false }, async () => res(""), () => replies.shift() ?? '{"action":{"type":"wait"}}');
+  await A.turn();
+  const h = A.history.map((e: { action: string; result: string }) => `${e.action} -> ${e.result}`);
+  assert.deepEqual(h, ['say "HELLO" -> said "HELLO"', "(no other action) -> spoke; no other action this turn"]);
+  await A.turn();
+  const h2 = A.history.slice(2).map((e: { action: string; result: string }) => `${e.action} -> ${e.result}`);
+  assert.deepEqual(h2, ['say "123" -> said nothing (numbers can\'t be spoken)', "(no other action) -> nothing said; no other action this turn"]);
+});
+
+test("agent: \"I FOLLOW YOU\" says whom the server made your leader (FW), and that it is your own child", async () => {
+  const { A } = agent({ memorySummary: false }, async () => res(""), () => '{"say":"I FOLLOW YOU"}');
+  const w = A.world;
+  w.handle({ type: "PU", updates: [{ id: 5, displayId: 19, facing: 0, action: false, actionTarget: [0, 0], held: { id: 0, contained: [] }, heldOriginValid: false, heldOrigin: [0, 0], heldTransitionSourceId: 0, heat: 0.5, doneMovingSeq: 0, forced: false, x: 1, y: 0, age: 1, ageRate: 60, moveSpeed: 3.75, clothing: [], justAte: false, lastAteId: 0, responsibleId: -1, heldYum: false, heldLearned: false }] });
+  w.handle({ type: "LN", lineages: [{ id: 5, ancestors: [1], eveId: 1 }] });
+  setTimeout(() => w.handle({ type: "FW", follows: [{ followerId: 1, leaderId: 5, colorIndex: 0 }] }), 100);
+  await A.turn();
+  assert.equal(A.history[0].result, 'said "I FOLLOW YOU"; you now follow #5 (age 1, your baby)');
 });

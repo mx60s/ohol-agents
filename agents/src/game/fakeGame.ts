@@ -1,5 +1,5 @@
 // A tiny in-process stand-in for the OHOL server, for tests: it accepts the
-// commands Body sends (MOVE, USE, DROP, SELF, BABY) and answers with the
+// commands Body sends (MOVE, USE, DROP, SELF, BABY; SWAP and REMV change nothing) and answers with the
 // messages a real server would send (PU, MX, FX), applying transitions from
 // the real game data. Movement is instant; replies arrive after a few ms.
 // Not a faithful server: just enough to test skills end to end.
@@ -173,7 +173,8 @@ export class FakeGame {
       case "BABY": {
         const id = n[2];
         const b = this.players.get(id);
-        if (!b || me.held !== 0 || !this.near(me, b.x, b.y)) return this.later({ type: "PU", updates: [this.pu(me)] });
+        // server.cpp BABY: only someone under babyAge (5) whom nobody holds
+        if (!b || me.held !== 0 || !this.near(me, b.x, b.y) || b.age >= 5 || [...this.players.values()].some((q) => q.held === -id)) return this.later({ type: "PU", updates: [this.pu(me)] });
         me.held = -id;
         [b.x, b.y] = [me.x, me.y];
         this.food = Math.max(0, this.food - 1); // nursing pickup cost
@@ -181,6 +182,11 @@ export class FakeGame {
         this.later({ type: "PU", updates: [this.pu(me)] }, this.fx());
         break;
       }
+      case "SWAP":
+      case "REMV":
+        // not simulated: the server's answer when nothing changes
+        this.later({ type: "PU", updates: [this.pu(me)] });
+        break;
       default:
         break;
     }

@@ -229,3 +229,14 @@ test("give: needs a person; hand/pass are aliases", () => {
   assert.ok(!("error" in alias) && alias.action.type === "give");
   assert.ok("error" in checkAction({ action: { type: "give" } }, false));
 });
+
+test("a reply with a say and no action is a say turn, not an invalid reply", () => {
+  const c = checkActions({ thought: "x", say: "HELLO" }, false, 4);
+  assert.ok("steps" in c && c.steps.length === 1 && c.steps[0].type === "say" && !c.steps[0].text, JSON.stringify(c));
+  assert.ok("error" in checkActions({ thought: "x", say: "  " }, false, 4), "no words and no action: did nothing");
+});
+
+test("a refused far target counts as a failed step", () => {
+  assert.ok(stepFailed("drop at (0,0): not done: (0,0) is 130 tiles from you at (-130,57); drop works on tiles up to 24 away"));
+  assert.ok(!stepFailed("spoke; no other action this turn"));
+});

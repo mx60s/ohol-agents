@@ -5,7 +5,7 @@
 // last, so consecutive prompts share a long prefix. Durations are in turns.
 
 import type { World, Player, Since } from "../game/world.ts";
-import type { GameData } from "../game/gameData.ts";
+import { withArticle, type GameData } from "../game/gameData.ts";
 import { DEFAULT_FOOD_BONUS_S, drainSecondsPerPip, newbornWindowSeconds } from "./prompt.ts";
 import { sayLimit } from "../game/body.ts";
 import { takenList } from "./naming.ts";
@@ -77,18 +77,24 @@ const DEATHS_SHOWN_MS = 300_000;
 const HEARD_SHOWN_MS = 90_000;
 const shownMs = (wallMs: number, clock: TurnClock) => (clock.lockstep ? Math.round(wallMs / DEFAULT_CLOCK.cycleMs) * clock.cycleMs : wallMs);
 
+/**
+ * An age as shown: one decimal under 3 (else whole years), rounded down so a label never passes a
+ * threshold early ("baby girl, 2.9", not "baby girl, 3.0"; "girl, 13", not "girl, 14").
+ */
+export function ageText(age: number, decimals = age < 3 ? 1 : 0): string {
+  const f = 10 ** decimals;
+  return (Math.floor(age * f + 1e-9) / f).toFixed(decimals);
+}
+
 export function playerLabel(w: World, gd: GameData, p: Player, flower?: string | null): string {
   const age = w.currentAge(p);
   const sex = p.female == null ? "person" : age < 3 ? (p.female ? "baby girl" : "baby boy") : age < 14 ? (p.female ? "girl" : "boy") : p.female ? "woman" : "man";
   // no name: say so inside the parentheses; a bare "unnamed" in name position got copied as a name ("I AM UNNAMED THORN")
   const name = p.name ? `${p.name} ` : "";
-  return `#${p.id} ${name}(${p.name ? "" : "no name, "}${sex}, ${age.toFixed(age < 3 ? 1 : 0)}${flower ? `, ${flower}` : ""})`;
+  return `#${p.id} ${name}(${p.name ? "" : "no name, "}${sex}, ${ageText(age)}${flower ? `, ${flower}` : ""})`;
 }
 
-/** "a red rose", "an orange tulip" */
-export function withArticle(s: string): string {
-  return `${/^[aeiou]/i.test(s) ? "an" : "a"} ${s}`;
-}
+export { withArticle };
 
 function relation(w: World, p: Player): string | null {
   return relationTo(w, p.id, p.ancestors, p.eveId);
@@ -169,6 +175,12 @@ export function foodLine(w: World, clock: TurnClock): string {
   // the cause, without a comparison number: the heat line already gives the temperature (the number kept pulling thoughts to warmth over food)
   void ideal;
   const why = w.heat < 0.35 ? ` (faster because you are cold)` : w.heat > 0.65 ? ` (faster because you are too hot)` : "";
+  if (w.food <= 0) {
+    // server.cpp food decrement: a drain at 0 food (yum bonus used up first) takes it below 0, and that kills (reason hunger)
+    const since = w.foodDropAt != null ? Math.max(0, (w.now() - w.foodDropAt) / 1000) : 0;
+    const left = Math.max(0, per * (w.yumBonus + 1) - since);
+    return `Food: 0/${w.foodCapacity}${label}: empty; you starve to death in ${turnsTextWall(left, clock)} unless you eat (at the next drain; it drains ${rate}${why}).`;
+  }
   return `Food: ${w.food}/${w.foodCapacity}${label}. Drains ${rate}${why}; it runs out in ${turnsTextWall(per * w.food, clock)}.`;
 }
 
@@ -206,7 +218,7 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
   // --- body state
   if (age < 3) L.push(`You are a baby: you can't feed yourself or walk far, and can barely talk. A woman must carry you.`);
   const carrier = w.carrierOf(me);
-  L.push(`Age ${age.toFixed(1)} of at most 60. At (${pos[0]}, ${pos[1]})${carrier ? `, carried by #${carrier.id}` : ""}, ${here ? BIOMES[here.biome] ?? `biome ${here.biome}` : "unknown biome"}${here && here.floor ? `, on ${gd.name(here.floor)}` : ""}.`);
+  L.push(`Age ${ageText(age, 1)} of at most 60. At (${pos[0]}, ${pos[1]})${carrier ? `, carried by #${carrier.id}` : ""}, ${here ? BIOMES[here.biome] ?? `biome ${here.biome}` : "unknown biome"}${here && here.floor ? `, on ${gd.name(here.floor)}` : ""}.`);
   L.push(foodLine(w, clock));
   L.push(`Heat ${w.heat.toFixed(2)} (0.5 ideal; ${w.heat < 0.35 ? "too cold" : w.heat > 0.65 ? "too hot" : "ok"}).`);
   const worn = me.clothing.map((c, i) => (c.id ? `${["hat", "tunic", "front shoe", "back shoe", "bottom", "backpack"][i]}: ${gd.describeStack(c)}` : null)).filter(Boolean);
@@ -251,6 +263,16 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
     });
     L.push(`Your babies: ${parts.join("; ")}. Unheld, a newborn dies within ~${turnsText(newbornWindowSeconds(o.foodBonusS ?? DEFAULT_FOOD_BONUS_S), clock).replace("about ", "")}; a fed baby lasts a bit longer.`);
   }
+  // our children out of range: where we last saw them (World.children)
+  const gone = [...w.children.values()].filter((c) => !w.players.has(c.id)).sort((a, b) => b.t - a.t);
+  if (gone.length) {
+    const parts = gone.slice(0, 6).map((c) => {
+      const a = w.childAge(c);
+      const sex = c.female == null ? "child" : a < 3 ? (c.female ? "baby girl" : "baby boy") : c.female ? "girl" : "boy";
+      return `#${c.id}${c.name ? ` ${c.name}` : ""} (${sex}, ${ageText(a)}) last seen at (${c.x},${c.y}), ${dist(pos, [c.x, c.y])} tiles away, ${turnsAgo(c.t, now, clock)}`;
+    });
+    L.push(`Your children out of sight: ${parts.join("; ")}${gone.length > 6 ? `; and ${gone.length - 6} more` : ""}.`);
+  }
 
   // --- deaths we witnessed
   const deaths = w.deaths.filter((d) => now - d.t < shownMs(DEATHS_SHOWN_MS, clock));
@@ -259,7 +281,7 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
     L.push(`== DEATHS YOU SAW ==`);
     for (const d of deaths.slice(-5)) {
       const rel = relationTo(w, d.id, d.ancestors, d.eveId);
-      L.push(`- ${turnsAgo(d.t, now, clock)}: ${d.name ?? `#${d.id} (no name)`}${rel ? ` [${rel}]` : ""}, age ${d.age.toFixed(d.age < 3 ? 1 : 0)}, at (${d.x}, ${d.y})`);
+      L.push(`- ${turnsAgo(d.t, now, clock)}: ${d.name ?? `#${d.id} (no name)`}${rel ? ` [${rel}]` : ""}, age ${ageText(d.age)}, at (${d.x}, ${d.y})`);
     }
   }
 
@@ -275,7 +297,7 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
     }
     const who = h.speakerId == null ? `written words at (${h.x}, ${h.y})` : h.speakerId === me.id ? "you" : (() => {
       const p = w.players.get(h.speakerId!);
-      const other = p && relation(w, p) === "other family" && speechLooksScrambled(w, h.speakerId!, h.text, o.speechScrambled) ? " [other family: their language differs from yours]" : "";
+      const other = p && relation(w, p) === "other family" && speechLooksScrambled(w, h.speakerId!, h.spoken ?? h.text, o.speechScrambled) ? " [other family: their language differs from yours]" : "";
       return p ? `${playerLabel(w, gd, p)}${other}` : `#${h.speakerId}`;
     })();
     L.push(`- ${turnsAgo(h.t, now, clock)}, ${who}: "${h.text}"`);
@@ -446,11 +468,11 @@ const WOUND_DEATH_SECONDS = 20;
 export function conditionLine(w: World, gd: GameData, me: Player, clock: TurnClock): string | null {
   const c = gd.condition(me.held.id);
   const name = gd.name(me.held.id);
-  const from = c?.from.length ? ` from a ${c.from[0]}` : "";
+  const from = c?.from.length ? ` from ${withArticle(c.from[0])}` : "";
   if (c?.kind === "sickness") return `You are SICK: ${name}. It passes with time if you survive; until then it fills your hands (it can't be dropped).`;
   if (c?.kind === "wound") {
     const h = gd.healers(me.held.id);
-    const heal = h.length ? ` heals you (only ${h.slice(0, 3).map((n) => `a ${n}`).join(" or ")} used on you treats a ${name})` : " heals you";
+    const heal = h.length ? ` heals you (only ${h.slice(0, 3).map(withArticle).join(" or ")} used on you treats ${withArticle(name)})` : " heals you";
     const dying = me.dying ? ` You are bleeding: you die within ~${turnsText(WOUND_DEATH_SECONDS, clock).replace("about ", "")} unless someone${heal}.` : "";
     return `You are WOUNDED: ${name}${from}. A wound fills your hands; it can't be dropped or eaten.${dying}`;
   }
@@ -463,7 +485,7 @@ function othersCondition(gd: GameData, p: Player): string {
   const c = gd.condition(p.held.id);
   if (c?.kind === "wound") {
     const h = gd.healers(p.held.id);
-    return `, WOUNDED (${gd.name(p.held.id)}; hands taken${h.length ? `; treated only by ${h.slice(0, 3).map((n) => `a ${n}`).join(" or ")}` : ""})${p.dying ? ", bleeding" : ""}`;
+    return `, WOUNDED (${gd.name(p.held.id)}; hands taken${h.length ? `; treated only by ${h.slice(0, 3).map(withArticle).join(" or ")}` : ""})${p.dying ? ", bleeding" : ""}`;
   }
   if (c?.kind === "sickness") return `, SICK (${gd.name(p.held.id)}; hands taken)`;
   return p.dying ? ", DYING" : "";
@@ -531,7 +553,7 @@ function recipeHints(w: World, gd: GameData, positions: [number, number][], now:
   if (made && made.id !== held && sameHand(made)) {
     const uses = gd.hints(made.id).filter((t) => t.target === made!.id && !(t.actor === held && seen.has(`${held},${made!.id}`)));
     for (const t of uses.slice(0, MADE_HINTS))
-      out.push(`- on the ${gd.name(made.id)} you just made (${made.x}, ${made.y}): ${t.actor ? `a ${gd.name(t.actor)}` : "bare hands"} -> ${useResult(gd, t, t.actor, made.id)}`);
+      out.push(`- on the ${gd.name(made.id)} you just made (${made.x}, ${made.y}): ${t.actor ? withArticle(gd.name(t.actor)) : "bare hands"} -> ${useResult(gd, t, t.actor, made.id)}`);
   }
 
   // the held object's hint list, minus what is shown above
@@ -541,10 +563,10 @@ function recipeHints(w: World, gd: GameData, positions: [number, number][], now:
       if (n >= HELD_HINTS) break;
       if (t.actor === held) {
         if (t.target > 0 && inView.has(t.target)) continue; // in view: shown above with its place, or not usable from here
-        const where = t.target === -1 ? "on empty ground" : `on a ${gd.name(t.target)} (none in view)`;
+        const where = t.target === -1 ? "on empty ground" : `on ${withArticle(gd.name(t.target))} (none in view)`;
         out.push(`- use it ${where}: ${useResult(gd, t, held, t.target)}`);
       } else {
-        out.push(`- ${t.actor ? `a ${gd.name(t.actor)} used` : "bare hands"} on it, once it is on the ground: ${useResult(gd, t, t.actor, held)}`);
+        out.push(`- ${t.actor ? `${withArticle(gd.name(t.actor))} used` : "bare hands"} on it, once it is on the ground: ${useResult(gd, t, t.actor, held)}`);
       }
       n++;
     }

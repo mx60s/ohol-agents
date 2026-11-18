@@ -113,7 +113,7 @@ While you carry a baby your arms are full: put the baby down to pick up or use a
 
 Heat and cold make your food run out faster. If your food runs out, you starve.
 
-Each turn you see your food, warmth and age, what you hold and wear, the people and things near you, and what you hear. You hold one thing at a time. With empty hands you can pick up small things, and you can put down what you hold. Using what you hold on something can change one or both: this is how things are combined and made. Food you hold can be eaten; clothing you hold can be worn. Trees and bushes can't be carried. You walk next to a target automatically.
+Each turn you see your food, warmth and age, what you hold and wear, the people and things near you, and what you hear. You hold one thing at a time. With empty hands you can pick up small things, and you can put down what you hold. Using what you hold on something can change one or both: this is how things are combined and made. Food you hold can be eaten; clothing you hold can be worn. Some things (trees, bushes, big rocks, deposits, piles) are fixed in place and can't be carried. You walk next to a target automatically.
 
 You can say whatever you want; people within ${SPEECH_RADIUS_TILES} tiles of you hear it. Numbers can't be spoken: they are removed. Some phrases also have specific consequences, whenever they are said:
 - "I AM <FIRST> <FAMILY>": an Eve names herself and her family, once, with a family name no family has used before.

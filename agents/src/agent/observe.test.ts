@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { GameData } from "../game/gameData.ts";
 import { FakeGame } from "../game/fakeGame.ts";
 import { Body } from "../game/body.ts";
-import { buildObservation, direction, foodLine } from "./observe.ts";
+import { ageText, buildObservation, direction, foodLine } from "./observe.ts";
 import { turnsFor, turnsForWall, turnsText, turnsTextWall, turnClock, turnsAgo } from "./turns.ts";
 import { buildSystemPrompt, drainSecondsPerPip, newbornWindowSeconds, systemPromptFor } from "./prompt.ts";
 
@@ -547,4 +547,84 @@ test("children 3-13 are girls and boys, not women and men (a mother asked her 4-
   assert.match(obs, /^- #2 \(no name, girl, 4\) /m);
   assert.match(obs, /^- #3 \(no name, boy, 13\) /m);
   assert.match(obs, /^- #4 \(no name, man, 14\) /m);
+});
+
+test("a mother keeps her children out of sight: last seen where and when; dropped on death or once grown", () => {
+  let t = 1_000_000;
+  const g = new FakeGame(gd, 1, 5, () => t);
+  g.addPlayer({ id: 1, x: -10, y: 57, age: 25, held: 0, female: true });
+  g.addPlayer({ id: 29, x: -130, y: 57, age: 1.2, held: 0, female: true, motherId: 1 });
+  g.addPlayer({ id: 30, x: -12, y: 57, age: 13.5, held: 0, female: false, motherId: 1 });
+  g.start();
+  g.world.handle({ type: "NM", names: [{ id: 29, first: "STAR", last: "PINE" }] });
+  const base = { recipeHints: false, history: [], pastLifeNotes: [], goal: null, clock };
+  assert.doesNotMatch(buildObservation(g.world, gd, { ...base, now: t }), /out of sight/, "all in range");
+  g.world.handle({ type: "PO", ids: [29, 30] });
+  t += 3 * 8000;
+  const obs = buildObservation(g.world, gd, { ...base, now: t });
+  assert.match(obs, /^Your children out of sight: #29 STAR PINE \(baby girl, 1\.6\) last seen at \(-130,57\), 120 tiles away, 3 turns ago; #30 \(boy, 13\) last seen at \(-12,57\), 2 tiles away, 3 turns ago\.$/m);
+  // #30 turns 14: no longer tracked
+  t += 30_000;
+  g.world.handle({ type: "HX", heat: { heat: 0.5, foodTime: 10, indoorBonus: 0 } });
+  assert.doesNotMatch(buildObservation(g.world, gd, { ...base, now: t }), /#30/);
+  // a death message for #29 ends the record
+  g.world.handle({ type: "PU", updates: [{ id: 29, displayId: 19, facing: 0, action: false, actionTarget: [0, 0], held: { id: 0, contained: [] }, heldOriginValid: false, heldOrigin: [0, 0], heldTransitionSourceId: 0, heat: 0.5, doneMovingSeq: 0, forced: false, x: null as unknown as number, y: null as unknown as number, age: 1.8, ageRate: 60, moveSpeed: 3.75, clothing: [], justAte: false, lastAteId: 0, responsibleId: -1, heldYum: false, heldLearned: false, deathReason: "reason_hunger" }] });
+  assert.doesNotMatch(buildObservation(g.world, gd, { ...base, now: t }), /out of sight/);
+});
+
+test("food at 0: you starve to death at the next drain (server.cpp: foodStore below 0 kills), counted from the last drop", () => {
+  let t = 1_000_000;
+  const g = new FakeGame(gd, 1, 5, () => t);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
+  g.food = 1;
+  g.cap = 12;
+  g.start();
+  g.world.handle({ type: "HX", heat: { heat: 0.5, foodTime: 32, indoorBonus: 0 } });
+  const fx = (food: number, yumBonus = 0) => g.world.handle({ type: "FX", food: { food, capacity: 12, lastAteId: 0, lastAteFillMax: 0, moveSpeed: 3.75, responsibleId: -1, yumBonus, yumMultiplier: 1 } });
+  fx(0);
+  assert.match(foodLine(g.world, clock), /^Food: 0\/12, STARVING - EAT NOW: empty; you starve to death in about 4 turns unless you eat \(at the next drain; it drains 1 pip every ~4 turns\)\.$/);
+  t += 16_000;
+  assert.match(foodLine(g.world, clock), /you starve to death in about 2 turns unless you eat/);
+  assert.doesNotMatch(foodLine(g.world, clock), /less than 1 turn/);
+  // a yum bonus is used up first: one more drain per bonus pip
+  fx(0, 1);
+  fx(0, 0);
+  fx(0, 1);
+  assert.match(foodLine(g.world, clock), /you starve to death in about 8 turns/);
+});
+
+test("age labels round down: 2.97 is a baby of 2.9, not 3.0; 13.6 is 13", () => {
+  assert.equal(ageText(2.97), "2.9");
+  assert.equal(ageText(13.6), "13");
+  assert.equal(ageText(0.3), "0.3");
+  assert.equal(ageText(2.97, 1), "2.9");
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
+  g.addPlayer({ id: 2, x: 1, y: 0, age: 2.97, held: 0, female: true });
+  g.start();
+  assert.match(buildObservation(g.world, gd, { recipeHints: false, history: [], pastLifeNotes: [], goal: null, clock }), /#2 \(no name, baby girl, 2\.9\)/);
+});
+
+test("+FAMILY+ and other +WORD+ server markers are not speech; a naming line is checked for scrambling on its spoken words", () => {
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
+  g.addPlayer({ id: 7, x: 3, y: 0, age: 30, held: 0, female: true, motherId: 50 });
+  g.addPlayer({ id: 21, x: 4, y: 0, age: 0.1, held: 0, female: true, motherId: 7 });
+  g.start();
+  g.world.handle({ type: "LN", lineages: [{ id: 1, ancestors: [], eveId: 1 }, { id: 7, ancestors: [50], eveId: 50 }, { id: 21, ancestors: [7], eveId: 50 }] });
+  g.world.handle({ type: "PS", says: [{ id: 7, isCurse: false, text: "+FAMILY+" }] });
+  g.world.handle({ type: "PS", says: [{ id: 7, isCurse: false, text: "+FAMILY+ HELLO" }] });
+  assert.deepEqual(g.world.heard.map((h) => h.text), ["HELLO"]);
+  g.world.handle({ type: "PS", says: [{ id: 7, isCurse: false, text: "YOU ARE LUNA" }] });
+  g.world.handle({ type: "NM", names: [{ id: 21, first: "LUNA", last: "THORN" }] });
+  const seen: string[] = [];
+  const obs = buildObservation(g.world, gd, { recipeHints: false, history: [], pastLifeNotes: [], goal: null, clock, speechScrambled: (_id, text) => (seen.push(text), text !== "YOU ARE LUNA") });
+  assert.ok(seen.includes("YOU ARE LUNA"), seen.join(" | "));
+  assert.match(obs, /#7 \(no name, woman, 30\): "YOU ARE LUNA \[this named #21\]"/, "same words as said: not tagged as another language");
+});
+
+test("new-player prompt: fixed things can't be carried, said generally", () => {
+  const p = systemPromptFor({} as object);
+  assert.match(p, /Some things \(trees, bushes, big rocks, deposits, piles\) are fixed in place and can't be carried\./);
+  assert.doesNotMatch(p, /Trees and bushes can't be carried/);
 });

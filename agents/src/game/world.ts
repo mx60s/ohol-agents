@@ -73,7 +73,26 @@ export interface Heard {
   notice?: boolean;
   /** this line named that player (see markNaming) */
   named?: number;
+  /** the words as spoken, when `text` has a tag added (markNaming) */
+  spoken?: string;
 }
+
+/** Our own child (we are the mother), as last seen: kept while they're out of range. */
+export interface ChildRecord {
+  id: number;
+  name: string | null;
+  female: boolean | null;
+  age: number;
+  ageAt: number;
+  ageRate: number;
+  /** where and when (World.now) we last saw them */
+  x: number;
+  y: number;
+  t: number;
+}
+
+/** a child's record is dropped once they would be this old (the labels say woman/man from 14) */
+export const CHILD_RECORD_MAX_AGE = 14;
 
 export interface SeenDeath {
   t: number;
@@ -132,6 +151,10 @@ export class World {
   heat = 0.5;
   foodTime = 0;
   yumBonus = 0;
+  /** when (World.now) food or yum bonus last went down: the server's next drain is foodTime after it */
+  foodDropAt: number | null = null;
+  /** our own living children, last seen position and time (see ChildRecord) */
+  children = new Map<number, ChildRecord>();
   craving: number | null = null;
   learnedTools = new Set<number>();
   dead = false;
@@ -339,7 +362,10 @@ export class World {
             this.pushHeard({ t: now, speakerId: null, x: 0, y: 0, text: cleanText(r.notice + where, SPEECH_MAX), notice: true });
             continue;
           }
-          const text = cleanText(r.text + (r.followerId != null && r.followerId === this.selfId && s.id !== this.selfId ? " [an order to you: you are their nearest follower]" : ""), SPEECH_MAX);
+          // "+FAMILY+" (server makeOffspringSayMarker) and other +WORD+ markers are client cues, not words
+          const words = s.id === this.selfId ? r.text : r.text.replace(/\+[A-Z]+\+/g, " ").replace(/\s+/g, " ").trim();
+          if (!words) continue;
+          const text = cleanText(words + (r.followerId != null && r.followerId === this.selfId && s.id !== this.selfId ? " [an order to you: you are their nearest follower]" : ""), SPEECH_MAX);
           const h: Heard = { t: now, speakerId: s.id, x: p?.x ?? 0, y: p?.y ?? 0, text };
           this.pushHeard(h);
         }
@@ -349,6 +375,7 @@ export class World {
         break;
       case "FX":
         if (m.food.lastAteId > 0 && this.food !== m.food.food) this.ev.onAte?.(m.food.lastAteId);
+        if (m.food.food + m.food.yumBonus < this.food + this.yumBonus) this.foodDropAt = now;
         this.food = m.food.food;
         this.foodCapacity = m.food.capacity;
         this.yumBonus = m.food.yumBonus;
@@ -409,6 +436,28 @@ export class World {
         this.pushHeard({ t: now, speakerId: null, x: 0, y: 0, text: cleanText(m.text.replace(/:?\s*\*\*\s*/g, ": "), SPEECH_MAX), notice: true });
         break;
     }
+    this.trackChildren(now);
+  }
+
+  /** A child's age now, extrapolated from the record (as currentAge does for a player). */
+  childAge(c: ChildRecord): number {
+    return c.ageRate ? c.age + (this.now() - c.ageAt) / 1000 / c.ageRate : c.age;
+  }
+
+  /** Refresh our children's records from the players in range; drop those who would be adults now. */
+  private trackChildren(now: number) {
+    const me = this.selfId;
+    if (me == null) return;
+    for (const p of this.players.values()) {
+      if (p.id === me || p.ancestors[0] !== me) continue;
+      const [x, y] = this.posOf(p, now);
+      this.children.set(p.id, { id: p.id, name: p.name ?? this.names.get(p.id) ?? null, female: p.female, age: p.age, ageAt: p.ageAt, ageRate: p.ageRate, x, y, t: now });
+    }
+    for (const c of this.children.values()) {
+      const n = this.names.get(c.id);
+      if (n) c.name = n;
+      if (this.childAge(c) >= CHILD_RECORD_MAX_AGE) this.children.delete(c.id);
+    }
   }
 
   // LivingLifePage.cpp: "Found starting home marker" (closest to the birth chunk centre, dist^2 < 16*16)
@@ -453,6 +502,7 @@ export class World {
       if (now - h.t > 15_000) break;
       if (h.notice || h.named || !NAMING_LINE.test(h.text) || !new RegExp(`\\b${first.replace(/[^A-Z0-9]/gi, "")}\\b`, "i").test(h.text)) continue;
       h.named = id;
+      h.spoken ??= h.text;
       h.text = `${h.text} [this named ${id === this.selfId ? "you" : `#${id}`}]`;
       return;
     }
@@ -481,6 +531,7 @@ export class World {
         this.ev.onPlayerDied?.(p, reason);
       }
       if (u.id !== this.selfId) this.players.delete(u.id);
+      this.children.delete(u.id);
       return;
     }
     let p = this.players.get(u.id);

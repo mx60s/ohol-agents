@@ -339,6 +339,8 @@ function keyedType(v: Record<string, unknown>): Record<string, unknown> | null {
 export function checkAction(reply: Record<string, unknown>, craft: boolean): { action: Action } | { error: string } {
   let raw: unknown = reply.action;
   if (raw == null && typeof reply.type === "string") raw = reply;
+  // speaking was the whole turn: not an invalid reply
+  if (raw == null && hasSay(reply)) return { action: { type: "say" } as Action };
   if (raw == null) return { error: `your reply had no "action", so you did nothing. ${FORMAT}` };
   return checkOne(raw, craft, hasSay(reply));
 }
