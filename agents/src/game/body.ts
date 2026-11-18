@@ -408,9 +408,19 @@ export class Body {
   }
 
   /** Swap held item with the object on a tile. */
+  /** A person standing on an empty tile: aiming an item action there means aiming it at them */
+  private personInsteadOfItem(x: number, y: number): string | null {
+    if (this.world.objAt(x, y).id !== 0) return null;
+    const me = this.world.self?.id;
+    const p = [...this.world.players.values()].find((q) => q.id !== me && Math.round(this.world.posOf(q)[0]) === x && Math.round(this.world.posOf(q)[1]) === y);
+    return p ? `there is no item at (${x},${y}), only #${p.id}${p.name ? ` ${p.name}` : ""}: things can't be swapped with or taken from a person; one puts it down, the other picks it up` : null;
+  }
+
   async swap(x: number, y: number): Promise<string> {
     const blocked = this.conditionBlock();
     if (blocked) return `can't swap: ${blocked}`;
+    const person = this.personInsteadOfItem(x, y);
+    if (person) return `swap at (${x},${y}): nothing happened (${person})`;
     const a = await this.approach(x, y);
     if (a !== "arrived") return `couldn't reach (${x},${y}): ${a}`;
     const r = await this.act(`SWAP ${x} ${y}`, x, y);
@@ -419,6 +429,8 @@ export class Body {
 
   /** Take an item out of a container on a tile. */
   async takeOut(x: number, y: number): Promise<string> {
+    const person = this.personInsteadOfItem(x, y);
+    if (person) return `take out at (${x},${y}): nothing happened (${person})`;
     const a = await this.approach(x, y);
     if (a !== "arrived") return `couldn't reach (${x},${y}): ${a}`;
     const r = await this.act(`REMV ${x} ${y} -1`, x, y);
