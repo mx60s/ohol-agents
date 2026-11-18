@@ -223,17 +223,12 @@ test("small observation fixes: notices, other families' language, baby hunger, b
   g.world.handle({ type: "PS", says: [{ id: 7, isCurse: false, text: "TOBA KEMI" }] });
   const obs = buildObservation(g.world, gd, { recipeHints: true, history: [], notebook: [], pastLifeNotes: [], goal: null, clock });
   assert.match(obs, /notice from the game: "YOU INHERITED A HOME"/);
-  // 4 players: the server doesn't scramble anyone's speech below 15
-  assert.match(obs, /#7 [^\n]*\): "TOBA KEMI"/);
-  assert.doesNotMatch(obs, /language differs/);
+  // languages are on from the first player (minActivePlayersForLanguages = 1)
+  assert.match(obs, /#7 .*\[other family: their language differs from yours\]: "TOBA KEMI"/, "nothing better known: another family's speech is scrambled");
   const withHook = (r: boolean | null) => buildObservation(g.world, gd, { recipeHints: false, history: [], notebook: [], pastLifeNotes: [], goal: null, clock, speechScrambled: () => r });
   assert.match(withHook(true), /#7 .*\[other family: their language differs from yours\]: "TOBA KEMI"/, "the words differed from what #7 said");
-  assert.doesNotMatch(withHook(false), /language differs/);
-  assert.doesNotMatch(withHook(null), /language differs/, "unknown: fall back to the visible population (4)");
-  const p7 = g.world.players.get(7)!;
-  for (let i = 0; i < 12; i++) g.world.players.set(100 + i, { ...p7, id: 100 + i, x: 40, y: 40 });
-  assert.ok(g.world.players.size >= 15);
-  assert.match(withHook(null), /language differs/, "15+ people known and nothing better known: the server is scrambling other families");
+  assert.doesNotMatch(withHook(false), /language differs/, "same words as said (e.g. learned by living together)");
+  assert.match(withHook(null), /language differs/, "unknown: fall back to the population rule");
   assert.match(obs, /Food: 2\/4, STARVING - say F so a woman picks you up/);
   assert.doesNotMatch(obs, /EAT NOW/, "babies can't eat");
   assert.match(systemPromptFor({ promptBaseline: "playbook" }), /speech between families arrives as scrambled words/);

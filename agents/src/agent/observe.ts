@@ -125,7 +125,7 @@ export function idealDrainWallSeconds(w: World, clock: TurnClock): number {
 }
 
 /** Server minActivePlayersForLanguages: below this many players nobody's speech is scrambled. */
-export const LANGUAGES_MIN_PLAYERS = 15;
+export const LANGUAGES_MIN_PLAYERS = 1; // server/settings/minActivePlayersForLanguages.ini
 
 /**
  * Should a line from another family carry the "their language differs" tag?
