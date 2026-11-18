@@ -74,6 +74,7 @@ export function actionList(o: PromptOptions): string {
     `{"type":"give","person":ID}  put what you hold down next to another person for them to pick up`,
     `{"type":"jump"}  as a baby: wriggle out of someone's arms`,
     `{"type":"wait","turns":N}  do nothing for 1-4 turns; you are woken early if something important happens`,
+    `{"type":"search","what":"<thing>"}  look up how a thing is made, step by step (the game's hint search)`,
   ].map((l) => `- ${l}`).join("\n");
 }
 

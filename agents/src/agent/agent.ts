@@ -19,6 +19,7 @@ import { stepFailed, stepLabel, seenSnapshot, staleness, type Seen } from "./ste
 import { snapshot, bodyEvents, speechEvent, deathEvent, birthEvent, type Salient, type BodySnapshot } from "./salience.ts";
 import { turnClock, realMs } from "./turns.ts";
 import { CraftPlanner, craftBudgetMs, runCraft } from "../game/craft.ts";
+import { search, searchSection, searchSummary, type SearchResult } from "../game/search.ts";
 import { cleanText } from "../safety.ts";
 import type { TurnAgent, TurnLink, TurnStatus } from "../turnclock.ts";
 
@@ -176,6 +177,8 @@ export class Agent implements TurnAgent<TurnPlan> {
   lastSaid: string | null = null;
   pastLifeNotes: string[] = [];
   history: { t: number; action: string; result: string }[] = [];
+  /** the latest hint search, shown in every observation until the next search (or "" clears it), like the client's hint panel */
+  lastSearch: SearchResult | null = null;
   /** this life's yearly summary (MEMORY_SUMMARY; see memory.ts) */
   readonly mem: YearMemory;
   private wake: (() => void) | null = null;
@@ -346,6 +349,7 @@ export class Agent implements TurnAgent<TurnPlan> {
         // a new process: this life's earlier turns are gone from memory
         this.mem.reset();
         this.history = [];
+        this.lastSearch = null;
         this.goal = null;
         this.goalSetAt = null;
       }
@@ -367,6 +371,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     }
     this.mem.reset();
     this.history = [];
+    this.lastSearch = null;
     this.goal = null;
     this.goalSetAt = null;
     this.lastThought = this.lastAction = this.lastSaid = null;
@@ -552,6 +557,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     let obs = buildObservation(world, this.gd, {
       recipeHints: this.cfg.recipeHints,
       history: this.history,
+      search: searchSection(this.lastSearch),
       pastLifeNotes: this.pastLifeNotes,
       memory: this.memory,
       goal: this.goal,
@@ -645,8 +651,9 @@ export class Agent implements TurnAgent<TurnPlan> {
       this.record(`say "${say}"`, await this.speakSpaced(say));
     };
     for (let i = 0; i < n; i++) {
-      // turn clock: a step starts only while the game clock runs (a long list spans act windows)
-      if (this.hooks.turns) {
+      // turn clock: a step starts only while the game clock runs (a long list spans act windows);
+      // a search is a lookup, like the client's hint panel: it doesn't wait for one
+      if (this.hooks.turns && steps[i].type !== "search") {
         await this.hooks.turns.actWindow();
         if (!this.alive) break;
       }
@@ -673,7 +680,7 @@ export class Agent implements TurnAgent<TurnPlan> {
       if (i === n - 1 || !this.alive) break;
       const rest = steps.slice(i + 1).map(describeAction).join(", ");
       const event = this.pending.find((p) => p.t >= listStart);
-      const why = stepFailed(result) ? `step ${i + 1} didn't work` : event ? `something happened: ${event.reason}` : null;
+      const why = stepFailed(result) && action.type !== "search" ? `step ${i + 1} didn't work` : event ? `something happened: ${event.reason}` : null;
       if (why) {
         this.record(`(not done: ${rest})`, `skipped because ${why}`);
         break;
@@ -862,6 +869,18 @@ export class Agent implements TurnAgent<TurnPlan> {
           // Without text, the reply's top-level "say" carried the words (already spoken)
           if (!a.text) return this.spokeThisTurn ? "spoke; no other action this turn" : "nothing said; no other action this turn";
           return await this.speakSpaced(a.text);
+        case "search": {
+          // a lookup in the game data (the client's "/word" hint search); no game action
+          const q = (a.what ?? "").trim();
+          if (!q) {
+            const had = this.lastSearch;
+            this.lastSearch = null;
+            return had ? "search cleared" : "no search to clear";
+          }
+          const r = search(this.gd, q);
+          this.lastSearch = r;
+          return searchSummary(this.gd, r);
+        }
         case "wait": {
           // no model calls while waiting; a salient event (noteSalient) ends the wait early
           const turns = Math.min(Math.max(Math.round(Number(a.turns ?? 1)), 1), 4);
@@ -921,6 +940,7 @@ function describeAction(a: Action): string {
   const who = a.person ? ` #${a.person}` : "";
   if (a.type === "wait") return `wait ${a.turns ?? 1} turn${(a.turns ?? 1) === 1 ? "" : "s"}`;
   if (a.type === "craft") return `craft ${a.item ?? "?"}`;
+  if (a.type === "search") return `search "${a.what ?? ""}"`;
   // the reply's top-level "say" carried the words (recorded on its own)
   if (a.type === "say") return a.text ? `say "${a.text}"` : "(no other action)";
   return `${a.type}${pos}${who}`;

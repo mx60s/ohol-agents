@@ -414,6 +414,9 @@ const clean = (s: string) => s.replace(/\s*\(\d+\/\d+ left\)/g, "").replace(/#\S
 export function describeAction(text: string): string | null {
   const t = text.replace(/^reflex /, "");
   if (ACTION_SKIP.test(t)) return null;
+  // a hint search (search "fire" -> MAKING FIRE: 21 steps (see SEARCH)); "" cleared it
+  const sq = /^search "(.*?)"(?: \[step \d+\/\d+\])? -> /.exec(t);
+  if (sq) return sq[1].trim() ? `looked up how to make ${sq[1].trim().toLowerCase()}` : null;
   const verb = t.split(/[\s(]/)[0];
   const res = (t.split(" -> ").slice(1).join(" -> ") || "").replace(/\s*\(your path[^)]*\)\s*$/, "").trim();
   if (!res) return null;

@@ -41,6 +41,8 @@ export interface ObservationOptions {
   recipeHints: boolean;
   /** recent action results, newest last */
   history: { t: number; action: string; result: string }[];
+  /** the latest hint search's steps (search.ts searchSection), shown until the next search */
+  search?: { title: string; lines: string[] } | null;
   pastLifeNotes: string[];
   /** this life's yearly memory summary (see memory.ts), one fact per line; empty = no section */
   memory?: string[];
@@ -334,6 +336,12 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
       L.push(`== YOU COULD (with what you hold) ==`);
       L.push(...hints);
     }
+  }
+
+  if (o.search) {
+    L.push(``);
+    L.push(`== SEARCH: ${o.search.title} ==`);
+    L.push(...o.search.lines);
   }
 
   if (o.history.length || o.lastThought) {
