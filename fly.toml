@@ -45,7 +45,7 @@ kill_timeout = "60s"
   # docs/research/selfhost-optimize.md). LLM_BASE_URL and LLM_API_KEY are secrets (pod URL changes per pod).
   # Narrator, story and director stay on OpenRouter (OPENROUTER_API_KEY): Gemini 3.1 Flash-Lite and Jev.
   LLM_MODEL = "m"
-  LLM_MODEL_NAME = "Qwen/Qwen3-32B"
+  LLM_MODEL_NAME = "Qwen/Qwen3.8-27B"
   # mild reasoning: thinking on, 400-token thinking budget inside 800 tokens (vLLM thinking_token_budget;
   # 400 removes Qwen3-32B's ~1% empty replies at 300, docs/research/selfhost-optimize.md)
   LLM_REASONING_MAX_TOKENS = "1200"
