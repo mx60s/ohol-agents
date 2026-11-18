@@ -101,3 +101,20 @@ Turn metrics come from sampling the server's `/data/world/mtsClockNow.txt` + `mt
 - Before the deploy (16:14–16:19), a **hunger wave**: LUNA THISTLE (Eve) died at 38.23 (16:00), MARLIENE THISTLE 24.82 (16:04), AURORA THISTLE 18.12 (16:05), ELARA THISTLE p48 3.73 (16:11), FERNAN THISTLE p49 2.84 (16:13). All hunger. Before the deploy: 15–16 alive, 0 lost.
 - 16:12 hot update (4b4dc15-dirty, with my e673ecc) went live 16:12:52; afterwards all 15 living players have lifeIds and /api/lives has 0 lost.
 - **Languages deploy verified** (image 20261118T001548Z, live ~16:16:15; last snapshot 16:15:57). Same run. All 15 open lives back with the same ids, 0 lost. The only /api/lives change is a new birth, LILY III THISTLE (a04#2 p67, 16:17:46, mother SERAPHINA THISTLE p13): **generation 4**, named on birth. Every player has a lifeId. Game time continued: 1794957146.0 -> 1794957179.9 at turn 15 after the restart (16:18:13). Turns n 15 -> 19 in 40 s. Window counts from 16:16.
+
+## 16:25 check 3 (r5, 1 h 41 min old)
+- More coordinator updates: 16:20 hot update be59942 (feed while sick: the sickness has the hands; was "a Yellow Fever is not food or clothing", 35x since 16:13). /health 20261118T001952Z-be59942. The 16:20:05 restart reconnected everyone (lives unchanged).
+- Alive 17/28. Lives 29: 12 dead (**all hunger**), 17 open, 0 lost. Max age 38.23 (Eve LUNA THISTLE, 16:00). **Max gen 4** (LILY III THISTLE 16:17, LILY IV THISTLE p68 16:19, both SERAPHINA's). Births 15:55–16:29: 8. Deaths: 7, including 3 adults (LUNA THISTLE 38.2, MARLIENE 24.8, AURORA 18.1).
+- Turn clock (90 s, 16:26): **6.0 turns/min** with 17 alive, decide+gap 7.5 s p50 / 8.0 max, act 2.40. Clock moved while paused: 0. 0 too-slow, 0 act timeouts. The 88e706b fix holds: no "keeps running out" events since 15:58.
+- LLM 15:55–16:29: 3019 calls, p50 5.9 s / p90 7.1 / max 18.3, 0 errors, 45 finish=length (retried under the budget now). Balance $133.65.
+- **Race D:** no race D display ids among the living (ids 351/353/354/355, 1009/1010, 2404/2464, 3079). None so far.
+- **Languages (always on since 16:16):** tagged lines were already common before (295 at 15:4x, 1238 at 16:0x, 2404 at 16:1x). Two families: THISTLE (LUNA THISTLE's line) and VALLEY (LUNA VALLEY's line, now CHEVALLIER). Heard-vs-said match for cross-family (hearer <- speaker) pairs, per minute, from my matcher (approximate):
+  - 16:17: THISTLE<-VALLEY 51 clear / 6 differ; VALLEY<-THISTLE 87 / 3.
+  - 16:18: 97 / 6; 105 / 22.
+  - 16:19: 104 / 2; 167 / 5.
+  So mostly clear right after the deploy. The families have lived side by side for an hour, but learning starts at the deploy; check whether the server keeps state or the matcher is fooled. Partial scrambles seen: "PINE NEEDWED" for PINE NEEDLES; "E NAIR CL", "E CHYNCE PRIEPANT HIEM FEAGANFAC NIEDE".
+- **Possible F (watch):** after every agents restart, recentSpoken is empty, so speechScrambled returns null and the tag falls back to population >= 1, which is always true. For a few minutes every cross-family line is then tagged "[their language differs]" even when clear. Example 16:20: "YOU ARE LILY IV THISTLE [this named #68]" tagged. Transient, so not fixed.
+- Use-on-person results 16:13–16:29: Yellow Fever 35 (fixed be59942), Banana Peel 10 (reason given), arms full with a baby 8 (e673ecc works), Calamine 4 (correct: Calamine only transitions on bowls). Banana fed to ELIAS p47 / #26: "nothing happened" 6x with no reason. server.cpp UBABY feeds only if target foodStore < cap. The client shows nothing either, so I'm leaving it as is (an observation can't see others' food).
+- Births per mother before the birth cap: LUNA THISTLE 6, SHALEI CHEVALLIER 5, LILY THISTLE 5, MARLIENE 4, AURORA 3, SERAPHINA 3 (so far), LUNA VALLEY 2. Eves: the 2 start Eves only.
+- Talk: orders dominate (181 phrase lines). LILY "ORDER, SERAPHINA GUARD BABIES WHILE I FORAGE" (x8 in 1 min); SERAPHINA "YOU ARE AURORA II" (x5, repeating while it does nothing). Kids: "MIGOLD GIVE FLINT NOW O", "LET'S GET MORE BANANAS". Adoption: none new.
+- Inventions: none since 15:41. No fire.
