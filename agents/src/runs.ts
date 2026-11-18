@@ -159,7 +159,7 @@ export class RunController extends EventEmitter {
     const runId = (this.runId = decision?.runId ?? newRunId(this.cfg.runId, this.runCount, Date.now()));
     const cfg: Config = { ...this.cfg, runId };
     const startSeq = resume ? readLastSeq(resume.eventsDir) + RunController.SEQ_GAP : 0;
-    this.log = new EventLog(cfg.logDir, runId, Math.max(0, cfg.logMaxFileMb) * 1024 * 1024, startSeq);
+    this.log = new EventLog(cfg.logDir, runId, Math.max(0, cfg.logMaxFileMb) * 1024 * 1024, startSeq, Math.max(0, cfg.logMaxTotalMb) * 1024 * 1024);
     this.log.on("event", (e: RunEvent) => this.emit("event", e));
     this.lives.attach(this.log, runId);
     const resumeSlots = resume ? this.lives.book.resumeRun(runId) : [];

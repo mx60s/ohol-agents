@@ -156,8 +156,14 @@ export const config = {
   /** max concurrent SSE (/api/stream) clients; more get 503 */
   sseMaxClients: num("SSE_MAX_CLIENTS", 200),
   logDir: env.LOG_DIR ?? path.join(root, "agents/logs"),
-  /** raw per-run log files (llm.jsonl, events.jsonl, ...) rotate to <file>.1 past this many MB; 0 = never */
+  /** raw per-run log files (llm.jsonl, events.jsonl, ...) rotate to <file>.1 (older ones to .2, .3, ...) past this many MB; 0 = never */
   logMaxFileMb: num("LOG_MAX_FILE_MB", 32),
+  /**
+   * cap on all run dirs under LOG_DIR together (MB): past it the oldest rotated
+   * generations are deleted, live files never. /data is a 3 GB volume shared
+   * with the world (fly.toml), so 2 GB. 0 = no cap
+   */
+  logMaxTotalMb: num("LOG_MAX_TOTAL_MB", 2048),
   // --- starting setup and rejoins (see logins.ts and README "Run setup")
   /** Eves to start the run with: logins go in one at a time until this many have appeared as Eves */
   initialEves: num("INITIAL_EVES", 2),
