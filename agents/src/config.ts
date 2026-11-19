@@ -113,7 +113,7 @@ export const config = {
   /** omniscient broadcast narrator; 0 disables */
   narratorIntervalMs: num("NARRATOR_INTERVAL_MS", 90000),
   /** model for the narrator; default OVERHEAD_MODEL (see above) */
-  narratorModel: env.NARRATOR_MODEL || overheadModel,
+  narratorModel: env.NARRATOR_MODEL || (isOpenRouter(overheadBaseUrl) ? "anthropic/claude-sonnet-5.5" : overheadModel),
   // --- stream director (picks the one character the stream camera follows); see director.ts
   /** ms between director decisions; 0 disables the director (focus stays null) */
   directorIntervalMs: num("DIRECTOR_INTERVAL_MS", 10000),

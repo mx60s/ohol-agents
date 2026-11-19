@@ -63,7 +63,7 @@ kill_timeout = "60s"
   RECIPE_HINTS = "1"
   # actions per reply, back to back: 4 fits the ember chain (drill, swap, leaf, tinder) in one list
   ACTION_LIST_MAX = "4"
-  NARRATOR_INTERVAL_MS = "90000"
+  NARRATOR_INTERVAL_MS = "180000"
   # stream director + "story so far" (defaults from .env.example)
   DIRECTOR_ENGINE = "jev"
   DIRECTOR_INTERVAL_MS = "10000"
