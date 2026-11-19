@@ -32,6 +32,16 @@ ${RULES}`;
 
 export const NARRATION_MAX_CHARS = 500;
 
+/** Is `now` inside "start-end" (whole hours, local to `tz`; wraps midnight, "23-10" = 23:00-09:59)? Empty or malformed: never quiet. */
+export function inQuietHours(spec: string, tz: string, now = new Date()): boolean {
+  const m = /^\s*(\d{1,2})\s*-\s*(\d{1,2})\s*$/.exec(spec ?? "");
+  if (!m) return false;
+  const start = Number(m[1]), end = Number(m[2]);
+  if (start === end || start > 23 || end > 24) return false;
+  const h = Number(new Intl.DateTimeFormat("en-US", { hour: "numeric", hourCycle: "h23", timeZone: tz }).format(now));
+  return start < end ? h >= start && h < end : h >= start || h < end;
+}
+
 const DIRS = ["east", "northeast", "north", "northwest", "west", "southwest", "south", "southeast"];
 
 export class Narrator {
@@ -53,6 +63,7 @@ export class Narrator {
 
   private async tick() {
     if (this.busy) return;
+    if (inQuietHours(config.narratorQuietHours, config.narratorQuietTz)) return;
     if (this.pop.halted) return this.stop();
     if (this.llm.overBudget) return;
     const events = this.log.since(this.lastSeq, 2000);

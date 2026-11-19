@@ -114,6 +114,10 @@ export const config = {
   narratorIntervalMs: num("NARRATOR_INTERVAL_MS", 90000),
   /** model for the narrator; default OVERHEAD_MODEL (see above) */
   narratorModel: env.NARRATOR_MODEL || (isOpenRouter(overheadBaseUrl) ? "anthropic/claude-sonnet-5.5" : overheadModel),
+  /** no narration in these local hours, "start-end" (wraps midnight, e.g. "23-10"); empty = always on */
+  narratorQuietHours: env.NARRATOR_QUIET_HOURS ?? "",
+  /** time zone for NARRATOR_QUIET_HOURS */
+  narratorQuietTz: env.NARRATOR_QUIET_TZ || "America/Los_Angeles",
   // --- stream director (picks the one character the stream camera follows); see director.ts
   /** ms between director decisions; 0 disables the director (focus stays null) */
   directorIntervalMs: num("DIRECTOR_INTERVAL_MS", 10000),
@@ -158,7 +162,7 @@ export const config = {
   /** ms between field notes; 0 disables */
   fieldNotesIntervalMs: num("FIELD_NOTES_INTERVAL_MS", 1_200_000),
   /** model for the field notes; default the story's model */
-  fieldNotesModel: env.FIELD_NOTES_MODEL || env.STORY_MODEL || env.NARRATOR_MODEL || overheadModel,
+  fieldNotesModel: env.FIELD_NOTES_MODEL || (isOpenRouter(overheadBaseUrl) ? "anthropic/claude-sonnet-5.5" : env.STORY_MODEL || env.NARRATOR_MODEL || overheadModel),
   /** 0 = process starts idle; begin the run with POST /api/start?token=... */
   autostart: env.AUTOSTART !== "0",
   /** 1 = anyone can start/stop runs from the dashboard (no password) */
