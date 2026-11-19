@@ -114,8 +114,8 @@ export const config = {
   narratorIntervalMs: num("NARRATOR_INTERVAL_MS", 90000),
   /** model for the narrator; default OVERHEAD_MODEL (see above) */
   narratorModel: env.NARRATOR_MODEL || (isOpenRouter(overheadBaseUrl) ? "anthropic/claude-sonnet-5.5" : overheadModel),
-  /** no narration in these local hours, "start-end" (wraps midnight, e.g. "23-10"); empty = always on */
-  narratorQuietHours: env.NARRATOR_QUIET_HOURS ?? "",
+  /** no narration in these local hours, "start-end" (wraps midnight; default "23-10"); "" = always on */
+  narratorQuietHours: env.NARRATOR_QUIET_HOURS ?? "23-10",
   /** time zone for NARRATOR_QUIET_HOURS */
   narratorQuietTz: env.NARRATOR_QUIET_TZ || "America/Los_Angeles",
   // --- stream director (picks the one character the stream camera follows); see director.ts
