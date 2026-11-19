@@ -300,6 +300,8 @@ export const config = {
    * to issues.jsonl). Empty/unset = off.
    */
   testerGoals: parseTesterGoals(env.TESTER_GOALS),
+  /** live override of the task lists (tester.ts LiveTesterGoals); default LOG_DIR/research/tester-goals.json */
+  testerGoalsFile: env.TESTER_GOALS_FILE ?? "",
   /** RUN_LABEL: a short label for this run, shown on the stream and site (run.label); "" = none */
   runLabel: (env.RUN_LABEL ?? "").trim(),
 };

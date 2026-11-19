@@ -14,7 +14,7 @@ import { GraveBook, type Player, type TriedNothing, type World } from "./game/wo
 import { LoginScheduler, type LoginDeps } from "./logins.ts";
 import { LANGUAGES_MIN_PLAYERS } from "./agent/observe.ts";
 import { FileClockPort, TurnCoordinator, type ClockPort } from "./turnclock.ts";
-import { taskFor } from "./agent/tester.ts";
+import { LiveTesterGoals, taskFor } from "./agent/tester.ts";
 
 /** positions.jsonl without the turn clock: one snapshot this often */
 export const POSITIONS_INTERVAL_MS = 10_000;
@@ -148,6 +148,14 @@ export class Population implements SpeechSink {
   /** where our living characters were last seen (map centre while nobody is alive) */
   private lastCenters: { x: number; y: number }[] = [];
   private mapCache: { at: number; radius: number; body: MapResponse } | null = null;
+  /** tester mode task lists, editable live (TESTER_GOALS_FILE) */
+  private testerGoalsLive: LiveTesterGoals | null = null;
+  private get testerGoals(): LiveTesterGoals {
+    return (this.testerGoalsLive ??= new LiveTesterGoals(
+      this.cfg.testerGoals ?? [],
+      this.cfg.testerGoals?.length ? this.cfg.testerGoalsFile || path.join(this.cfg.logDir, "research", "tester-goals.json") : null,
+    ));
+  }
   private births = 0;
   private deaths = 0;
   private pendingSays = new Map<string, PendingSay>();
@@ -262,7 +270,7 @@ export class Population implements SpeechSink {
       familyFirstNames: (playerId: number) => this.extras.lives?.familyFirstNames(this.cfg.runId, playerId) ?? [],
       speechScrambled: (speakerId: number, text: string) => this.speechScrambled(speakerId, text),
       // tester mode: each family's task list, by its founding position in this run (agent/tester.ts)
-      ...(c.testerGoals?.length ? { testTask: (playerId: number) => taskFor(c.testerGoals, this.extras.lives?.founderIndexOf(this.cfg.runId, playerId) ?? null) } : {}),
+      ...(c.testerGoals?.length ? { testTask: (playerId: number) => taskFor(this.testerGoals.get(), this.extras.lives?.founderIndexOf(this.cfg.runId, playerId) ?? null) } : {}),
       lifeOf: (a: Agent, playerId: number) => {
         const f = this.extras.lives?.agentFields(this.cfg.runId, a.id, playerId);
         return { lifeId: f?.lifeId ?? null, lineageId: f?.lineageId ?? null };
