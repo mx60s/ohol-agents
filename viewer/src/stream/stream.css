@@ -52,7 +52,7 @@ body.stream { background: var(--grain), var(--parchment); }
 .cam-label {
   display: flex; align-items: baseline; gap: 2px; max-width: 300px;
   padding: 2px 11px 3px; border: 2px solid var(--ink); border-radius: var(--r-pill);
-  background: var(--gloss), var(--paper-white); opacity: .93;
+  background: var(--gloss), var(--paper-white); opacity: 1;
   font-family: var(--font-display); font-size: 18px; line-height: 1.15; white-space: nowrap; text-transform: uppercase;
 }
 .cam-label .nm { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
