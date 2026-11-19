@@ -4,6 +4,8 @@
 // rely on arrays being arrays and numbers being numbers.
 
 import type {
+  Cutaway,
+  CutawayTarget,
   AgentSpecExample,
   AgentSpecIntervention,
   AgentSpecLimits,
@@ -155,6 +157,20 @@ function normPlayer(v: unknown): PlayerView | null {
   };
 }
 
+const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+
+/** A cutaway in Focus; null if absent or malformed (older servers never send one). */
+export function normCutaway(v: unknown): Cutaway | null {
+  if (!isObj(v) || !isObj(v.target) || !finite(v.until)) return null;
+  const t = v.target;
+  let target: CutawayTarget;
+  if (t.type === "person" && typeof t.id === "string") target = { type: "person", id: t.id, lifeId: strOrNull(t.lifeId), playerId: numOrNull(t.playerId), name: strOrNull(t.name) };
+  else if (t.type === "animal" && finite(t.objectId) && finite(t.x) && finite(t.y)) target = { type: "animal", objectId: t.objectId, x: t.x, y: t.y, name: typeof t.name === "string" ? t.name : "" };
+  else if (t.type === "tile" && finite(t.x) && finite(t.y)) target = { type: "tile", x: t.x, y: t.y };
+  else return null;
+  return { kind: "cutaway", target, label: typeof v.label === "string" ? v.label : "", reason: typeof v.reason === "string" ? v.reason : "", since: num(v.since), until: v.until, returnTo: strOrNull(v.returnTo) };
+}
+
 function normStory(v: unknown): StorySoFar | null {
   if (!isObj(v) || typeof v.text !== "string") return null;
   return { text: v.text, updatedAt: num(v.updatedAt) };
@@ -183,7 +199,7 @@ export function normState(v: unknown): StateResponse {
       llmCostUsd: num(st.llmCostUsd),
     },
     focus: f
-      ? { agentId: strOrNull(f.agentId), lifeId: strOrNull(f.lifeId), since: num(f.since), reason: strOrNull(f.reason) }
+      ? { agentId: strOrNull(f.agentId), lifeId: strOrNull(f.lifeId), since: num(f.since), reason: strOrNull(f.reason), cutaway: normCutaway(f.cutaway) }
       : { agentId: null, lifeId: null, since: 0, reason: null },
     story: normStory(s.story),
   };

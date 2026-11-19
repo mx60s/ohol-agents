@@ -136,9 +136,19 @@ export const config = {
   /** jev: combined = w * P_jev + (1 - w) * normalised heuristic salience */
   directorJevWeight: num("DIRECTOR_JEV_WEIGHT", 0.5),
   /** min ms on one character before switching (not applied on death/disconnect) */
-  directorMinDwellMs: num("DIRECTOR_MIN_DWELL_MS", 45000),
+  directorMinDwellMs: num("DIRECTOR_MIN_DWELL_MS", 30000),
   /** ms to stay on a character after they die, so viewers see it */
   directorDeathHoldMs: num("DIRECTOR_DEATH_HOLD_MS", 8000),
+  /** length of a cutaway (a short look at something critical elsewhere, then back to the subject); 0 disables cutaways */
+  directorCutawayMs: num("DIRECTOR_CUTAWAY_MS", 10000),
+  /** safety floor: min ms from the end of one cutaway to the start of the next (frequency is otherwise the model's judgement) */
+  directorCutawayMinGapMs: num("DIRECTOR_CUTAWAY_MIN_GAP_MS", 30000),
+  /** min heuristic score of a cutaway candidate before jev/llm are asked about it */
+  directorCutawayMinScore: num("DIRECTOR_CUTAWAY_MIN_SCORE", 7),
+  /** heuristic engine (no model judgement): min score to take a cutaway on its own */
+  directorCutawayHeuristicScore: num("DIRECTOR_CUTAWAY_HEURISTIC_SCORE", 9),
+  /** jev: min P(cutaway) to take one (stricter than DIRECTOR_SWITCH_P) */
+  directorCutawayP: num("DIRECTOR_CUTAWAY_P", 0.85),
   // --- "story so far" (rolling world summary, persisted in LOG_DIR/story.jsonl); see story.ts
   /** ms between story refreshes; 0 disables */
   storyIntervalMs: num("STORY_INTERVAL_MS", 900000),

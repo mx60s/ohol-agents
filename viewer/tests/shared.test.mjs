@@ -6,7 +6,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { resolveDataMode, pageHref } from "../src/data/config.ts";
-import { normDeaths, normInventions, normLife, normLineages, normLives, normState } from "../src/data/normalize.ts";
+import { normCutaway, normDeaths, normInventions, normLife, normLineages, normLives, normState } from "../src/data/normalize.ts";
 import { ageStage, deathReasonText, displayName, formatAge, formatDuration, formatMoney, formatRelative, formatTrait, truncate } from "../src/shared/format.ts";
 import { lineageColor, lineageName, LINEAGE_PALETTE } from "../src/shared/lineage.ts";
 import { personalityBlurb, personalityText } from "../src/shared/personality.ts";
@@ -274,4 +274,16 @@ test("motion: a 30-tile move between polls walks (fast) instead of warping; a 80
   const mid = sampleMotion(walk, 1000 + walk.dur / 2);
   assert.ok(mid.x > 5 && mid.x < 25, `in between halfway (${mid.x})`);
   assert.equal(retarget(start, 80, 0, 1000).dur, 0, "a respawn-sized jump snaps");
+});
+
+test("normState: focus.cutaway is optional and validated (old servers send none)", () => {
+  assert.equal(normState({ focus: { agentId: "a01", since: 1, reason: null } }).focus.cutaway, null);
+  const c = { kind: "cutaway", target: { type: "animal", objectId: 630, x: 5, y: -2, name: "Grizzly Bear" }, label: "Grizzly Bear near LIRA", reason: "animal", since: 10, until: 20, returnTo: "a01" };
+  assert.deepEqual(normState({ focus: { agentId: "a01", since: 1, reason: null, cutaway: c } }).focus.cutaway, c);
+  assert.deepEqual(normCutaway({ target: { type: "person", id: "a02" }, until: 5 }).target, { type: "person", id: "a02", lifeId: null, playerId: null, name: null });
+  assert.deepEqual(normCutaway({ target: { type: "tile", x: 1, y: 2 }, until: 5 }).target, { type: "tile", x: 1, y: 2 });
+  assert.equal(normCutaway({ target: { type: "animal", objectId: "x" }, until: 5 }), null);
+  assert.equal(normCutaway({ target: { type: "ufo" }, until: 5 }), null);
+  assert.equal(normCutaway({ target: { type: "tile", x: 1, y: 2 } }), null);
+  assert.equal(normCutaway("nope"), null);
 });

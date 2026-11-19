@@ -74,6 +74,7 @@ body.stream { background: var(--grain), var(--parchment); }
 
 .camhud { position: absolute; right: 16px; top: 16px; display: flex; gap: 8px; }
 .camhud .pill { font-size: 17px; padding: 3px 13px 4px; }
+.camhud .pill.cutaway { max-width: 640px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
 .reconnect {
   position: absolute; right: 16px; bottom: 196px; /* above the minimap */ padding: 2px 11px 3px; border-radius: var(--r-pill);
   background: rgba(31,26,20,.62); color: var(--paper-white); font-weight: 700; font-size: 15px;

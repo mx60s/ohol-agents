@@ -261,6 +261,12 @@ export class RunController extends EventEmitter {
           : null,
         emitFocus: (e) => log.emitEvent("focus", e),
         record: (r) => log.write("director.jsonl", r),
+        // cutaways: dangerous animals on the known map (pop.map() is cached for ~2s)
+        animals: () =>
+          pop.map().cells
+            .filter((c) => c[4] > 0 && this.gd.dangerRadius(c[4]) > 0)
+            .map((c) => ({ objectId: c[4], x: c[0], y: c[1], name: this.gd.name(c[4]) })),
+        isFood: (held) => this.foodNames().has(held.trim().toLowerCase()),
       },
       {
         engine: cfg.directorEngine,
@@ -272,12 +278,28 @@ export class RunController extends EventEmitter {
         switchP: cfg.directorSwitchP,
         switchMargin: cfg.directorSwitchMargin,
         jevWeight: cfg.directorJevWeight,
+        cutawayMs: cfg.directorCutawayMs,
+        cutawayMinGapMs: cfg.directorCutawayMinGapMs,
+        cutawayMinScore: cfg.directorCutawayMinScore,
+        cutawayHeuristicScore: cfg.directorCutawayHeuristicScore,
+        cutawayP: cfg.directorCutawayP,
       },
     );
     log.on("event", (e: RunEvent) => d.observe(e));
     d.start();
     return d;
   }
+
+  /** lowercased display names of every food object (the director's "starving next to food" cutaway) */
+  private foodNames(): Set<string> {
+    if (!this.foodNameSet) {
+      const out = new Set<string>();
+      for (const [id, n] of Object.entries(this.gd.allNames())) if (this.gd.isFood(Number(id))) out.add(n.toLowerCase());
+      this.foodNameSet = out;
+    }
+    return this.foodNameSet;
+  }
+  private foodNameSet: Set<string> | null = null;
 
   /** Stream camera focus for /api/state. */
   focus(): Focus {
