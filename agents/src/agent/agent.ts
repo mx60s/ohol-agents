@@ -14,7 +14,7 @@ import { YearMemory, summaryMaxTokens } from "./memory.ts";
 import { buildObservation, seenText } from "./observe.ts";
 import { foodBonusOf, systemPromptFor } from "./prompt.ts";
 import { firstNameKey, mergeSurnames, namingSayAfterStep, reviewSpeech, surnameOf, type NamingContext } from "./naming.ts";
-import { parseReply, checkActions, sanitizeAction, type Action } from "./reply.ts";
+import { parseReply, parseRemember, checkActions, sanitizeAction, type Action } from "./reply.ts";
 import { stepFailed, stepLabel, seenSnapshot, staleness, type Seen } from "./steps.ts";
 import { snapshot, bodyEvents, speechEvent, deathEvent, birthEvent, type Salient, type BodySnapshot } from "./salience.ts";
 import { turnClock, realMs } from "./turns.ts";
@@ -599,7 +599,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     return { kind: "reply", reply: parsed.value as Record<string, any>, obsBuiltAt, obsWorldT };
   }
 
-  /** Act on a decision: thought, goal, speech, then the action list ("note" is ignored: the notebook is gone). */
+  /** Act on a decision: thought, goal, remember, speech, then the action list ("note" is ignored: the notebook is gone). */
   private async apply(d: Decision) {
     if (d.kind === "unparseable") {
       const cut = d.cut ? " (it was cut off: keep it short)" : "";
@@ -618,6 +618,13 @@ export class Agent implements TurnAgent<TurnPlan> {
     if (goal && goal !== this.goal) {
       this.goal = goal;
       this.goalSetAt = d.obsWorldT ?? this.world?.now() ?? Date.now();
+    }
+    // "remember": kept for the next yearly notes; only this history line shows it (no pending list in the observation)
+    const remember = parseRemember(reply);
+    if (remember) {
+      const result = !this.cfg.memorySummary ? "not kept: notes are off" : this.mem.remember(remember) ? "kept for your next notes" : "not kept: no words to keep";
+      this.record(`remember "${remember}"`, result, false);
+      this.ev("action", `remember "${remember}" -> ${result}`, { remember });
     }
     const say = cleanText(reply.say, 200);
     const checked = checkActions(reply, this.cfg.craftMacro, this.cfg.actionListMax ?? 4);
@@ -802,10 +809,11 @@ export class Agent implements TurnAgent<TurnPlan> {
     return { ...before, to: me ? this.world!.posOf(me) : null, heldAfter: me ? this.body?.heldName() ?? null : null };
   }
 
-  private record(action: string, result: string) {
+  /** an action and its result for the history; also the note-taker's transcript unless transcript is false */
+  private record(action: string, result: string, transcript = true) {
     this.history.push({ t: this.world?.now() ?? Date.now(), action, result });
     if (this.history.length > HISTORY_MAX) this.history.shift();
-    this.mem.add(`${action} -> ${result}`);
+    if (transcript) this.mem.add(`${action} -> ${result}`);
   }
 
   private async execute(a: Action): Promise<string> {

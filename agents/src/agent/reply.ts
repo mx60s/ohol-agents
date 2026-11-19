@@ -66,6 +66,18 @@ export function validActionTypes(craft: boolean): string[] {
   return Object.keys(SPECS).filter((k) => craft || !SPECS[k].craft);
 }
 
+/** max length of a "remember" item (like a notes line) */
+export const REMEMBER_CHARS = 160;
+
+/**
+ * The reply's optional "remember" text for the next yearly notes, cleaned like
+ * say/goal; "" when absent. The old per-turn "note" field stays ignored: it is
+ * not read as "remember" (the notebook was removed on purpose).
+ */
+export function parseRemember(reply: Record<string, unknown>): string {
+  return cleanText(reply.remember, REMEMBER_CHARS);
+}
+
 const FORMAT = `Reply with one JSON object like {"thought":"...","action":{"type":"go","x":3,"y":4}}`;
 
 /**

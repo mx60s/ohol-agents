@@ -18,15 +18,19 @@ import { cleanText } from "../safety.ts";
 export const NOTE_HEADINGS = ["What worked", "What didn't work", "What you learned", "Major life events", "Novel situations"];
 
 export const SUMMARY_SYSTEM =
-  `You keep the memory notes for a player in a survival game. From their previous notes and the transcript of their last year, write their notes for this life in second person ("you"), at most 10 short lines under these headings, only what the transcript supports: ${NOTE_HEADINGS.join(" / ")}. Facts only, no advice or plans. Say what people said as said, not as fact. Keep what still matters from the previous notes. Reply with the headings and the lines only: each heading on its own line ending with ":", then its lines starting with "- ".`;
+  `You keep the memory notes for a player in a survival game. From their previous notes and the transcript of their last year, write their notes for this life in second person ("you"), at most 10 short lines under these headings, only what the transcript supports: ${NOTE_HEADINGS.join(" / ")}. Facts only, no advice or plans. Say what people said as said, not as fact. Keep what still matters from the previous notes. If the player asked you to remember things, include them unless the transcript shows they are wrong; for them you may use up to 3 more lines. Reply with the headings and the lines only: each heading on its own line ending with ":", then its lines starting with "- ".`;
 
 /** fact lines in the notes (headings not counted) */
 export const MEMORY_MAX_LINES = 10;
+/** extra fact lines allowed when the player asked to remember things (one per item, up to this) */
+export const REMEMBER_EXTRA_LINES = 3;
+/** "remember" items kept between notes updates (oldest dropped first) */
+export const REMEMBER_MAX = 8;
 export const MEMORY_LINE_CHARS = 160;
 /** input budget for the transcript plus the previous notes (~3,000 tokens at ~4 chars per token) */
 export const SUMMARY_INPUT_CHARS = 12_000;
 export const SUMMARY_TIMEOUT_MS = 30_000;
-/** visible reply room for the notes: 10 lines of 160 chars and 5 headings at ~3 chars per token, plus margin */
+/** visible reply room for the notes: 10 lines of 160 chars (13 with remember items) and 5 headings at ~3 chars per token */
 export const SUMMARY_REPLY_TOKENS = 800;
 
 /** max_tokens for a summary call: the reasoning budget plus room for the 8 lines, never below a decision's */
@@ -74,9 +78,9 @@ function splitHeading(line: string): [string, string] | null {
 
 /**
  * The note-taker's reply as notes: headings as "What worked:", facts with bullets and numbering
- * stripped, at most 10 facts of 160 chars; a heading with no facts under it is dropped.
+ * stripped, at most maxLines facts (10, up to 13 with remember items) of 160 chars; a heading with no facts under it is dropped.
  */
-export function trimSummary(text: string): string[] {
+export function trimSummary(text: string, maxLines = MEMORY_MAX_LINES): string[] {
   const out: string[] = [];
   let pending: string | null = null;
   let facts = 0;
@@ -93,7 +97,7 @@ export function trimSummary(text: string): string[] {
       pending = null;
     }
     out.push(line);
-    if (++facts >= MEMORY_MAX_LINES) break;
+    if (++facts >= maxLines) break;
   }
   return out;
 }
@@ -101,9 +105,14 @@ export function trimSummary(text: string): string[] {
 /**
  * The note-taker's user content: the previous notes, then the year's transcript oldest first
  * (actions and results, what was seen, notices, claims), trimmed oldest first to the budget.
+ * Things the player asked to remember come between the two, with how many turns ago each was marked.
  */
-export function summaryInput(prev: string[], entries: string[], maxChars = SUMMARY_INPUT_CHARS): string {
-  const head = prev.length ? `Previous notes:\n${prev.map((l) => (headingOf(l) ? l : `- ${l}`)).join("\n")}\n\n` : "No previous notes for this life.\n\n";
+export function summaryInput(prev: string[], entries: string[], maxChars = SUMMARY_INPUT_CHARS, remember: { text: string; turnsAgo: number }[] = []): string {
+  const notes = prev.length ? `Previous notes:\n${prev.map((l) => (headingOf(l) ? l : `- ${l}`)).join("\n")}\n\n` : "No previous notes for this life.\n\n";
+  const asked = remember.length
+    ? `Things the player asked to remember (include them in the notes unless the transcript shows they are wrong; you may shorten them):\n${remember.map((r) => `- (${agoText(r.turnsAgo)}) ${r.text}`).join("\n")}\n\n`
+    : "";
+  const head = notes + asked;
   const title = `Transcript of the last year, oldest first ("you:" is the player's action and its result; "saw:" happened nearby; "game:" is a game notice; "claim:" is what someone said, not checked):\n`;
   let budget = maxChars - head.length - title.length;
   const kept: string[] = [];
@@ -115,6 +124,15 @@ export function summaryInput(prev: string[], entries: string[], maxChars = SUMMA
   }
   kept.reverse();
   return head + title + (kept.length ? kept.join("\n") : "- (nothing new)");
+}
+
+function agoText(turns: number): string {
+  return turns <= 0 ? "this turn" : turns === 1 ? "1 turn ago" : `${turns} turns ago`;
+}
+
+/** near-identical "remember" items match: case, punctuation and spacing ignored */
+function rememberKey(text: string): string {
+  return text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 }
 
 export interface YearMemoryOptions {
@@ -140,6 +158,10 @@ export class YearMemory {
   private gen = 0;
   private decisions = 0;
   private lastAt: number | null = null;
+  /** decisions this life (the turn a "remember" item was marked, for "N turns ago") */
+  private turns = 0;
+  /** what the player asked to remember since the last notes update, oldest first */
+  private asked: { text: string; turn: number }[] = [];
 
   constructor(private o: YearMemoryOptions) {}
 
@@ -174,11 +196,32 @@ export class YearMemory {
     if (line.trim()) this.push(`claim: ${line}`);
   }
 
-  /** a new life: no memory, no entries; an in-flight summary is discarded when it lands */
+  /**
+   * The player asked to remember this (the reply's "remember"): kept for the next notes update.
+   * A near-identical item is not added twice; past REMEMBER_MAX the oldest is dropped.
+   */
+  remember(text: string): boolean {
+    const t = cleanText(text, MEMORY_LINE_CHARS);
+    const key = rememberKey(t);
+    if (!key) return false;
+    if (this.asked.some((r) => rememberKey(r.text) === key)) return true;
+    this.asked.push({ text: t, turn: this.turns });
+    if (this.asked.length > REMEMBER_MAX) this.asked.shift();
+    return true;
+  }
+
+  /** the remember items waiting for the next notes update, oldest first */
+  get pendingRemember(): string[] {
+    return this.asked.map((r) => r.text);
+  }
+
+  /** a new life: no memory, no entries, no remember items; an in-flight summary is discarded when it lands */
   reset() {
     this.gen++;
     this.memory = [];
     this.entries = [];
+    this.asked = [];
+    this.turns = 0;
     this.decisions = 0;
     this.lastAt = null;
     this.inFlight = null;
@@ -191,9 +234,10 @@ export class YearMemory {
    */
   tick(now: number): Promise<void> | null {
     this.decisions++;
+    this.turns++;
     if (this.lastAt == null) this.lastAt = now;
     const due = this.o.lockstep ? now - this.lastAt >= this.o.everyTurns * this.o.cycleMs : this.decisions >= this.o.everyTurns;
-    if (!due || this.inFlight || !this.entries.length) return null;
+    if (!due || this.inFlight || (!this.entries.length && !this.asked.length)) return null;
     this.decisions = 0;
     this.lastAt = now;
     return this.start();
@@ -202,7 +246,10 @@ export class YearMemory {
   private start(): Promise<void> {
     const gen = this.gen;
     const taken = this.entries.splice(0);
-    const input = summaryInput(this.memory, taken);
+    // remember items stay pending until a notes update with them succeeds
+    const asked = this.asked.slice();
+    const input = summaryInput(this.memory, taken, SUMMARY_INPUT_CHARS, asked.map((r) => ({ text: r.text, turnsAgo: this.turns - r.turn })));
+    const maxLines = MEMORY_MAX_LINES + Math.min(REMEMBER_EXTRA_LINES, asked.length);
     const messages: ChatMessage[] = [
       { role: "system", content: SUMMARY_SYSTEM },
       { role: "user", content: input },
@@ -221,9 +268,10 @@ export class YearMemory {
         // a reply cut by the token limit or reasoning in place of facts is not stored
         if (cutOff(result)) throw new Error(`summary cut off (finish_reason ${result.finishReason})`);
         if (looksLikeReasoning(result.text)) throw new Error("summary is reasoning, not notes");
-        const lines = trimSummary(result.text);
+        const lines = trimSummary(result.text, maxLines);
         if (!lines.length) throw new Error("empty summary");
         this.memory = lines;
+        this.asked = this.asked.filter((r) => !asked.includes(r));
         try {
           this.o.onDone?.({ ok: true, input, result, memory: lines });
         } catch {

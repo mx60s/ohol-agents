@@ -10,8 +10,8 @@ import type { Llm, LlmResult, ChatMessage, ChatOptions } from "./llm.ts";
 import type { EventLog } from "../events.ts";
 import { buildObservation } from "./observe.ts";
 import { buildSystemPrompt } from "./prompt.ts";
-import { parseReply, checkActions } from "./reply.ts";
-import { YearMemory, trimSummary, summaryInput, summaryMaxTokens, looksLikeReasoning, SUMMARY_SYSTEM, SUMMARY_REPLY_TOKENS, NOTE_HEADINGS } from "./memory.ts";
+import { parseReply, checkActions, parseRemember } from "./reply.ts";
+import { YearMemory, trimSummary, summaryInput, summaryMaxTokens, looksLikeReasoning, SUMMARY_SYSTEM, SUMMARY_REPLY_TOKENS, NOTE_HEADINGS, REMEMBER_MAX } from "./memory.ts";
 
 const gd = new GameData();
 const clock = { cycleMs: 8000, timeScale: 1 };
@@ -366,4 +366,133 @@ test("agent: \"I FOLLOW YOU\" says whom the server made your leader (FW), and th
   setTimeout(() => w.handle({ type: "FW", follows: [{ followerId: 1, leaderId: 5, colorIndex: 0 }] }), 100);
   await A.turn();
   assert.equal(A.history[0].result, 'said "I FOLLOW YOU"; you now follow #5 (age 1, your baby)');
+});
+
+// --- "remember": the reply asks for something to go into the next yearly notes
+
+test("remember: parsed and cleaned like say/goal (about 160 chars); \"note\" is not read as remember", () => {
+  const r = parseReply('{"thought":"x","remember":"  the pond\\nis at (5, 10)  ","action":{"type":"eat"}}');
+  assert.ok(r.ok);
+  assert.equal(parseRemember(r.value), "the pond is at (5, 10)");
+  const long = parseRemember({ remember: "y".repeat(400) });
+  assert.ok(long.length <= 160 && long.startsWith("yyy"), String(long.length));
+  assert.equal(parseRemember({ remember: 42 }), "");
+  assert.equal(parseRemember({}), "");
+  assert.equal(parseRemember({ note: "strike flint near tinder" }), "", "the old note field stays ignored");
+});
+
+test("remember: in the reply format line of both baselines", () => {
+  for (const baseline of ["new", "playbook"] as const) {
+    const p = buildSystemPrompt(clock, { craft: true, actionListMax: 3, baseline });
+    assert.match(p, /"say":"optional: words to say now","remember":"optional: something you want to keep in your notes","action"/, baseline);
+  }
+});
+
+test("YearMemory.remember: at most 8, oldest dropped; near-identical items (case, punctuation) kept once; blank refused", () => {
+  const { m } = memWith(async () => res(""));
+  for (let i = 0; i < 10; i++) assert.equal(m.remember(`fact ${i}`), true);
+  assert.equal(REMEMBER_MAX, 8);
+  assert.deepEqual(m.pendingRemember, Array.from({ length: 8 }, (_, i) => `fact ${i + 2}`));
+  const { m: d } = memWith(async () => res(""));
+  d.remember("The pond is at (5, 10).");
+  d.remember("the pond is at 5, 10");
+  d.remember("THE POND IS AT (5,10)!");
+  d.remember("the pond is at (5, 11)");
+  assert.deepEqual(d.pendingRemember, ["The pond is at (5, 10).", "the pond is at (5, 11)"]);
+  assert.equal(d.remember(" ... "), false);
+  assert.equal(d.pendingRemember.length, 2);
+});
+
+test("note-taker: remember items in their own section with turns ago, a prompt sentence, and up to 3 more lines", async () => {
+  assert.match(SUMMARY_SYSTEM, /If the player asked you to remember things, include them unless the transcript shows they are wrong; for them you may use up to 3 more lines\./);
+  const calls: ChatMessage[][] = [];
+  const { m } = memWith(async (msgs) => (calls.push(msgs), res(["What you learned:", ...Array.from({ length: 16 }, (_, i) => `- fact ${i}`)].join("\n"))));
+  m.add("go (1, 1) -> walked");
+  m.tick(0);
+  m.remember("the pond is at (5, 10)");
+  m.tick(0);
+  m.remember("berries grow north");
+  await m.tick(0);
+  const input = String(calls[0][1].content);
+  assert.match(input, /No previous notes for this life\.\n\nThings the player asked to remember \(include them in the notes unless the transcript shows they are wrong; you may shorten them\):\n- \(2 turns ago\) the pond is at \(5, 10\)\n- \(1 turn ago\) berries grow north\n\nTranscript of the last year/);
+  assert.equal(m.memory.length, 1 + 12, "two items: 10 + 2 fact lines");
+
+  // no items: back to 10 lines and no section; many items: at most 13
+  m.add("eat -> ate");
+  await m.tick(0); await m.tick(0); await m.tick(0);
+  assert.doesNotMatch(String(calls[1][1].content), /Things the player asked to remember/);
+  assert.equal(m.memory.length, 1 + 10);
+  for (let i = 0; i < 6; i++) m.remember(`item ${i}`);
+  m.add("x");
+  m.tick(0); m.tick(0); await m.tick(0);
+  assert.equal(m.memory.length, 1 + 13);
+});
+
+test("YearMemory: remember items are cleared once a notes update succeeds, kept when it fails; items added meanwhile stay", async () => {
+  let fail = true;
+  const d = deferred<LlmResult>();
+  const { m } = memWith(async () => {
+    if (fail) throw new Error("LLM HTTP 500");
+    return d.promise;
+  }, { everyTurns: 1 });
+  m.add("a");
+  m.remember("first");
+  await m.tick(0);
+  assert.deepEqual(m.pendingRemember, ["first"], "kept after a failed update");
+  fail = false;
+  m.add("b");
+  const p = m.tick(0)!;
+  m.remember("during the call");
+  d.resolve(res("- first"));
+  await p;
+  assert.deepEqual(m.memory, ["first"]);
+  assert.deepEqual(m.pendingRemember, ["during the call"], "only what the note-taker saw is cleared");
+});
+
+test("YearMemory: a new life drops the remember items and restarts the turn count", async () => {
+  const calls: ChatMessage[][] = [];
+  const { m } = memWith(async (msgs) => (calls.push(msgs), res("- x")), { everyTurns: 1 });
+  m.tick(0); m.tick(0);
+  m.remember("from the last life");
+  m.reset();
+  assert.deepEqual(m.pendingRemember, []);
+  m.remember("new life");
+  m.add("a");
+  await m.tick(0);
+  assert.match(String(calls[0][1].content), /- \(1 turn ago\) new life\n/);
+  assert.doesNotMatch(String(calls[0][1].content), /last life/);
+});
+
+test("agent: remember gets one history line and an action event, no pending list in the observation; \"note\" is ignored", async () => {
+  const replies = [
+    '{"thought":"x","remember":"The pond is at (5, 10)","action":{"type":"wait","turns":1}}',
+    '{"thought":"x","note":"strike flint near tinder","action":{"type":"wait","turns":1}}',
+  ];
+  const calls: ChatMessage[][] = [];
+  const { A, seen } = agent({ memorySummaryTurns: 3 }, async (m) => (calls.push(m), res("- the pond is at (5, 10)")), () => replies.shift() ?? '{"action":{"type":"wait","turns":1}}');
+  const events: { kind: string; text: string; data?: Record<string, unknown> }[] = [];
+  A.log.emitEvent = (kind: string, e: { text: string; data?: Record<string, unknown> }) => events.push({ kind, ...e });
+  await A.turn();
+  await A.turn();
+  const h = A.history.map((e: { action: string; result: string }) => `${e.action} -> ${e.result}`);
+  assert.deepEqual(h.filter((l: string) => /remember|note|flint/i.test(l)), ['remember "The pond is at (5, 10)" -> kept for your next notes'], "\"note\" leaves no trace");
+  assert.deepEqual(A.mem.pendingRemember, ["The pond is at (5, 10)"]);
+  const ev = events.filter((e) => e.kind === "action" && e.data?.remember);
+  assert.deepEqual(ev.map((e) => [e.text, e.data!.remember]), [['remember "The pond is at (5, 10)" -> kept for your next notes', "The pond is at (5, 10)"]]);
+  const obs = seen[1];
+  assert.equal((obs.match(/pond is at/g) ?? []).length, 1, "only the history line shows it");
+  assert.doesNotMatch(obs, /flint/);
+  await A.turn();
+  await new Promise((r) => setTimeout(r, 10));
+  const input = String(calls[0][1].content);
+  assert.match(input, /Things the player asked to remember[^\n]*\n- \(\d+ turns? ago\) The pond is at \(5, 10\)\n/);
+  assert.doesNotMatch(input, /- you: remember/, "the item is not repeated in the transcript");
+  assert.deepEqual(A.mem.pendingRemember, [], "cleared after the notes update");
+});
+
+test("agent: with MEMORY_SUMMARY=0 a remember says it was not kept", async () => {
+  const { A } = agent({ memorySummary: false }, async () => res(""), () => '{"remember":"x marks the spot","action":{"type":"wait","turns":1}}');
+  await A.turn();
+  assert.equal(A.history[0].result, "not kept: notes are off");
+  assert.deepEqual(A.mem.pendingRemember, []);
 });
