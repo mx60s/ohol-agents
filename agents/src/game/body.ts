@@ -775,7 +775,10 @@ export class Body {
     const limit = s ? sayLimit(this.world.currentAge(s)) : 10;
     this.send(`SAY 0 0 ${clean}`);
     const nums = lostNumbers ? " (numbers can't be spoken: they were left out)" : "";
-    return clean.length > limit ? `said "${clean.slice(0, limit)}" (cut off: at your age you can only say ${limit} letters)${nums}` : `said "${clean}"${nums}`;
+    // server.cpp: "ORDER," is an order only from someone with followers (FW, as the observation's "Your followers")
+    const followers = s ? [...this.world.leaders.values()].filter((l) => l === s.id).length : 0;
+    const order = /^ORDER,/.test(clean) && !followers ? " (you have no followers: it was heard as plain speech, not as an order)" : "";
+    return clean.length > limit ? `said "${clean.slice(0, limit)}" (cut off: at your age you can only say ${limit} letters)${nums}${order}` : `said "${clean}"${nums}${order}`;
   }
 
   /** Baby: jump out of arms / wiggle. */

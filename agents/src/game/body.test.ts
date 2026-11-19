@@ -296,6 +296,20 @@ test("say: numbers are left out as the game does, and the result says so; a sick
   assert.equal(body.say("hello"), `said "HELLO"`);
 });
 
+test("say: \"ORDER,\" without followers says it was plain speech; with a follower (FW) no note", () => {
+  const g = setup(0, [99, 99]);
+  g.start();
+  const body = new Body(g.conn, g.world, gd);
+  const note = " (you have no followers: it was heard as plain speech, not as an order)";
+  assert.equal(body.say("  order, dig here"), `said "ORDER, DIG HERE"${note}`);
+  assert.equal(body.say("my order, dig"), `said "MY ORDER, DIG"`, "only at the start");
+  const me = g.world.selfId!;
+  g.world.handle({ type: "FW", follows: [{ followerId: 7, leaderId: me, colorIndex: 0 }] });
+  assert.equal(body.say("ORDER, DIG HERE"), `said "ORDER, DIG HERE"`);
+  g.world.handle({ type: "FW", follows: [{ followerId: 7, leaderId: -1, colorIndex: 0 }] });
+  assert.equal(body.say("Order, dig"), `said "ORDER, DIG"${note}`, "the follower left");
+});
+
 test("drop aimed at a loose item puts it on the nearest empty tile instead of swapping", async () => {
   const PEEL = gd.idByName("Banana Peel")!, BANANA = gd.idByName("Banana")!;
   const g = setup(PEEL, [99, 99]);
