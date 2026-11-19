@@ -128,7 +128,7 @@ const ANIMAL_TRACK_TILES = 6;
  * that became an Attacking Wolf). Null if none is in the map.
  */
 export function trackAnimal(cells: readonly MapCellTuple[], names: Record<number, string>, t: { objectId: number; x: number; y: number; name?: string }): Cam | null {
-  const kind = (n: string | undefined) => (n ?? "").trim().toLowerCase().split(/\s+/).at(-1) ?? "";
+  const kind = (n: string | undefined) => { const w = (n ?? "").trim().toLowerCase().split(/\s+/); return w[w.length - 1] ?? ""; };
   const want = kind(t.name || names[t.objectId]);
   let best: Cam | null = null;
   let bd = Infinity;
