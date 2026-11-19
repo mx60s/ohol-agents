@@ -32,6 +32,8 @@ import type {
   StoryHistoryResponse,
   Invention,
   InventionsResponse,
+  FieldNote,
+  FieldNotesResponse,
   StorySoFar,
   TraitSource,
   Traits,
@@ -380,6 +382,20 @@ export function normInventions(v: unknown): InventionsResponse {
     return { item, ...(objectId != null && objectId > 0 ? { objectId } : {}), lifeId: strOrNull(x.lifeId), name: strOrNull(x.name), t, runId: str(x.runId) };
   });
   return { inventions: rows.sort((a, b) => b.t - a.t) };
+}
+
+/** GET /api/fieldnotes: drop malformed rows (no text, bad times, an end before the start); newest first. */
+export function normFieldNotes(v: unknown): FieldNotesResponse {
+  const r = isObj(v) ? v : {};
+  const rows = arr(r.notes, (x): FieldNote | null => {
+    if (!isObj(x)) return null;
+    const text = str(x.text).replace(/\r\n?/g, "\n").trim();
+    const windowStart = num(x.windowStart, NaN);
+    const windowEnd = num(x.windowEnd, NaN);
+    if (!text || !Number.isFinite(windowStart) || !Number.isFinite(windowEnd) || windowEnd < windowStart) return null;
+    return { t: num(x.t, windowEnd), runId: str(x.runId), windowStart, windowEnd, text, model: str(x.model) };
+  });
+  return { notes: rows.sort((a, b) => b.windowEnd - a.windowEnd) };
 }
 
 // ------------------------------------------------------------------ /api/agent-spec

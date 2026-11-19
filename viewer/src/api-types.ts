@@ -9,6 +9,7 @@
 // GET  /api/story/history?limit=N -> StoryHistoryResponse (past "story so far" versions, newest first; default 20, max 200)
 // GET  /api/flowers          -> FlowersResponse       (the per-person flower catalogue: shapes and colours)
 // GET  /api/inventions?limit=N&run=<runId|all> -> InventionsResponse (first time each technology item was made; newest first; default 20, max 200; default run = the current one)
+// GET  /api/fieldnotes?limit=N -> FieldNotesResponse (the current run's field notes, newest first; default 50, max 500)
 //
 // Research endpoints (lives, lineages, traits; persisted across restarts and runs):
 // GET  /api/lives?since=<ms>&limit=<n>        -> LivesResponse    lives with updatedAt > since, oldest update first
@@ -250,6 +251,24 @@ export interface Invention {
 
 export interface InventionsResponse {
   inventions: Invention[]; // newest first
+}
+
+/**
+ * A researcher-style field note on the current run (fieldnotes.ts): every FIELD_NOTES_INTERVAL_MS
+ * (20 min) one entry covering the time since the previous note; a run's first note covers the run
+ * from its start. Plain text: paragraphs separated by a blank line, bullet lines start with "- ".
+ */
+export interface FieldNote {
+  t: number; // ms epoch, when it was written
+  runId: string;
+  windowStart: number; // ms epoch
+  windowEnd: number; // ms epoch
+  text: string;
+  model: string;
+}
+
+export interface FieldNotesResponse {
+  notes: FieldNote[]; // the current run's, newest first
 }
 
 /** [x, y, biome, floorId, objectId] ; objectId/floorId 0 = empty */
