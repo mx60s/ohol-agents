@@ -70,7 +70,7 @@ export function actionList(o: PromptOptions): string {
     `{"type":"undress","slot":N}  take off clothing: 0 hat, 1 tunic, 2 front shoe, 3 back shoe, 4 bottom, 5 backpack`,
     `{"type":"go","x":X,"y":Y}  walk somewhere`,
     `{"type":"pick_up_baby","person":ID}  pick up and carry a baby or small child`,
-    `{"type":"feed","person":ID}  use what you hold on another person: feed them, clothe them`,
+    `{"type":"feed","person":ID}  use what you hold on another person: feed them (a baby only when starving), clothe them`,
     `{"type":"give","person":ID}  put what you hold down next to another person for them to pick up`,
     `{"type":"jump"}  as a baby: wriggle out of someone's arms`,
     `{"type":"wait","turns":N}  do nothing for 1-4 turns; you are woken early if something important happens`,
@@ -109,7 +109,7 @@ What you can do depends on your age:
 - Under 3: you can't feed yourself; you are fed only while a woman holds you. You can say 1 letter per year of age. From age 1 you can wriggle out of someone's arms.
 - From 3: you eat on your own, but your stomach holds only your age + 4 food. Children under 10 walk slower and can't carry a baby. Speech grows from a few letters at 8 to full sentences at 16.
 - From 10: you can carry a baby.
-- Women aged 14 to 40 have babies. After 44 your stomach shrinks again; at 60 you die.
+- Women aged 14 to 40 have babies, and nurse a baby just by holding it: a held baby's food doesn't drain, and a baby takes other food only when starving. After 44 your stomach shrinks again; at 60 you die.
 While you carry a baby your arms are full: put the baby down to pick up or use anything else.
 
 Heat and cold make your food run out faster. If your food runs out, you starve.

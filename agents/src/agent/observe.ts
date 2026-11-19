@@ -265,7 +265,7 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
       const c = w.carrierOf(b);
       return `#${b.id} ${c ? (c.id === me.id ? "in your arms" : `held by #${c.id}`) : `on the ground at (${w.posOf(b)[0]}, ${w.posOf(b)[1]})`}`;
     });
-    L.push(`Your babies: ${parts.join("; ")}. Unheld, a newborn dies within ~${turnsText(newbornWindowSeconds(o.foodBonusS ?? DEFAULT_FOOD_BONUS_S), clock).replace("about ", "")}; a fed baby lasts a bit longer.`);
+    L.push(`Your babies: ${parts.join("; ")}. Unheld, a newborn dies within ~${turnsText(newbornWindowSeconds(o.foodBonusS ?? DEFAULT_FOOD_BONUS_S), clock).replace("about ", "")}; held by a woman aged 14-40, a baby is nursed and its food doesn't drain.`);
   }
   // our children out of range: where we last saw them (World.children)
   const gone = [...w.children.values()].filter((c) => !w.players.has(c.id)).sort((a, b) => b.t - a.t);

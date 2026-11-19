@@ -757,7 +757,7 @@ export class Body {
     if (r.heldBefore !== r.heldAfter) return `gave/used ${r.heldBefore} on #${id}; now holding ${r.heldAfter}`;
     // server.cpp: a baby under 3 (defaultActionAge) refuses food above babyFeedingLevel (2); the client shows the refusal
     const o = this.world.players.get(id);
-    if (o && heldId > 0 && this.gd.isFood(heldId) && this.world.currentAge(o) < 3) return `#${id} refused the ${this.gd.name(heldId)}: a baby under 3 only takes food when starving (2 food or less)`;
+    if (o && heldId > 0 && this.gd.isFood(heldId) && this.world.currentAge(o) < 3) return `#${id} refused the ${this.gd.name(heldId)}: a baby under 3 only takes food when starving (2 food or less); a woman aged 14-40 nurses a baby by holding it`;
     if (heldId === 0) return `used bare hands on #${id}: nothing happened (you're holding nothing)`;
     // server.cpp UBABY: on another person a held item can heal a wound, feed or clothe; nothing else
     const kind = heldId > 0 && !this.gd.isFood(heldId) && this.gd.objects.get(heldId)?.clothing === "n" ? ` (${withArticle(this.gd.name(heldId))} is not food or clothing, so it can't be fed to or put on #${id})` : "";
