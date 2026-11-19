@@ -154,6 +154,11 @@ export const config = {
   storyIntervalMs: num("STORY_INTERVAL_MS", 900000),
   /** model for the story; default NARRATOR_MODEL, then OVERHEAD_MODEL */
   storyModel: env.STORY_MODEL || env.NARRATOR_MODEL || overheadModel,
+  // --- field notes (a researcher's write-up every 20 min, per run; LOG_DIR/<run dir>/fieldnotes.jsonl); see fieldnotes.ts
+  /** ms between field notes; 0 disables */
+  fieldNotesIntervalMs: num("FIELD_NOTES_INTERVAL_MS", 1_200_000),
+  /** model for the field notes; default the story's model */
+  fieldNotesModel: env.FIELD_NOTES_MODEL || env.STORY_MODEL || env.NARRATOR_MODEL || overheadModel,
   /** 0 = process starts idle; begin the run with POST /api/start?token=... */
   autostart: env.AUTOSTART !== "0",
   /** 1 = anyone can start/stop runs from the dashboard (no password) */
