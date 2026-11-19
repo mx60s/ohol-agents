@@ -78,7 +78,7 @@ const DEFAULT_CLOCK: TurnClock = { cycleMs: 8000, timeScale: 1 };
 const HEARD_SHOWN_MS = 90_000;
 /** WHAT YOU SAW NEARBY: events from about the last this many turns, at most SEEN_SHOWN lines */
 export const SEEN_TURNS = 5;
-export const SEEN_SHOWN = 10;
+export const SEEN_SHOWN = 20;
 const shownMs = (wallMs: number, clock: TurnClock) => (clock.lockstep ? Math.round(wallMs / DEFAULT_CLOCK.cycleMs) * clock.cycleMs : wallMs);
 
 /**

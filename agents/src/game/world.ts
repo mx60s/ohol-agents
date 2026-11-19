@@ -114,7 +114,7 @@ export const PEOPLE_RADIUS = VIEW_RADIUS + 4;
 /** events kept in World.seen (the observation shows the last 10 of about 5 turns) */
 const SEEN_KEEP = 50;
 /** "did" lines kept per person per turn; more are counted on the last one */
-const SEEN_DID_PER_TURN = 2;
+const SEEN_DID_PER_TURN = 4;
 
 /**
  * Something this character saw happen nearby (World.seen): one line of the

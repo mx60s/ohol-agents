@@ -733,7 +733,7 @@ test("WHAT YOU SAW NEARBY: people, others' doings, a dangerous animal and a deat
   assert.match(obs(), /5 turns ago: #5 .* died/);
 });
 
-test("WHAT YOU SAW NEARBY: babies picked up and put down, births, naming, out of view; at most 10 lines, a busy person folded", () => {
+test("WHAT YOU SAW NEARBY: babies picked up and put down, births, naming, out of view; at most 20 lines, a busy person folded", () => {
   const { g, obs, tick } = seenScene();
   const w = g.world;
   w.handle({ type: "PU", updates: [pu(9, 3, 1, { age: 0 })] });
@@ -752,12 +752,12 @@ test("WHAT YOU SAW NEARBY: babies picked up and put down, births, naming, out of
   assert.match(o, /- just now: #4 LIRA TIDEWICK \(woman, 30\) went out of view/);
   // one person doing many things in a turn: 2 lines, the rest counted
   w.handle({ type: "PU", updates: [pu(4, 3, 0, { forced: true })] });
-  for (let i = 0; i < 5; i++) w.handle(mxc(-2, i, id("Stone"), 4));
+  for (let i = 0; i < 7; i++) w.handle(mxc(-2, i, id("Stone"), 4));
   const busy = obs();
-  assert.equal((busy.match(/put down a Stone/g) ?? []).length, 2);
-  assert.match(busy, /put down a Stone at \(-2, 1\) \(and 3 more changes by them\)/);
-  for (let i = 0; i < 12; i++) w.handle({ type: "PU", updates: [pu(20 + i, 5, i - 6)] });
+  assert.equal((busy.match(/put down a Stone/g) ?? []).length, 4);
+  assert.match(busy, /put down a Stone at \(-2, 3\) \(and 3 more changes by them\)/);
+  for (let i = 0; i < 24; i++) w.handle({ type: "PU", updates: [pu(20 + i, 5, i - 12)] });
   const lines = obs().split("== WHAT YOU SAW NEARBY ==\n")[1].split("\n\n")[0].split("\n");
-  assert.equal(lines.length, 10, "at most 10 lines");
-  assert.match(lines.at(-1)!, /#31 .* came into view/, "newest last; the oldest dropped");
+  assert.equal(lines.length, 20, "at most 20 lines");
+  assert.match(lines.at(-1)!, /#43 .* came into view/, "newest last; the oldest dropped");
 });

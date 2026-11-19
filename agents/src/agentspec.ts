@@ -51,7 +51,7 @@ export const OBSERVATION_LIMITS = {
   heardMax: 10,
   /** observe.ts WHAT YOU SAW NEARBY (deaths and other events seen): the last SEEN_TURNS = 5 turns (40 s of 8 s turns), last 10 */
   deathsWindowS: 40,
-  deathsMax: 10,
+  deathsMax: 20,
   /** memory.ts: the note-taker's yearly notes ("YOUR NOTES") are at most this many lines (plus headings) of this many chars */
   memoryLines: 10,
   memoryLineChars: 160,

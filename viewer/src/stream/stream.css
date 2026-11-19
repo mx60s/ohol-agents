@@ -203,3 +203,4 @@ body.stream { background: var(--grain), var(--parchment); }
 
 /* "Doing": the followed person's latest hands-on action, in full (results like "not food… nearest food…" matter) */
 .side .doing-sec .tx { white-space: normal; overflow-wrap: anywhere; }
+.side .doing-sec .t { margin-right: 6px; }

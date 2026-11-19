@@ -488,7 +488,7 @@ function Following(p: FollowingProps) {
           <div className="sec doing-sec">
             <div className="label">Doing</div>
             <div className="thought">
-              <span className="t">{formatRelative(doing.t, p.now)}</span>
+              <span className="t">{formatRelative(doing.t, p.now)}</span>{" "}
               <span className="tx ugc">{doing.text}</span>
             </div>
           </div>
