@@ -460,6 +460,7 @@ function Following(p: FollowingProps) {
                 {player?.dying ? " · bleeding" : ""}
               </div>
             )}
+            {!dead && player?.homesick && <div className="condition homesick">🏠 Homesick: outside their family's homeland</div>}
           </div>
         </div>
         {(tags.length > 0 || !TRAITS_SHOWN) && (
