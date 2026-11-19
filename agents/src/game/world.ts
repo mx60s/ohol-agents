@@ -489,6 +489,7 @@ export class World {
         for (const f of m.follows) {
           if (f.leaderId > 0) this.leaders.set(f.followerId, f.leaderId);
           else this.leaders.delete(f.followerId);
+          this.leaderSeen.set(f.followerId, now);
         }
         break;
       case "LN":
@@ -577,6 +578,8 @@ export class World {
   names = new Map<number, string>();
   /** follower id -> leader id, from FW messages */
   leaders = new Map<number, number>();
+  /** follower id -> when (World.now) the latest FW about them arrived, also for "follows no one" (merged views prefer the newest) */
+  leaderSeen = new Map<number, number>();
   lineage = new Map<number, { ancestors: number[]; eveId: number }>();
 
   /**

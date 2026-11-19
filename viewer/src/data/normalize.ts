@@ -34,10 +34,14 @@ import type {
   InventionsResponse,
   FieldNote,
   FieldNotesResponse,
+  LeadershipEdge,
+  LeadershipPerson,
+  LeadershipResponse,
   StorySoFar,
   TraitSource,
   Traits,
 } from "../api-types.ts";
+import { canonicalFlower } from "../flowers.ts";
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -396,6 +400,39 @@ export function normFieldNotes(v: unknown): FieldNotesResponse {
     return { t: num(x.t, windowEnd), runId: str(x.runId), windowStart, windowEnd, text, model: str(x.model) };
   });
   return { notes: rows.sort((a, b) => b.windowEnd - a.windowEnd) };
+}
+
+/**
+ * GET /api/leadership: living people with an integer id (first copy wins), edges between listed people
+ * only (one leader per follower, the last listed wins; no self-follows). Cycles are left to the
+ * tree builder (site/leadership.ts), which guards against them.
+ */
+export function normLeadership(v: unknown): LeadershipResponse {
+  const r = isObj(v) ? v : {};
+  const seen = new Set<number>();
+  const people = arr(r.people, (x): LeadershipPerson | null => {
+    if (!isObj(x)) return null;
+    const id = num(x.id, NaN);
+    // living people only (the API never sends anyone else; a hand-written fixture might)
+    if (!Number.isInteger(id) || seen.has(id) || x.alive === false) return null;
+    seen.add(id);
+    const name = strOrNull(x.name)?.trim() || null;
+    const family = strOrNull(x.family)?.trim() || null;
+    return {
+      id, name, age: num(x.age), female: boolOrNull(x.female), isEve: x.isEve === true, family, alive: true,
+      lifeId: strOrNull(x.lifeId), flower: canonicalFlower(x.flower),
+    };
+  });
+  const leaderOf = new Map<number, number>();
+  for (const x of Array.isArray(r.edges) ? r.edges : []) {
+    if (!isObj(x)) continue;
+    const follower = num(x.follower, NaN);
+    const leader = num(x.leader, NaN);
+    if (follower === leader || !seen.has(follower) || !seen.has(leader)) continue;
+    leaderOf.set(follower, leader);
+  }
+  const edges: LeadershipEdge[] = [...leaderOf].map(([follower, leader]) => ({ follower, leader }));
+  return { runId: str(r.runId), at: num(r.at), edges, people };
 }
 
 // ------------------------------------------------------------------ /api/agent-spec

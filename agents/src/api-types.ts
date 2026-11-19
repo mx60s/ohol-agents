@@ -10,6 +10,7 @@
 // GET  /api/flowers          -> FlowersResponse       (the per-person flower catalogue: shapes and colours)
 // GET  /api/inventions?limit=N&run=<runId|all> -> InventionsResponse (first time each technology item was made; newest first; default 20, max 200; default run = the current one)
 // GET  /api/fieldnotes?limit=N -> FieldNotesResponse (the current run's field notes, newest first; default 50, max 500)
+// GET  /api/leadership       -> LeadershipResponse    (who follows whom among the living, merged across agents' views)
 //
 // Research endpoints (lives, lineages, traits; persisted across restarts and runs):
 // GET  /api/lives?since=<ms>&limit=<n>        -> LivesResponse    lives with updatedAt > since, oldest update first
@@ -289,6 +290,39 @@ export interface FieldNote {
 
 export interface FieldNotesResponse {
   notes: FieldNote[]; // the current run's, newest first
+}
+
+/** One "follows" link: `follower` follows `leader` (player ids; both alive). */
+export interface LeadershipEdge {
+  follower: number;
+  leader: number;
+}
+
+/** A living person in GET /api/leadership. */
+export interface LeadershipPerson {
+  id: number; // player id
+  name: string | null;
+  age: number; // years, 1 decimal
+  female: boolean | null;
+  /** first of a family: generation 1, no ancestors */
+  isEve: boolean;
+  /** the surname (last word of the name); null while unnamed */
+  family: string | null;
+  alive: boolean; // always true: living people only
+  lifeId?: string | null;
+  flower?: Flower | null;
+}
+
+/**
+ * GET /api/leadership: who follows whom right now (the server's FW messages, merged across every
+ * living agent's view; the most recently received report wins). Living people only; edges between
+ * living people only, never a cycle. `people` lists everyone alive, leaders and followers or not.
+ */
+export interface LeadershipResponse {
+  runId: string;
+  at: number; // ms epoch
+  edges: LeadershipEdge[];
+  people: LeadershipPerson[];
 }
 
 /** [x, y, biome, floorId, objectId] ; objectId/floorId 0 = empty */
