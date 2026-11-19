@@ -342,6 +342,8 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.conn = conn;
     this.body = new Body(conn, world, gd);
     this.body.interrupt = () => this.urgentSinceActionStart();
+    // where people walk (docs/data-format.md, positions.jsonl)
+    this.body.onWalk = (from, to) => this.log.write("positions.jsonl", { t: Date.now(), kind: "walk", id: world.selfId, from, to });
 
     // wait for our first PU
     for (let i = 0; i < 50 && !world.self; i++) await sleep(100);
