@@ -1,4 +1,4 @@
-// Yearly memory summary (memory.ts) replacing the notebook; goal age; history window.
+// Yearly notes by a separate note-taker (memory.ts) replacing the notebook; long-term goal age; history window.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { GameData } from "../game/gameData.ts";
@@ -11,7 +11,7 @@ import type { EventLog } from "../events.ts";
 import { buildObservation } from "./observe.ts";
 import { buildSystemPrompt } from "./prompt.ts";
 import { parseReply, checkActions } from "./reply.ts";
-import { YearMemory, trimSummary, summaryInput, summaryMaxTokens, looksLikeReasoning, SUMMARY_SYSTEM, SUMMARY_REPLY_TOKENS } from "./memory.ts";
+import { YearMemory, trimSummary, summaryInput, summaryMaxTokens, looksLikeReasoning, SUMMARY_SYSTEM, SUMMARY_REPLY_TOKENS, NOTE_HEADINGS } from "./memory.ts";
 
 const gd = new GameData();
 const clock = { cycleMs: 8000, timeScale: 1 };
@@ -39,7 +39,7 @@ test("prompt: no \"note\" field and no notebook in either baseline", () => {
   for (const baseline of ["new", "playbook"] as const) {
     const p = buildSystemPrompt(clock, { craft: true, actionListMax: 3, baseline });
     assert.doesNotMatch(p, /"note"|notebook/i, baseline);
-    assert.match(p, /"goal":"optional, only when it changes","say"/, baseline);
+    assert.match(p, /"goal":"optional: your long-term goal for this life \(not this turn's step\); only when it changes","say"/, baseline);
   }
 });
 
@@ -50,40 +50,58 @@ test("parser: a reply with \"note\" parses and runs; the note is ignored", () =>
   assert.ok("steps" in c && c.steps.length === 1 && c.notes.length === 0, JSON.stringify(c));
 });
 
-test("observation: WHAT YOU REMEMBER where the notebook was, omitted while empty; goal age; 15 history lines", () => {
+test("observation: YOUR NOTES where the notebook was, headings kept, omitted while empty; long-term goal age; 15 history lines", () => {
   const g = world();
   const now = g.world.now();
   const history = Array.from({ length: 20 }, (_, i) => ({ t: now - 1000, action: `act${i}`, result: "ok" }));
   const base = { recipeHints: false, history, pastLifeNotes: [], clock, now };
-  const obs = buildObservation(g.world, gd, { ...base, memory: ["Pond at (5, 10)", "flint works on tinder only when dry"], goal: "make fire", goalSetAt: now - 3 * 8000 });
-  assert.match(obs, /== WHAT YOU REMEMBER \(this life\) ==\n- Pond at \(5, 10\)\n- flint works on tinder only when dry$/);
-  assert.doesNotMatch(obs, /NOTEBOOK/);
-  assert.match(obs, /Your goal \(set 3 turns ago\): make fire/);
+  const obs = buildObservation(g.world, gd, { ...base, memory: ["What you learned:", "Pond at (5, 10)", "flint works on tinder only when dry"], goal: "make fire", goalSetAt: now - 3 * 8000 });
+  assert.match(obs, /== YOUR NOTES \(this life\) ==\nWhat you learned:\n- Pond at \(5, 10\)\n- flint works on tinder only when dry$/);
+  assert.doesNotMatch(obs, /NOTEBOOK|WHAT YOU REMEMBER/);
+  assert.match(obs, /Your long-term goal \(set 3 turns ago\): make fire/);
   assert.equal((obs.match(/^- just now: act\d+/gm) ?? []).length, 15, "the last 15 actions are shown");
   assert.match(obs, /act19 -> ok/);
   assert.doesNotMatch(obs, /act4 -> ok/);
 
   const fresh = buildObservation(g.world, gd, { ...base, memory: [], goal: "make fire", goalSetAt: now });
-  assert.doesNotMatch(fresh, /WHAT YOU REMEMBER/);
-  assert.match(fresh, /Your goal \(just set\): make fire/);
-  assert.match(buildObservation(g.world, gd, { ...base, goal: "x", goalSetAt: now - 8000 }), /Your goal \(set 1 turn ago\): x/);
+  assert.doesNotMatch(fresh, /YOUR NOTES/);
+  assert.match(fresh, /Your long-term goal \(just set\): make fire/);
+  assert.match(buildObservation(g.world, gd, { ...base, goal: "x", goalSetAt: now - 8000 }), /Your long-term goal \(set 1 turn ago\): x/);
 });
 
-test("trimSummary: bullets and numbering stripped, at most 8 lines of 160 chars, blanks and fences dropped", () => {
-  const text = "```\n- Pond at (5, 10)\n* berries east\n\n1. flint failed: tinder was wet\n2) mother is #3\n• fire at camp\n## big rock N\n- " + "x".repeat(300) + "\n- line 8\n- line 9\n```";
+test("trimSummary: bullets and numbering stripped, at most 10 facts of 160 chars, blanks and fences dropped", () => {
+  const text = "```\n- Pond at (5, 10)\n* berries east\n\n1. flint failed: tinder was wet\n2) mother is #3\n• fire at camp\n## big rock N\n- " + "x".repeat(300) + "\n- line 8\n- line 9\n- line 10\n- line 11\n```";
   const lines = trimSummary(text);
-  assert.equal(lines.length, 8);
+  assert.equal(lines.length, 10);
   assert.deepEqual(lines.slice(0, 6), ["Pond at (5, 10)", "berries east", "flint failed: tinder was wet", "mother is #3", "fire at camp", "big rock N"]);
   assert.ok(lines[6].length <= 160 && lines[6].startsWith("xxx"));
-  assert.equal(lines[7], "line 8");
+  assert.equal(lines[9], "line 10");
   assert.deepEqual(trimSummary("  \n\n"), []);
 });
 
-test("summaryInput: previous memory first, the year's entries trimmed oldest first to the budget", () => {
+test("trimSummary: headings kept as \"Heading:\", empty headings dropped, headings don't count toward the 10 lines", () => {
+  const text = [
+    "## What worked:", "- a Stone on a Big Hard Rock made a Sharp Stone",
+    "**What didn't work**", "",
+    "What you learned:", "- the pond is at (5, 10)", "- #3 LUNA said berries grow north",
+    "- Major life events: your baby #7 was born",
+    "Novel situations:",
+  ].join("\n");
+  assert.deepEqual(trimSummary(text), [
+    "What worked:", "a Stone on a Big Hard Rock made a Sharp Stone",
+    "What you learned:", "the pond is at (5, 10)", "#3 LUNA said berries grow north",
+    "Major life events:", "your baby #7 was born",
+  ]);
+  const many = trimSummary(["What worked:", ...Array.from({ length: 12 }, (_, i) => `- fact ${i}`), "Novel situations:", "- late"].join("\n"));
+  assert.equal(many.length, 11, "one heading plus 10 facts");
+  assert.ok(!many.includes("Novel situations:"), "a heading past the cap has no facts and is dropped");
+});
+
+test("summaryInput: previous notes first, the year's transcript trimmed oldest first to the budget", () => {
   const entries = Array.from({ length: 500 }, (_, i) => `entry ${i} ${"y".repeat(40)}`);
-  const s = summaryInput(["old fact"], entries, [], 2000);
+  const s = summaryInput(["What worked:", "old fact"], entries, 2000);
   assert.ok(s.length <= 2000, String(s.length));
-  assert.ok(s.startsWith("Your memory so far:\n- old fact"));
+  assert.ok(s.startsWith("Previous notes:\nWhat worked:\n- old fact"));
   assert.match(s, /entry 499/);
   assert.doesNotMatch(s, /entry 0 /);
 });
@@ -111,7 +129,7 @@ test("YearMemory: every N decisions, never more than one in flight; the result b
   await Promise.resolve();
   assert.equal(calls.length, 1);
   assert.equal(calls[0][0].content, SUMMARY_SYSTEM);
-  assert.match(calls[0][1].content, /go \(1, 1\) -> walked/);
+  assert.match(calls[0][1].content, /- you: go \(1, 1\) -> walked/);
   m.add("eat -> ate");
   for (let i = 0; i < 6; i++) assert.equal(m.tick(0), null, "busy: no second call");
   assert.equal(calls.length, 1);
@@ -123,7 +141,7 @@ test("YearMemory: every N decisions, never more than one in flight; the result b
   const p2 = m.tick(0);
   assert.ok(p2);
   await Promise.resolve();
-  assert.match(calls[1][1].content, /^Your memory so far:\n- Pond at \(5, 10\)/);
+  assert.match(calls[1][1].content, /^Previous notes:\n- Pond at \(5, 10\)/);
   assert.match(calls[1][1].content, /eat -> ate/);
   pending[1].resolve(res("fire at camp"));
   await p2;
@@ -241,10 +259,10 @@ test("YearMemory: a reply cut by the token limit or one that is reasoning keeps 
   assert.equal(looksLikeReasoning("<think>x</think>\nPond at (5, 10)"), false, "a closed think block is stripped");
 });
 
-test("summaryMaxTokens: the reasoning budget plus room for 8 lines, never below a decision's", () => {
+test("summaryMaxTokens: the reasoning budget plus room for 10 lines and headings, never below a decision's", () => {
   assert.equal(summaryMaxTokens(1600, 1200), 1200 + SUMMARY_REPLY_TOKENS, "fly.toml: 1600 total left only 400 after 1200 of reasoning");
   assert.equal(summaryMaxTokens(2000, 300), 2000);
-  assert.ok(SUMMARY_REPLY_TOKENS * 3 >= 8 * 160, "8 lines of 160 chars at ~3 chars per token");
+  assert.ok(SUMMARY_REPLY_TOKENS * 3 >= 10 * 160 + NOTE_HEADINGS.join(":\n").length, "10 lines of 160 chars and the headings at ~3 chars per token");
 });
 
 test("agent: the summary is fired every N decisions in the background; a slow one never delays a decision", async () => {
@@ -259,14 +277,14 @@ test("agent: the summary is fired every N decisions in the background; a slow on
   assert.deepEqual(summaryCalls[0], { maxTokens: 300 + SUMMARY_REPLY_TOKENS, extra: { reasoning: { max_tokens: 300 } }, json: false }, "same model and reasoning cap, plain text, room for the lines after it");
   assert.equal((a as unknown as Record<string, unknown>).notebook, undefined, "no notebook");
   assert.doesNotMatch(seen.join("\n"), /NOTEBOOK|strike flint/);
-  assert.doesNotMatch(seen.at(-1)!, /WHAT YOU REMEMBER/);
-  assert.match(seen.at(-1)!, /Your goal \(set \d+ turns? ago\): find berries/);
+  assert.doesNotMatch(seen.at(-1)!, /YOUR NOTES/);
+  assert.match(seen.at(-1)!, /Your long-term goal \(set \d+ turns? ago\): find berries/);
 
-  d.resolve(res("- you called HELP and nobody came\n- no berries in view", 0.002));
+  d.resolve(res("What didn't work:\n- you called HELP and nobody came\nWhat worked:\nWhat you learned:\n- no berries in view", 0.002));
   await new Promise((r) => setTimeout(r, 10));
-  assert.deepEqual(a.memory, ["you called HELP and nobody came", "no berries in view"]);
+  assert.deepEqual(a.memory, ["What didn't work:", "you called HELP and nobody came", "What you learned:", "no berries in view"]);
   await A.turn();
-  assert.match(seen.at(-1)!, /== WHAT YOU REMEMBER \(this life\) ==\n- you called HELP and nobody came\n- no berries in view/);
+  assert.match(seen.at(-1)!, /== YOUR NOTES \(this life\) ==\nWhat didn't work:\n- you called HELP and nobody came\nWhat you learned:\n- no berries in view/);
   const s = logged.find((r) => r.kind === "summary");
   assert.ok(s && s.costUsd === 0.002 && /say "HELP"/.test(s.input), "summary logged with its cost and input");
   assert.doesNotMatch(s.input, /call for help/, "the agent's own thoughts are not summary input");
@@ -276,7 +294,7 @@ test("agent: MEMORY_SUMMARY=0 makes no summary calls and shows no memory section
   const { A, seen, summaryCalls } = agent({ memorySummary: false, memorySummaryTurns: 1 }, async () => res("fact"), () => SAY);
   for (let i = 0; i < 4; i++) await A.turn();
   assert.equal(summaryCalls.length, 0);
-  assert.doesNotMatch(seen.join("\n"), /WHAT YOU REMEMBER|NOTEBOOK/);
+  assert.doesNotMatch(seen.join("\n"), /YOUR NOTES|NOTEBOOK/);
 });
 
 test("agent: the goal age counts from when it was set or changed, not when it was repeated", async () => {
@@ -288,18 +306,34 @@ test("agent: the goal age counts from when it was set or changed, not when it wa
   ];
   const { A, seen } = agent({ memorySummary: false }, async () => res(""), () => replies.shift() ?? '{"action":{"type":"wait"}}');
   for (let i = 0; i < 5; i++) await A.turn();
-  assert.match(seen[2], /Your goal \(set 2 turns ago\): make fire/);
-  assert.match(seen[3], /Your goal \(set 1 turn ago\): eat/);
+  assert.match(seen[2], /Your long-term goal \(set 2 turns ago\): make fire/);
+  assert.match(seen[3], /Your long-term goal \(set 1 turn ago\): eat/);
 });
 
-test("summaryInput: what happened (actions and results), then what others said apart as claims, at most 15 lines", () => {
-  const heard = Array.from({ length: 20 }, (_, i) => `#3 LUNA said: "LINE ${i}"`);
-  const s = summaryInput(["old fact"], ["go (1, 1) -> arrived"], heard);
-  assert.match(s, /What happened since \(your actions and their results, oldest first\):\n- go \(1, 1\) -> arrived\n\nWhat others said \(claims, not checked\):\n- #3 LUNA said: "LINE 5"\n/);
-  assert.equal((s.match(/LUNA said/g) ?? []).length, 15);
-  assert.doesNotMatch(summaryInput([], ["x"]), /What others said/, "no heading without heard lines");
-  assert.match(SUMMARY_SYSTEM, /facts only from the results of actions/i);
-  assert.match(SUMMARY_SYSTEM, /said/);
+test("note-taker: third-person prompt with the five headings, facts only; transcript lines labelled in order", () => {
+  assert.match(SUMMARY_SYSTEM, /^You keep the memory notes for a player in a survival game\./);
+  assert.match(SUMMARY_SYSTEM, /second person \("you"\), at most 10 short lines/);
+  assert.match(SUMMARY_SYSTEM, /What worked \/ What didn't work \/ What you learned \/ Major life events \/ Novel situations/);
+  assert.match(SUMMARY_SYSTEM, /Facts only, no advice or plans\. Say what people said as said, not as fact\./);
+  assert.doesNotMatch(SUMMARY_SYSTEM, /\byour memory\b/i, "not framed as the agent rewriting its own memory");
+  const m = new YearMemory({ everyTurns: 1, lockstep: false, cycleMs: 1000, call: async () => res("") });
+  m.add("go (1, 1) -> arrived");
+  m.saw("#4 LIRA TIDEWICK (woman, 30) picked up a Sharp Stone from (2, 2)");
+  m.heard('#3 LUNA said: "BERRIES NORTH"');
+  m.notice('"YOU INHERITED A HOME"');
+  const input = (m as unknown as { entries: string[] }).entries;
+  const s = summaryInput([], input);
+  assert.match(s, /^No previous notes for this life\.\n\nTranscript of the last year, oldest first/);
+  assert.match(s, /- you: go \(1, 1\) -> arrived\n- saw: #4 LIRA TIDEWICK \(woman, 30\) picked up a Sharp Stone from \(2, 2\)\n- claim: #3 LUNA said: "BERRIES NORTH"\n- game: "YOU INHERITED A HOME"$/);
+  assert.match(s, /"claim:" is what someone said, not checked/);
+});
+
+test("summaryInput: the transcript is capped at about 3,000 tokens, the oldest lines dropped", () => {
+  const entries = Array.from({ length: 600 }, (_, i) => `you: step ${i} ${"z".repeat(60)}`);
+  const s = summaryInput([], entries);
+  assert.ok(s.length <= 12_000, String(s.length));
+  assert.match(s, /step 599 /);
+  assert.doesNotMatch(s, /step 0 /);
 });
 
 test("agent: heard speech goes to the summary as a claim, the agent's thoughts not at all", async () => {
@@ -309,7 +343,7 @@ test("agent: heard speech goes to the summary as a claim, the agent's thoughts n
   for (let i = 0; i < 3; i++) await A.turn();
   await new Promise((r) => setTimeout(r, 10));
   const input = String(calls[0]?.[1]?.content);
-  assert.match(input, /What others said \(claims, not checked\):\n- #2 MIRA said: "THE POND IS NORTH"/);
+  assert.match(input, /- claim: #2 MIRA said: "THE POND IS NORTH"/);
   assert.doesNotMatch(input, /poisoned/);
 });
 

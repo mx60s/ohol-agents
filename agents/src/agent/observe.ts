@@ -4,18 +4,18 @@
 // Order: what changes rarely first (identity, home), what changes every turn
 // last, so consecutive prompts share a long prefix. Durations are in turns.
 
-import type { World, Player, Since } from "../game/world.ts";
+import { VIEW_RADIUS, type World, type Player, type Since, type SeenEvent } from "../game/world.ts";
 import { withArticle, type GameData } from "../game/gameData.ts";
 import { DEFAULT_FOOD_BONUS_S, drainSecondsPerPip, newbornWindowSeconds } from "./prompt.ts";
 import { sayLimit } from "../game/body.ts";
 import { takenList } from "./naming.ts";
+import { NOTE_HEADINGS } from "./memory.ts";
 import { turnsAgo, turnsForWall, turnsText, turnsTextWall, type TurnClock } from "./turns.ts";
 
 export const BIOMES: Record<number, string> = {
   0: "grassland", 1: "swamp", 2: "yellow prairie", 3: "badlands", 4: "snowy tundra", 5: "desert", 6: "jungle",
 };
 
-const VIEW_RADIUS = 12;
 const RESOURCE_RADIUS = 20;
 const MAX_KINDS = 20;
 const MAX_HINTS = 8;
@@ -44,7 +44,7 @@ export interface ObservationOptions {
   /** the latest hint search's steps (search.ts searchSection), shown until the next search */
   search?: { title: string; lines: string[] } | null;
   pastLifeNotes: string[];
-  /** this life's yearly memory summary (see memory.ts), one fact per line; empty = no section */
+  /** this life's notes from the note-taker (see memory.ts): heading lines and facts; empty = no section */
   memory?: string[];
   goal: string | null;
   /** when the goal was last set or changed (the clock of `now`); shown as its age in turns */
@@ -71,12 +71,14 @@ export interface ObservationOptions {
 
 const DEFAULT_CLOCK: TurnClock = { cycleMs: 8000, timeScale: 1 };
 /**
- * How long deaths and heard lines stay in the observation: 300 s / 90 s of
- * wall time, or with the turn clock (where wall time includes everyone's
- * thinking) the same number of 8 s turns: 37 and 12 turns.
+ * How long heard lines stay in the observation: 90 s of wall time, or with
+ * the turn clock (where wall time includes everyone's thinking) the same
+ * number of 8 s turns: 12 turns.
  */
-const DEATHS_SHOWN_MS = 300_000;
 const HEARD_SHOWN_MS = 90_000;
+/** WHAT YOU SAW NEARBY: events from about the last this many turns, at most SEEN_SHOWN lines */
+export const SEEN_TURNS = 5;
+export const SEEN_SHOWN = 10;
 const shownMs = (wallMs: number, clock: TurnClock) => (clock.lockstep ? Math.round(wallMs / DEFAULT_CLOCK.cycleMs) * clock.cycleMs : wallMs);
 
 /**
@@ -214,7 +216,7 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
   if (myFollowers.length) L.push(`Your followers: ${myFollowers.slice(0, 8).map(nameOf).join(", ")}${myFollowers.length > 8 ? `, and ${myFollowers.length - 8} more` : ""}.`);
   if (me.name) L.push(`Your name is ${me.name}.`);
   if (!me.name) L.push(isEve ? `You have no name yet, and neither does your family: name yourself and your family now, this turn, by saying "I AM <FIRST NAME> <FAMILY NAME>" (once only; your children carry the family name).${o.takenSurnames?.length ? ` Family names already taken (pick a new one): ${takenList(o.takenSurnames)}.` : ""}` : `No name yet; usually your mother names you.`);
-  if (o.goal) L.push(`Your goal${goalAge(o.goalSetAt, now, clock)}: ${o.goal}`);
+  if (o.goal) L.push(`Your long-term goal${goalAge(o.goalSetAt, now, clock)}: ${o.goal}`);
   L.push(homeLine(w, pos, isEve));
 
   // --- body state
@@ -276,15 +278,12 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
     L.push(`Your children out of sight: ${parts.join("; ")}${gone.length > 6 ? `; and ${gone.length - 6} more` : ""}.`);
   }
 
-  // --- deaths we witnessed
-  const deaths = w.deaths.filter((d) => now - d.t < shownMs(DEATHS_SHOWN_MS, clock));
-  if (deaths.length) {
+  // --- what we saw happen nearby (World.seen): people, others' doings, dangerous animals, deaths
+  const seen = w.seen.filter((e) => now - e.t < (SEEN_TURNS + 0.5) * clock.cycleMs).slice(-SEEN_SHOWN);
+  if (seen.length) {
     L.push(``);
-    L.push(`== DEATHS YOU SAW ==`);
-    for (const d of deaths.slice(-5)) {
-      const rel = relationTo(w, d.id, d.ancestors, d.eveId);
-      L.push(`- ${turnsAgo(d.t, now, clock)}: ${d.name ?? `#${d.id} (no name)`}${rel ? ` [${rel}]` : ""}, age ${ageText(d.age)}, at (${d.x}, ${d.y})`);
-    }
+    L.push(`== WHAT YOU SAW NEARBY ==`);
+    for (const e of seen) L.push(`- ${turnsAgo(e.t, now, clock)}: ${seenText(w, gd, e)}`);
   }
 
   // --- speech
@@ -358,10 +357,33 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
   }
   if (o.memory?.length) {
     L.push(``);
-    L.push(`== WHAT YOU REMEMBER (this life) ==`);
-    L.push(...o.memory.map((n) => `- ${n}`));
+    L.push(`== YOUR NOTES (this life) ==`);
+    L.push(...notesLines(o.memory));
   }
   return L.join("\n");
+}
+
+/** One WHAT YOU SAW NEARBY line: {0}, {1}... become the people as labelled elsewhere ("you" for ourselves). */
+export function seenText(w: World, gd: GameData, e: SeenEvent): string {
+  const line = e.text.replace(/\{(\d+)\}/g, (_m, i: string) => {
+    const p = e.people[Number(i)];
+    if (!p) return "someone";
+    if (p.id === w.selfId) return "you";
+    if (!("age" in p)) {
+      const n = w.names.get(p.id);
+      return `#${p.id}${n ? ` ${n}` : ""}`;
+    }
+    const lin = w.players.get(p.id) ?? w.lineage.get(p.id);
+    const q: Player = { ...p, name: w.names.get(p.id) ?? p.name, ancestors: lin?.ancestors ?? p.ancestors, eveId: lin?.eveId ?? p.eveId };
+    const rel = relation(w, q);
+    return `${playerLabel(w, gd, q)}${rel ? ` [${rel}]` : ""}`;
+  });
+  return e.more ? `${line} (and ${e.more} more change${e.more === 1 ? "" : "s"} by them)` : line;
+}
+
+/** The notes as shown: heading lines ("What worked:") as they are, facts as "- fact". */
+export function notesLines(notes: string[]): string[] {
+  return notes.map((n) => (/:$/.test(n) && NOTE_HEADINGS.some((h) => `${h}:` === n) ? n : `- ${n}`));
 }
 
 /** " (set 3 turns ago)", " (just set)", or "" when unknown */

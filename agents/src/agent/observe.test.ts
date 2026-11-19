@@ -276,7 +276,7 @@ test("small observation fixes: notices, other families' language, baby hunger, b
   // a baby that died at 0.88 is not "age 1"
   g.world.handle({ type: "PU", updates: [{ id: 3, displayId: 347, facing: 0, action: false, actionTarget: [0, 0], held: { id: 0, contained: [] }, heldOriginValid: false, heldOrigin: [0, 0], heldTransitionSourceId: 0, heat: 0.5, doneMovingSeq: 0, forced: false, x: null as unknown as number, y: null as unknown as number, age: 0.88, ageRate: 60, moveSpeed: 3.75, clothing: [], justAte: false, lastAteId: 0, responsibleId: -1, heldYum: false, heldLearned: false, deathReason: "reason_hunger" }] });
   const obs2 = buildObservation(g.world, gd, { recipeHints: false, history: [], pastLifeNotes: [], goal: null, clock });
-  assert.match(obs2, /DEATHS YOU SAW ==\n.*, age 0\.\d,/);
+  assert.match(obs2, /== WHAT YOU SAW NEARBY ==\n- just now: #3 \(no name, baby girl, 0\.8\) \[your sibling\] died at \(2, 0\): starved/);
 });
 
 test("rule failures say why: baby refuses food, not edible, too young to pick up, wearing, go onto a blocking tile", async () => {
@@ -672,4 +672,92 @@ test("new-player prompt: fixed things can't be carried, said generally", () => {
   const p = systemPromptFor({} as object);
   assert.match(p, /Some things \(trees, bushes, big rocks, deposits, piles\) are fixed in place and can't be carried\./);
   assert.doesNotMatch(p, /Trees and bushes can't be carried/);
+});
+
+// --- WHAT YOU SAW NEARBY (World.seen)
+
+function pu(id: number, x: number, y: number, o: Record<string, unknown> = {}) {
+  return { id, displayId: 19, facing: 0, action: false, actionTarget: [0, 0] as [number, number], held: { id: 0, contained: [] }, heldOriginValid: false, heldOrigin: [0, 0] as [number, number], heldTransitionSourceId: 0, heat: 0.5, doneMovingSeq: 0, forced: false, x, y, age: 30, ageRate: 60, moveSpeed: 3.75, clothing: [], justAte: false, lastAteId: 0, responsibleId: -1, heldYum: false, heldLearned: false, ...o };
+}
+const mxc = (x: number, y: number, obj: number, responsibleId: number, from?: [number, number]) =>
+  ({ type: "MX" as const, changes: [{ x, y, floor: 0, obj: { id: obj, contained: [] }, responsibleId, ...(from ? { from: { x: from[0], y: from[1], speed: 1 } } : {}) }] });
+
+function seenScene() {
+  let t = 1_000_000;
+  const g = new FakeGame(gd, 1, 5, () => t);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 30, held: 0, female: true });
+  g.addPlayer({ id: 4, x: 3, y: 0, age: 30, held: 0, female: true });
+  g.setTile(2, 2, id("Sharp Stone"));
+  g.setTile(1, 1, id("Milkweed Stalk"));
+  g.start();
+  g.world.seenMergeMs = 8000;
+  g.world.handle({ type: "NM", names: [{ id: 4, first: "LIRA", last: "TIDEWICK" }] });
+  const obs = () => buildObservation(g.world, gd, { recipeHints: false, history: [], pastLifeNotes: [], goal: null, clock, now: t });
+  return { g, obs, tick: (turns: number) => (t += turns * 8000) };
+}
+
+test("WHAT YOU SAW NEARBY: people, others' doings, a dangerous animal and a death, newest last; not our own doings", () => {
+  const { g, obs, tick } = seenScene();
+  const w = g.world;
+  assert.equal(w.seen.length, 0, "who was already there when we appeared is not an event");
+  w.handle({ type: "PU", updates: [pu(5, 6, 6, { displayId: 347 })] });
+  w.handle(mxc(2, 2, 0, 4));
+  tick(1);
+  // #4 takes up a Milkweed Stalk, then uses it on the one on the ground
+  w.handle({ type: "PU", updates: [pu(4, 3, 0, { held: { id: id("Milkweed Stalk"), contained: [] } })] });
+  w.handle({ type: "PU", updates: [pu(4, 3, 0)] });
+  w.handle(mxc(1, 1, id("Thread"), 4));
+  w.handle(mxc(0, 1, id("Leaf"), 1)); // our own drop: already in YOUR LAST ACTIONS
+  // a wolf comes into view and closes in within one turn: one line, latest position
+  w.handle(mxc(10, 0, id("Wolf"), -1, [20, 0]));
+  w.handle(mxc(8, 0, id("Wolf"), -1, [10, 0]));
+  tick(1);
+  w.handle(mxc(6, 0, id("Wolf"), -1, [8, 0]));
+  w.handle(mxc(5, 0, id("Wolf"), -1, [6, 0]));
+  w.handle({ type: "PU", updates: [pu(5, null as unknown as number, null as unknown as number, { displayId: 347, deathReason: "reason_hunger" })] });
+  const o = obs();
+  const section = o.slice(o.indexOf("== WHAT YOU SAW NEARBY =="), o.indexOf("\n\n== HEARD =="));
+  assert.equal(section, [
+    "== WHAT YOU SAW NEARBY ==",
+    "- 2 turns ago: #5 (no name, man, 30) came into view at (6, 6)",
+    "- 2 turns ago: #4 LIRA TIDEWICK (woman, 30) picked up a Sharp Stone from (2, 2)",
+    "- 1 turn ago: #4 LIRA TIDEWICK (woman, 30) used a Milkweed Stalk on a Milkweed Stalk at (1, 1): it became Thread",
+    "- 1 turn ago: a Wolf came into view at (8, 0), 8 tiles from you",
+    "- just now: a Wolf moved to (5, 0), 5 tiles from you",
+    "- just now: #5 (no name, man, 30) died at (6, 6): starved",
+  ].join("\n"));
+  assert.doesNotMatch(o, /DEATHS YOU SAW|Leaf at \(0, 1\)/);
+  // about 5 turns later the old lines are gone
+  tick(5);
+  assert.doesNotMatch(obs(), /picked up a Sharp Stone/);
+  assert.match(obs(), /5 turns ago: #5 .* died/);
+});
+
+test("WHAT YOU SAW NEARBY: babies picked up and put down, births, naming, out of view; at most 10 lines, a busy person folded", () => {
+  const { g, obs, tick } = seenScene();
+  const w = g.world;
+  w.handle({ type: "PU", updates: [pu(9, 3, 1, { age: 0 })] });
+  w.handle({ type: "LN", lineages: [{ id: 9, ancestors: [4], eveId: 4 }] });
+  w.handle({ type: "PU", updates: [pu(4, 3, 0, { held: { id: -9, contained: [] } })] });
+  w.handle({ type: "PS", says: [{ id: 4, isCurse: false, text: "YOU ARE AURORA" }] });
+  w.handle({ type: "NM", names: [{ id: 9, first: "AURORA", last: "TIDEWICK" }] });
+  w.handle({ type: "PU", updates: [pu(4, 3, 0)] });
+  tick(1);
+  w.handle({ type: "PU", updates: [pu(4, 40, 0, { forced: true })] });
+  const o = obs();
+  assert.match(o, /- 1 turn ago: #9 AURORA TIDEWICK \(baby girl, 0\.0\) was born at \(3, 1\)/);
+  assert.match(o, /- 1 turn ago: #4 LIRA TIDEWICK \(woman, 30\) picked up #9 AURORA TIDEWICK/);
+  assert.match(o, /- 1 turn ago: #4 LIRA TIDEWICK \(woman, 30\) named #9 AURORA TIDEWICK/);
+  assert.match(o, /- 1 turn ago: #4 LIRA TIDEWICK \(woman, 30\) put down #9 AURORA TIDEWICK/);
+  assert.match(o, /- just now: #4 LIRA TIDEWICK \(woman, 30\) went out of view/);
+  // one person doing many things in a turn: 2 lines, the rest counted
+  w.handle({ type: "PU", updates: [pu(4, 3, 0, { forced: true })] });
+  for (let i = 0; i < 5; i++) w.handle(mxc(-2, i, id("Stone"), 4));
+  const busy = obs();
+  assert.equal((busy.match(/put down a Stone/g) ?? []).length, 2);
+  assert.match(busy, /put down a Stone at \(-2, 1\) \(and 3 more changes by them\)/);
+  for (let i = 0; i < 12; i++) w.handle({ type: "PU", updates: [pu(20 + i, 5, i - 6)] });
+  const lines = obs().split("== WHAT YOU SAW NEARBY ==\n")[1].split("\n\n")[0].split("\n");
+  assert.equal(lines.length, 10, "at most 10 lines");
+  assert.match(lines.at(-1)!, /#31 .* came into view/, "newest last; the oldest dropped");
 });

@@ -11,7 +11,7 @@ import type { EventLog } from "../events.ts";
 import type { AgentView } from "../api-types.ts";
 import { Llm, llmLogFields, type ChatMessage, type ChatOptions, type LlmResult } from "./llm.ts";
 import { YearMemory, summaryMaxTokens } from "./memory.ts";
-import { buildObservation } from "./observe.ts";
+import { buildObservation, seenText } from "./observe.ts";
 import { foodBonusOf, systemPromptFor } from "./prompt.ts";
 import { firstNameKey, mergeSurnames, namingSayAfterStep, reviewSpeech, surnameOf, type NamingContext } from "./naming.ts";
 import { parseReply, checkActions, sanitizeAction, type Action } from "./reply.ts";
@@ -293,7 +293,7 @@ export class Agent implements TurnAgent<TurnPlan> {
         } else {
           if (h.speakerId != null) this.speech?.heard(this, h.speakerId, h.text);
           // a game notice is what the game says; speech and writing are claims (kept apart in the summary)
-          if (h.notice) this.mem.add(`notice from the game: "${h.text}"`);
+          if (h.notice) this.mem.notice(`"${h.text}"`);
           else {
             const name = h.speakerId != null ? world.names.get(h.speakerId) ?? world.players.get(h.speakerId)?.name : null;
             const who = h.speakerId != null ? `#${h.speakerId}${name ? ` ${name}` : ""}` : `written words at (${h.x}, ${h.y})`;
@@ -303,6 +303,10 @@ export class Agent implements TurnAgent<TurnPlan> {
         }
       },
       onPlayerDied: (p) => this.noteSalient(deathEvent(world, p)),
+      // what was seen nearby goes to the note-taker's transcript (an animal's every step does not)
+      onSeen: (e) => {
+        if (e.kind !== "animal_move") this.mem.saw(seenText(world, gd, e));
+      },
     }, turns ? () => turns.now() : undefined);
     this.pending = [];
     this.lastSnap = null;
