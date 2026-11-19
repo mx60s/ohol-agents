@@ -555,7 +555,14 @@ function Following(p: FollowingProps) {
 // ------------------------------------------------------------------ world news + ticker
 
 function News({ events, agents, players, byId, runId, now }: { events: RunEvent[]; agents: AgentView[]; players: PlayerView[]; byId: Record<string, LifeRecord>; runId: string | null; now: number }) {
-  const narr = latestNarrations(events, 2);
+  // keep the newest narrations on screen until newer ones arrive: at one line every few minutes they would
+  // otherwise scroll out of the page's recent-events window (busy worlds) and the box would go blank
+  const narrKeep = useRef<{ runId: string | null; list: RunEvent[] }>({ runId: null, list: [] });
+  const fresh = latestNarrations(events, 2);
+  if (narrKeep.current.runId !== runId) narrKeep.current = { runId, list: [] };
+  const merged = [...fresh, ...narrKeep.current.list].filter((e, i, arr) => arr.findIndex((x) => x.seq === e.seq) === i).sort((x, y) => y.t - x.t).slice(0, 2);
+  narrKeep.current.list = merged;
+  const narr = merged;
   const items = useMemo(() => {
     const agentNames: Record<string, string | null> = {};
     for (const a of agents) agentNames[a.agentId] = a.name;
