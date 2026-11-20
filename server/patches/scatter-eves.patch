@@ -122,7 +122,7 @@ index de64db7..e1b1894 100644
 +        }
 +
 +    // living players, connected or not (held babies at their holder)
-+    SimpleVector<GridPos> living;
++    SimpleVector<GridPos> living; int livingEves = 0;
 +    for( int i=0; i<players.size(); i++ ) {
 +        LiveObject *o = players.getElement( i );
 +        if( o->error || o->isTutorial || o->isGhost ||
@@ -136,16 +136,16 @@ index de64db7..e1b1894 100644
 +                p = getPlayerPos( h );
 +                }
 +            }
-+        living.push_back( p );
++        living.push_back( p ); if( o->parentID == -1 ) { livingEves++; }
 +        }
 +
 +    int x, y;
 +    GridPos anchor;
 +    const char *how = "";
 +    
-+    if( starting && living.size() >= startCount ) {
-+        // a restarted server forgets its count: with people already alive
-+        // these are not the run's starting Eves
++    if( starting && livingEves >= startCount ) {
++        // a restarted server forgets its count: with that many Eves already
++        // alive these are not the run's starting Eves (babies don't count)
 +        starting = false;
 +        minD = SettingsManager::getIntSetting( "mtsEveScatterMin", 60 );
 +        maxD = SettingsManager::getIntSetting( "mtsEveScatterMax", 300 );
