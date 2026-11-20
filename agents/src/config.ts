@@ -54,6 +54,13 @@ export const config = {
    * agents keep their own memory instead (the reply's "remember", agent/kept.ts)
    */
   memorySummary: env.MEMORY_SUMMARY === "1",
+  /**
+   * MEMORY_SUMMARY=years: year lines instead of the notes. Each completed year (MEMORY_SUMMARY_TURNS
+   * turns) becomes one line of facts from that year's transcript alone, written in the background by
+   * the agents' model; YOUR PAST YEARS shows the last MEMORY_YEAR_LINES (default 2) of this life
+   */
+  memoryYears: env.MEMORY_SUMMARY === "years",
+  memoryYearLines: Math.max(1, Math.floor(num("MEMORY_YEAR_LINES", 2))),
   /** entries an agent can keep in THINGS YOU CHOSE TO REMEMBER (the reply's "remember"; agent/kept.ts) */
   memoryMaxEntries: Math.max(1, Math.floor(num("MEMORY_MAX_ENTRIES", 25))),
   /** turns between memory summaries (turn clock: 25 turns of TURN_GAME_S=2.4 = one game year; else decisions) */

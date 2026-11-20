@@ -706,6 +706,9 @@ export interface AgentSpecSettings {
   /** the old note-taker's yearly notes (off by default; MEMORY_SUMMARY=1), every memorySummaryTurns turns */
   memorySummary: boolean;
   memorySummaryTurns: number;
+  /** year lines (MEMORY_SUMMARY=years): one line per completed year, the last memoryYearLines shown as YOUR PAST YEARS */
+  memoryYears: boolean;
+  memoryYearLines: number;
   traitSource: TraitSource;
   foodBonus: ServerSetting;
   foodBonusSecondsPerPip: ServerSetting;
