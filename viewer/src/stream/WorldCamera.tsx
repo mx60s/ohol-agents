@@ -601,7 +601,6 @@ function WorldCameraImpl(props: CameraProps) {
         className={`cam-label ugc${isFocus ? " is-focus" : " is-minor"}${speaking ? " is-speaking" : ""}${persona ? " has-persona" : ""}`}
         style={color ? ({ "--who": color } as React.CSSProperties) : undefined}
       >
-        {color && !isFocus && <span className="sw" aria-hidden="true" />}
         <span className="nm">{short ? shortName(f.name) : f.name}</span>
         <span className="ag">{isFocus || short ? ` ${Math.floor(f.age)}` : ` · ${Math.floor(f.age)}`}</span>
         {persona && <PersonalityTag personality={persona} palette={props.personalities} short className="cam-persona" />}
