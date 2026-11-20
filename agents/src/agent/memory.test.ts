@@ -516,13 +516,18 @@ function yearsWith(call: (m: ChatMessage[]) => Promise<LlmResult>, o: Partial<Co
   return { m, done };
 }
 
-test("year-line writer: one line, second person, facts of that year only; no advice, plans or how-to", () => {
+test("year-line writer: one line, second person, facts of that year (goals at a high level, with outcome); no advice or how-to", () => {
   assert.equal(
     YEAR_LINE_SYSTEM,
-    `You write one line of a player's life record in a survival game. From the transcript of one year of their life, write ONE line in second person ("you"), at most 160 characters: what they did and made, where, who they were with, and notable events (births, deaths, injuries). Only what the transcript shows happened: no advice, plans, guesses or how-to. Say what people said as said, not as fact. Reply with the line only.`,
+    `You write one line of a player's life record in a survival game. From the transcript of one year of their life, write ONE line in second person ("you"), at most 160 characters: what they did and made, where, who they were with, and notable events (births, deaths, injuries). You may say at a high level what they were trying to do ("goal:" lines: "you tried to...", "you wanted to...") and whether it worked, failed or was left unfinished. Otherwise only what the transcript shows happened: no advice, guesses, how-to or plans for later. Say what people said as said, not as fact. Reply with the line only.`,
   );
+  {
+    const { m } = yearsWith(async () => ({ text: "x" }) as LlmResult);
+    m.goal("make fire");
+    assert.deepEqual((m as unknown as { entries: string[] }).entries, ["goal: make fire"], "a new goal goes into the year's transcript");
+  }
   const input = yearLineInput(30, 31, ["you: eat -> ate", 'claim: #3 LUNA said: "BERRIES NORTH"']);
-  assert.equal(input, `The player's age during this year: 30 to 31.\n\nTranscript of this year, oldest first ("you:" is the player's action and its result; "saw:" happened nearby; "game:" is a game notice; "claim:" is what someone said, not checked):\n- you: eat -> ate\n- claim: #3 LUNA said: "BERRIES NORTH"`);
+  assert.equal(input, `The player's age during this year: 30 to 31.\n\nTranscript of this year, oldest first ("you:" is the player's action and its result; "saw:" happened nearby; "game:" is a game notice; "claim:" is what someone said, not checked; "goal:" is what the player set out to do):\n- you: eat -> ate\n- claim: #3 LUNA said: "BERRIES NORTH"`);
   assert.match(yearLineInput(4, 4, []), /^The player's age during this year: 4\.\n/);
   assert.equal(yearLabel({ from: 30, to: 31 }), "Age 30-31");
   assert.equal(yearLabel({ from: 30, to: 30 }), "Age 30");

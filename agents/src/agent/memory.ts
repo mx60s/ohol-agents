@@ -43,7 +43,7 @@ export const SUMMARY_TIMEOUT_MS = 30_000;
 export const SUMMARY_REPLY_TOKENS = 800;
 
 export const YEAR_LINE_SYSTEM =
-  `You write one line of a player's life record in a survival game. From the transcript of one year of their life, write ONE line in second person ("you"), at most ${MEMORY_LINE_CHARS} characters: what they did and made, where, who they were with, and notable events (births, deaths, injuries). Only what the transcript shows happened: no advice, plans, guesses or how-to. Say what people said as said, not as fact. Reply with the line only.`;
+  `You write one line of a player's life record in a survival game. From the transcript of one year of their life, write ONE line in second person ("you"), at most ${MEMORY_LINE_CHARS} characters: what they did and made, where, who they were with, and notable events (births, deaths, injuries). You may say at a high level what they were trying to do ("goal:" lines: "you tried to...", "you wanted to...") and whether it worked, failed or was left unfinished. Otherwise only what the transcript shows happened: no advice, guesses, how-to or plans for later. Say what people said as said, not as fact. Reply with the line only.`;
 /** visible reply room for one year line (160 chars at ~3 chars per token, with slack) */
 export const YEAR_LINE_REPLY_TOKENS = 200;
 /** attempts at one year's line before that year is dropped */
@@ -137,7 +137,7 @@ export function summaryInput(prev: string[], entries: string[], maxChars = SUMMA
 
 /** head, then the transcript oldest first, trimmed oldest first so the whole fits maxChars */
 function transcriptText(head: string, what: string, entries: string[], maxChars: number): string {
-  const title = `Transcript of ${what}, oldest first ("you:" is the player's action and its result; "saw:" happened nearby; "game:" is a game notice; "claim:" is what someone said, not checked):\n`;
+  const title = `Transcript of ${what}, oldest first ("you:" is the player's action and its result; "saw:" happened nearby; "game:" is a game notice; "claim:" is what someone said, not checked; "goal:" is what the player set out to do):\n`;
   let budget = maxChars - head.length - title.length;
   const kept: string[] = [];
   for (let i = entries.length - 1; i >= 0; i--) {
@@ -270,6 +270,11 @@ export class YearMemory {
   /** an action of the agent and its result */
   add(line: string) {
     if (line.trim()) this.push(`you: ${line}`);
+  }
+
+  /** the agent set a new goal (the reply's "goal") */
+  goal(line: string) {
+    if (line.trim()) this.push(`goal: ${line}`);
   }
 
   /** something the agent saw happen nearby (a WHAT YOU SAW NEARBY line) */

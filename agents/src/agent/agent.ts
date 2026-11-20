@@ -733,6 +733,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     if (goal && goal !== this.goal) {
       this.goal = goal;
       this.goalSetAt = d.obsWorldT ?? this.world?.now() ?? Date.now();
+      if (this.yearsOn) this.mem.goal(goal);
     }
     // tester mode: "issue" (the model reporting a problem with the game or its controls)
     if (this.cfg.testerGoals?.length) this.logIssue(parseIssue(reply));
