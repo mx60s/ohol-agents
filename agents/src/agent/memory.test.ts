@@ -519,7 +519,7 @@ function yearsWith(call: (m: ChatMessage[]) => Promise<LlmResult>, o: Partial<Co
 test("year-line writer: one line, second person, facts of that year (goals at a high level, with outcome); no advice or how-to", () => {
   assert.equal(
     YEAR_LINE_SYSTEM,
-    `You write one line of a player's life record in a survival game. From the transcript of one year of their life, write ONE line in second person ("you"), at most 160 characters: what they did and made, where, who they were with, and notable events (births, deaths, injuries). You may say at a high level what they were trying to do ("goal:" lines: "you tried to...", "you wanted to...") and whether it worked, failed or was left unfinished. Otherwise only what the transcript shows happened: no advice, guesses, how-to or plans for later. Say what people said as said, not as fact. Reply with the line only.`,
+    `You write one line of a player's life record in a survival game. From the transcript of one year of their life, write ONE line in second person ("you"), at most 240 characters: what they did and made, where, who they were with, and notable events (births, deaths, injuries). You may say at a high level what they were trying to do ("goal:" lines: "you tried to...", "you wanted to...") and whether it worked, failed or was left unfinished. Otherwise only what the transcript shows happened: no advice, guesses, how-to or plans for later. Say what people said as said, not as fact. Reply with the line only.`,
   );
   {
     const { m } = yearsWith(async () => ({ text: "x" }) as LlmResult);
@@ -533,12 +533,12 @@ test("year-line writer: one line, second person, facts of that year (goals at a 
   assert.equal(yearLabel({ from: 30, to: 30 }), "Age 30");
 });
 
-test("trimYearLine: the first line with words, bullets, quotes and an echoed age label stripped, at most 160 chars", () => {
+test("trimYearLine: the first line with words, bullets, quotes and an echoed age label stripped, at most 240 chars", () => {
   assert.equal(trimYearLine("- You made a fire at (3, 4).\n- second line"), "You made a fire at (3, 4).");
   assert.equal(trimYearLine("```\nAge 30-31: you ate berries\n```"), "you ate berries");
   assert.equal(trimYearLine('**Age 30**: "you buried your mother"'), "you buried your mother");
   assert.equal(trimYearLine("<think>hm</think>\n\nyou slept"), "you slept");
-  assert.equal(trimYearLine("x".repeat(300)).length, 160);
+  assert.equal(trimYearLine("x".repeat(300)).length, 240);
   assert.equal(trimYearLine(" \n)\n"), "");
 });
 

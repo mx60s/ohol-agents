@@ -15,7 +15,7 @@ import { KEPT_MAX, KeptMemory, keptMemoryPath } from "./kept.ts";
 import { buildObservation, seenText, thingName, THOUGHTS_SHOWN } from "./observe.ts";
 import { Acquaintances, PeopleView, knownNamesPath, rememberedName } from "./people.ts";
 import { foodBonusOf, systemPromptFor } from "./prompt.ts";
-import { firstNameKey, mergeSurnames, namingSayAfterStep, reviewSpeech, surnameOf, type NamingContext } from "./naming.ts";
+import { firstNameKey, mergeSurnames, namingMissNote, namingSayAfterStep, reviewSpeech, surnameOf, type NamingContext } from "./naming.ts";
 import { parseReply, parseRemember, parseForget, checkActions, sanitizeAction, type Action } from "./reply.ts";
 import { parseIssue } from "./tester.ts";
 import { stepFailed, stepLabel, seenSnapshot, staleness, type Seen } from "./steps.ts";
@@ -894,7 +894,11 @@ export class Agent implements TurnAgent<TurnPlan> {
     const r = reviewSpeech(text, this.namingContext());
     if (!r.ok) return r.reason;
     const said = this.body!.say(r.say);
-    return r.note ? `${said}: ${r.note}` : said;
+    const w = this.world!, me = w.self!;
+    const miss = namingMissNote(r.say, me.held.id < 0, w.posOf(me),
+      [...w.players.values()].filter((p) => p.id !== me.id).map((p) => ({ pos: w.posOf(p), age: w.currentAge(p), named: !!(p.name ?? w.names.get(p.id)) })));
+    const note = [r.note, miss].filter(Boolean).join("; ");
+    return note ? `${said}: ${note}` : said;
   }
 
   private namingContext(): NamingContext {

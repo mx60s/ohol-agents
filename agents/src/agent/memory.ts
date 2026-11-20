@@ -36,6 +36,8 @@ export const REMEMBER_EXTRA_LINES = 3;
 /** "remember" items kept between notes updates (oldest dropped first) */
 export const REMEMBER_MAX = 8;
 export const MEMORY_LINE_CHARS = 160;
+/** a year line's length (models write ~170-200; 160 cut the outcome off the end) */
+export const YEAR_LINE_CHARS = 240;
 /** input budget for the transcript plus the previous notes (~3,000 tokens at ~4 chars per token) */
 export const SUMMARY_INPUT_CHARS = 12_000;
 export const SUMMARY_TIMEOUT_MS = 30_000;
@@ -43,7 +45,7 @@ export const SUMMARY_TIMEOUT_MS = 30_000;
 export const SUMMARY_REPLY_TOKENS = 800;
 
 export const YEAR_LINE_SYSTEM =
-  `You write one line of a player's life record in a survival game. From the transcript of one year of their life, write ONE line in second person ("you"), at most ${MEMORY_LINE_CHARS} characters: what they did and made, where, who they were with, and notable events (births, deaths, injuries). You may say at a high level what they were trying to do ("goal:" lines: "you tried to...", "you wanted to...") and whether it worked, failed or was left unfinished. Otherwise only what the transcript shows happened: no advice, guesses, how-to or plans for later. Say what people said as said, not as fact. Reply with the line only.`;
+  `You write one line of a player's life record in a survival game. From the transcript of one year of their life, write ONE line in second person ("you"), at most ${YEAR_LINE_CHARS} characters: what they did and made, where, who they were with, and notable events (births, deaths, injuries). You may say at a high level what they were trying to do ("goal:" lines: "you tried to...", "you wanted to...") and whether it worked, failed or was left unfinished. Otherwise only what the transcript shows happened: no advice, guesses, how-to or plans for later. Say what people said as said, not as fact. Reply with the line only.`;
 /** visible reply room for one year line (160 chars at ~3 chars per token, with slack) */
 export const YEAR_LINE_REPLY_TOKENS = 200;
 /** attempts at one year's line before that year is dropped */
@@ -168,14 +170,14 @@ export function yearLineInput(from: number, to: number, entries: string[], maxCh
   return transcriptText(`The player's age during this year: ${ages}.\n\n`, "this year", entries, maxChars);
 }
 
-/** The writer's reply as one line: the first line with words, bullets, quotes and an echoed "Age 30-31:" label stripped, at most 160 chars; "" if none. */
+/** The writer's reply as one line: the first line with words, bullets, quotes and an echoed "Age 30-31:" label stripped, at most YEAR_LINE_CHARS; "" if none. */
 export function trimYearLine(text: string): string {
   for (const raw of text.replace(/<think>[\s\S]*?<\/think>/gi, "").split(/\r?\n/)) {
     if (/^\s*```/.test(raw)) continue;
     let l = raw.replace(/^\s*(?:[-*•·–—]+|\d+[.)]|#+)\s*/, "").replace(/^\*\*(.*)\*\*$/, "$1").trim();
     l = l.replace(/^(?:\*\*)?(?:age|ages|year)\s*\d+(?:\s*(?:-|–|to)\s*\d+)?(?:\*\*)?\s*[:.\-–—]\s*/i, "");
     l = l.replace(/^"(.*)"$/, "$1").replace(/^“(.*)”$/, "$1");
-    const line = cleanText(l, MEMORY_LINE_CHARS);
+    const line = cleanText(l, YEAR_LINE_CHARS);
     if (line && /\p{L}/u.test(line)) return line;
   }
   return "";
