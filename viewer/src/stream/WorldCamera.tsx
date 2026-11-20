@@ -586,7 +586,8 @@ function WorldCameraImpl(props: CameraProps) {
     const speaking = !!props.speakers?.has(f.id);
     const focusBaby = !!focusLife && f.motherLifeId === focusLife && f.age < 8;
     const color = colorOf?.(f.id) ?? null;
-    const persona = props.personalityOf?.(f.id) ?? null;
+    // personality tags live on the Now following card and the site, not under names on the camera
+    const persona: string | null = null;
     // crowded: first names only (the followed person keeps their full name), and a label with no room hides
     const short = crowd && !isFocus;
     labels.push(
