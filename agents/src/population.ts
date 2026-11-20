@@ -564,7 +564,7 @@ export class Population implements SpeechSink {
       }
     }
     if (this.exploredDirty && now - this.exploredSavedAt > EXPLORED_SAVE_MS) this.saveExplored(now);
-    const body = coarseMap(this.explored, MINIMAP_MAX_BLOCKS);
+    const body: MinimapResponse = { ...coarseMap(this.explored, MINIMAP_MAX_BLOCKS), runId: this.cfg.runId };
     if (body.block < 2) body.block = 2;
     this.minimapCache = { at: now, body };
     return body;
@@ -624,7 +624,7 @@ export class Population implements SpeechSink {
       if (c.obj && !names[c.obj]) names[c.obj] = this.gd.name(c.obj);
       if (c.floor && !names[c.floor]) names[c.floor] = this.gd.name(c.floor);
     }
-    const body = { cells, names };
+    const body: MapResponse = { cells, names, runId: this.cfg.runId };
     this.mapCache = { at: now, radius, body };
     return body;
   }
@@ -632,7 +632,11 @@ export class Population implements SpeechSink {
   /** GET /api/leadership: who follows whom among the living, merged across the living agents' views (leadership.ts) */
   leadership(now = Date.now()): LeadershipResponse {
     const views = this.agents.flatMap((a) => (a.status === "alive" && a.world ? [a.world] : []));
-    return buildLeadership(this.cfg.runId, views, this.extras.lives, now);
+    const body = buildLeadership(this.cfg.runId, views, this.extras.lives, now);
+    if (!this.cfg.personalities?.length) return body;
+    const personalityOf = this.personalityCache();
+    const lineageOf = (pid: number) => this.extras.lives?.playerFields(pid).lineageId ?? null;
+    return { ...body, people: body.people.map((p) => ({ ...p, personality: personalityOf(lineageOf(p.id)) })) };
   }
 
   /**
@@ -673,7 +677,28 @@ export class Population implements SpeechSink {
     }
   }
 
+  /**
+   * The prompted personality (PERSONALITIES) of a family of this run, by lineage id: each Eve's
+   * descriptor in founding order, inherited by her descendants. Null when the feature is off or
+   * the family isn't one of this run's.
+   */
+  personalityOfLineage(lineageId: string | null): string | null {
+    if (!this.cfg.personalities?.length || !lineageId) return null;
+    return taskFor(this.cfg.personalities, this.extras.lives?.founderIndexOfLineage?.(this.cfg.runId, lineageId) ?? null);
+  }
+
+  /** personalityOfLineage, memoized for one response (founderIndex walks every life) */
+  private personalityCache(): (lineageId: string | null) => string | null {
+    const memo = new Map<string, string | null>();
+    return (id) => {
+      if (!id || !this.cfg.personalities?.length) return null;
+      if (!memo.has(id)) memo.set(id, this.personalityOfLineage(id));
+      return memo.get(id)!;
+    };
+  }
+
   state(): StateResponse {
+    const personalityOf = this.personalityCache();
     const agentsByPlayer = new Map<number, string>();
     for (const a of this.agents) if (a.status === "alive" && a.world?.selfId != null) agentsByPlayer.set(a.world.selfId, a.id);
 
@@ -685,11 +710,13 @@ export class Population implements SpeechSink {
       // a wound or sickness is held like an item (it takes the hands)
       const c = p.held.id > 0 ? this.gd.condition(p.held.id) : null;
       const condition = c && c.kind !== "mark" ? { kind: c.kind, name: this.gd.name(p.held.id) } : null;
+      const pf = this.extras.lives?.playerFields(p.id) ?? { lifeId: null, lineageId: null, flower: null };
       players.set(p.id, {
         id: p.id, x: w.posOf(p)[0], y: w.posOf(p)[1], age: Math.round(w.currentAge(p) * 10) / 10, female: p.female,
         name: p.name ?? w.names.get(p.id) ?? null, held, agentId: agentsByPlayer.get(p.id) ?? null, dying: p.dying, condition,
         moving: w.isWalking(p), displayId: p.displayId,
-        ...(this.extras.lives?.playerFields(p.id) ?? { lifeId: null, lineageId: null, flower: null }),
+        ...pf,
+        personality: personalityOf(pf.lineageId),
       });
     }
     // homesick is known only to the character's own agent (the server's private +HOMESICK+ / +HOME+ cues)
@@ -700,7 +727,8 @@ export class Population implements SpeechSink {
     const lives = this.extras.lives;
     const views = this.agents.map((a) => {
       const v = a.view();
-      return { ...v, ...(lives?.agentFields(this.cfg.runId, v.agentId, v.playerId) ?? { lifeId: null, lineageId: null, traits: null, flower: null }) };
+      const f = lives?.agentFields(this.cfg.runId, v.agentId, v.playerId) ?? { lifeId: null, lineageId: null, traits: null, flower: null };
+      return { ...v, ...f, personality: personalityOf(f.lineageId) };
     });
     const alive = views.filter((v) => v.status === "alive");
     const dailyPause = this.halted ? null : this.llm.pausedReason;
@@ -721,6 +749,7 @@ export class Population implements SpeechSink {
         llmStatus: this.llm.health.status(),
         timeScale: this.cfg.timeScale ?? 1,
         ...(this.turns ? { turn: this.turns.info() } : {}),
+        personalities: this.cfg.personalities?.length ? [...this.cfg.personalities] : null,
       },
       traitDims: this.cfg.traitDims,
       traitSource: this.cfg.traitSource,
