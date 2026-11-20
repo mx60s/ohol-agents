@@ -216,6 +216,11 @@ export const config = {
   earlyMaxGenerations: num("EARLY_MAX_GENERATIONS", 5),
   /** after a login comes out as an Eve (outside the starting burst), hold joins this long: no Eve floods. 0 = off */
   eveMinGapMs: num("EVE_MIN_GAP_S", 300) * 1000,
+  /**
+   * No Eves after the starting ones: a free slot waits (indefinitely) for a woman who can have a baby instead of
+   * logging in as an Eve. NO_NEW_EVES=1, or live: the file LOG_DIR/research/no-new-eves exists (checked each poll).
+   */
+  noNewEves: env.NO_NEW_EVES === "1",
   // --- LLM provider outage handling and request options
   /** provider failing (401/402/403, 5xx, timeouts) for longer than this many s -> run paused, lives flagged; 0 = never pause */
   llmOutagePauseMs: num("LLM_OUTAGE_PAUSE_S", 60) * 1000,

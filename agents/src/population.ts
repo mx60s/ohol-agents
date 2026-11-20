@@ -1,6 +1,6 @@
 // Keeps N agent slots running, and assembles the run-wide view for the API.
 
-import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { Agent, type SpeechSink } from "./agent/agent.ts";
 import { Llm, type LlmHealth, type SpendGate } from "./agent/llm.ts";
@@ -362,8 +362,15 @@ export class Population implements SpeechSink {
     // the server's readiness file (mtsNoCooldownBypass=1): it knows cooldowns. No woman ready but one coming
     // off cooldown: wait for her (a login now would be an Eve). No woman ready or coming: an Eve is right.
     const br = this.birthReady();
-    if (br && br.ready <= 0) return br.soonest <= 0;
-    return moms === 0 || (babies < moms && babies < total - babies);
+    const noEves = this.noNewEves();
+    if (br && br.ready <= 0) return br.soonest <= 0 && !noEves;
+    if (moms === 0) return !noEves;
+    return babies < moms && babies < total - babies;
+  }
+
+  /** NO_NEW_EVES, or the live flag file LOG_DIR/research/no-new-eves: a login that would be an Eve keeps waiting */
+  noNewEves(): boolean {
+    return this.cfg.noNewEves || existsSync(path.join(this.cfg.logDir, "research", "no-new-eves"));
   }
 
   /** the server's readiness file says no woman can take a baby now, but one comes off cooldown later */

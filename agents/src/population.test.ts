@@ -1,7 +1,7 @@
 // Run status and limits in continuous vs normal mode (no game, no LLM calls).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
@@ -287,6 +287,27 @@ test("positions.jsonl: one compact line of every living player, merged across vi
     assert.equal(lines.length, 1);
     assert.equal(typeof lines[0].t, "number");
     assert.deepEqual({ ...lines[0], t: 0 }, { t: 0, turn: 12, gameTime: 34.5, players: [[3, 5, -5, 12.3, 33, 0], [7, 2, -2, 12.3, -3, 1]] });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("no new Eves (NO_NEW_EVES or the live flag file): a login that would be an Eve keeps waiting", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "pop-"));
+  try {
+    const cfg: Config = { ...config, logDir: dir, runId: "t", narratorIntervalMs: 0, earlyMaxBabies: 0, eveMinGapMs: 0, noNewEves: false };
+    let br: BirthReady | null = null;
+    const pop = new Population(cfg, { name: () => "Stone" } as unknown as GameData, new EventLog(dir, "t"), { birthReady: () => br });
+    pop.agents.push({ status: "alive", world: { self: { id: 1, female: false }, currentAge: () => 30 } } as never);
+    assert.equal(pop.familyRoom(), true, "no mother at all: an Eve is fine by default");
+    mkdirSync(path.join(dir, "research"), { recursive: true });
+    writeFileSync(path.join(dir, "research", "no-new-eves"), "");
+    assert.equal(pop.familyRoom(), false, "flag file: wait instead");
+    br = { ready: 0, soonest: 0 };
+    assert.equal(pop.familyRoom(), false, "server says no mother ready or coming: still wait");
+    pop.agents.push({ status: "alive", world: { self: { id: 2, female: true }, currentAge: () => 22 } } as never);
+    br = { ready: 1, soonest: 0 };
+    assert.equal(pop.familyRoom(), true, "a mother can take a baby: log in");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
