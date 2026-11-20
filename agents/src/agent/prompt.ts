@@ -107,7 +107,7 @@ ${actionList(o)}`;
  */
 function newPlayerPrompt(clock: TurnClock, o: PromptOptions): string {
   const T = (s: number) => turnsText(s, clock).replace(/^about /, "");
-  return `You are a person in a world.${o.personality ? ` You are ${o.personality}.` : ""} Everyone else is an independent mind like you. The environment is harsh and ever changing. To survive, you may need to explore, cooperate, experiment, build things, and communicate. You will only live for at most 60 years, but your progeny will bear your name and continue after you, if you are successful.
+  return `You are a person in a world.${o.personality ? ` You are ${o.personality}.` : ""} Everyone else is an independent mind like you. You will live at most 60 years. Children are born into your family and carry its name. How you spend your life is up to you.
 
 A year passes every ${T(60)}. The first woman of a family, an Eve, appears aged 14; everyone else is born a baby to a woman. Women aged 14 to 40 give birth from time to time.
 
