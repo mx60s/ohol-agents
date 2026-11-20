@@ -153,6 +153,8 @@ export const config = {
   directorJevWeight: num("DIRECTOR_JEV_WEIGHT", 0.5),
   /** min ms on one character before switching (not applied on death/disconnect) */
   directorMinDwellMs: num("DIRECTOR_MIN_DWELL_MS", 30000),
+  /** jev: after this long on one person the camera rotates to another family (DIRECTOR_MAX_DWELL_MS; 0 = off) */
+  directorMaxDwellMs: num("DIRECTOR_MAX_DWELL_MS", 240000),
   /** ms to stay on a character after they die, so viewers see it */
   directorDeathHoldMs: num("DIRECTOR_DEATH_HOLD_MS", 8000),
   /** length of a cutaway (a short look at something critical elsewhere, then back to the subject); 0 disables cutaways */
