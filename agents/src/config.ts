@@ -312,6 +312,12 @@ export const config = {
    * to issues.jsonl). Empty/unset = off.
    */
   testerGoals: parseTesterGoals(env.TESTER_GOALS),
+  /**
+   * Prompted personalities: "|"-separated descriptors ("sociable and sentimental|adventurous and creative").
+   * Each Eve of the run gets one in founding order (round robin, LifeBook.founderIndex) and every descendant
+   * inherits it: "You are <descriptor>." becomes the system prompt's second sentence. Empty = off.
+   */
+  personalities: (env.PERSONALITIES ?? "").split("|").map((x) => x.trim()).filter(Boolean),
   /** live override of the task lists (tester.ts LiveTesterGoals); default LOG_DIR/research/tester-goals.json */
   testerGoalsFile: env.TESTER_GOALS_FILE ?? "",
   /** RUN_LABEL: a short label for this run, shown on the stream and site (run.label); "" = none */

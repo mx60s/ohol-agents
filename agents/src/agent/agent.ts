@@ -100,6 +100,8 @@ export interface AgentHooks {
   graves?: GraveBook;
   /** tester mode (TESTER_GOALS): the task list of the family of our life with this player id (tester.ts), null = none */
   testTask?(playerId: number): string | null;
+  /** prompted personalities (PERSONALITIES): the descriptor of the family of our life with this player id, null = none */
+  personality?(playerId: number): string | null;
   /** the life and lineage ids of our life with this player id (LifeStore), for logs */
   lifeOf?(agent: Agent, playerId: number): { lifeId: string | null; lineageId: string | null };
 }
@@ -693,7 +695,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     // what the model is about to see; checked again when its action runs (staleness)
     this.seen = seenSnapshot(world, world.now());
     const messages: ChatMessage[] = [
-      { role: "system", content: systemPromptFor(this.cfg) },
+      { role: "system", content: systemPromptFor(this.cfg, this.hooks.personality?.(me.id) ?? null) },
       { role: "user", content: obs + "\n\nWhat do you do next? Reply with JSON only." },
     ];
     let llmRes: LlmResult | undefined;

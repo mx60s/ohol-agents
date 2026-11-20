@@ -233,6 +233,8 @@ export class Population implements SpeechSink {
         llmProviderOrder: c.llmProviderOrder, llmStream: c.llmStream, llmPromptCache: c.llmPromptCache,
         timeScale: (c as Config & { timeScale?: number }).timeScale ?? null,
         turnClock: c.turnClock ? { turnGameS: c.turnGameS, decideTimeoutMs: c.turnDecideTimeoutMs, babyIdleTurns: c.babyIdleTurns } : null,
+        personalities: c.personalities?.length ? c.personalities : null,
+        memorySummary: c.memorySummary ? "notes" : c.memoryYears ? "years" : null, noNewEves: this.noNewEves(),
       },
     });
     this.limitTimer = setInterval(() => this.checkLimits(), 5000);
@@ -270,6 +272,7 @@ export class Population implements SpeechSink {
       familyFirstNames: (playerId: number) => this.extras.lives?.familyFirstNames(this.cfg.runId, playerId) ?? [],
       speechScrambled: (speakerId: number, text: string) => this.speechScrambled(speakerId, text),
       // tester mode: each family's task list, by its founding position in this run (agent/tester.ts)
+      ...(c.personalities?.length ? { personality: (playerId: number) => taskFor(c.personalities, this.extras.lives?.founderIndexOf(this.cfg.runId, playerId) ?? null) } : {}),
       ...(c.testerGoals?.length ? { testTask: (playerId: number) => taskFor(this.testerGoals.get(), this.extras.lives?.founderIndexOf(this.cfg.runId, playerId) ?? null) } : {}),
       lifeOf: (a: Agent, playerId: number) => {
         const f = this.extras.lives?.agentFields(this.cfg.runId, a.id, playerId);

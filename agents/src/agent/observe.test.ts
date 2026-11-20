@@ -799,3 +799,12 @@ test("short-term memory note: under YOUR LAST ACTIONS with the real counts; year
   const three = buildObservation(g.world, gd, { ...base, years, yearLinesShown: 3 });
   assert.match(three, /== YOUR PAST YEARS ==\n- Age 29-30: you gathered berries\n- Age 30-31: [^\n]*\n- Age 31: you held your baby$/);
 });
+
+test("prompted personality: 'You are <descriptor>.' is the system prompt's second sentence; none = unchanged", () => {
+  const plain = systemPromptFor({});
+  const p = systemPromptFor({}, "conscientious and restless");
+  assert.ok(p.startsWith("You are a person in a world. You are conscientious and restless. Everyone else is an independent mind like you."));
+  assert.equal(p.replace(" You are conscientious and restless.", ""), plain);
+  assert.equal(systemPromptFor({}, null), plain);
+  assert.notEqual(systemPromptFor({}, "sociable and sentimental"), p, "cached per descriptor");
+});
