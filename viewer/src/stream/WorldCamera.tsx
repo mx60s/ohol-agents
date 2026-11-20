@@ -51,7 +51,7 @@ export interface CameraProps {
   speakers?: ReadonlySet<number>;
   /** a person's name colour (their hair colour), shared with the chat box */
   colorOf?: (playerId: number) => string | null;
-  /** a person's family personality descriptor (PERSONALITIES), shown under the followed person's name; absent = feature off */
+  /** a person's family personality descriptor (PERSONALITIES), shown under each name label (smaller for others than the followed person); absent = feature off */
   personalityOf?: (playerId: number) => string | null;
   /** run.personalities (tag colours) */
   personalities?: string[] | null;
@@ -586,7 +586,7 @@ function WorldCameraImpl(props: CameraProps) {
     const speaking = !!props.speakers?.has(f.id);
     const focusBaby = !!focusLife && f.motherLifeId === focusLife && f.age < 8;
     const color = colorOf?.(f.id) ?? null;
-    const persona = isFocus ? (props.personalityOf?.(f.id) ?? null) : null;
+    const persona = props.personalityOf?.(f.id) ?? null;
     // crowded: first names only (the followed person keeps their full name), and a label with no room hides
     const short = crowd && !isFocus;
     labels.push(
