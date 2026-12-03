@@ -273,7 +273,10 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
     const held = p.held.id && !gd.condition(p.held.id) ? `, holding ${heldText(w, gd, p, pv)}` : "";
     const by = w.carrierOf(p);
     const pp = w.posOf(p, now);
-    L.push(`- ${pv.label(p, true, true)}${rel ? ` [${rel}]` : ""} at (${pp[0]}, ${pp[1]}), ${dist(pos, pp)} away${held}${by ? `, carried by ${pv.ref(by.id)}` : w.isWalking(p, now) ? `, walking to (${p.x}, ${p.y})` : ""}${othersCondition(gd, p)}`);
+    // clothing is on their body for anyone to see
+    const wears = p.clothing.filter((c) => c.id > 0).map((c) => gd.name(c.id));
+    const wearing = wears.length ? `, wearing ${wears.join(", ")}` : "";
+    L.push(`- ${pv.label(p, true, true)}${rel ? ` [${rel}]` : ""} at (${pp[0]}, ${pp[1]}), ${dist(pos, pp)} away${held}${wearing}${by ? `, carried by ${pv.ref(by.id)}` : w.isWalking(p, now) ? `, walking to (${p.x}, ${p.y})` : ""}${othersCondition(gd, p)}`);
   }
   if (people.length > MAX_PEOPLE) L.push(`- ...and ${people.length - MAX_PEOPLE} more`);
   const myBabies = [...w.players.values()].filter((p) => p.ancestors[0] === me.id && w.currentAge(p) < 3);

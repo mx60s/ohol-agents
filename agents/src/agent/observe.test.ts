@@ -970,3 +970,12 @@ test("ground: other biomes in view (nearest tile of each) and floors, grouped; n
   assert.match(obs, /^Ground in view: snowy tundra nearest at \(5, 0\), 5 tiles E; swamp nearest at \(-3, 8\), 8 tiles N\.$/m);
   assert.match(obs, /^Floors in view: Wooden Floor x4 \(1, 1\) \(1, 2\)\.$/m, "a floor under a thing counts too");
 });
+
+test("people: what others wear is listed (visible on their body)", () => {
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 2, x: 2, y: 0, age: 30, held: 0, female: true, clothing: [0, id("Reed Skirt"), 0, 0, 0, id("Backpack")] });
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 30, held: 0, female: false });
+  g.start();
+  const obs = buildObservation(g.world, gd, { recipeHints: false, history: [], pastLifeNotes: [], goal: null });
+  assert.match(obs, /^- #2 .* 2 away, wearing Reed Skirt, Backpack$/m);
+});
