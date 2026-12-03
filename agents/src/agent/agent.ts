@@ -3,7 +3,7 @@
 
 import { Connection } from "../protocol/connection.ts";
 import { parseMessage } from "../protocol/messages.ts";
-import { World, GraveBook, homesickNotice, type SeenEvent, type TriedNothing } from "../game/world.ts";
+import { World, GraveBook, homesickNotice, type Heard, type SeenEvent, type TriedNothing } from "../game/world.ts";
 import { Body } from "../game/body.ts";
 import type { GameData } from "../game/gameData.ts";
 import type { Config } from "../config.ts";
@@ -344,6 +344,33 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.log.emitEvent(kind, { agentId: this.id, playerId: this.world?.selfId ?? null, name: this.nameOf(), text, data });
   }
 
+  /**
+   * A heard line (World onHeard): our own speech echo (lastSaid, the say event), our own reading
+   * aloud (the thing's words: neither), or someone else's line or a notice (memory transcript, salience).
+   */
+  private heardLine(world: World, h: Heard) {
+    const gd = this.gd;
+    if (h.speakerId === world.selfId && h.read) {
+      // reading aloud from a written thing: the thing's words, not ours (not lastSaid, not a "say" event)
+      this.mem.heard(`you read aloud${h.readFrom ? ` from the ${h.readFrom}` : ""}: "${h.text}"`);
+    } else if (h.speakerId === world.selfId) {
+      // server echo of our own speech = what was actually said (age-truncated)
+      this.lastSaid = h.text;
+      this.speech?.spoke(this, h.text, h.x, h.y);
+    } else {
+      if (h.speakerId != null) this.speech?.heard(this, h.speakerId, h.text);
+      // a game notice is what the game says; speech and writing are claims (kept apart in the summary)
+      if (h.notice) this.mem.notice(`"${h.text}"`);
+      else {
+        const pv = this.people(world)!;
+        const sp = h.speakerId != null ? world.players.get(h.speakerId) : undefined;
+        const who = h.speakerId != null ? (sp ? pv.label(sp) : pv.ref(h.speakerId)) : locationSpeaker(world, gd, h.x, h.y);
+        this.mem.heard(`${who}${h.speakerId != null ? (h.read ? " read aloud" : " said") : ""}: "${pv.tags(h.text)}"`);
+      }
+      this.noteSalient(speechEvent(world, h, Date.now(), this.refIn(world)));
+    }
+  }
+
   private async live() {
     this.status = "connecting";
     this.lifeSeq++;
@@ -354,27 +381,7 @@ export class Agent implements TurnAgent<TurnPlan> {
         this.ev("death", `${this.nameOf() ?? this.id} died at age ${age.toFixed(1)} (${reason.replace("reason_", "")})`, { playerId: world.selfId, age, reason });
         this.poke();
       },
-      onHeard: (h) => {
-        if (h.speakerId === world.selfId && h.read) {
-          // reading aloud from a written thing: the thing's words, not ours (not lastSaid, not a "say" event)
-          this.mem.heard(`you read aloud${h.readFrom ? ` from the ${h.readFrom}` : ""}: "${h.text}"`);
-        } else if (h.speakerId === world.selfId) {
-          // server echo of our own speech = what was actually said (age-truncated)
-          this.lastSaid = h.text;
-          this.speech?.spoke(this, h.text, h.x, h.y);
-        } else {
-          if (h.speakerId != null) this.speech?.heard(this, h.speakerId, h.text);
-          // a game notice is what the game says; speech and writing are claims (kept apart in the summary)
-          if (h.notice) this.mem.notice(`"${h.text}"`);
-          else {
-            const pv = this.people(world)!;
-            const sp = h.speakerId != null ? world.players.get(h.speakerId) : undefined;
-            const who = h.speakerId != null ? (sp ? pv.label(sp) : pv.ref(h.speakerId)) : locationSpeaker(world, gd, h.x, h.y);
-            this.mem.heard(`${who}${h.speakerId != null ? (h.read ? " read aloud" : " said") : ""}: "${pv.tags(h.text)}"`);
-          }
-          this.noteSalient(speechEvent(world, h, Date.now(), this.refIn(world)));
-        }
-      },
+      onHeard: (h) => this.heardLine(world, h),
       onPlayerDied: (p) => this.noteSalient(deathEvent(world, p, Date.now(), this.refIn(world))),
       onCue: (word, wasHomesick) => this.felt(world, word, wasHomesick),
       // what was seen nearby goes to the note-taker's transcript (an animal's every step does not)
@@ -392,8 +399,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     conn.on("message", (raw) => {
       try {
         world.handle(parseMessage(raw));
-        // graves in view: ask who lies there, as the client does on hover (answered with GO)
-        if (raw.type === "MC" || raw.type === "MX" || raw.type === "PU") for (const [x, y] of world.graveQueries()) conn.send(`GRAVE ${x} ${y}`);
+        askGraves(world, raw.type, (c) => conn.send(c));
         this.checkWorld(world);
       } catch (e) {
         console.error(this.id, "handle error", raw.type, e);
@@ -1138,6 +1144,11 @@ export class Agent implements TurnAgent<TurnPlan> {
       lastSaid: this.lastSaid,
     };
   }
+}
+
+/** Graves in view: ask the server who lies there (GRAVE x y), as the client does on hover; answered with GO. After map and position updates only. */
+export function askGraves(world: World, msgType: string, send: (cmd: string) => void) {
+  if (msgType === "MC" || msgType === "MX" || msgType === "PU") for (const [x, y] of world.graveQueries()) send(`GRAVE ${x} ${y}`);
 }
 
 function describeAction(a: Action): string {

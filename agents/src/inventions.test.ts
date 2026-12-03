@@ -128,3 +128,9 @@ test("log: persisted in LOG_DIR/inventions.jsonl, survives a restart (no duplica
     cleanup();
   }
 });
+
+test("madeNames reads results of the new action forms (an item or worn slot in the label; worn-container results make nothing)", () => {
+  assert.deepEqual(madeNames(`use (1, 0) "Bowl of Dry Beans" -> use: tile (1,0) Table containing Bowl of Dry Beans -> Table containing Dry Beans with Chaff; holding Stone -> Sharp Stone`), ["Sharp Stone"]);
+  assert.deepEqual(madeNames(`drop worn 5 -> put the Stone into the Backpack you wear (1 of 4); now holding nothing`), []);
+  assert.deepEqual(madeNames(`take_out worn 5 "Stone" -> took Stone out of the Backpack you wear`), []);
+});

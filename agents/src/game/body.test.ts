@@ -552,11 +552,52 @@ test("containers: take a chosen thing out (REMV x y i), use the held thing on a 
   assert.match(await body.putInWorn(0), /^put into your hat: not done: you wear nothing there$/);
   g.world.self!.held = { id: 0, contained: [] };
   assert.match(await body.takeOutWorn(5), /not done: the Backpack has nothing in it/);
-  // use on a thing inside a container: the slot goes with the USE
+  // use on a thing inside a basket: refused, nothing sent (server.cpp: only a fixed +useOnContained container honours the slot)
   g.world.self!.held = { id: SHARP_STONE, contained: [] };
-  await body.use(1, 0, "Stone");
-  assert.equal(g.sent.at(-1), `USE 1 0 ${BASKET} 1`);
+  const n2 = g.sent.length;
+  assert.match(await body.use(1, 0, "Stone"), /^use at \(1,0\): not done: things inside the Basket can't be used on \(only inside a Table or Lab Table\)/);
+  assert.equal(g.sent.length, n2);
 });
+
+test("use on a thing inside a Table: USE x y id i changes that thing (server.cpp +useOnContained); the result is a plain 'use:' summary", async () => {
+  const TABLE = gd.idByName("Table")!, STONE = gd.idByName("Stone")!, BEANS = gd.idByName("Bowl of Dry Beans")!, BERRY = gd.idByName("Gooseberry")!;
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 30, held: STONE, female: true });
+  g.setTile(1, 0, TABLE);
+  g.contents.set("1,0", [BERRY, BEANS]);
+  g.start();
+  const body = new Body(g.conn, g.world, gd);
+  const r = await body.use(1, 0, "Bowl of Dry Beans");
+  assert.equal(g.sent.at(-1), `USE 1 0 ${TABLE} 1`);
+  assert.deepEqual(g.world.objAt(1, 0).contained.map((c) => gd.name(c.id)), ["Gooseberry", "Dry Beans with Chaff"]);
+  assert.match(r, /^use: tile \(1,0\) Table containing Gooseberry, Bowl of Dry Beans -> Table containing Gooseberry, Dry Beans with Chaff$/);
+  // the stream director and the inventions log split results on " -> use: ": this result is read like any use
+  // (a change inside a container is not a product there, as before: both compare the outer thing)
+  const { productsOf } = await import("../director.ts");
+  const line = `use (1, 0) "Bowl of Dry Beans" -> ${r}`;
+  assert.equal(line.split(/ -> (?=use: )/).length, 2);
+  assert.deepEqual(productsOf(line), []);
+});
+
+test("drop with worn: checked before sending; a thing that doesn't fit is refused (the server would eat or wear it instead); never 'nothing happened' when something did", async () => {
+  const PACK = gd.idByName("Backpack")!, BERRY = gd.idByName("Gooseberry")!;
+  const big = [...gd.objects.values()].find((o) => o.containable && o.containSize > gd.get(PACK)!.slotSize && o.food > 0)!;
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 30, held: big.id, female: true, clothing: [0, 0, 0, 0, 0, PACK] });
+  g.food = 5;
+  g.start();
+  const body = new Body(g.conn, g.world, gd);
+  const n = g.sent.length;
+  assert.match(await body.putInWorn(5), new RegExp(`^put into your backpack: not done: the ${gd.name(big.id)} doesn't fit in the Backpack$`));
+  assert.equal(g.sent.length, n, "nothing sent");
+  assert.equal(g.food, 5, "not eaten");
+  // full: refused before sending too
+  g.worn[5].push(BERRY, BERRY, BERRY, BERRY);
+  g.world.self!.clothing[5] = { id: PACK, contained: g.worn[5].map((id) => ({ id, sub: [] })) };
+  g.world.self!.held = { id: BERRY, contained: [] };
+  assert.match(await body.putInWorn(5), /not done: the Backpack is full: 4 of 4/);
+});
+
 
 test("emotes and commands: EMOT 0 0 i by name, confirmed by the server's PE; MOTH/LEAD/PROP answers come back as the result", async () => {
   const g = new FakeGame(gd);
@@ -586,4 +627,26 @@ test("drop into a container that already holds something adds it (USE, the clien
   assert.equal(g.sent.at(-1), `USE 1 0 ${BASKET}`);
   assert.deepEqual(g.world.objAt(1, 0).contained.map((c) => c.id), [STONE, BERRY], r);
   assert.equal(g.world.self!.held.id, 0);
+});
+
+test("drop onto a container: USE when it holds something (full: refused with why); DROP when empty or when a transition applies", async () => {
+  const BASKET = gd.idByName("Basket")!, STONE = gd.idByName("Stone")!, BERRY = gd.idByName("Gooseberry")!, PACK = gd.idByName("Backpack")!, BOW = gd.idByName("Yew Bow")!;
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 30, held: BERRY, female: true });
+  g.setTile(1, 0, BASKET);
+  g.contents.set("1,0", [STONE, STONE, STONE]);
+  g.setTile(-1, 0, PACK);
+  g.contents.set("-1,0", [STONE]);
+  g.setTile(0, 1, BASKET);
+  g.start();
+  const body = new Body(g.conn, g.world, gd);
+  const full = await body.drop(1, 0);
+  assert.equal(g.sent.at(-1), `USE 1 0 ${BASKET}`);
+  assert.match(full, /nothing happened \(the Basket is full: 3 of 3\)/);
+  await body.drop(0, 1);
+  assert.equal(g.sent.at(-1), "DROP 0 1 -1", "an empty container: DROP adds (no swap with one item)");
+  // a Yew Bow on a Backpack is a transition (Backpack with Bow): DROP, as before
+  g.world.self!.held = { id: BOW, contained: [] };
+  await body.drop(-1, 0);
+  assert.equal(g.sent.at(-1), "DROP -1 0 -1");
 });

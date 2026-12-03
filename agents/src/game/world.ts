@@ -786,7 +786,7 @@ export class World {
   graveQueries(): [number, number][] {
     const me = this.self;
     if (!me || this.dead) return [];
-    const [mx, my] = me.x != null ? [me.x, me.y] : [0, 0];
+    const [mx, my] = this.posOf(me);
     const out: [number, number][] = [];
     for (let dy = -VIEW_RADIUS; dy <= VIEW_RADIUS; dy++)
       for (let dx = -VIEW_RADIUS; dx <= VIEW_RADIUS; dx++) {

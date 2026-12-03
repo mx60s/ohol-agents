@@ -422,3 +422,47 @@ test("search: a lookup with no game action; its steps stay in every observation 
   await A.turn();
   assert.doesNotMatch(seen[5], /== SEARCH/);
 });
+
+test("wiring: the new action forms reach Body (take_out item, drop/take_out worn, use item, emote, command) and their results are recorded", async () => {
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true, clothing: [0, 0, 0, 0, 0, id("Backpack")] });
+  g.setTile(1, 0, id("Basket"));
+  g.contents.set("1,0", [id("Stone"), id("Gooseberry"), id("Stone")]);
+  g.food = 15;
+  g.start();
+  const { A } = agentFor(g, [
+    '{"actions":[{"type":"take_out","x":1,"y":0,"item":"Gooseberry"},{"type":"drop","worn":"backpack"},{"type":"take_out","worn":5,"item":"Gooseberry"},{"type":"emote","name":"wave"},{"type":"command","name":"/LEADER"}]}',
+    '{"action":{"type":"use","x":1,"y":0,"item":"Stone"}}',
+  ], { actionListMax: 5 });
+  await A.turn();
+  const r = results(A);
+  assert.equal(r.length, 5, r.join("\n"));
+  assert.match(r[0], /^take_out \(1, 0\) "Gooseberry" \[step 1\/5\] -> take out: .*holding nothing -> Gooseberry/);
+  assert.match(r[1], /^drop worn 5 \[step 2\/5\] -> put the Gooseberry into the Backpack you wear/);
+  assert.match(r[2], /^take_out worn 5 "Gooseberry" \[step 3\/5\] -> took Gooseberry out of the Backpack you wear/);
+  assert.match(r[3], /^emote wave \[step 4\/5\] -> you made the "wave" emote/);
+  assert.match(r[4], /^command LEADER \[step 5\/5\] -> \/LEADER: NO LEADER/);
+  await A.turn();
+  assert.match(results(A).at(-1), /^use \(1, 0\) "Stone" -> use at \(1,0\): not done: things inside the Basket can't be used on/);
+  assert.deepEqual(g.sent.filter((c) => /^(REMV|SELF|SREMV|EMOT|LEAD)/.test(c)), ["REMV 1 0 1", "SELF 0 0 5", "SREMV 0 0 5 0", "EMOT 0 0 36", "LEAD 0 0"]);
+});
+
+test("wiring: our own reading aloud is not our speech (no lastSaid); graves in view are asked about on map and position updates only", async () => {
+  const { askGraves } = await import("./agent.ts");
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: id("Written Paper"), female: true });
+  g.setTile(3, 0, id("Grave"));
+  g.food = 15;
+  g.start();
+  const { A } = agentFor(g, []);
+  A.heardLine(g.world, { t: 0, speakerId: 1, x: 0, y: 0, text: "BERRIES HERE", read: true });
+  assert.equal(A.lastSaid, null);
+  A.heardLine(g.world, { t: 0, speakerId: 1, x: 0, y: 0, text: "HELLO" });
+  assert.equal(A.lastSaid, "HELLO");
+  const sent: string[] = [];
+  askGraves(g.world, "PS", (c) => sent.push(c));
+  assert.equal(sent.length, 0);
+  askGraves(g.world, "MX", (c) => sent.push(c));
+  askGraves(g.world, "PU", (c) => sent.push(c));
+  assert.deepEqual(sent, ["GRAVE 3 0"], "once");
+});

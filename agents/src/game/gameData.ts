@@ -149,6 +149,42 @@ export class GameData {
     return id > 0 && !!this.objects.get(id)?.blocksWalking;
   }
 
+  /**
+   * server.cpp containmentPermitted: a thing tagged "+contX" (e.g. +contFoodDish) goes only into a
+   * container whose description has the same tag as a whole word; untagged things go anywhere.
+   */
+  containmentPermitted(containerId: number, containedId: number): boolean {
+    const what = this.objects.get(containedId)?.name ?? "";
+    const box = this.objects.get(containerId)?.name ?? "";
+    let limited = false;
+    for (const m of what.matchAll(/\+cont(\S*)/g)) {
+      if (m[1].startsWith("ainOffset")) continue; // +containOffset is placement, not a limit
+      const tag = `+cont${m[1].split("#")[0]}`;
+      if (tag === "+cont") continue;
+      limited = true;
+      const at = box.indexOf(tag);
+      if (at >= 0 && [" ", "#", undefined].includes(box[at + tag.length])) return true;
+    }
+    return !limited;
+  }
+
+  /** Why `heldId` can't go into container `containerId` holding `count` things (server addHeld*Container), or null if it fits. */
+  whyNotInto(containerId: number, heldId: number, count: number): string | null {
+    const box = this.objects.get(containerId);
+    const h = this.objects.get(heldId);
+    if (!box || !(box.numSlots > 0)) return `the ${this.name(containerId)} is not a container`;
+    if (!h || !h.containable || h.containSize > box.slotSize) return `the ${this.name(heldId)} doesn't fit in the ${this.name(containerId)}`;
+    if (!this.containmentPermitted(containerId, heldId)) return `the ${this.name(heldId)} can't go in the ${this.name(containerId)}`;
+    if (count >= box.numSlots) return `the ${this.name(containerId)} is full: ${count} of ${box.numSlots}`;
+    return null;
+  }
+
+  /** a fixed container whose contents the held thing can be used on (server.cpp USE with a slot: permanent and +useOnContained) */
+  usesOnContained(id: number): boolean {
+    const o = this.objects.get(id);
+    return !!o && !!o.permanent && /\+useOnContained\b/.test(o.name);
+  }
+
   isPermanent(id: number): boolean {
     return id > 0 && !!this.objects.get(id)?.permanent;
   }

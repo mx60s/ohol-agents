@@ -56,6 +56,10 @@ const place: [number, number, string][] = [
   [sx - 1, sy, "Basket"],
   [sx - 2, sy, "Gooseberry"],
   [sx - 3, sy, "Grave"],
+  [sx + 1, sy - 2, "Rabbit Fur Hat"],
+  [sx + 2, sy - 2, "Table"],
+  [sx + 3, sy - 2, "Wet Clay Bowl"],
+  [sx + 4, sy - 2, "Stone"],
 ];
 conn.send("VOGS 0 0");
 await sleep(500);
@@ -142,6 +146,25 @@ const basket = world.objAt(sx - 1, sy);
 check("basket: holds Stone then Gooseberry", basket.contained.map((c) => gd.name(c.id)).join(",") === "Stone,Gooseberry", gd.describeStack(basket));
 const tk = await body.takeOut(sx - 1, sy, "Stone");
 check("basket: take_out by name takes the Stone (REMV x y 0), not the top", world.self!.held.id === id("Stone"), tk);
+console.log(await body.drop());
+
+// --- the server's fall-through when a thing doesn't fit a worn container (reviewer: server.cpp 28776-28830)
+console.log(await body.drop());
+console.log(await body.use(sx + 1, sy - 2));
+const hat = world.self!.held.id;
+const refused = await body.putInWorn(5);
+check("backpack: a Rabbit Fur Hat (size 2) is refused before sending", /not done: .*doesn't fit/.test(refused) && world.self!.held.id === hat, refused);
+conn.send(`SELF ${body.pos![0]} ${body.pos![1]} 5`);
+await sleep(1500);
+check("backpack: sent anyway, the server puts the hat on instead (why the check matters)", world.self!.clothing[0]?.id === hat, `hat slot: ${gd.name(world.self!.clothing[0]?.id ?? 0)}, holding ${body.heldName()}`);
+
+// --- use on a thing inside a Table (+useOnContained)
+if (world.self!.held.id) console.log(await body.drop());
+console.log(await body.use(sx + 3, sy - 2));
+console.log(await body.drop(sx + 2, sy - 2));
+console.log(await body.use(sx + 4, sy - 2));
+const onTable = await body.use(sx + 2, sy - 2, "Wet Clay Bowl");
+check("table: USE x y id i changes the thing inside (Stone on Wet Clay Bowl)", world.objAt(sx + 2, sy - 2).contained.some((c) => gd.name(c.id) === "Wet Clay Plate"), onTable);
 console.log(await body.drop());
 
 // --- grave: asked about, answered (the harness asked while we were in VOG mode, which the server ignores: ask again)

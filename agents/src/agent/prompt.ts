@@ -66,7 +66,7 @@ export function newbornWindowSeconds(bonusS: number): number {
 /** Every action the model may use, exactly as the parser accepts them (see reply.ts). */
 export function actionList(o: PromptOptions): string {
   return [
-    `{"type":"use","x":X,"y":Y}  use what you hold (or bare hands) on the thing at x,y; empty hands pick up small things. Add "item":"NAME" to use it on that thing inside a container at x,y`,
+    `{"type":"use","x":X,"y":Y}  use what you hold (or bare hands) on the thing at x,y; empty hands pick up small things. Add "item":"NAME" to use it on that thing inside the Table or Lab Table at x,y (no other container allows this)`,
     `{"type":"drop","x":X,"y":Y}  put down what you hold on an empty tile or into a container (omit x,y: next to you)`,
     `{"type":"swap","x":X,"y":Y}  swap what you hold with the thing at x,y`,
     `{"type":"take_out","x":X,"y":Y}  take an item out of a container at x,y: the top one, or add "item":"NAME"`,

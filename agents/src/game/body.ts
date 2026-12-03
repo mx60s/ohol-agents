@@ -13,6 +13,18 @@ type Pos = [number, number];
 const DIRS8: Pos[] = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
 const DIRS4: Pos[] = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const CLOTHING_SLOTS = ["hat", "tunic", "front shoe", "back shoe", "bottom", "backpack"];
+/**
+ * What answers each command (server.cpp LEAD/MOTH/PROP/UNFOL/ORDR, as World turns them into notices):
+ * a pointer line or the +CUE+ over our head; ORDR resends the order as an MS notice ("ORDER ...").
+ */
+const COMMAND_ANSWERS: Record<string, RegExp> = {
+  MOTHER: /^(Your mother is|NO MOTHER$)/,
+  LEADER: /^(Your leader is|NO LEADER$|EXILED$|I AM THE )/,
+  PROPERTY: /^(Your property|NO PROPERTY$)/,
+  UNFOLLOW: /^NO LEADER$/,
+  ORDER: /ORDER/,
+};
+
 /** server map.h MAP_METADATA_LENGTH - 1: the most characters a written thing holds */
 export const WRITING_MAX = 127;
 /** server.cpp minPickupBabyAge */
@@ -390,6 +402,9 @@ export class Body {
       const stack = this.world.objAt(x, y);
       const o = this.gd.get(stack.id);
       if (!o || !(o.numSlots > 0)) return `use at (${x},${y}): not done: ${stack.id ? `the ${this.gd.name(stack.id)} is not a container` : "the tile is empty"}`;
+      // server.cpp USE with a slot: honoured only on a fixed +useOnContained container (Table, Lab Table);
+      // on any other container the held thing would be put inside instead
+      if (!this.gd.usesOnContained(stack.id)) return `use at (${x},${y}): not done: things inside the ${this.gd.name(stack.id)} can't be used on (only inside a Table or Lab Table); take it out first`;
       const i = this.slotOf(stack, item, `the ${this.gd.name(stack.id)}`);
       if (typeof i === "string") return `use at (${x},${y}): not done: ${i}`;
       const a = await this.approach(x, y);
@@ -400,7 +415,8 @@ export class Body {
       if (heldId < 0) return `use at (${x},${y}): nothing happened (your arms are full: you're carrying ${this.babyName(-heldId)}; put the baby down first)`;
       const r = await this.act(`USE ${x} ${y} ${stack.id} ${i}`, x, y);
       if (Body.unchanged(r)) this.noteNoop({ kind: "use", x, y, held: heldId, target: stack.id });
-      return this.summarize(`use on the ${this.gd.name(stack.contained[i].id)} in the ${this.gd.name(stack.id)}`, x, y, r);
+      // "use: tile ... -> ..." like any use (inventions.ts and director.ts read products from it)
+      return this.summarize("use", x, y, r);
     }
     const a = await this.approach(x, y);
     if (a !== "arrived") return `couldn't reach (${x},${y}): ${a}`;
@@ -644,7 +660,11 @@ export class Body {
     return this.summarize("use on self", p[0], p[1], r);
   }
 
-  /** Put what we hold into the container we wear in `slot` (the client's click on it: SELF x y c). */
+  /**
+   * Put what we hold into the container we wear in `slot` (the client's click on it: SELF x y c).
+   * Checked first: when the thing doesn't go in, the server goes on to other uses of SELF (eats the
+   * food, puts the clothing on), so nothing is sent unless it fits.
+   */
   async putInWorn(slot: number): Promise<string> {
     const p = this.pos;
     const s = this.world.self;
@@ -653,19 +673,25 @@ export class Body {
     const worn = s.clothing[slot];
     const o = worn?.id ? this.gd.get(worn.id) : undefined;
     if (!o) return `put into ${where}: not done: you wear nothing there`;
-    if (!(o.numSlots > 0)) return `put into ${where}: not done: the ${this.gd.name(o.id)} is not a container`;
     if (s.held.id === 0) return "not holding anything";
     if (s.held.id < 0) return `put into ${where}: not done: you're carrying ${this.babyName(-s.held.id)}`;
     const blocked = this.conditionBlock();
     if (blocked) return `can't: ${blocked}`;
+    const why = this.gd.whyNotInto(o.id, s.held.id, worn.contained.length);
+    if (why) return `put into ${where}: not done: ${why}`;
     const item = this.heldName();
     const before = worn.contained.length;
+    const food0 = this.world.food;
+    const worn0 = s.clothing.map((c) => `${c.id}:${c.contained.length}`).join(",");
     await this.act(`SELF ${p[0]} ${p[1]} ${slot}`, p[0], p[1]);
-    const now = this.world.self!.clothing[slot];
+    const me = this.world.self!;
+    const now = me.clothing[slot];
     if (now && now.id === worn.id && now.contained.length > before) return `put the ${item} into the ${this.gd.name(o.id)} you wear (${now.contained.length} of ${o.numSlots}); now holding ${this.heldName()}`;
-    const held = this.gd.get(s.held.id);
-    const why = before >= o.numSlots ? `it is full: ${before} of ${o.numSlots}` : held && (!held.containable || held.containSize > o.slotSize) ? `the ${item} doesn't fit in it` : "";
-    return `put into ${where}: nothing happened${why ? ` (${why})` : ""}; now holding ${this.heldName()}`;
+    // something else happened: say what, never "nothing"
+    if (this.world.food !== food0) return `put into ${where}: it didn't go in; you ate the ${item} instead (food ${food0} -> ${this.world.food})`;
+    if (me.clothing.map((c) => `${c.id}:${c.contained.length}`).join(",") !== worn0) return `put into ${where}: it didn't go in; what you wear changed: ${me.clothing.map((c, i) => (c.id ? `${CLOTHING_SLOTS[i]}: ${this.gd.describeStack(c)}` : null)).filter(Boolean).join(", ") || "nothing"}; now holding ${this.heldName()}`;
+    if (me.held.id !== s.held.id) return `put into ${where}: it didn't go in; now holding ${this.heldName()}`;
+    return `put into ${where}: nothing happened; still holding ${this.heldName()}`;
   }
 
   /** Take a thing out of the container we wear in `slot` into our hands (SREMV x y c i): the top one, or `item`. */
@@ -991,9 +1017,12 @@ export class Body {
     const before = new Set(this.world.heard);
     this.send(`${verb} 0 0`);
     const wall0 = Date.now();
+    const answers = COMMAND_ANSWERS[name];
     while (Date.now() - wall0 < 2500) {
       await sleep(100);
-      const fresh = this.world.heard.filter((h) => h.notice && !before.has(h));
+      // only the notice that answers this command (another notice arriving meanwhile is not its answer)
+      // (a top leader is answered "I AM THE <TITLE> OF MY FOLLOWERS", sent as our own line)
+      const fresh = this.world.heard.filter((h) => (h.notice || h.speakerId === this.world.selfId) && !before.has(h) && answers.test(h.text));
       if (fresh.length) return `/${name}: ${fresh.map((h) => h.text).join(" ")}`;
     }
     return name === "ORDER" ? `/${name}: no order to repeat` : `/${name}: no answer`;

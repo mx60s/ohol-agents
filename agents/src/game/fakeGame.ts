@@ -138,7 +138,14 @@ export class FakeGame {
         const t = this.gd.transition(me.held > 0 ? me.held : 0, target);
         let changed = true;
         const box = this.gd.get(target);
-        if (t && me.held >= 0) {
+        // server.cpp USE x y id i: a slot is honoured only on a fixed +useOnContained container
+        const slot = n.length >= 4 ? n[3] : -1;
+        const inside = this.contents.get(`${x},${y}`) ?? [];
+        const ct = slot >= 0 && slot < inside.length && this.gd.usesOnContained(target) ? this.gd.transition(me.held > 0 ? me.held : 0, inside[slot]) : undefined;
+        if (ct && ct.newTarget > 0) {
+          inside[slot] = ct.newTarget;
+          me.held = ct.newActor;
+        } else if (t && me.held >= 0) {
           me.held = t.newActor;
           this.setTile(x, y, t.newTarget > 0 ? t.newTarget : 0);
         } else if (me.held > 0 && box && box.numSlots > 0 && (this.contents.get(`${x},${y}`) ?? []).length < box.numSlots) {
@@ -182,12 +189,14 @@ export class FakeGame {
         const c = n[2];
         const cw = c >= 0 ? this.gd.get(me.clothing?.[c] ?? 0) : undefined;
         if (me.held > 0 && cw && cw.numSlots > 0) {
-          const h = this.gd.get(me.held)!;
-          if (h.containable && h.containSize <= cw.slotSize && this.worn[c].length < cw.numSlots) {
+          const why = this.gd.whyNotInto(cw.id, me.held, this.worn[c].length);
+          if (!why) {
             this.worn[c].push(me.held);
             me.held = 0;
+            return this.later({ type: "PU", updates: [this.pu(me)] });
           }
-          return this.later({ type: "PU", updates: [this.pu(me)] });
+          // full but it would fit (couldHaveGoneIn): nothing; doesn't fit: the server goes on (eats, wears)
+          if (/is full/.test(why)) return this.later({ type: "PU", updates: [this.pu(me)] });
         }
         const f = this.gd.get(me.held)?.food ?? 0;
         if (f > 0 && this.food < this.cap) {
