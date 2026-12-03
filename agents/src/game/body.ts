@@ -7,6 +7,7 @@ import type { ObjStack } from "../protocol/types.ts";
 import type { TriedNothing, World } from "./world.ts";
 import { withArticle, type GameData } from "./gameData.ts";
 import { COMMANDS, EMOTES } from "../agent/reply.ts";
+import { OBS_LEGACY } from "../config.ts";
 
 type Pos = [number, number];
 
@@ -949,7 +950,7 @@ export class Body {
     const s = this.world.self;
     const limit = s ? sayLimit(this.world.currentAge(s)) : 10;
     this.send(`SAY 0 0 ${clean}`);
-    const wrote = this.writtenNote(clean.slice(0, limit));
+    const wrote = OBS_LEGACY ? "" : this.writtenNote(clean.slice(0, limit));
     const nums = lostNumbers ? " (numbers can't be spoken: they were left out)" : "";
     // server.cpp: "ORDER," is an order only from someone with followers (FW, as the observation's "Your followers")
     const followers = s ? [...this.world.leaders.values()].filter((l) => l === s.id).length : 0;

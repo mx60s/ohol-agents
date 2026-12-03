@@ -156,9 +156,11 @@ test("no leaks: a busy observation, the salience reasons, notes transcript and a
   send({ type: "MX", changes: [{ x: -5, y: 2, floor: 0, obj: { id: FRESH, contained: [] }, responsibleId: -1 }] });
   acq.sync(w);
   const pv = new PeopleView(w, gd, acq, flowerOf);
+  pv.graveNames = "as-heard";
   const ref = (id: number) => pv.ref(id);
+  // GRAVE_NAMES=shown (the default) names the dead on their graves, strangers too (checked below); here the name rules everywhere
   const texts = [
-    obs(w, acq, now()),
+    obs(w, acq, now(), { graveNames: "as-heard" }),
     ...w.seen.map((e) => seenText(w, gd, e, pv)),
     ...w.seen.map((e) => seenForNotes(w, gd, e, pv) ?? ""),
     speechEvent(w, w.heard[w.heard.length - 2], now(), ref)?.reason ?? "",
@@ -168,6 +170,12 @@ test("no leaks: a busy observation, the salience reasons, notes transcript and a
   ];
   const all = texts.join("\n");
   for (const bad of ["LIRA", "TIDEWICK", "WREN", "OAK", "ASH", "#3", "#4", "#5", "#6"]) assert.ok(!all.includes(bad), `${bad} leaked:\n${all}`);
+  // GRAVE_NAMES=shown (default): the dead stranger's grave carries the name; the living strangers stay unnamed
+  const shown = new PeopleView(w, gd, acq, flowerOf);
+  assert.doesNotMatch(thingName(w, gd, shown, -5, 2), /a (wo)?man, \d+/);
+  assert.match(thingName(w, gd, shown, -5, 2), /^Fresh Grave of [A-Z]+/);
+  const obsShown = obs(w, acq, now());
+  for (const bad of ["#3", "#5", "#6"]) assert.ok(!obsShown.includes(bad), bad);
   // the family is still named, and the strangers are there, described
   assert.match(all, /#2 ANNA STONE/);
   assert.match(all, /You follow a woman, 30, with a red rose/);
@@ -196,13 +204,19 @@ test("no leaks: a busy observation, the salience reasons, notes transcript and a
   assert.match(await body.useOnPerson(7), /^used bare hands on a man, 30, with a pink peony: nothing happened/);
 });
 
-test("graves: GV says whose body; the death and a fresh grave close by link; ambiguous ones get no label; the label goes when it decays", () => {
-  const { w, acq, send, tick, now } = busyWorld();
+test("graves (GRAVE_NAMES=as-heard): GV says whose body; the death and a fresh grave close by link; ambiguous ones get no label; the label goes when it decays", () => {
+  const { w, acq, send, tick, now: now0 } = busyWorld();
+  const obs = (w: World, acq: Acquaintances | null, n: number) => buildObservation(w, gd, { recipeHints: false, history: [], pastLifeNotes: [], goal: null, now: n, flowerOf, people: acq, graveNames: "as-heard" });
+  const now = now0;
   // #3 (stranger) dies; a fresh grave appears next to her: linked
   send({ type: "PU", updates: [pu(3, 4, 4, 30, true, 0, { x: null, y: null, deathReason: "reason_age" })] });
   tick(300);
   send({ type: "MX", changes: [{ x: 5, y: 4, floor: 0, obj: { id: FRESH, contained: [] }, responsibleId: -1 }] });
-  const pv = () => new PeopleView(w, gd, acq, flowerOf);
+  const pv = () => {
+    const v = new PeopleView(w, gd, acq, flowerOf);
+    v.graveNames = "as-heard";
+    return v;
+  };
   assert.equal(thingName(w, gd, pv(), 5, 4), "Fresh Grave of a woman, 30, with a red rose [other family]");
   // the sister dies: family, named with the relation
   send({ type: "PU", updates: [pu(2, 1, 0, 28, true, 0, { x: null, y: null, deathReason: "reason_hunger" })] });
@@ -247,9 +261,12 @@ test("graves: the book is shared and saved; another agent's world shows the grav
     const { w, acq, send } = busyWorld();
     w.graveBook = again;
     send({ type: "MX", changes: [{ x: 5, y: 4, floor: 0, obj: { id: FRESH, contained: [] }, responsibleId: -1 }] });
-    assert.equal(thingName(w, gd, new PeopleView(w, gd, acq), 5, 4), "Fresh Grave of a woman, 30, with a red rose [other family]");
-    acq.learn(3, "LIRA TIDEWICK");
+    // GRAVE_NAMES=shown (default): the client's hover names the dead, stranger or not
     assert.equal(thingName(w, gd, new PeopleView(w, gd, acq), 5, 4), "Fresh Grave of LIRA TIDEWICK [other family]");
+    const rules = () => Object.assign(new PeopleView(w, gd, acq), { graveNames: "as-heard" as const });
+    assert.equal(thingName(w, gd, rules(), 5, 4), "Fresh Grave of a woman, 30, with a red rose [other family]");
+    acq.learn(3, "LIRA TIDEWICK");
+    assert.equal(thingName(w, gd, rules(), 5, 4), "Fresh Grave of LIRA TIDEWICK [other family]");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

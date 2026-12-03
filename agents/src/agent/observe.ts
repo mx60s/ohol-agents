@@ -4,7 +4,7 @@
 // Order: what changes rarely first (identity, home), what changes every turn
 // last, so consecutive prompts share a long prefix. Durations are in turns.
 
-import { HOMESICK_LINE, STOCK_SECONDS_PER_YEAR, VIEW_RADIUS, PEOPLE_RADIUS, type MapMark, type World, type Player, type Since, type SeenEvent } from "../game/world.ts";
+import { HOMESICK_LINE, STOCK_SECONDS_PER_YEAR, type MapMark, type World, type Player, type Since, type SeenEvent } from "../game/world.ts";
 import { withArticle, type GameData } from "../game/gameData.ts";
 import type { OldGrave } from "../protocol/types.ts";
 import { DEFAULT_FOOD_BONUS_S, drainSecondsPerPip, newbornWindowSeconds } from "./prompt.ts";
@@ -21,12 +21,10 @@ export const BIOMES: Record<number, string> = {
 };
 
 const RESOURCE_RADIUS = 20;
-/**
- * Caps for prompt size only: within the view every kind of thing and every person is listed up to
- * these (a busy camp has 30-50 kinds within VIEW_RADIUS); past them a "...and N more" line says so
- */
-const MAX_KINDS = 60;
-const MAX_PEOPLE = 30;
+// radii and listing caps (env settings) and the legacy switch: config.ts
+import { DANGER_RADIUS, HINT_RADIUS, MAX_KINDS, MAX_PEOPLE, OBS_LEGACY, PEOPLE_RADIUS, VIEW_RADIUS } from "../config.ts";
+/** lines and marks added by the human-parity work; off with OBS_LEGACY=1 (config.ts) */
+const PARITY = !OBS_LEGACY;
 const MAX_HINTS = 8;
 /** lines from the held object's hint list (the client's hint pane) */
 const HELD_HINTS = 4;
@@ -93,6 +91,8 @@ export interface ObservationOptions {
    * Absent: everyone is shown with #id and name (tools and older tests).
    */
   people?: Acquaintances | null;
+  /** how graves name the dead; default config.ts GRAVE_NAMES */
+  graveNames?: "shown" | "as-heard";
 }
 
 const DEFAULT_CLOCK: TurnClock = { cycleMs: 8000, timeScale: 1 };
@@ -211,6 +211,7 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
   const isEve = me.ancestors.length === 0;
   // how this character sees people: strangers without #id or name (people.ts)
   const pv = new PeopleView(w, gd, o.people ?? null, o.flowerOf);
+  if (o.graveNames) pv.graveNames = o.graveNames;
 
   // tester mode: the family's task list, first so it isn't lost (tester.ts)
   if (o.testTask) L.push(testTaskLine(o.testTask), "");
@@ -238,14 +239,14 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
   L.push(foodLine(w, clock, pv));
   // the client's yum slips: "+N" bonus food beside the food bar, and the "Nx" chain slip
   const yum = [w.yumBonus > 0 ? `Bonus food stored: +${w.yumBonus}.` : "", w.yumMultiplier > 0 ? `Yum chain: ${w.yumMultiplier}x.` : ""].filter(Boolean).join(" ");
-  if (yum) L.push(yum);
+  if (yum && PARITY) L.push(yum);
   L.push(`Heat ${w.heat.toFixed(2)} (0.5 ideal; ${w.heat < 0.35 ? "too cold" : w.heat > 0.65 ? "too hot" : "ok"}).`);
   const worn = me.clothing.map((c, i) => (c.id ? `${["hat", "tunic", "front shoe", "back shoe", "bottom", "backpack"][i]}: ${gd.describeStack(c)}` : null)).filter(Boolean);
   const cond = conditionLine(w, gd, me, clock);
   if (cond) L.push(cond);
   const heldTimer = me.held.id > 0 && w.heldSince && !gd.condition(me.held.id) ? decayTimer(gd, me.held.id, w.heldSince, now, clock) : null;
   // the client's YUM / MEH slip for food in hand
-  const yumMark = me.held.id > 0 && gd.isFood(me.held.id) ? (w.heldYum ? " (YUM)" : " (MEH)") : "";
+  const yumMark = PARITY && me.held.id > 0 && gd.isFood(me.held.id) ? (w.heldYum ? " (YUM)" : " (MEH)") : "";
   L.push(`Holding: ${heldText(w, gd, me, pv)}${yumMark}${me.held.id > 0 ? writingMark(gd, me.held.id) : ""}${heldTimer ? ` (${heldTimer})` : ""}. Wearing: ${worn.length ? worn.join(", ") : "nothing"}.`);
   // your own baby in your arms without a name: ask for it (the user's rule: mothers name their babies)
   // your own nameless baby in your arms or within 3 tiles: ask for the name (naming works held or nearby)
@@ -275,7 +276,7 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
     const pp = w.posOf(p, now);
     // clothing is on their body for anyone to see
     const wears = p.clothing.filter((c) => c.id > 0).map((c) => gd.name(c.id));
-    const wearing = wears.length ? `, wearing ${wears.join(", ")}` : "";
+    const wearing = PARITY && wears.length ? `, wearing ${wears.join(", ")}` : "";
     L.push(`- ${pv.label(p, true, true)}${rel ? ` [${rel}]` : ""} at (${pp[0]}, ${pp[1]}), ${dist(pos, pp)} away${held}${wearing}${by ? `, carried by ${pv.ref(by.id)}` : w.isWalking(p, now) ? `, walking to (${p.x}, ${p.y})` : ""}${othersCondition(gd, p)}`);
   }
   if (people.length > MAX_PEOPLE) L.push(`- ...and ${people.length - MAX_PEOPLE} more`);
@@ -332,19 +333,7 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
   // --- things
   L.push(``);
   L.push(`== THINGS (within ${VIEW_RADIUS}, nearest first) ==`);
-  const groups = new Map<string, { d: number; pos: [number, number][] }>();
-  for (let dy = -VIEW_RADIUS; dy <= VIEW_RADIUS; dy++)
-    for (let dx = -VIEW_RADIUS; dx <= VIEW_RADIUS; dx++) {
-      const c = w.cell(pos[0] + dx, pos[1] + dy);
-      if (!c || !c.obj.id) continue;
-      const name = thingName(w, gd, pv, pos[0] + dx, pos[1] + dy) + writingMark(gd, c.obj.id);
-      const d = Math.max(Math.abs(dx), Math.abs(dy));
-      const g = groups.get(name) ?? { d, pos: [] };
-      g.d = Math.min(g.d, d);
-      g.pos.push([pos[0] + dx, pos[1] + dy]);
-      groups.set(name, g);
-    }
-  const sorted = [...groups].sort((a, b) => a[1].d - b[1].d);
+  const sorted = groupThings(w, gd, pv, pos, VIEW_RADIUS);
   for (const [name, g] of sorted.slice(0, MAX_KINDS)) {
     g.pos.sort((a, b) => dist(pos, a) - dist(pos, b));
     const shown = g.pos.slice(0, 2).map((p) => `(${p[0]}, ${p[1]})`).join(" ");
@@ -352,10 +341,12 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
     L.push(`- ${name}${g.pos.length > 1 ? ` x${g.pos.length}` : ""}: ${shown}${timer ? ` (${g.pos.length > 1 ? "nearest " : ""}${timer})` : ""}`);
   }
   if (sorted.length > MAX_KINDS) L.push(`- ...and ${sorted.length - MAX_KINDS} more kinds`);
-  L.push(...groundLines(w, gd, pos));
+  if (PARITY) L.push(...groundLines(w, gd, pos));
 
   if (o.recipeHints) {
-    const hints = recipeHints(w, gd, sorted.map(([, g]) => g.pos[0]), now, clock);
+    // every kind within HINT_RADIUS (listed or not), nearest of each, in listing order
+    const forHints = HINT_RADIUS === VIEW_RADIUS ? sorted : groupThings(w, gd, pv, pos, HINT_RADIUS);
+    const hints = recipeHints(w, gd, forHints.map(([, g]) => g.pos[0]), now, clock);
     if (hints.length) {
       L.push(``);
       L.push(`== YOU COULD (with what you hold) ==`);
@@ -417,6 +408,8 @@ export function seenText(w: World, gd: GameData, e: SeenEvent, pv: PeopleView = 
     if (!p) return "someone";
     if (p.id === w.selfId) return "you";
     if (!("age" in p)) return pv.ref(p.id);
+    // the dead on their grave: named as graves name them (GRAVE_NAMES)
+    if ((p as Player).onGrave && PARITY && pv.graveNames === "shown") return new PeopleView(w, gd, null, pv.flowerOf).label(p as Player);
     const lin = w.players.get(p.id) ?? w.lineage.get(p.id);
     const q: Player = { ...p, name: w.names.get(p.id) ?? p.name, ancestors: lin?.ancestors ?? p.ancestors, eveId: lin?.eveId ?? p.eveId };
     const rel = relation(w, q);
@@ -439,14 +432,16 @@ export function thingName(w: World, gd: GameData, pv: PeopleView, x: number, y: 
   const s = gd.describeStack(obj);
   const e = gd.isFreshGrave(obj.id) ? w.graveBook.at(x, y) : undefined;
   if (!e) {
-    const g = gd.isGrave(obj.id) ? w.oldGraves.get(`${x},${y}`) : undefined;
+    const g = PARITY && gd.isGrave(obj.id) ? w.oldGraves.get(`${x},${y}`) : undefined;
     if (!g) return s;
     const name = gd.name(obj.id);
-    const who = oldGraveLabel(w, g);
+    const who = oldGraveLabel(w, g, pv.graveNames === "shown" || pv.known(g.id));
     return s.startsWith(name) ? `${name} of ${who}${s.slice(name.length)}` : `${s} of ${who}`;
   }
   const name = gd.name(obj.id);
-  const who = pv.deadLabel(e.person, relationTo(w, e.person.id, e.person.ancestors, e.person.eveId));
+  // GRAVE_NAMES=shown (config.ts): the dead person's name, as the client's hover shows it; as-heard (and OBS_LEGACY): the name rules
+  const dv = PARITY && pv.graveNames === "shown" ? new PeopleView(w, gd, null, pv.flowerOf) : pv;
+  const who = dv.deadLabel(e.person, relationTo(w, e.person.id, e.person.ancestors, e.person.eveId));
   return s.startsWith(name) ? `${name} of ${who}${s.slice(name.length)}` : `${s} of ${who}`;
 }
 
@@ -463,12 +458,14 @@ export function mapMarkText(_w: World, pos: [number, number], m: MapMark): strin
 
 /** Speech that comes out at a place (LS: a radio's speaker relaying speech from elsewhere): what is there, and where */
 export function locationSpeaker(w: World, gd: GameData, x: number, y: number): string {
+  if (!PARITY) return `written words at (${x}, ${y})`;
   const id = w.objAt(x, y).id;
   return `speech from ${id > 0 ? `the ${gd.name(id)}` : "a spot"} at (${x}, ${y})`;
 }
 
 /** " (can be written on)" / " (has writing)" from the game data's &writable / &written tags; "" otherwise */
 export function writingMark(gd: GameData, id: number): string {
+  if (!PARITY) return "";
   const o = id > 0 ? gd.get(id) : undefined;
   return o?.writable ? " (can be written on)" : o?.written ? " (has writing)" : "";
 }
@@ -477,11 +474,12 @@ export function writingMark(gd: GameData, id: number): string {
  * Who lies in a grave, as the client's hover label says it (LivingLifePage.cpp GRAVE_OLD):
  * "LIRA STONE - your mother - died 3 years ago"; without a name "your mother", "no relation",
  * "nameless person" or "forgotten person" (nobody known); no years under 1 or when unknown.
- * The name is shown as the server gives it, also for strangers (graves are labelled for everyone).
+ * The name is shown as the server gives it, also for strangers, unless GRAVE_NAMES=as-heard (showName false).
  */
-export function oldGraveLabel(w: World, g: OldGrave & { t: number }): string {
+export function oldGraveLabel(w: World, g: OldGrave & { t: number }, showName = true): string {
   const rel = relationTo(w, g.id, g.ancestors, g.eveId);
-  const des = rel ?? (g.name ? "no relation" : g.id === 0 ? "forgotten person" : "nameless person");
+  if (!showName) g = { ...g, name: null };
+  const des = rel ?? (g.name || (!showName && g.id) ? "no relation" : g.id === 0 ? "forgotten person" : "nameless person");
   const rate = w.self?.ageRate ?? 0;
   const years = g.yearsDead < 0 ? 0 : Math.round(g.yearsDead + (rate > 0 ? (w.now() - g.t) / 1000 / rate : 0));
   return `${g.name ? `${g.name} - ` : ""}${des}${years > 0 ? ` - died ${years} year${years === 1 ? "" : "s"} ago` : ""}`;
@@ -524,6 +522,23 @@ export function groundLines(w: World, gd: GameData, pos: [number, number]): stri
       return `${n}${f.pos.length > 1 ? ` x${f.pos.length}` : ""} ${f.pos.slice(0, 2).map((p) => `(${p[0]}, ${p[1]})`).join(" ")}`;
     }).join("; ")}.`);
   return out;
+}
+
+/** Things within `radius` grouped by how they are named (with writing marks), nearest kind first; positions in scan order. */
+function groupThings(w: World, gd: GameData, pv: PeopleView, pos: [number, number], radius: number): [string, { d: number; pos: [number, number][] }][] {
+  const groups = new Map<string, { d: number; pos: [number, number][] }>();
+  for (let dy = -radius; dy <= radius; dy++)
+    for (let dx = -radius; dx <= radius; dx++) {
+      const c = w.cell(pos[0] + dx, pos[1] + dy);
+      if (!c || !c.obj.id) continue;
+      const name = thingName(w, gd, pv, pos[0] + dx, pos[1] + dy) + writingMark(gd, c.obj.id);
+      const d = Math.max(Math.abs(dx), Math.abs(dy));
+      const g = groups.get(name) ?? { d, pos: [] };
+      g.d = Math.min(g.d, d);
+      g.pos.push([pos[0] + dx, pos[1] + dy]);
+      groups.set(name, g);
+    }
+  return [...groups].sort((a, b) => a[1].d - b[1].d);
 }
 
 /** The notes as shown: heading lines ("What worked:") as they are, facts as "- fact". */
@@ -612,8 +627,8 @@ function cellTimer(w: World, gd: GameData, p: [number, number], now: number, clo
  */
 export function dangerLine(w: World, gd: GameData, pos: [number, number]): string | null {
   const found: { id: number; p: [number, number]; d: number }[] = [];
-  for (let dy = -VIEW_RADIUS; dy <= VIEW_RADIUS; dy++)
-    for (let dx = -VIEW_RADIUS; dx <= VIEW_RADIUS; dx++) {
+  for (let dy = -DANGER_RADIUS; dy <= DANGER_RADIUS; dy++)
+    for (let dx = -DANGER_RADIUS; dx <= DANGER_RADIUS; dx++) {
       const id = w.objAt(pos[0] + dx, pos[1] + dy).id;
       if (id > 0 && gd.dangerRadius(id) > 0) found.push({ id, p: [pos[0] + dx, pos[1] + dy], d: Math.max(Math.abs(dx), Math.abs(dy)) });
     }

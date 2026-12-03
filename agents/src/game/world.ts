@@ -5,7 +5,7 @@
 import type { ServerMessage, ObjStack, OldGrave, PlayerUpdate } from "../protocol/types.ts";
 import { withArticle, type Condition, type GameData } from "./gameData.ts";
 import { cleanText } from "../safety.ts";
-import { config, VIEW_RADIUS, PEOPLE_RADIUS } from "../config.ts";
+import { config, OBS_LEGACY, VIEW_RADIUS, PEOPLE_RADIUS } from "../config.ts";
 import { turnClock } from "../agent/turns.ts";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -64,6 +64,8 @@ export interface Player {
   lastSeen: number;
   ancestors: number[]; // mother first
   eveId: number | null;
+  /** a dead person as their grave names them (seen lines about a grave; GRAVE_NAMES decides the name) */
+  onGrave?: true;
 }
 
 export interface Heard {
@@ -675,6 +677,13 @@ export class World {
             // where that person or place is, as the client's arrow shows it: where we see them, else the server's mark
             const who = r.pointerId != null ? this.players.get(r.pointerId) : undefined;
             const me = this.selfId != null ? this.players.get(this.selfId) : undefined;
+            if (OBS_LEGACY) {
+              // as before the parity work: a place only for someone in view, rounded straight-line tiles
+              const dist = who && me ? Math.round(Math.hypot(this.posOf(who)[0] - this.posOf(me)[0], this.posOf(who)[1] - this.posOf(me)[1])) : null;
+              const where = who ? ` They are at (${this.posOf(who)[0]}, ${this.posOf(who)[1]})${dist != null ? `, ${dist} tiles from you` : ""}.` : "";
+              this.pushHeard({ t: now, speakerId: null, x: 0, y: 0, text: cleanText(r.notice + where, SPEECH_MAX), notice: true });
+              continue;
+            }
             const at: [number, number] | null = who ? this.posOf(who) : r.map ? [r.map.x, r.map.y] : null;
             const dist = at && me ? Math.max(Math.abs(at[0] - this.posOf(me)[0]), Math.abs(at[1] - this.posOf(me)[1])) : null;
             const where = at ? ` ${r.pointerId != null || who ? "They are" : "It is"} at (${at[0]}, ${at[1]})${dist != null ? `, ${dist} tiles from you` : ""}.` : "";
@@ -689,7 +698,7 @@ export class World {
           if (!words) continue;
           // ":TEXT" is reading aloud (server forcePlayerToRead: picking up a written thing, or touching a fixed one);
           // players can't say ":" (it is not an allowed speech character), so a leading ":" is always reading
-          const read = /^:/.test(words);
+          const read = !OBS_LEGACY && /^:/.test(words);
           const said = read ? words.slice(1).trim() : words;
           if (read && !said) continue;
           const text = cleanText(said + (r.followerId != null && r.followerId === this.selfId && s.id !== this.selfId ? " [an order to you: you are their nearest follower]" : ""), SPEECH_MAX);
@@ -768,9 +777,11 @@ export class World {
         for (const g of m.graves) this.graveOf(g.x, g.y, g.id, now);
         break;
       case "PE":
+        if (OBS_LEGACY) break;
         for (const e of m.emotes) this.seeEmote(e.id, e.emot, e.ttl ?? 0, now);
         break;
       case "BW":
+        if (OBS_LEGACY) break;
         // a baby on the ground wiggling (the client animates it)
         for (const id of m.ids) {
           const p = this.players.get(id);
@@ -804,7 +815,7 @@ export class World {
    */
   graveQueries(): [number, number][] {
     const me = this.self;
-    if (!me || this.dead) return [];
+    if (!me || this.dead || OBS_LEGACY) return [];
     const [mx, my] = this.posOf(me);
     const out: [number, number][] = [];
     for (let dy = -VIEW_RADIUS; dy <= VIEW_RADIUS; dy++)
@@ -877,7 +888,7 @@ export class World {
   private selfCue(word: string, now: number) {
     const was = this.homesick != null;
     // the server's answer over our head (+NO MOTHER+, +NO LEADER+, +EXILED+, +NO PROPERTY+, +MORE FOOD+...): the client shows the words
-    if (!SELF_CUES_HANDLED.has(word)) this.pushHeard({ t: now, speakerId: null, x: 0, y: 0, text: cleanText(word, SPEECH_MAX), notice: true });
+    if (!OBS_LEGACY && !SELF_CUES_HANDLED.has(word)) this.pushHeard({ t: now, speakerId: null, x: 0, y: 0, text: cleanText(word, SPEECH_MAX), notice: true });
     if (word === "HOMESICK") {
       // the walk started inside the homeland (that's what made it a crossing): it lies back toward that start
       const m = this.lastMove && now - this.lastMove.t <= CUE_MOVE_MS ? this.lastMove : null;
@@ -1220,7 +1231,7 @@ export class World {
       const e = gd.isFreshGrave?.(id) ? this.graveBook.at(x, y) : undefined;
       // (someone we never saw: too little to describe them in a line)
       if (!e || e.person.age < 0) return "";
-      people.push(deadAsPlayer(e.person));
+      people.push({ ...deadAsPlayer(e.person), onGrave: true });
       return ` of {${people.length - 1}}`;
     };
     let text: string | null = null;
@@ -1374,6 +1385,7 @@ export interface MapMark {
  * ("Your leader is #2 (your lady).").
  */
 export function readSpeechTags(raw: string): { text: string; notice: string | null; followerId: number | null; pointerId?: number | null; map?: MapMark } {
+  if (OBS_LEGACY) return readSpeechTagsLegacy(raw);
   const tags: { k: string; nums: number[] }[] = [];
   const text = raw
     .replace(/\s*\*([a-z]+)((?:\s+-?\d+(?:\.\d+)?)*)/gi, (_m, k: string, nums: string) => {
@@ -1397,4 +1409,28 @@ export function readSpeechTags(raw: string): { text: string; notice: string | nu
   if (pointer.k === "mother") return { text, notice: `Your mother is${id || " someone"}${/^MY MOTHER\s+(.+)$/i.test(text) ? ` (${/^MY MOTHER\s+(.+)$/i.exec(text)![1]})` : ""}.`, followerId: null, pointerId, ...map };
   if (pointer.k === "prop") return { text, notice: `Your property${/'([^']+)'/.test(text) ? ` '${/'([^']+)'/.exec(text)![1]}'` : ""}.`, followerId: null, pointerId, ...map };
   return { text, notice: `${text || NOTICE_TAGS[pointer.k]}${id ? ` (${NOTICE_TAGS[pointer.k]}:${id})` : ""}`, followerId: null, pointerId, ...map };
+}
+
+/** readSpeechTags as before the parity work (OBS_LEGACY=1): no map marks; mother and property lines as plain text */
+function readSpeechTagsLegacy(raw: string): { text: string; notice: string | null; followerId: number | null; pointerId?: number | null } {
+  const tags: { k: string; n: number | null }[] = [];
+  const text = raw
+    .replace(/\s*\*([a-z]+)((?:\s+-?\d+(?:\.\d+)?)*)/gi, (_m, k: string, nums: string) => {
+      const first = nums.trim().split(/\s+/)[0];
+      tags.push({ k: k.toLowerCase(), n: first ? Number(first) : null });
+      return "";
+    })
+    .replace(/#\s*$/, "")
+    .trim();
+  const names: Record<string, string> = { ...NOTICE_TAGS, prop: "property" };
+  const follower = tags.find((t) => t.k === "follower");
+  const pointer = tags.find((t) => t.k in names);
+  if (!pointer) return { text, notice: null, followerId: follower?.n ?? null };
+  const id = pointer.n != null && Number.isFinite(pointer.n) ? ` #${pointer.n}` : "";
+  const pointerId = pointer.n != null && Number.isFinite(pointer.n) ? pointer.n : null;
+  if (pointer.k === "leader") {
+    const title = /^MY\s+(.+)$/i.exec(text)?.[1]?.toLowerCase();
+    return { text, notice: `Your leader is${id || " someone"}${title ? ` (your ${title})` : ""}.`, followerId: null, pointerId };
+  }
+  return { text, notice: `${text || names[pointer.k]}${id ? ` (${names[pointer.k]}:${id})` : ""}`, followerId: null, pointerId };
 }

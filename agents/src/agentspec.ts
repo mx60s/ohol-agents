@@ -12,7 +12,7 @@ import type http from "node:http";
 import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { config, type Config } from "./config.ts";
+import { config, MAX_KINDS, MAX_PEOPLE, PEOPLE_RADIUS, VIEW_RADIUS, type Config } from "./config.ts";
 import { actionList, systemPromptFor } from "./agent/prompt.ts";
 import { parseReply, parseForget, checkActions, validActionTypes, type Action } from "./agent/reply.ts";
 import { turnClock, turnsFor } from "./agent/turns.ts";
@@ -38,18 +38,18 @@ export const USER_SUFFIX = "What do you do next? Reply with JSON only.";
 
 /** Mirrors of unexported constants (checked against the source by agentspec.test.ts). */
 export const OBSERVATION_LIMITS = {
-  /** config.ts VIEW_RADIUS: things listed */
-  viewRadius: 8,
-  /** config.ts PEOPLE_RADIUS: people listed */
-  peopleRadius: 12,
+  /** config.ts VIEW_RADIUS (env VIEW_RADIUS): things listed */
+  viewRadius: VIEW_RADIUS,
+  /** config.ts PEOPLE_RADIUS (env PEOPLE_RADIUS): people listed */
+  peopleRadius: PEOPLE_RADIUS,
   /** observe.ts RESOURCE_RADIUS: nearest water / heat, food by hand */
   resourceRadius: 20,
   /** observe.ts MAX_KINDS */
-  maxThingKinds: 60,
+  maxThingKinds: MAX_KINDS,
   /** observe.ts MAX_HINTS */
   maxHints: 8,
   /** observe.ts: people listed, nearest first */
-  maxPeople: 30,
+  maxPeople: MAX_PEOPLE,
   /** observe.ts HISTORY_SHOWN */
   historyShown: 30,
   /** observe.ts HEARD_SHOWN_MS: heard lines kept for 90 s (turn clock: the same number of 8 s turns), last 10 */

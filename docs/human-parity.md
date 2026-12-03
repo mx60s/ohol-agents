@@ -29,7 +29,7 @@ are to the pinned upstream code in `.ohol-build/OneLife` (server `server/server.
 | Reading a note, sign or way stone (picked up or touched) | Yes: "you read aloud from the <thing>: ..." (not shown as own speech) | `speechtags.test.ts` "reading aloud ..."; `observe.test.ts` "HEARD: reading aloud ..."; probe "reading: ..." |
 | A map's arrow: where it marks, how old | Yes: "(a map: it marks (x, y), N tiles DIR; made N years ago)" | `speechtags.test.ts` "a map's mark survives parsing"; probe "map: ..." |
 | Hearing someone else read aloud | Yes: "<person> read aloud: ..." (no map data, as the server sends) | probe "others' reading" |
-| Grave hover: name, relation, years dead, on any grave or bones | Yes: GRAVE x y asked once per grave in view, GO answer shown as "Grave of NAME - relation - died N years ago" / "nameless person" / "forgotten person" | `messages.test.ts` "GO: ..."; `observe.test.ts` "graves: ..."; probe "grave", "named grave" |
+| Grave hover: name, relation, years dead, on any grave or bones | Yes: GRAVE x y asked once per grave in view, GO answer shown as "Grave of NAME - relation - died N years ago" / "nameless person" / "forgotten person"; a fresh grave of a death seen nearby is named the same way (`GRAVE_NAMES=shown`, default) | `messages.test.ts` "GO: ..."; `observe.test.ts` "graves: ..."; probe "grave", "named grave" |
 | Yum slips: bonus food, chain multiplier, YUM/MEH | Yes: "Bonus food stored: +N. Yum chain: Nx." and "(YUM)"/"(MEH)" on food in hand | `observe.test.ts` "yum: ..." |
 | Pointer arrows (/MOTHER, /LEADER, /PROPERTY, a leader's order) | Yes: notice with the place, from the server's mark when the person is out of view | `speechtags.test.ts` "pointer answers ..."; probe "command: ..." |
 | Answers over your head (+NO MOTHER+, +NO LEADER+, +EXILED+, +NO PROPERTY+, +MORE FOOD+) | Yes: notices | `speechtags.test.ts` "pointer answers ..." |
@@ -70,3 +70,36 @@ macro and starvation reflex. See the README "Beyond a human player" and `agents/
 - A Way Stone read by touch: same code path as a note (`forcePlayerToRead`), not exercised live.
 - USE on an item inside a Table: unit test of the command only.
 - Language scrambling of read-aloud text between families: not exercised.
+
+## Troubleshooting agent performance
+
+Check these perception limits first when agents play badly. Settings are env vars read at startup
+(`agents/src/config.ts`).
+
+- **View radii.** Things are listed within `VIEW_RADIUS` (default 8, a 17x17 square), people within
+  `PEOPLE_RADIUS` (12). The DANGER line looks `DANGER_RADIUS` out and the recipe hints (YOU COULD)
+  `HINT_RADIUS` (both default `VIEW_RADIUS`). Water, fire and the food summary look 20 tiles out
+  (`RESOURCE_RADIUS`, not a setting). The craft planner (off live) uses everything within 20.
+- **Listing caps.** Up to `OBS_MAX_KINDS` (60) kinds of thing and `OBS_MAX_PEOPLE` (30) people; past a
+  cap the list ends with "...and N more kinds" / "...and N more". Above a cap the agent sees only that
+  count: it has **no way to learn what the unlisted things are** (no look action exists; `search` is a
+  recipe search). With the old caps (20 kinds, 10 people, radius 12) kinds of thing were dropped in
+  86% of turns in the 2026-11-16 calibration runs (`"...and N more kinds"` in 3,350 of 3,899 logged
+  observations).
+- **Per kind, only 2 positions.** Each kind shows a count and the 2 nearest positions; the others exist
+  but have no coordinates.
+- **Recipe hints** are capped at 8 lines on things in view, 3 for the thing just made, 4 from the held
+  item's hint list.
+- **Container contents** are shown by name and count ("Basket containing 2 Stone, Gooseberry"), not by
+  slot; `take_out`/`use` pick by name (the topmost of that kind).
+- **HEARD** keeps the last 10 lines of about 90 s (12 turns with the turn clock). **WHAT YOU SAW
+  NEARBY** keeps about 5 turns, at most 20 lines, and at most 4 lines per person per turn (the rest are
+  counted on the last line). Emotes keep one line per person per turn (the latest).
+- **Other summaries:** the DANGER line lists 4 animals ("and N more"); hand-pickable food shows the 4
+  largest totals and the 3 nearest spots; followers are listed up to 8; children out of sight up to 6.
+- **Dropped server messages** (no line for the agent): OW (ownership), WR (war/peace), EX/PJ/CU
+  (exile, posse, curse status of others), HL (homeland labels), FD (flights), PH (photos), GM (a grave
+  carried elsewhere: its label is asked again where it lands), ST (statues), and unknown types.
+  Parsed but unused: TS, LR.
+- **Living strangers' names** are hidden by design (agentspec `names`).
+- **`OBS_LEGACY=1`** switches all of the above back to the pre-parity observation; check it is not set.

@@ -13,6 +13,10 @@
 import { turnClock, turnsText, type TurnClock } from "./turns.ts";
 import { ISSUE_FIELD } from "./tester.ts";
 import { EMOTES } from "./reply.ts";
+import { OBS_LEGACY } from "../config.ts";
+
+/** the prompt additions of the human-parity work; off with OBS_LEGACY=1 (config.ts) */
+const PARITY = !OBS_LEGACY;
 
 export interface PromptOptions {
   /** the `craft` macro is available (CRAFT_MACRO=1) */
@@ -66,11 +70,13 @@ export function newbornWindowSeconds(bonusS: number): number {
 /** Every action the model may use, exactly as the parser accepts them (see reply.ts). */
 export function actionList(o: PromptOptions): string {
   return [
-    `{"type":"use","x":X,"y":Y}  use what you hold (or bare hands) on the thing at x,y; empty hands pick up small things. Add "item":"NAME" to use it on that thing inside the Table or Lab Table at x,y (no other container allows this)`,
+    PARITY
+      ? `{"type":"use","x":X,"y":Y}  use what you hold (or bare hands) on the thing at x,y; empty hands pick up small things. Add "item":"NAME" to use it on that thing inside the Table or Lab Table at x,y (no other container allows this)`
+      : `{"type":"use","x":X,"y":Y}  use what you hold (or bare hands) on the thing at x,y; empty hands pick up small things`,
     `{"type":"drop","x":X,"y":Y}  put down what you hold on an empty tile or into a container (omit x,y: next to you)`,
     `{"type":"swap","x":X,"y":Y}  swap what you hold with the thing at x,y`,
-    `{"type":"take_out","x":X,"y":Y}  take an item out of a container at x,y: the top one, or add "item":"NAME"`,
-    `For drop and take_out, "worn":N instead of x,y is the container you wear in clothing slot N (see undress)`,
+    PARITY ? `{"type":"take_out","x":X,"y":Y}  take an item out of a container at x,y: the top one, or add "item":"NAME"` : `{"type":"take_out","x":X,"y":Y}  take an item out of a container at x,y`,
+    ...(PARITY ? [`For drop and take_out, "worn":N instead of x,y is the container you wear in clothing slot N (see undress)`] : []),
     `{"type":"eat"}  eat the food you hold, or put on the clothing you hold`,
     `{"type":"forage","x":X,"y":Y}  walk to that hand-pickable food, pick it and eat it; what you hold comes along, is set down by the food for a moment and picked back up (a baby too). Omit x,y for the nearest`,
     ...(o.craft ? [`{"type":"craft","item":"NAME"}  make an item from things in view: plans the recipe chain and does several steps; reports progress, what's missing, or why it stopped. Repeat to continue`] : []),
@@ -81,8 +87,12 @@ export function actionList(o: PromptOptions): string {
     `{"type":"give","person":ID}  put what you hold down next to another person for them to pick up`,
     `For pick_up_baby, feed and give, the person is "person":ID or "x":X,"y":Y of where they stand.`,
     `{"type":"jump"}  as a baby: wriggle out of someone's arms`,
-    `{"type":"emote","name":"WORD"}  show a face or gesture to people near you: ${Object.keys(EMOTES).join(", ")}`,
-    `{"type":"command","name":"WORD"}  MOTHER or LEADER: where your mother or your top leader is; PROPERTY: where your property is; ORDER: your leader's last order again; UNFOLLOW: follow no one`,
+    ...(PARITY
+      ? [
+          `{"type":"emote","name":"WORD"}  show a face or gesture to people near you: ${Object.keys(EMOTES).join(", ")}`,
+          `{"type":"command","name":"WORD"}  MOTHER or LEADER: where your mother or your top leader is; PROPERTY: where your property is; ORDER: your leader's last order again; UNFOLLOW: follow no one`,
+        ]
+      : []),
     `{"type":"wait","turns":N}  do nothing for 1-4 turns; you are woken early if something important happens`,
     `{"type":"search","what":"<thing>"}  look up how a thing is made, step by step (the game's hint search)`,
   ].map((l) => `- ${l}`).join("\n");
@@ -137,9 +147,7 @@ You can say whatever you want; people within ${SPEECH_RADIUS_TILES} tiles of you
 - "PEACE" or "WAR", said by someone over 55 to someone over 55 of another family: sets peace or war between the two families.
 Phrases with YOU act on the nearest person; a name instead acts on that person (I FOLLOW LUNA EMBER).
 Name yourself as soon as you appear as an Eve, and name each baby you have while you hold it or stand next to it.
-
-Some things can be written on: what you say while holding one is written on it. Picking up a thing with writing, or touching a fixed one, makes you read it aloud.
-
+${PARITY ? "\nSome things can be written on: what you say while holding one is written on it. Picking up a thing with writing, or touching a fixed one, makes you read it aloud.\n" : ""}
 Everyone wears a unique flower in their hair that others can see.
 
 These are only the basics. Everything else about this world is yours to discover.

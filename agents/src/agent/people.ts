@@ -14,6 +14,7 @@
 // stand when two would read alike. The stream and the site still show
 // everyone's true names (viewers see everything).
 
+import { GRAVE_NAMES } from "../config.ts";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { withArticle, type GameData } from "../game/gameData.ts";
@@ -195,6 +196,9 @@ export class PeopleView {
   private extra = new Map<number, string>();
   /** strangers told apart by where they stand (their extra is ", at (x, y)") */
   private byPos = new Set<number>();
+
+  /** how graves name the dead (config.ts GRAVE_NAMES): "shown" = always by name, "as-heard" = by the rules above */
+  graveNames: "shown" | "as-heard" = GRAVE_NAMES;
 
   constructor(readonly w: World, readonly gd: GameData, readonly acq: Acquaintances | null = null, readonly flowerOf?: (id: number) => string | null) {
     if (!acq) return;

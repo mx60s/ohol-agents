@@ -41,16 +41,44 @@ const overheadApiKey = env.OVERHEAD_API_KEY || (isOpenRouter(overheadBaseUrl) ? 
 const overheadModel = env.OVERHEAD_MODEL || (isOpenRouter(overheadBaseUrl) ? "google/gemini-3.1-flash-lite" : llmModel);
 if (env.TRAIT_SOURCE && env.TRAIT_SOURCE !== "mock") console.warn(`TRAIT_SOURCE=${env.TRAIT_SOURCE} is not supported yet (no steering); using "mock"`);
 
+const int = (k: string, d: number) => {
+  const v = env[k] ? Math.floor(Number(env[k])) : d;
+  return Number.isFinite(v) && v >= 0 ? v : d;
+};
+
+/**
+ * OBS_LEGACY=1: the observation (and system prompt) exactly as before the human-parity work
+ * (branch integrate at 39c621d): things within 12, people within 16, 20 kinds, 10 people, and
+ * none of the lines added since (yum, wearing, ground and floors, writing marks, grave labels
+ * from GO, emotes and wiggles, reading shown as reading, cue and pointer notices, the writing
+ * note on "say", the new prompt line and actions). For reproducing earlier baselines.
+ * agents/src/agent/legacy.test.ts checks it against observations rendered by that commit.
+ */
+export const OBS_LEGACY = env.OBS_LEGACY === "1";
+
 /**
  * What an agent sees, in tiles (Chebyshev distance from its own tile). Things
- * within VIEW_RADIUS (a 17x17 square) are listed under THINGS (also the danger
- * line, recipe hints and what it sees others do); people within PEOPLE_RADIUS
- * under PEOPLE (also comings and goings, births, deaths). The human screen is
- * about 10x5.6 tiles. Water, fire and food summaries use their own radius
- * (observe.ts RESOURCE_RADIUS).
+ * within VIEW_RADIUS (default 8: a 17x17 square) are listed under THINGS (also
+ * what it sees others do); people within PEOPLE_RADIUS (default 12) under
+ * PEOPLE (also comings and goings, births, deaths). The human screen is about
+ * 10x5.6 tiles. Water, fire and food summaries use their own radius
+ * (observe.ts RESOURCE_RADIUS, 20).
  */
-export const VIEW_RADIUS = 8;
-export const PEOPLE_RADIUS = 12;
+export const VIEW_RADIUS = OBS_LEGACY ? 12 : int("VIEW_RADIUS", 8);
+export const PEOPLE_RADIUS = OBS_LEGACY ? 16 : int("PEOPLE_RADIUS", 12);
+/** listing caps, for prompt size only: past them a "...and N more" line (OBS_MAX_KINDS, OBS_MAX_PEOPLE) */
+export const MAX_KINDS = OBS_LEGACY ? 20 : int("OBS_MAX_KINDS", 60);
+export const MAX_PEOPLE = OBS_LEGACY ? 10 : int("OBS_MAX_PEOPLE", 30);
+/** the DANGER line's radius (DANGER_RADIUS; default VIEW_RADIUS) */
+export const DANGER_RADIUS = OBS_LEGACY ? 12 : int("DANGER_RADIUS", VIEW_RADIUS);
+/** the radius of things the recipe hints (YOU COULD) look at (HINT_RADIUS; default VIEW_RADIUS) */
+export const HINT_RADIUS = OBS_LEGACY ? 12 : int("HINT_RADIUS", VIEW_RADIUS);
+/**
+ * GRAVE_NAMES: "shown" (default, as the client's hover label): every grave shows the dead
+ * person's name, kin or stranger, fresh or old. "as-heard": graves follow the living-people
+ * name rules (people.ts): a stranger's grave is described, not named.
+ */
+export const GRAVE_NAMES: "shown" | "as-heard" = env.GRAVE_NAMES === "as-heard" ? "as-heard" : "shown";
 
 export const config = {
   oholHost: env.OHOL_HOST ?? "127.0.0.1",
