@@ -557,3 +557,19 @@ test("containers: take a chosen thing out (REMV x y i), use the held thing on a 
   await body.use(1, 0, "Stone");
   assert.equal(g.sent.at(-1), `USE 1 0 ${BASKET} 1`);
 });
+
+test("emotes and commands: EMOT 0 0 i by name, confirmed by the server's PE; MOTH/LEAD/PROP answers come back as the result", async () => {
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 2, x: 30, y: -2, age: 40, held: 0, female: true });
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 5, held: 0, female: false, motherId: 2 });
+  g.start();
+  const body = new Body(g.conn, g.world, gd);
+  assert.equal(await body.emote("wave"), `you made the "wave" emote; people near you see it`);
+  assert.equal(g.sent.at(-1), "EMOT 0 0 36");
+  assert.equal(g.world.seen.filter((e) => e.kind === "emote").length, 0, "our own asked-for emote is not news to us");
+  assert.match(await body.command("MOTHER"), /^\/MOTHER: Your mother is #2\. They are at \(30, -2\), 30 tiles from you\.$/);
+  assert.equal(g.sent.at(-1), "MOTH 0 0");
+  assert.equal(await body.command("LEADER"), "/LEADER: NO LEADER");
+  assert.equal(await body.command("PROPERTY"), "/PROPERTY: NO PROPERTY");
+  assert.equal(g.sent.at(-1), "PROP 0 0");
+});

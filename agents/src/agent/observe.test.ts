@@ -915,3 +915,24 @@ test("graves: every grave and bones in view is asked about once (GRAVE x y); the
   w.handle({ type: "MX", changes: [{ x: 2, y: 0, floor: 0, obj: { id: id("Grave"), contained: [] }, responsibleId: -1 }] });
   assert.deepEqual(w.graveQueries(), [[2, 0]]);
 });
+
+test("emotes seen: others' emotes and what the server shows on them; on us only what the server put there; a baby wiggling", () => {
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 2, x: 3, y: 0, age: 30, held: 0, female: true });
+  g.addPlayer({ id: 3, x: 1, y: 1, age: 0.5, held: 0, female: false });
+  g.addPlayer({ id: 4, x: 40, y: 0, age: 30, held: 0, female: true }); // out of view
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 30, held: 0, female: false });
+  g.start();
+  const w = g.world;
+  w.handle({ type: "PE", emotes: [{ id: 2, emot: 36 }, { id: 4, emot: 0 }, { id: 2, emot: 16, ttl: 10 }] });
+  w.handle({ type: "PE", emotes: [{ id: 1, emot: 30 }, { id: 1, emot: 28 }, { id: 2, emot: 17, ttl: -2 }, { id: 2, emot: -1 }] });
+  w.handle({ type: "BW", ids: [3] });
+  const obs = buildObservation(w, gd, { recipeHints: false, history: [], pastLifeNotes: [], goal: null });
+  const seen = obs.split("== WHAT YOU SAW NEARBY ==\n")[1].split("\n\n")[0];
+  assert.match(seen, /#2 \(no name, woman, 30\) made the "murder face" emote$/m, "one line per person per turn: the latest");
+  assert.doesNotMatch(seen, /"wave"/);
+  assert.doesNotMatch(seen, /#4/);
+  assert.match(seen, /the "refuse food" emote showed on you$/m);
+  assert.doesNotMatch(seen, /homesick|tattoo/);
+  assert.match(seen, /#3 \(no name, baby boy, 0\.5\) wiggled on the ground$/m);
+});

@@ -12,6 +12,7 @@
 
 import { turnClock, turnsText, type TurnClock } from "./turns.ts";
 import { ISSUE_FIELD } from "./tester.ts";
+import { EMOTES } from "./reply.ts";
 
 export interface PromptOptions {
   /** the `craft` macro is available (CRAFT_MACRO=1) */
@@ -80,6 +81,8 @@ export function actionList(o: PromptOptions): string {
     `{"type":"give","person":ID}  put what you hold down next to another person for them to pick up`,
     `For pick_up_baby, feed and give, the person is "person":ID or "x":X,"y":Y of where they stand.`,
     `{"type":"jump"}  as a baby: wriggle out of someone's arms`,
+    `{"type":"emote","name":"WORD"}  show a face or gesture to people near you: ${Object.keys(EMOTES).join(", ")}`,
+    `{"type":"command","name":"WORD"}  MOTHER or LEADER: where your mother or your top leader is; PROPERTY: where your property is; ORDER: your leader's last order again; UNFOLLOW: follow no one`,
     `{"type":"wait","turns":N}  do nothing for 1-4 turns; you are woken early if something important happens`,
     `{"type":"search","what":"<thing>"}  look up how a thing is made, step by step (the game's hint search)`,
   ].map((l) => `- ${l}`).join("\n");

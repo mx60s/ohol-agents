@@ -227,6 +227,19 @@ export class FakeGame {
         me.held = inside.splice(i < 0 || i >= inside.length ? inside.length - 1 : i, 1)[0];
         return this.later({ type: "PU", updates: [this.pu(me)] });
       }
+      case "EMOT":
+        // server.cpp EMOT: shown to everyone near, the sender too
+        return this.later({ type: "PE", emotes: [{ id: me.id, emot: n[2] }] });
+      case "MOTH": {
+        // server.cpp MOTH: a private pointer line toward the living mother, else +NO MOTHER+
+        const mom = me.motherId ? this.players.get(me.motherId) : undefined;
+        return this.later({ type: "PS", says: [{ id: me.id, isCurse: false, text: mom ? `MY MOTHER *mother ${mom.id} *map ${mom.x} ${mom.y}` : "+NO MOTHER+" }] });
+      }
+      case "LEAD":
+      case "UNFOL":
+        return this.later({ type: "PS", says: [{ id: me.id, isCurse: false, text: "+NO LEADER+" }] });
+      case "PROP":
+        return this.later({ type: "PS", says: [{ id: me.id, isCurse: false, text: "+NO PROPERTY+" }] });
       case "SWAP":
         // not simulated: the server's answer when nothing changes
         this.later({ type: "PU", updates: [this.pu(me)] });

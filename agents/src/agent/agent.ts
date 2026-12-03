@@ -1034,6 +1034,10 @@ export class Agent implements TurnAgent<TurnPlan> {
         }
         case "jump":
           return b.jump();
+        case "emote":
+          return await b.emote(a.name ?? "");
+        case "command":
+          return await b.command(a.name ?? "");
         case "say":
           // accepted as an action too ({"type":"say","text":...}); speech is the whole turn.
           // Without text, the reply's top-level "say" carried the words (already spoken)
@@ -1144,6 +1148,7 @@ function describeAction(a: Action): string {
   if (a.type === "search") return `search "${a.what ?? ""}"`;
   // the reply's top-level "say" carried the words (recorded on its own)
   if (a.type === "say") return a.text ? `say "${a.text}"` : "(no other action)";
+  if (a.type === "emote" || a.type === "command") return `${a.type} ${a.name ?? "?"}`;
   const worn = a.worn !== undefined ? ` worn ${a.worn}` : "";
   const item = a.item ? ` "${a.item}"` : "";
   return `${a.type}${pos}${worn}${item}${who}`;

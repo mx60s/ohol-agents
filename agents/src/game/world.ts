@@ -249,7 +249,7 @@ export interface TriedNothing {
  */
 export interface SeenEvent {
   t: number;
-  kind: "view" | "born" | "died" | "baby" | "named" | "did" | "tried" | "ate" | "animal_seen" | "animal_move" | "wounded";
+  kind: "view" | "born" | "died" | "baby" | "named" | "did" | "tried" | "ate" | "animal_seen" | "animal_move" | "wounded" | "emote" | "wiggle";
   text: string;
   people: (Player | { id: number })[];
   /** a later event with the same key within a turn replaces this one */
@@ -315,6 +315,20 @@ export function compassWord(from: [number, number], to: [number, number]): strin
   const ew = Math.abs(dx) * 2 >= Math.abs(dy) ? (dx > 0 ? "east" : dx < 0 ? "west" : "") : "";
   return ns + ew;
 }
+
+/**
+ * Emote names by the server's emotion index (OneLifeData7 contentSettings/emotionWords.ini, in order;
+ * "/word" a player can send, "*word" the server sets: killEmotionIndex 16, victimEmotionIndex 15,
+ * victimTerrifiedEmotionIndex 27, homesick 28, home 19, refuseFood 30, starving 31, satisfied 32, ghost 39).
+ */
+export const EMOTE_NAMES = [
+  "happy", "mad", "angry", "sad", "devious", "joy", "blush", "yellow fever", "snow splat", "hubba", "ill", "yoohoo", "hmph", "love", "oreally", "shock",
+  "murder face", "chest tattoo", "pneumonia", "biome relief", "dehydration", "heat stroke", "back tattoo", "mouth tattoo", "head tattoo", "face tattoo", "stomach tattoo",
+  "terrified", "homesick", "spicy food", "refuse food", "starving", "satisfied", "headless", "point", "wait", "wave", "here", "upyours", "bodyless",
+];
+/** not shown: no face to show (33 headless, 39 bodyless: ghosts, off here); our own homesick/home cues are told as feelings */
+const EMOTES_HIDDEN = new Set([33, 39]);
+const EMOTES_SELF_TOLD = new Set([19, 28]);
 
 /** OHOL: everyone dies of old age at 60 */
 export const MAX_AGE = 60;
@@ -411,6 +425,10 @@ export class World {
   /** deaths and new fresh graves seen in the last moments, not linked yet */
   private pendingDeaths: { p: DeadPerson; x: number; y: number; t: number }[] = [];
   private pendingGraves: { x: number; y: number; t: number }[] = [];
+  /** the latest emote shown on each person (PE), when (World.now) */
+  lastEmote = new Map<number, { emot: number; t: number }>();
+  /** the emote we last asked for (Body.emote): its echo is not news to us */
+  private emoteSent: { emot: number; t: number } | null = null;
   /** who lies in each grave the server told us of (GO), and when (World.now) it said so */
   oldGraves = new Map<string, OldGrave & { t: number }>();
   /** graves asked about (GRAVE x y), so each is asked once while it stays */
@@ -725,6 +743,16 @@ export class World {
         // the server says whose body a new grave holds (the client keeps it for the grave's hover label)
         for (const g of m.graves) this.graveOf(g.x, g.y, g.id, now);
         break;
+      case "PE":
+        for (const e of m.emotes) this.seeEmote(e.id, e.emot, e.ttl ?? 0, now);
+        break;
+      case "BW":
+        // a baby on the ground wiggling (the client animates it)
+        for (const id of m.ids) {
+          const p = this.players.get(id);
+          if (p && id !== this.selfId && this.inSight(this.posOf(p, now), PEOPLE_RADIUS)) this.pushSeen("wiggle", "{0} wiggled on the ground", [this.snap(p)], `wiggle:${id}`);
+        }
+        break;
       case "GO":
         for (const g of m.graves) this.oldGraves.set(`${g.x},${g.y}`, { ...g, t: now });
         break;
@@ -768,6 +796,35 @@ export class World {
         out.push([x, y]);
       }
     return out;
+  }
+
+  /** Body: we asked for this emote just now */
+  noteEmoteSent(emot: number) {
+    this.emoteSent = { emot, t: this.now() };
+  }
+
+  /**
+   * PE: an emote on someone in view, as the client shows it on their face. -1 clears; ttl -2 is an
+   * old permanent one (a tattoo) sent as we arrive: not news. Our own: only what the server put on
+   * us (food refused, starving, terrified...), not the one we just asked for or the homesick cues.
+   */
+  private seeEmote(id: number, emot: number, ttl: number, now: number) {
+    if (emot < 0) {
+      this.lastEmote.delete(id);
+      return;
+    }
+    this.lastEmote.set(id, { emot, t: now });
+    if (ttl === -2 || EMOTES_HIDDEN.has(emot)) return;
+    const name = EMOTE_NAMES[emot] ?? `emote ${emot}`;
+    if (id === this.selfId) {
+      const asked = this.emoteSent && this.emoteSent.emot === emot && now - this.emoteSent.t < 3000;
+      if (asked || EMOTES_SELF_TOLD.has(emot)) return;
+      this.pushSeen("emote", `the "${name}" emote showed on {0}`, [{ id }], `emote:${id}`);
+      return;
+    }
+    const p = this.players.get(id);
+    if (!p || !this.inSight(this.posOf(p, now), PEOPLE_RADIUS)) return;
+    this.pushSeen("emote", `{0} made the "${name}" emote`, [this.snap(p)], `emote:${id}`);
   }
 
   /** Body: a walk was sent from `from` to `to` */

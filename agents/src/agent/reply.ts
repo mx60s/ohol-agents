@@ -18,6 +18,8 @@ export interface Action {
   item?: string;
   /** search: the words to look up ("" clears the last search) */
   what?: string;
+  /** emote: the emote word; command: the command word */
+  name?: string;
   /** drop / take_out: the container worn in this clothing slot (0 hat .. 5 backpack) instead of a tile */
   worn?: number;
 }
@@ -25,8 +27,20 @@ export interface Action {
 /** clothing slots as the server numbers them (protocol.txt SELF/SREMV) */
 export const WORN_SLOTS = ["hat", "tunic", "front shoe", "back shoe", "bottom", "backpack"];
 
+/**
+ * The emotes a player can send, by the server's emotion index (OneLifeData7 contentSettings/emotionWords.ini
+ * line order; allowedEmotRange 38 and forbiddenEmots leave these 19; the client sends "/word" as EMOT 0 0 i).
+ */
+export const EMOTES: Record<string, number> = {
+  happy: 0, mad: 1, angry: 2, sad: 3, devious: 4, joy: 5, blush: 6, hubba: 9, ill: 10, yoohoo: 11, hmph: 12, love: 13, oreally: 14, shock: 15,
+  point: 34, wait: 35, wave: 36, here: 37, upyours: 38,
+};
+
+/** The client's slash commands that ask the server something (LivingLifePage.cpp: /MOTHER, /LEADER, /PROPERTY, /ORDER, /UNFOLLOW). */
+export const COMMANDS: Record<string, string> = { MOTHER: "MOTH", LEADER: "LEAD", PROPERTY: "PROP", ORDER: "ORDR", UNFOLLOW: "UNFOL" };
+
 /** Required fields per action type (must match prompt.ts actionList). */
-const SPECS: Record<string, { need?: ("xy" | "person" | "item" | "slot" | "what")[]; craft?: boolean }> = {
+const SPECS: Record<string, { need?: ("xy" | "person" | "item" | "slot" | "what" | "name")[]; craft?: boolean }> = {
   use: { need: ["xy"] },
   drop: {},
   swap: { need: ["xy"] },
@@ -42,6 +56,8 @@ const SPECS: Record<string, { need?: ("xy" | "person" | "item" | "slot" | "what"
   jump: {},
   wait: {},
   search: { need: ["what"] },
+  emote: { need: ["name"] },
+  command: { need: ["name"] },
 };
 
 /**
@@ -351,6 +367,15 @@ export function sanitizeAction(v: unknown): Action | null {
     delete out.text;
     delete out.item;
   }
+  if (n === "emote" || n === "command") {
+    // the word: "name" (also "emote"/"command"/"what"/"text"), with or without the client's "/"
+    const raw = [a.name, a.emote, a.command, a.what, a.text].find((v) => typeof v === "string");
+    if (typeof raw === "string") {
+      const w = raw.trim().replace(/^\//, "").replace(/[^A-Za-z]/g, "");
+      if (w) out.name = n === "emote" ? w.toLowerCase() : w.toUpperCase();
+    }
+    delete out.text;
+  }
   if (n === "pick_up" || n === "pickup" || n === "take") type = out.person !== undefined && !xy ? "pick_up_baby" : "use";
   else if (ALIASES[n]) type = ALIASES[n];
   if (/^[a-z_]{1,24}$/.test(type) && (SPECS[type] || type === "say")) out.type = type;
@@ -459,6 +484,8 @@ function checkOne(raw: unknown, craft: boolean, topSay = false): { action: Actio
       return { error: `"${a.type}" needs "person": the number after # in the people list, or "x" and "y" of where the person stands; you did nothing` };
     if (need === "item" && !a.item) return { error: `"craft" needs "item": the name of the thing to make, e.g. "Sharp Stone"; you did nothing` };
     if (need === "what" && a.what === undefined) return { error: `"search" needs "what": the name of a thing, e.g. "Fire" ("" clears the last search); you did nothing` };
+    if (need === "name" && a.type === "emote" && !(a.name && a.name in EMOTES)) return { error: `"emote" needs "name": one of ${Object.keys(EMOTES).join(", ")}; you did nothing` };
+    if (need === "name" && a.type === "command" && !(a.name && a.name in COMMANDS)) return { error: `"command" needs "name": one of ${Object.keys(COMMANDS).join(", ")}; you did nothing` };
     if (need === "slot" && !(Number.isInteger(a.slot) && a.slot! >= 0 && a.slot! <= 5)) return { error: `"undress" needs "slot" 0-5; you did nothing` };
   }
   if (a.worn !== undefined && (a.type === "drop" || a.type === "take_out") && !(Number.isInteger(a.worn) && a.worn >= 0 && a.worn <= 5))

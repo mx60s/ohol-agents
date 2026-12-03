@@ -278,3 +278,16 @@ test("containers: take_out and use take an \"item\"; drop and take_out take \"wo
   assert.match(String(one({ type: "take_out" })), /needs numeric "x" and "y"/);
   assert.match(String(one({ type: "drop", worn: "pocket" })), /"worn" needs a clothing slot 0-5/);
 });
+
+test("emote and command actions: a known word (with or without '/'), else a reason", async () => {
+  const { checkActions } = await import("./reply.ts");
+  const one = (a: unknown) => {
+    const r = checkActions({ action: a }, false, 4);
+    return "error" in r ? r.error : r.steps[0];
+  };
+  assert.deepEqual(one({ type: "emote", name: "/WAVE" }), { type: "emote", name: "wave" });
+  assert.deepEqual(one({ type: "command", name: "mother" }), { type: "command", name: "MOTHER" });
+  assert.deepEqual(one({ type: "command", command: "/LEADER" }), { type: "command", name: "LEADER" });
+  assert.match(String(one({ type: "emote", name: "terrified" })), /"emote" needs "name": one of happy, mad, .* upyours/);
+  assert.match(String(one({ type: "command", name: "DIE" })), /"command" needs "name": one of MOTHER, LEADER, PROPERTY, ORDER, UNFOLLOW/);
+});

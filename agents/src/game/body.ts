@@ -6,6 +6,7 @@ import type { Connection } from "../protocol/connection.ts";
 import type { ObjStack } from "../protocol/types.ts";
 import type { TriedNothing, World } from "./world.ts";
 import { withArticle, type GameData } from "./gameData.ts";
+import { COMMANDS, EMOTES } from "../agent/reply.ts";
 
 type Pos = [number, number];
 
@@ -957,9 +958,41 @@ export class Body {
     return "wiggled out of their arms";
   }
 
-  emote(e: number): string {
-    this.send(`EMOT 0 0 ${e}`);
-    return "emoted";
+  /** Show an emote (EMOT 0 0 i, the client's "/word"); waits briefly for the server to show it (PE) */
+  async emote(word: string): Promise<string> {
+    const i = EMOTES[word];
+    if (i == null) return `unknown emote "${word}"`;
+    const me = this.world.self;
+    if (!me) return "no body";
+    const since = this.world.now();
+    this.world.noteEmoteSent(i);
+    this.send(`EMOT 0 0 ${i}`);
+    const wall0 = Date.now();
+    while (Date.now() - wall0 < 1500) {
+      await sleep(100);
+      const e = this.world.lastEmote.get(me.id);
+      if (e && e.emot === i && e.t >= since) return `you made the "${word}" emote; people near you see it`;
+    }
+    // server.cpp EMOT: ignored while emotes are frozen or after too many in a short window (cooldown)
+    return `emote "${word}": nothing happened (too many emotes in a short time are ignored for a while)`;
+  }
+
+  /**
+   * One of the client's slash commands (MOTHER, LEADER, PROPERTY, ORDER, UNFOLLOW): sends it and
+   * waits for the server's answer (a pointer line or notice, World.heard), which it returns.
+   */
+  async command(name: string): Promise<string> {
+    const verb = COMMANDS[name];
+    if (!verb) return `unknown command "${name}"`;
+    const before = new Set(this.world.heard);
+    this.send(`${verb} 0 0`);
+    const wall0 = Date.now();
+    while (Date.now() - wall0 < 2500) {
+      await sleep(100);
+      const fresh = this.world.heard.filter((h) => h.notice && !before.has(h));
+      if (fresh.length) return `/${name}: ${fresh.map((h) => h.text).join(" ")}`;
+    }
+    return name === "ORDER" ? `/${name}: no order to repeat` : `/${name}: no answer`;
   }
 }
 
