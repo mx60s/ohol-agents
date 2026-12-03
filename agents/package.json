@@ -8,7 +8,8 @@
     "start": "tsx src/main.ts",
     "probe": "tsx src/tools/probe.ts",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test \"src/**/*.test.ts\""
+    "test": "tsx --test \"src/**/*.test.ts\"",
+    "parity-probe": "tsx src/tools/parity-probe.ts"
   },
   "engines": {
     "node": ">=22"

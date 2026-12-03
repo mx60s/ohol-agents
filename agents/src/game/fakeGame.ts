@@ -137,9 +137,14 @@ export class FakeGame {
         const target = this.tile(x, y);
         const t = this.gd.transition(me.held > 0 ? me.held : 0, target);
         let changed = true;
+        const box = this.gd.get(target);
         if (t && me.held >= 0) {
           me.held = t.newActor;
           this.setTile(x, y, t.newTarget > 0 ? t.newTarget : 0);
+        } else if (me.held > 0 && box && box.numSlots > 0 && (this.contents.get(`${x},${y}`) ?? []).length < box.numSlots) {
+          // server.cpp USE with something in hand on a container: add it (no swap)
+          this.contents.set(`${x},${y}`, [...(this.contents.get(`${x},${y}`) ?? []), me.held]);
+          me.held = 0;
         } else if (me.held === 0 && target && !this.gd.isPermanent(target)) {
           me.held = target;
           this.setTile(x, y, 0);

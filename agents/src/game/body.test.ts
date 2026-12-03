@@ -573,3 +573,17 @@ test("emotes and commands: EMOT 0 0 i by name, confirmed by the server's PE; MOT
   assert.equal(await body.command("PROPERTY"), "/PROPERTY: NO PROPERTY");
   assert.equal(g.sent.at(-1), "PROP 0 0");
 });
+
+test("drop into a container that already holds something adds it (USE, the client's plain click), not DROP's swap mode", async () => {
+  const BASKET = gd.idByName("Basket")!, STONE = gd.idByName("Stone")!, BERRY = gd.idByName("Gooseberry")!;
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 30, held: BERRY, female: true });
+  g.setTile(1, 0, BASKET);
+  g.contents.set("1,0", [STONE]);
+  g.start();
+  const body = new Body(g.conn, g.world, gd);
+  const r = await body.drop(1, 0);
+  assert.equal(g.sent.at(-1), `USE 1 0 ${BASKET}`);
+  assert.deepEqual(g.world.objAt(1, 0).contained.map((c) => c.id), [STONE, BERRY], r);
+  assert.equal(g.world.self!.held.id, 0);
+});

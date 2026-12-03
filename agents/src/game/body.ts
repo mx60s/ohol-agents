@@ -515,7 +515,11 @@ export class Body {
     const heldId = this.world.self?.held.id ?? 0;
     const there = this.world.objAt(x, y).id;
     this.lastDrop = { at: [x, y], there };
-    const r = await this.act(`DROP ${x} ${y} -1`, x, y);
+    // into a container that already holds something: the client's plain click (USE), which adds; DROP there is
+    // the client's right-click "swap mode" (server.cpp addHeldToContainer inSwap) and trades with an item inside
+    const into = heldId > 0 ? this.gd.get(there) : undefined;
+    const add = !!into && into.numSlots > 0 && this.world.objAt(x, y).contained.length > 0 && !this.gd.transition(heldId, there);
+    const r = await this.act(add ? `USE ${x} ${y} ${there}` : `DROP ${x} ${y} -1`, x, y);
     if (Body.unchanged(r)) this.noteNoop({ kind: "drop", x, y, held: heldId, target: there });
     const out = this.summarize("drop", x, y, r) + moved;
     // server.cpp DROP: an item goes only onto an empty tile or into a container with room
