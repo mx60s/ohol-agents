@@ -870,3 +870,17 @@ test("HEARD: reading aloud is shown as reading, with the map's place and age; ot
   assert.match(obs, /speech from the Big Hard Rock at \(2, 2\): "HELLO FROM AFAR"/);
   assert.doesNotMatch(obs, /you: ":/, "never shown as our own speech");
 });
+
+test("writing: the prompt states it as a fact; things that can be written on or carry writing are marked, in hand and in view", () => {
+  const p = buildSystemPrompt(clock, { craft: false });
+  assert.match(p, /Some things can be written on: what you say while holding one is written on it\. Picking up a thing with writing, or touching a fixed one, makes you read it aloud\./);
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 30, held: id("Blank Paper with Charcoal"), female: false });
+  g.setTile(2, 0, id("Paper with Charcoal Writing"));
+  g.setTile(0, 3, id("Stone"));
+  g.start();
+  const obs = buildObservation(g.world, gd, { recipeHints: false, history: [], pastLifeNotes: [], goal: null });
+  assert.match(obs, /^Holding: Blank Paper with Charcoal \(can be written on\)\./m);
+  assert.match(obs, /^- Paper with Charcoal Writing \(has writing\): \(2, 0\)$/m);
+  assert.match(obs, /^- Stone: \(0, 3\)$/m);
+});

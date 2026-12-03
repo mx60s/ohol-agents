@@ -240,7 +240,7 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
   const cond = conditionLine(w, gd, me, clock);
   if (cond) L.push(cond);
   const heldTimer = me.held.id > 0 && w.heldSince && !gd.condition(me.held.id) ? decayTimer(gd, me.held.id, w.heldSince, now, clock) : null;
-  L.push(`Holding: ${heldText(w, gd, me, pv)}${heldTimer ? ` (${heldTimer})` : ""}. Wearing: ${worn.length ? worn.join(", ") : "nothing"}.`);
+  L.push(`Holding: ${heldText(w, gd, me, pv)}${me.held.id > 0 ? writingMark(gd, me.held.id) : ""}${heldTimer ? ` (${heldTimer})` : ""}. Wearing: ${worn.length ? worn.join(", ") : "nothing"}.`);
   // your own baby in your arms without a name: ask for it (the user's rule: mothers name their babies)
   // your own nameless baby in your arms or within 3 tiles: ask for the name (naming works held or nearby)
   const unnamedOwn = [...w.players.values()].find((b) => b.id !== me.id && !b.name && !w.names.get(b.id) && b.ancestors[0] === me.id && (me.held.id === -b.id || dist(w.posOf(me, now), w.posOf(b, now)) <= 3));
@@ -249,7 +249,7 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
   if (age < 20) L.push(`Speech: at your age you can say at most ${sayLimit(age)} letters.`);
   if (w.craving) L.push(`Craving: ${gd.name(w.craving)} (bonus food if eaten).`);
   const under = w.objAt(pos[0], pos[1]);
-  if (under.id) L.push(`Under you: ${thingName(w, gd, pv, pos[0], pos[1])}.`);
+  if (under.id) L.push(`Under you: ${thingName(w, gd, pv, pos[0], pos[1])}${writingMark(gd, under.id)}.`);
 
   // --- resources: water, warmth, food
   L.push(...resourceLines(w, gd, pos, o.foodSources ?? [], now, clock));
@@ -328,7 +328,7 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
     for (let dx = -VIEW_RADIUS; dx <= VIEW_RADIUS; dx++) {
       const c = w.cell(pos[0] + dx, pos[1] + dy);
       if (!c || !c.obj.id) continue;
-      const name = thingName(w, gd, pv, pos[0] + dx, pos[1] + dy);
+      const name = thingName(w, gd, pv, pos[0] + dx, pos[1] + dy) + writingMark(gd, c.obj.id);
       const d = Math.max(Math.abs(dx), Math.abs(dy));
       const g = groups.get(name) ?? { d, pos: [] };
       g.d = Math.min(g.d, d);
@@ -449,6 +449,12 @@ export function mapMarkText(w: World, pos: [number, number], m: MapMark): string
 export function locationSpeaker(w: World, gd: GameData, x: number, y: number): string {
   const id = w.objAt(x, y).id;
   return `speech from ${id > 0 ? `the ${gd.name(id)}` : "a spot"} at (${x}, ${y})`;
+}
+
+/** " (can be written on)" / " (has writing)" from the game data's &writable / &written tags; "" otherwise */
+export function writingMark(gd: GameData, id: number): string {
+  const o = id > 0 ? gd.get(id) : undefined;
+  return o?.writable ? " (can be written on)" : o?.written ? " (has writing)" : "";
 }
 
 /** The notes as shown: heading lines ("What worked:") as they are, facts as "- fact". */

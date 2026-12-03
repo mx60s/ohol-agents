@@ -499,3 +499,26 @@ test("names take a/an by their first letter", () => {
   assert.equal(withArticle("Stone"), "a Stone");
   assert.equal(withArticle("orange tulip"), "an orange tulip");
 });
+
+test("writing: saying words while holding a writable thing reports what was written; a map also marks the spot and cuts the words to fit 127", () => {
+  const paper = gd.idByName("Blank Paper with Charcoal")!;
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 4, y: -3, age: 30, held: paper, female: true });
+  g.start();
+  const body = new Body(g.conn, g.world, gd);
+  assert.equal(body.say("berries by the pond"), `said "BERRIES BY THE POND"; it was written on the Blank Paper with Charcoal`);
+  assert.equal(g.sent.at(-1), "SAY 0 0 BERRIES BY THE POND");
+  // the say limit applies first (age 30: 73 letters); the map's mark (" *map 4 -3 <time>", 21 characters) still fits in 127,
+  // as it does at any age (the say limit is at most 88), so the words are never cut for it
+  const map = gd.idByName("Blank Map with Charcoal")!;
+  g.world.self!.held = { id: map, contained: [] };
+  const r = body.say("A".repeat(100));
+  assert.equal(r, `said "${"A".repeat(sayLimit(30))}" (cut off: at your age you can only say ${sayLimit(30)} letters); it was written on the Blank Map with Charcoal with this spot (4, -3) marked`);
+  assert.ok(sayLimit(60) + ` *map -100000 -100000 ${Math.floor(Date.now() / 1000)}`.length <= 127);
+  // nothing writable in hand: plain speech
+  g.world.self!.held = { id: 0, contained: [] };
+  assert.equal(body.say("hello"), `said "HELLO"`);
+  // already written on: speech only (the written form is not &writable)
+  g.world.self!.held = { id: gd.idByName("Written Paper")!, contained: [] };
+  assert.equal(body.say("hello"), `said "HELLO"`);
+});

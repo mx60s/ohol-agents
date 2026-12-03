@@ -11,6 +11,8 @@ type Pos = [number, number];
 const DIRS8: Pos[] = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
 const DIRS4: Pos[] = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const CLOTHING_SLOTS = ["hat", "tunic", "front shoe", "back shoe", "bottom", "backpack"];
+/** server map.h MAP_METADATA_LENGTH - 1: the most characters a written thing holds */
+export const WRITING_MAX = 127;
 /** server.cpp minPickupBabyAge */
 const MIN_PICKUP_BABY_AGE = 10;
 /** server.cpp babyAge: only someone younger than this can be picked up */
@@ -833,11 +835,32 @@ export class Body {
     const s = this.world.self;
     const limit = s ? sayLimit(this.world.currentAge(s)) : 10;
     this.send(`SAY 0 0 ${clean}`);
+    const wrote = this.writtenNote(clean.slice(0, limit));
     const nums = lostNumbers ? " (numbers can't be spoken: they were left out)" : "";
     // server.cpp: "ORDER," is an order only from someone with followers (FW, as the observation's "Your followers")
     const followers = s ? [...this.world.leaders.values()].filter((l) => l === s.id).length : 0;
     const order = /^ORDER,/.test(clean) && !followers ? " (you have no followers: it was heard as plain speech, not as an order)" : "";
-    return clean.length > limit ? `said "${clean.slice(0, limit)}" (cut off: at your age you can only say ${limit} letters)${nums}${order}` : `said "${clean}"${nums}${order}`;
+    return (clean.length > limit ? `said "${clean.slice(0, limit)}" (cut off: at your age you can only say ${limit} letters)${nums}${order}` : `said "${clean}"${nums}${order}`) + wrote;
+  }
+
+  /**
+   * Speaking while holding a writable thing writes the words on it (server.cpp SAY: held object
+   * &writable with no writing yet, words shorter than MAP_METADATA_LENGTH 128; a +map thing also
+   * stores " *map x y time" and the words are cut to fit 127 in all). What that stores, as a result
+   * suffix; "" when nothing is written.
+   */
+  private writtenNote(said: string): string {
+    const s = this.world.self;
+    const o = s && s.held.id > 0 ? this.gd.get(s.held.id) : undefined;
+    if (!s || !o?.writable || said.length >= WRITING_MAX + 1) return "";
+    let text = said;
+    let where = "";
+    if (/\+map/.test(o.name)) {
+      const mark = ` *map ${s.x} ${s.y} ${Math.floor(Date.now() / 1000)}`;
+      if (text.length + mark.length > WRITING_MAX) text = text.slice(0, Math.max(0, WRITING_MAX - mark.length));
+      where = ` with this spot (${s.x}, ${s.y}) marked`;
+    }
+    return `; it was written on the ${this.gd.name(o.id)}${where}${text !== said ? ` (only "${text}" fit)` : ""}`;
   }
 
   /** Baby: jump out of arms / wiggle. */

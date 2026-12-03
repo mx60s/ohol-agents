@@ -134,6 +134,8 @@ You can say whatever you want; people within ${SPEECH_RADIUS_TILES} tiles of you
 Phrases with YOU act on the nearest person; a name instead acts on that person (I FOLLOW LUNA EMBER).
 Name yourself as soon as you appear as an Eve, and name each baby you have while you hold it or stand next to it.
 
+Some things can be written on: what you say while holding one is written on it. Picking up a thing with writing, or touching a fixed one, makes you read it aloud.
+
 Everyone wears a unique flower in their hair that others can see.
 
 These are only the basics. Everything else about this world is yours to discover.
