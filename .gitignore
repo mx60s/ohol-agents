@@ -2,7 +2,8 @@
 .env
 .env.*
 !.env.example
-node_modules/
+# also a node_modules symlink (a worktree sharing another checkout's packages)
+node_modules
 .ohol-build/
 .ohol-run/
 dist/
