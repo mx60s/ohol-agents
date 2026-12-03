@@ -352,3 +352,10 @@ test("GO: who lies in a grave, in the server's format (server.cpp GRAVE: name wi
   assert.deepEqual(nobody, { type: "GO", graves: [{ x: 1, y: 2, id: 0, displayId: 0, yearsDead: -1, name: null, ancestors: [], eveId: null }] });
   assert.equal(parseMessage(raw("GO", ["1 2"])).type, "OTHER");
 });
+
+test("MN, RR and FD: monument calls, rocket rides and flight landings (were dropped as OTHER)", () => {
+  assert.deepEqual(parseMessage(raw("MN", ["-120 450 4998"])), { type: "MN", x: -120, y: 450, id: 4998 });
+  assert.deepEqual(parseMessage(raw("RR", ["7 4996"])), { type: "RR", playerId: 7, objectId: 4996 });
+  assert.deepEqual(parseMessage(raw("FD", ["7 30 -40"])), { type: "FD", playerId: 7, x: 30, y: -40 });
+  assert.equal(parseMessage(raw("MN", ["1 2"])).type, "OTHER");
+});

@@ -6,6 +6,7 @@ import { gunzipSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import type { ObjStack } from "../protocol/types.ts";
+import { OBS_LEGACY } from "../config.ts";
 
 export interface GameObject {
   id: number;
@@ -81,7 +82,7 @@ export class GameData {
     const cached = this.nameCache.get(id);
     if (cached) return cached;
     const o = this.objects.get(id);
-    let n = o ? cleanName(o.name) + this.clashSuffix(id) + (o.name.split("#")[1]?.trim() === "Branch" ? " (with branch)" : "") : `object ${id}`;
+    let n = o ? cleanName(o.name) + this.clashSuffix(id) + (o.name.split("#")[1]?.trim() === "Branch" ? " (with branch)" : "") + this.stageSuffix(o) : `object ${id}`;
     if (o && o.parent && o.useIndex >= 0 && o.numUses <= 1) {
       // use dummy: name comes from parent; show uses left
       const p = this.objects.get(o.parent);
@@ -118,6 +119,28 @@ export class GameData {
     return this.clashCache.get(id) ?? "";
   }
   private clashCache: Map<number, string> | null = null;
+
+  /**
+   * " (#1.2)": the stage number in a description comment ("Unstable Bell Tower Base#1.2",
+   * "Newcomen Tower Foundation# 3", "Shot Grizzly Bear#2") when other objects share the name, so
+   * stages and states that look different in the client are told apart (the hover label strips the
+   * comment; the sprite shows the progress). Off with OBS_LEGACY=1.
+   */
+  private stageSuffix(o: GameObject): string {
+    if (OBS_LEGACY || (o.parent && o.useIndex >= 0)) return "";
+    const m = /^\s*(\d+(?:\.\d+)?)(?:\s|$)/.exec(o.name.split("#")[1] ?? "");
+    if (!m) return "";
+    if (!this.nameCounts) {
+      this.nameCounts = new Map();
+      for (const x of this.objects.values()) {
+        if (x.parent && x.useIndex >= 0) continue;
+        const k = cleanName(x.name).toLowerCase();
+        this.nameCounts.set(k, (this.nameCounts.get(k) ?? 0) + 1);
+      }
+    }
+    return (this.nameCounts.get(cleanName(o.name).toLowerCase()) ?? 0) > 1 ? ` (#${m[1]})` : "";
+  }
+  private nameCounts: Map<string, number> | null = null;
 
   /** "Basket containing 3 Gooseberry, Wild Carrot" */
   describeStack(s: ObjStack): string {

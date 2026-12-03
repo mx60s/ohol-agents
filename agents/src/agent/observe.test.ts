@@ -980,3 +980,29 @@ test("people: what others wear is listed (visible on their body)", () => {
   const obs = buildObservation(g.world, gd, { recipeHints: false, history: [], pastLifeNotes: [], goal: null });
   assert.match(obs, /^- #2 .* 2 away, wearing Reed Skirt, Backpack$/m);
 });
+
+test("endgame: the launch site's arrow (MN, labelled as the client labels it), a rocket ride, a landing, the nearPop notice, and stage numbers", () => {
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 2, x: 3, y: 0, age: 30, held: 0, female: true });
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 30, held: 0, female: false });
+  g.start();
+  const w = g.world;
+  w.handle({ type: "MS", text: "ORBITAL ALIGNMENT WITH ANOTHER PLANET DETECTED. / ROCKET CONSTRUCTION LOCATION IDENTIFIED." });
+  w.handle({ type: "MN", x: -120, y: 450, id: 4998 });
+  w.handle({ type: "RR", playerId: 2, objectId: 4996 });
+  w.handle({ type: "PS", says: [{ id: 1, isCurse: false, text: "+NEED FIVE OTHER PLAYERS NEARBY+" }] });
+  w.handle({ type: "FD", playerId: 2, x: 5, y: 5 });
+  const obs = buildObservation(w, gd, { recipeHints: false, history: [], pastLifeNotes: [], goal: null });
+  assert.match(obs, /^Arrow labelled "LNCH": points to \(-120, 450\), 450 tiles N\.$/m);
+  assert.match(obs, /#2 \(no name, woman, 30\) rode the rocket$/m);
+  assert.match(obs, /#2 \(no name, woman, 30\) landed at \(5, 5\)$/m);
+  assert.match(obs, /notice from the game: "NEED FIVE OTHER PLAYERS NEARBY"/);
+  assert.match(obs, /notice from the game: "ORBITAL ALIGNMENT WITH ANOTHER PLANET DETECTED/);
+  w.handle({ type: "MN", x: 10, y: 10, id: id("Bell Tower") });
+  assert.match(buildObservation(w, gd, { recipeHints: false, history: [], pastLifeNotes: [], goal: null }), /^Arrow labelled "BELL": points to \(10, 10\)/m, "one arrow at a time: the latest call");
+  // numbered stages are told apart (the sprite shows progress; the hover strips the comment)
+  assert.equal(gd.name(815), "Unstable Bell Tower Base (#1.2)");
+  assert.equal(gd.name(833), "Stable Bell Tower Base (#6)");
+  assert.equal(gd.name(2231), "Newcomen Tower Foundation (#3)");
+  assert.equal(gd.name(814), "Half Bell Tower Base", "no number, no suffix");
+});

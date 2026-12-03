@@ -296,6 +296,24 @@ function parseInner(raw: RawMessage): ServerMessage {
       return { type: "FW", follows: lines.map(parseFollow) };
     case "GV":
       return { type: "GV", graves: lines.map(parseGrave) };
+    case "MN": {
+      // x y o_id (protocol.txt MONUMENT_CALL)
+      const f = tokens(lines);
+      if (f.length < 3) throw new Error(`MN has ${f.length} fields, need 3`);
+      return { type: "MN", x: int(f[0]), y: int(f[1]), id: int(f[2]) };
+    }
+    case "RR": {
+      // p_id rocket_object_id (server.cpp startAHAPGrant)
+      const f = tokens(lines);
+      if (f.length < 2) throw new Error(`RR has ${f.length} fields, need 2`);
+      return { type: "RR", playerId: int(f[0]), objectId: int(f[1]) };
+    }
+    case "FD": {
+      // p_id x y (protocol.txt FLIGHT_DEST)
+      const f = tokens(lines);
+      if (f.length < 3) throw new Error(`FD has ${f.length} fields, need 3`);
+      return { type: "FD", playerId: int(f[0]), x: int(f[1]), y: int(f[2]) };
+    }
     case "GO":
       return { type: "GO", graves: lines.filter((l) => l.trim()).map(parseOldGrave) };
     case "LR": {

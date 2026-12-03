@@ -251,7 +251,7 @@ export interface TriedNothing {
  */
 export interface SeenEvent {
   t: number;
-  kind: "view" | "born" | "died" | "baby" | "named" | "did" | "tried" | "ate" | "animal_seen" | "animal_move" | "wounded" | "emote" | "wiggle";
+  kind: "view" | "born" | "died" | "baby" | "named" | "did" | "tried" | "ate" | "animal_seen" | "animal_move" | "wounded" | "emote" | "wiggle" | "rocket" | "flight";
   text: string;
   people: (Player | { id: number })[];
   /** a later event with the same key within a turn replaces this one */
@@ -450,6 +450,12 @@ export class World {
   /** deaths and new fresh graves seen in the last moments, not linked yet */
   private pendingDeaths: { p: DeadPerson; x: number; y: number; t: number }[] = [];
   private pendingGraves: { x: number; y: number; t: number }[] = [];
+  /**
+   * The latest monument call (MN): where the client's second arrow points and its label word
+   * (LivingLifePage.cpp: "LNCH" for a +rocketArrow object, "HELL" for +hellArrow, else "BELL").
+   * One at a time; a child inherits its mother's (the server resends it).
+   */
+  monument: { x: number; y: number; id: number; label: string } | null = null;
   /** the latest emote shown on each person (PE), when (World.now) */
   lastEmote = new Map<number, { emot: number; t: number }>();
   /** the emote we last asked for (Body.emote): its echo is not news to us */
@@ -788,6 +794,31 @@ export class World {
           if (p && id !== this.selfId && this.inSight(this.posOf(p, now), PEOPLE_RADIUS)) this.pushSeen("wiggle", "{0} wiggled on the ground", [this.snap(p)], `wiggle:${id}`);
         }
         break;
+      case "MN": {
+        if (OBS_LEGACY) break;
+        const raw = this.gd.get(m.id)?.name ?? "";
+        this.monument = { x: m.x, y: m.y, id: m.id, label: /\+rocketArrow/.test(raw) ? "LNCH" : /\+hellArrow/.test(raw) ? "HELL" : "BELL" };
+        break;
+      }
+      case "RR": {
+        // the server shows every player the launch
+        if (OBS_LEGACY) break;
+        const p = this.players.get(m.playerId);
+        this.pushSeen("rocket", `{0} rode the rocket`, [p ? this.snap(p) : { id: m.playerId }]);
+        break;
+      }
+      case "FD": {
+        // a flight landed: the person is there now (no walk)
+        const p = this.players.get(m.playerId);
+        if (p) {
+          p.x = m.x;
+          p.y = m.y;
+          p.moving = false;
+          p.move = undefined;
+          if (!OBS_LEGACY && p.id !== this.selfId && this.inSight([m.x, m.y], PEOPLE_RADIUS)) this.pushSeen("flight", `{0} landed at (${m.x}, ${m.y})`, [this.snap(p)]);
+        }
+        break;
+      }
       case "GO":
         for (const g of m.graves) this.oldGraves.set(`${g.x},${g.y}`, { ...g, t: now });
         break;

@@ -230,6 +230,8 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
   if (!me.name) L.push(isEve ? `You have no name yet, and neither does your family: name yourself and your family now, this turn, by saying "I AM <FIRST NAME> <FAMILY NAME>" (once only; your children carry the family name).${o.takenSurnames?.length ? ` Family names already taken (pick a new one): ${takenList(o.takenSurnames)}.` : ""}` : `No name yet; usually your mother names you.`);
   if (o.goal) L.push(`Your current goal${goalAge(o.goalSetAt, now, clock)}: ${o.goal}`);
   L.push(homeLine(w, pos, isEve));
+  // the client's second arrow, set by the latest monument call (a Bell Tower rung, the rocket launch site found)
+  if (PARITY && w.monument) L.push(`Arrow labelled "${w.monument.label}": points to (${w.monument.x}, ${w.monument.y}), ${direction(pos, [w.monument.x, w.monument.y])}.`);
   if (w.homesick) L.push(HOMESICK_LINE);
 
   // --- body state

@@ -172,6 +172,12 @@ export type ServerMessage =
   | { type: "FW"; follows: Follow[] }
   | { type: "GV"; graves: Grave[] }
   | { type: "GO"; graves: OldGrave[] }
+  /** a monument call (Bell Tower rung, launch site placed, rocket countdown): the client's labelled arrow */
+  | { type: "MN"; x: number; y: number; id: number }
+  /** someone rides a rocket (the client plays the launch) */
+  | { type: "RR"; playerId: number; objectId: number }
+  /** someone's flight landed at x,y */
+  | { type: "FD"; playerId: number; x: number; y: number }
   | { type: "LR"; toolIds: number[] }
   /** a server notice to this player (tool slots, inheritance, property...); "_" = space, "**" = line break */
   | { type: "MS"; text: string }
