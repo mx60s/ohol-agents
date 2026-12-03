@@ -367,6 +367,10 @@ export class World {
   heat = 0.5;
   foodTime = 0;
   yumBonus = 0;
+  /** FX yum_multiplier: the yum chain the client shows on its "Nx" slip (unique foods in a row, minus one) */
+  yumMultiplier = 0;
+  /** PU held_yum for our own held food: the client's YUM slip (else MEH for food) */
+  heldYum = false;
   /** when (World.now) food or yum bonus last went down: the server's next drain is foodTime after it */
   foodDropAt: number | null = null;
   /** our own living children, last seen position and time (see ChildRecord) */
@@ -692,6 +696,7 @@ export class World {
         this.food = m.food.food;
         this.foodCapacity = m.food.capacity;
         this.yumBonus = m.food.yumBonus;
+        this.yumMultiplier = m.food.yumMultiplier;
         break;
       case "HX":
         this.heat = m.heat.heat;
@@ -1029,6 +1034,7 @@ export class World {
       p.moving = false;
     }
     if (u.id === this.selfId) {
+      this.heldYum = u.heldYum;
       if (!this.birthPos) this.birthPos = [u.x, u.y];
       if (u.doneMovingSeq > 0) this.doneMovingSeq = u.doneMovingSeq;
       if (u.forced) this.forcedPos = [u.x, u.y];

@@ -92,7 +92,7 @@ export class FakeGame {
   }
 
   private fx(lastAteId = 0): ServerMessage {
-    return { type: "FX", food: { food: this.food, capacity: this.cap, lastAteId, lastAteFillMax: 0, moveSpeed: 3.75, responsibleId: -1, yumBonus: 0, yumMultiplier: 1 } };
+    return { type: "FX", food: { food: this.food, capacity: this.cap, lastAteId, lastAteFillMax: 0, moveSpeed: 3.75, responsibleId: -1, yumBonus: 0, yumMultiplier: 0 } };
   }
 
   private later(...msgs: ServerMessage[]) {

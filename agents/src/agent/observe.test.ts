@@ -936,3 +936,18 @@ test("emotes seen: others' emotes and what the server shows on them; on us only 
   assert.doesNotMatch(seen, /homesick|tattoo/);
   assert.match(seen, /#3 \(no name, baby boy, 0\.5\) wiggled on the ground$/m);
 });
+
+test("yum: the client's slips as text: bonus food stored, the chain's Nx, and YUM or MEH on food in hand", () => {
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 30, held: id("Gooseberry"), female: false });
+  g.start();
+  const w = g.world;
+  let obs = buildObservation(w, gd, { recipeHints: false, history: [], pastLifeNotes: [], goal: null });
+  assert.doesNotMatch(obs, /Bonus food|Yum chain/, "nothing before any yum");
+  assert.match(obs, /^Holding: Gooseberry \(MEH\)\./m);
+  w.handle({ type: "FX", food: { food: 12, capacity: 20, lastAteId: 0, lastAteFillMax: 0, moveSpeed: 3.75, responsibleId: -1, yumBonus: 3, yumMultiplier: 4 } });
+  w.handle({ type: "PU", updates: [{ id: 1, displayId: 347, facing: 0, action: false, actionTarget: [0, 0], held: { id: id("Gooseberry"), contained: [] }, heldOriginValid: false, heldOrigin: [0, 0], heldTransitionSourceId: 0, heat: 0.5, doneMovingSeq: 0, forced: false, x: 0, y: 0, age: 30, ageRate: 60, moveSpeed: 3.75, clothing: [], justAte: false, lastAteId: 0, responsibleId: -1, heldYum: true, heldLearned: false }] });
+  obs = buildObservation(w, gd, { recipeHints: false, history: [], pastLifeNotes: [], goal: null });
+  assert.match(obs, /^Bonus food stored: \+3\. Yum chain: 4x\.$/m);
+  assert.match(obs, /^Holding: Gooseberry \(YUM\)\./m);
+});
