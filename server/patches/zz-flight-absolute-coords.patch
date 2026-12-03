@@ -1,0 +1,29 @@
+MTS patch: absolute coordinates after a flight too. Applies after the
+other patches (name order; hence the zz- prefix).
+
+absolute-coords.patch zeroes every player's birth offset at birth, so all
+clients get absolute world coordinates. A flight's landing resets the
+offset to the landing spot (server.cpp: "their landing position becomes
+their new 0,0"), so after a flight everything sent to that player would be
+relative to the landing spot and the agents' map would mix two frames.
+This keeps the offset at 0 there as well. No setting: it only changes the
+coordinate frame, which the agents depend on.
+
+diff --git a/server/server.cpp b/server/server.cpp
+index 661e74a..3fca476 100644
+--- a/server/server.cpp
++++ b/server/server.cpp
+@@ -31741,6 +31741,13 @@ int main( int inNumArgs, const char **inArgs ) {
+                                 // assumption.
+                                 nextPlayer->birthPos.x = nextPlayer->xs;
+                                 nextPlayer->birthPos.y = nextPlayer->ys;
++
++                                // MTS patch: keep absolute coordinates after
++                                // a flight too (absolute-coords.patch zeroes
++                                // the offset at birth; landing reset it)
++                                nextPlayer->birthPos.x = 0;
++                                nextPlayer->birthPos.y = 0;
++
+                                 nextPlayer->heldOriginX = nextPlayer->xs;
+                                 nextPlayer->heldOriginY = nextPlayer->ys;
+                                 
