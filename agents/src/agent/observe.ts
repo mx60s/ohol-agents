@@ -4,7 +4,7 @@
 // Order: what changes rarely first (identity, home), what changes every turn
 // last, so consecutive prompts share a long prefix. Durations are in turns.
 
-import { HOMESICK_LINE, VIEW_RADIUS, PEOPLE_RADIUS, type MapMark, type World, type Player, type Since, type SeenEvent } from "../game/world.ts";
+import { HOMESICK_LINE, STOCK_SECONDS_PER_YEAR, VIEW_RADIUS, PEOPLE_RADIUS, type MapMark, type World, type Player, type Since, type SeenEvent } from "../game/world.ts";
 import { withArticle, type GameData } from "../game/gameData.ts";
 import type { OldGrave } from "../protocol/types.ts";
 import { DEFAULT_FOOD_BONUS_S, drainSecondsPerPip, newbornWindowSeconds } from "./prompt.ts";
@@ -453,11 +453,11 @@ export function thingName(w: World, gd: GameData, pv: PeopleView, x: number, y: 
 /**
  * " (a map: it marks (3, -4), 12 tiles NE; made 2 years ago)": the client's arrow and its
  * "N METERS AWAY - MADE N YEARS AGO" (LivingLifePage.cpp, *map in our own speech).
- * Years as the client counts them: the map's age over our seconds per year, rounded down; none under 1.
+ * Years rounded down, none under 1. The server stamps maps with Time::timeSec(), which
+ * time-scale.patch makes game seconds, so the age is game seconds: 60 per year at any TIME_SCALE.
  */
-export function mapMarkText(w: World, pos: [number, number], m: MapMark): string {
-  const rate = w.self?.ageRate ?? 0;
-  const years = m.ageS != null && rate > 0 ? Math.floor(m.ageS / rate) : 0;
+export function mapMarkText(_w: World, pos: [number, number], m: MapMark): string {
+  const years = m.ageS != null ? Math.floor(m.ageS / STOCK_SECONDS_PER_YEAR) : 0;
   return ` (a map: it marks (${m.x}, ${m.y}), ${direction(pos, [m.x, m.y])}${years > 0 ? `; made ${years} year${years === 1 ? "" : "s"} ago` : ""})`;
 }
 

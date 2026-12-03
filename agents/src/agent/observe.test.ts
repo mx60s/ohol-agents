@@ -863,9 +863,8 @@ test("HEARD: reading aloud is shown as reading, with the map's place and age; ot
   w.handle({ type: "PS", says: [{ id: 2, isCurse: false, text: ":KEEP THE FIRE" }] });
   w.handle({ type: "LS", says: [{ x: 2, y: 2, text: "HELLO FROM AFAR" }] });
   const obs = buildObservation(w, gd, { recipeHints: false, history: [], pastLifeNotes: [], goal: null });
-  // the player's age rate in FakeGame: seconds per year
-  const years = Math.floor(300 / w.self!.ageRate);
-  assert.match(obs, new RegExp(`you read aloud from the Marked Map: "BERRIES BY THE POND" \\(a map: it marks \\(10, -12\\), 12 tiles SE${years > 0 ? `; made ${years} years? ago` : ""}\\)`));
+  // the map's age is game seconds (server Time:: under time-scale.patch): 300 s = 5 years
+  assert.match(obs, /you read aloud from the Marked Map: "BERRIES BY THE POND" \(a map: it marks \(10, -12\), 12 tiles SE; made 5 years ago\)/);
   assert.match(obs, /#2 \(no name, woman, 22\) read aloud: "KEEP THE FIRE"/);
   assert.match(obs, /speech from the Big Hard Rock at \(2, 2\): "HELLO FROM AFAR"/);
   assert.doesNotMatch(obs, /you: ":/, "never shown as our own speech");
