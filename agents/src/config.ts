@@ -41,6 +41,17 @@ const overheadApiKey = env.OVERHEAD_API_KEY || (isOpenRouter(overheadBaseUrl) ? 
 const overheadModel = env.OVERHEAD_MODEL || (isOpenRouter(overheadBaseUrl) ? "google/gemini-3.1-flash-lite" : llmModel);
 if (env.TRAIT_SOURCE && env.TRAIT_SOURCE !== "mock") console.warn(`TRAIT_SOURCE=${env.TRAIT_SOURCE} is not supported yet (no steering); using "mock"`);
 
+/**
+ * What an agent sees, in tiles (Chebyshev distance from its own tile). Things
+ * within VIEW_RADIUS (a 17x17 square) are listed under THINGS (also the danger
+ * line, recipe hints and what it sees others do); people within PEOPLE_RADIUS
+ * under PEOPLE (also comings and goings, births, deaths). The human screen is
+ * about 10x5.6 tiles. Water, fire and food summaries use their own radius
+ * (observe.ts RESOURCE_RADIUS).
+ */
+export const VIEW_RADIUS = 8;
+export const PEOPLE_RADIUS = 12;
+
 export const config = {
   oholHost: env.OHOL_HOST ?? "127.0.0.1",
   oholPort: num("OHOL_PORT", 8005),

@@ -38,18 +38,18 @@ export const USER_SUFFIX = "What do you do next? Reply with JSON only.";
 
 /** Mirrors of unexported constants (checked against the source by agentspec.test.ts). */
 export const OBSERVATION_LIMITS = {
-  /** observe.ts VIEW_RADIUS: things listed */
-  viewRadius: 12,
-  /** observe.ts VIEW_RADIUS + 4: people listed */
-  peopleRadius: 16,
+  /** config.ts VIEW_RADIUS: things listed */
+  viewRadius: 8,
+  /** config.ts PEOPLE_RADIUS: people listed */
+  peopleRadius: 12,
   /** observe.ts RESOURCE_RADIUS: nearest water / heat, food by hand */
   resourceRadius: 20,
   /** observe.ts MAX_KINDS */
-  maxThingKinds: 20,
+  maxThingKinds: 60,
   /** observe.ts MAX_HINTS */
   maxHints: 8,
   /** observe.ts: people listed, nearest first */
-  maxPeople: 10,
+  maxPeople: 30,
   /** observe.ts HISTORY_SHOWN */
   historyShown: 30,
   /** observe.ts HEARD_SHOWN_MS: heard lines kept for 90 s (turn clock: the same number of 8 s turns), last 10 */

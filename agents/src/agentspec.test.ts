@@ -141,14 +141,14 @@ test("server settings: OHOL_SETTING_ wins, then the shipped .ini, else unknown",
 test("mirrored constants match observe.ts, salience.ts, agent.ts and prompt.ts", () => {
   const o = src("agent/observe.ts");
   const L = OBSERVATION_LIMITS;
-  assert.match(src("game/world.ts"), new RegExp(`const VIEW_RADIUS = ${L.viewRadius};`));
+  assert.match(src("config.ts"), new RegExp(`const VIEW_RADIUS = ${L.viewRadius};`));
+  assert.match(src("config.ts"), new RegExp(`const PEOPLE_RADIUS = ${L.peopleRadius};`));
   assert.match(o, new RegExp(`const RESOURCE_RADIUS = ${L.resourceRadius};`));
   assert.match(o, new RegExp(`const MAX_KINDS = ${L.maxThingKinds};`));
   assert.match(o, new RegExp(`const MAX_HINTS = ${L.maxHints};`));
   assert.match(o, new RegExp(`const HISTORY_SHOWN = ${L.historyShown};`));
-  assert.equal(L.peopleRadius, L.viewRadius + 4);
-  assert.match(o, /<= VIEW_RADIUS \+ 4\)/);
-  assert.match(o, new RegExp(`people\\.slice\\(0, ${L.maxPeople}\\)`));
+  assert.match(o, /<= PEOPLE_RADIUS\)/);
+  assert.match(o, new RegExp(`const MAX_PEOPLE = ${L.maxPeople};`));
   // windows in wall s (turn clock: the same number of 8 s turns, see observe.ts shownMs)
   assert.match(o, new RegExp(`const HEARD_SHOWN_MS = ${L.heardWindowS}_000;`));
   assert.match(o, new RegExp(`now - h\\.t < shownMs\\(HEARD_SHOWN_MS, clock\\)\\)\\.slice\\(-${L.heardMax}\\)`));

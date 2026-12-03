@@ -106,7 +106,7 @@ test("the same try again folds into one line with a count; a busy person is capp
   assert.equal(now.length, 4);
   assert.match(seenText(s.w(1), gd, now[3]), /at \(10, 3\): nothing happened \(and 3 more tries by them that did nothing\)$/);
   // tries and doings share the per-person cap
-  s.w(1).handle({ type: "MX", changes: [{ x: 9, y: 0, floor: 0, obj: { id: id("Stone"), contained: [] }, responsibleId: 4 }] });
+  s.w(1).handle({ type: "MX", changes: [{ x: 7, y: 0, floor: 0, obj: { id: id("Stone"), contained: [] }, responsibleId: 4 }] });
   assert.equal(s.w(1).seen.filter((e) => e.kind === "did").length, 0, "a doing past the cap is counted, not a fifth line");
   assert.match(seenText(s.w(1), gd, now[3]), /\(and 1 more change by them\) \(and 3 more tries by them that did nothing\)$/);
   const sect = s.obs(1).split("== WHAT YOU SAW NEARBY ==\n")[1].split("\n\n")[0].split("\n");

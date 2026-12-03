@@ -5,7 +5,7 @@
 import type { ServerMessage, ObjStack, PlayerUpdate } from "../protocol/types.ts";
 import { withArticle, type Condition, type GameData } from "./gameData.ts";
 import { cleanText } from "../safety.ts";
-import { config } from "../config.ts";
+import { config, VIEW_RADIUS, PEOPLE_RADIUS } from "../config.ts";
 import { turnClock } from "../agent/turns.ts";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -210,10 +210,8 @@ export class GraveBook {
   }
 }
 
-/** tiles: things (and animals) this close are in view (the observation's THINGS radius) */
-export const VIEW_RADIUS = 12;
-/** tiles: people this close are in view (the observation's PEOPLE radius) */
-export const PEOPLE_RADIUS = VIEW_RADIUS + 4;
+/** tiles: things (and animals) this close are in view; people within PEOPLE_RADIUS (both set in config.ts) */
+export { VIEW_RADIUS, PEOPLE_RADIUS };
 /** events kept in World.seen (the observation shows the last 10 of about 5 turns) */
 const SEEN_KEEP = 50;
 /** "did" lines kept per person per turn; more are counted on the last one */

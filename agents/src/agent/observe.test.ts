@@ -410,11 +410,11 @@ test("danger line: dangerous animals in view with distance and direction; none, 
   const g = new FakeGame(gd);
   g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
   g.setTile(5, 0, id("Wild Boar"));
-  g.setTile(-2, -9, id("Wolf"));
-  g.setTile(0, 30, id("Wolf")); // out of view
+  g.setTile(-2, -8, id("Wolf"));
+  g.setTile(0, 30, id("Wolf")); // out of view (VIEW_RADIUS 8)
   g.start();
   const obs = obsAt(g, Date.now());
-  assert.match(obs, /^DANGER: Wild Boar at \(5, 0\), 5 tiles E; Wolf at \(-2, -9\), 9 tiles S \(they move up to 4 tiles at a jump; a bite wounds\)\.$/m);
+  assert.match(obs, /^DANGER: Wild Boar at \(5, 0\), 5 tiles E; Wolf at \(-2, -8\), 8 tiles S \(they move up to 4 tiles at a jump; a bite wounds\)\.$/m);
   assert.doesNotMatch(obs, /Wild Boar: \(5, 0\) \(/, "no timer on a moving animal");
   const calm = new FakeGame(gd);
   calm.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
@@ -807,4 +807,47 @@ test("prompted personality: 'You are <descriptor>.' is the system prompt's secon
   assert.equal(p.replace(" You are conscientious and restless.", ""), plain);
   assert.equal(systemPromptFor({}, null), plain);
   assert.notEqual(systemPromptFor({}, "sociable and sentimental"), p, "cached per descriptor");
+});
+
+test("view: every kind of thing within VIEW_RADIUS and every person within PEOPLE_RADIUS is listed below the caps; beyond the view nothing", async () => {
+  const { VIEW_RADIUS, PEOPLE_RADIUS } = await import("../config.ts");
+  const { OBSERVATION_LIMITS } = await import("../agentspec.ts");
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 30, held: 0, female: true });
+  // distinct, harmless, plain-named objects
+  const names = new Set<string>();
+  const kinds: number[] = [];
+  for (const o of gd.objects.values()) {
+    const n = gd.name(o.id);
+    if (o.person || o.parent || gd.dangerRadius(o.id) > 0 || gd.condition(o.id) || o.writable || o.written || /\(|object /.test(n) || names.has(n) || /origGrave|Grave/.test(o.name)) continue;
+    names.add(n);
+    kinds.push(o.id);
+    if (kinds.length === OBSERVATION_LIMITS.maxThingKinds) break;
+  }
+  // every kind but one fills the view at its edge or inside; one sits just outside it
+  const spots: [number, number][] = [];
+  for (let dy = -VIEW_RADIUS; dy <= VIEW_RADIUS; dy++) for (let dx = -VIEW_RADIUS; dx <= VIEW_RADIUS; dx++) if (dx || dy) spots.push([dx, dy]);
+  spots.sort((a, b) => Math.max(Math.abs(b[0]), Math.abs(b[1])) - Math.max(Math.abs(a[0]), Math.abs(a[1]))); // farthest first: the edge counts
+  const inside = kinds.slice(0, -1);
+  inside.forEach((k, i) => g.setTile(spots[i][0], spots[i][1], k));
+  g.setTile(VIEW_RADIUS + 1, 0, kinds[kinds.length - 1]);
+  for (let i = 0; i < OBSERVATION_LIMITS.maxPeople; i++) g.addPlayer({ id: 100 + i, x: PEOPLE_RADIUS - (i % 3), y: (i % 7) - 3, age: 20, held: 0, female: i % 2 === 0 });
+  g.addPlayer({ id: 999, x: PEOPLE_RADIUS + 1, y: 0, age: 20, held: 0, female: true });
+  g.start();
+  await new Promise((r) => setTimeout(r, 30));
+  const obs = buildObservation(g.world, gd, { recipeHints: false, history: [], pastLifeNotes: [], goal: null });
+  const things = obs.slice(obs.indexOf("== THINGS"));
+  for (const k of inside) assert.ok(things.includes(`- ${gd.name(k)}`), `${gd.name(k)} listed`);
+  assert.ok(!things.includes(`- ${gd.name(kinds[kinds.length - 1])}:`), "a thing outside the view is not listed");
+  assert.ok(!/more kinds/.test(things), "no kind dropped below the cap");
+  const people = obs.slice(obs.indexOf("== PEOPLE"), obs.indexOf("== HEARD"));
+  assert.equal((people.match(/^- /gm) ?? []).length, OBSERVATION_LIMITS.maxPeople - 0, "every person within the radius (none beyond it)");
+  assert.ok(!/\.\.\.and \d+ more/.test(people));
+  // one more kind than the cap: listed up to the cap, then the count
+  g.setTile(1, 1, kinds[kinds.length - 1]);
+  const extra = [...gd.objects.values()].find((o) => !o.person && !o.parent && !names.has(gd.name(o.id)) && !/\(|object /.test(gd.name(o.id)) && gd.dangerRadius(o.id) === 0 && !gd.condition(o.id))!;
+  g.setTile(-1, 1, extra.id);
+  g.start();
+  const obs2 = buildObservation(g.world, gd, { recipeHints: false, history: [], pastLifeNotes: [], goal: null });
+  assert.match(obs2, /- \.\.\.and 1 more kinds/);
 });

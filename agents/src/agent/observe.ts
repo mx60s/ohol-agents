@@ -4,7 +4,7 @@
 // Order: what changes rarely first (identity, home), what changes every turn
 // last, so consecutive prompts share a long prefix. Durations are in turns.
 
-import { HOMESICK_LINE, VIEW_RADIUS, type World, type Player, type Since, type SeenEvent } from "../game/world.ts";
+import { HOMESICK_LINE, VIEW_RADIUS, PEOPLE_RADIUS, type World, type Player, type Since, type SeenEvent } from "../game/world.ts";
 import { withArticle, type GameData } from "../game/gameData.ts";
 import { DEFAULT_FOOD_BONUS_S, drainSecondsPerPip, newbornWindowSeconds } from "./prompt.ts";
 import { sayLimit } from "../game/body.ts";
@@ -20,7 +20,12 @@ export const BIOMES: Record<number, string> = {
 };
 
 const RESOURCE_RADIUS = 20;
-const MAX_KINDS = 20;
+/**
+ * Caps for prompt size only: within the view every kind of thing and every person is listed up to
+ * these (a busy camp has 30-50 kinds within VIEW_RADIUS); past them a "...and N more" line says so
+ */
+const MAX_KINDS = 60;
+const MAX_PEOPLE = 30;
 const MAX_HINTS = 8;
 /** lines from the held object's hint list (the client's hint pane) */
 const HELD_HINTS = 4;
@@ -252,19 +257,19 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
   if (danger) L.push(danger);
 
   // --- people
-  const people = [...w.players.values()].filter((p) => p.id !== me.id && dist(pos, w.posOf(p, now)) <= VIEW_RADIUS + 4);
+  const people = [...w.players.values()].filter((p) => p.id !== me.id && dist(pos, w.posOf(p, now)) <= PEOPLE_RADIUS);
   people.sort((a, b) => dist(pos, w.posOf(a, now)) - dist(pos, w.posOf(b, now)));
   L.push(``);
   L.push(`== PEOPLE ==`);
   if (!people.length) L.push(`Nobody in sight.`);
-  for (const p of people.slice(0, 10)) {
+  for (const p of people.slice(0, MAX_PEOPLE)) {
     const rel = relation(w, p);
     const held = p.held.id && !gd.condition(p.held.id) ? `, holding ${heldText(w, gd, p, pv)}` : "";
     const by = w.carrierOf(p);
     const pp = w.posOf(p, now);
     L.push(`- ${pv.label(p, true, true)}${rel ? ` [${rel}]` : ""} at (${pp[0]}, ${pp[1]}), ${dist(pos, pp)} away${held}${by ? `, carried by ${pv.ref(by.id)}` : w.isWalking(p, now) ? `, walking to (${p.x}, ${p.y})` : ""}${othersCondition(gd, p)}`);
   }
-  if (people.length > 10) L.push(`- ...and ${people.length - 10} more`);
+  if (people.length > MAX_PEOPLE) L.push(`- ...and ${people.length - MAX_PEOPLE} more`);
   const myBabies = [...w.players.values()].filter((p) => p.ancestors[0] === me.id && w.currentAge(p) < 3);
   if (myBabies.length && me.female) {
     const parts = myBabies.map((b) => {
