@@ -402,6 +402,7 @@ const CAT: { key: InterventionCategory; title: string; sub: string }[] = [
   { key: "human-ui", title: "Like the game's own screen", sub: "what a human player sees, given as text" },
   { key: "wiki", title: "Like experience or the wiki", sub: "knowledge a human could look up" },
   { key: "beyond-human", title: "Beyond a human player", sub: "help a human doesn't get" },
+  { key: "less-than-human", title: "Less than a human player", sub: "deliberate restrictions: what a human gets and agents don't" },
   { key: "game-setting", title: "Changes to the game", sub: "the same for every player" },
 ];
 

@@ -448,7 +448,7 @@ export function normLeadership(v: unknown): LeadershipResponse {
 
 // ------------------------------------------------------------------ /api/agent-spec
 
-const CATEGORIES = ["human-ui", "wiki", "beyond-human", "game-setting"] as const;
+const CATEGORIES = ["human-ui", "wiki", "beyond-human", "less-than-human", "game-setting"] as const;
 
 function normServerSetting(v: unknown): ServerSetting {
   const r = isObj(v) ? v : {};

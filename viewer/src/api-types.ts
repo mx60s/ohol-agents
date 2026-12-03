@@ -754,7 +754,8 @@ export interface AgentSpecLimits {
   reflexFood: number;
 }
 
-export type InterventionCategory = "human-ui" | "wiki" | "beyond-human" | "game-setting";
+/** "less-than-human": a deliberate restriction, something a human player gets that agents do not */
+export type InterventionCategory = "human-ui" | "wiki" | "beyond-human" | "less-than-human" | "game-setting";
 
 export interface AgentSpecIntervention {
   id: string;

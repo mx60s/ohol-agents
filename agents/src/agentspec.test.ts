@@ -86,7 +86,8 @@ test("response shape: settings, interventions, limits, say limits", () => {
   assert.equal(by["recipe-hints"].on, false);
   assert.equal(by["time-scale"].on, true);
   assert.equal(by["action-lists"].category, "human-ui");
-  for (const i of s.interventions) assert.ok(["human-ui", "wiki", "beyond-human", "game-setting"].includes(i.category), i.id);
+  for (const i of s.interventions) assert.ok(["human-ui", "wiki", "beyond-human", "less-than-human", "game-setting"].includes(i.category), i.id);
+  assert.equal(by["names"].category, "less-than-human", "hidden names are a deliberate restriction, not the client's screen");
   assert.equal(new Set(s.interventions.map((i) => i.id)).size, s.interventions.length);
   for (const { age, letters } of s.sayLimits) assert.equal(letters, sayLimit(age));
   assert.ok(s.replyFields.length === REPLY_FIELDS.length);
