@@ -3,6 +3,7 @@
 // Every method resolves to a short plain-text result the LLM gets back.
 
 import type { Connection } from "../protocol/connection.ts";
+import type { ObjStack } from "../protocol/types.ts";
 import type { TriedNothing, World } from "./world.ts";
 import { withArticle, type GameData } from "./gameData.ts";
 
@@ -368,10 +369,38 @@ export class Body {
     return `${verb} at (${x},${y}): not done: (${x},${y}) is ${d} tiles from you at (${p[0]},${p[1]}); ${verb} works on tiles up to ${MAX_ACT_DIST} away; ${near}go there first to act on a far tile`;
   }
 
-  /** Use held item (or bare hand) on target tile; also picks things up. */
-  async use(x: number, y: number): Promise<string> {
+  /**
+   * Index of the last (topmost) thing named `item` inside a container stack (the client's click on
+   * that slot), or an explanation when there is none.
+   */
+  private slotOf(stack: ObjStack, item: string, where: string): number | string {
+    const want = item.trim().toLowerCase();
+    const names = stack.contained.map((c) => this.gd.name(c.id));
+    for (let i = names.length - 1; i >= 0; i--) if (names[i].toLowerCase() === want) return i;
+    for (let i = names.length - 1; i >= 0; i--) if (names[i].toLowerCase().replace(/ \(.*\)$/, "") === want.replace(/ \(.*\)$/, "")) return i;
+    return names.length ? `there is no ${item} in ${where} (it holds ${[...new Set(names)].join(", ")})` : `${where} has nothing in it`;
+  }
+
+  /** Use held item (or bare hand) on target tile; also picks things up. `item`: a thing inside a container there (USE x y id i). */
+  async use(x: number, y: number, item?: string): Promise<string> {
     const far = this.tooFar("use", x, y);
     if (far) return far;
+    if (item) {
+      const stack = this.world.objAt(x, y);
+      const o = this.gd.get(stack.id);
+      if (!o || !(o.numSlots > 0)) return `use at (${x},${y}): not done: ${stack.id ? `the ${this.gd.name(stack.id)} is not a container` : "the tile is empty"}`;
+      const i = this.slotOf(stack, item, `the ${this.gd.name(stack.id)}`);
+      if (typeof i === "string") return `use at (${x},${y}): not done: ${i}`;
+      const a = await this.approach(x, y);
+      if (a !== "arrived") return `couldn't reach (${x},${y}): ${a}`;
+      const blocked = this.conditionBlock();
+      if (blocked) return `use at (${x},${y}): ${blocked}`;
+      const heldId = this.world.self?.held.id ?? 0;
+      if (heldId < 0) return `use at (${x},${y}): nothing happened (your arms are full: you're carrying ${this.babyName(-heldId)}; put the baby down first)`;
+      const r = await this.act(`USE ${x} ${y} ${stack.id} ${i}`, x, y);
+      if (Body.unchanged(r)) this.noteNoop({ kind: "use", x, y, held: heldId, target: stack.id });
+      return this.summarize(`use on the ${this.gd.name(stack.contained[i].id)} in the ${this.gd.name(stack.id)}`, x, y, r);
+    }
     const a = await this.approach(x, y);
     if (a !== "arrived") return `couldn't reach (${x},${y}): ${a}`;
     const target = this.world.objAt(x, y).id;
@@ -552,18 +581,26 @@ export class Body {
     return out + this.tileNow(x, y, r.t0);
   }
 
-  /** Take an item out of a container on a tile. */
-  async takeOut(x: number, y: number): Promise<string> {
+  /** Take an item out of a container on a tile: the top one, or the thing named `item` (REMV x y i). */
+  async takeOut(x: number, y: number, item?: string): Promise<string> {
     const far = this.tooFar("take out", x, y);
     if (far) return far;
     const person = this.personInsteadOfItem(x, y);
     if (person) return `take out at (${x},${y}): nothing happened (${person})`;
+    let slot = -1;
+    if (item) {
+      const st = this.world.objAt(x, y);
+      if (!(this.gd.get(st.id)?.numSlots! > 0)) return `take out at (${x},${y}): not done: ${st.id ? `the ${this.gd.name(st.id)} is not a container` : "the tile is empty"}`;
+      const i = this.slotOf(st, item, `the ${this.gd.name(st.id)}`);
+      if (typeof i === "string") return `take out at (${x},${y}): not done: ${i}`;
+      slot = i;
+    }
     const a = await this.approach(x, y);
     if (a !== "arrived") return `couldn't reach (${x},${y}): ${a}`;
     const heldId = this.world.self?.held.id ?? 0;
     const stack = this.world.objAt(x, y);
     const there = stack.id;
-    const r = await this.act(`REMV ${x} ${y} -1`, x, y);
+    const r = await this.act(`REMV ${x} ${y} ${slot}`, x, y);
     if (Body.unchanged(r)) this.noteNoop({ kind: "take_out", x, y, held: heldId, target: there });
     const out = this.summarize("take out", x, y, r);
     if (!/nothing happened$/.test(out)) return out;
@@ -600,6 +637,52 @@ export class Body {
       return `you put on the ${this.gd.name(heldId)}${where}${me.held.id ? `; now holding ${this.heldName()}` : ""}`;
     }
     return this.summarize("use on self", p[0], p[1], r);
+  }
+
+  /** Put what we hold into the container we wear in `slot` (the client's click on it: SELF x y c). */
+  async putInWorn(slot: number): Promise<string> {
+    const p = this.pos;
+    const s = this.world.self;
+    if (!p || !s) return "no body";
+    const where = `your ${CLOTHING_SLOTS[slot] ?? `slot ${slot}`}`;
+    const worn = s.clothing[slot];
+    const o = worn?.id ? this.gd.get(worn.id) : undefined;
+    if (!o) return `put into ${where}: not done: you wear nothing there`;
+    if (!(o.numSlots > 0)) return `put into ${where}: not done: the ${this.gd.name(o.id)} is not a container`;
+    if (s.held.id === 0) return "not holding anything";
+    if (s.held.id < 0) return `put into ${where}: not done: you're carrying ${this.babyName(-s.held.id)}`;
+    const blocked = this.conditionBlock();
+    if (blocked) return `can't: ${blocked}`;
+    const item = this.heldName();
+    const before = worn.contained.length;
+    await this.act(`SELF ${p[0]} ${p[1]} ${slot}`, p[0], p[1]);
+    const now = this.world.self!.clothing[slot];
+    if (now && now.id === worn.id && now.contained.length > before) return `put the ${item} into the ${this.gd.name(o.id)} you wear (${now.contained.length} of ${o.numSlots}); now holding ${this.heldName()}`;
+    const held = this.gd.get(s.held.id);
+    const why = before >= o.numSlots ? `it is full: ${before} of ${o.numSlots}` : held && (!held.containable || held.containSize > o.slotSize) ? `the ${item} doesn't fit in it` : "";
+    return `put into ${where}: nothing happened${why ? ` (${why})` : ""}; now holding ${this.heldName()}`;
+  }
+
+  /** Take a thing out of the container we wear in `slot` into our hands (SREMV x y c i): the top one, or `item`. */
+  async takeOutWorn(slot: number, item?: string): Promise<string> {
+    const p = this.pos;
+    const s = this.world.self;
+    if (!p || !s) return "no body";
+    const where = `your ${CLOTHING_SLOTS[slot] ?? `slot ${slot}`}`;
+    const worn = s.clothing[slot];
+    const o = worn?.id ? this.gd.get(worn.id) : undefined;
+    if (!o) return `take out of ${where}: not done: you wear nothing there`;
+    if (!(o.numSlots > 0)) return `take out of ${where}: not done: the ${this.gd.name(o.id)} is not a container`;
+    if (s.held.id !== 0) return `take out of ${where}: not done: your hands are full (holding ${this.heldName()}); taking something out needs empty hands`;
+    let i = -1;
+    if (item) {
+      const r = this.slotOf(worn, item, `the ${this.gd.name(o.id)}`);
+      if (typeof r === "string") return `take out of ${where}: not done: ${r}`;
+      i = r;
+    } else if (!worn.contained.length) return `take out of ${where}: not done: the ${this.gd.name(o.id)} has nothing in it`;
+    await this.act(`SREMV ${p[0]} ${p[1]} ${slot} ${i}`, p[0], p[1]);
+    const now = this.world.self!;
+    return now.held.id !== 0 ? `took ${this.heldName()} out of the ${this.gd.name(o.id)} you wear` : `take out of ${where}: nothing happened`;
   }
 
   /** Remove a piece of own clothing into hand. slot 0 hat 1 tunic 2/3 shoes 4 bottom 5 backpack */

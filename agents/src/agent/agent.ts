@@ -981,15 +981,17 @@ export class Agent implements TurnAgent<TurnPlan> {
         case "use":
         case "pick_up":
           if (!hasXY) return "need x,y";
-          return await b.use(x, y);
+          return await b.use(x, y, a.item);
         case "drop":
+          if (a.worn !== undefined) return await b.putInWorn(a.worn);
           return await b.drop(hasXY ? x : undefined, hasXY ? y : undefined);
         case "swap":
           if (!hasXY) return "need x,y";
           return await b.swap(x, y);
         case "take_out":
+          if (a.worn !== undefined) return await b.takeOutWorn(a.worn, a.item);
           if (!hasXY) return "need x,y";
-          return await b.takeOut(x, y);
+          return await b.takeOut(x, y, a.item);
         case "eat":
         case "wear":
         case "use_on_self": {
@@ -1142,5 +1144,7 @@ function describeAction(a: Action): string {
   if (a.type === "search") return `search "${a.what ?? ""}"`;
   // the reply's top-level "say" carried the words (recorded on its own)
   if (a.type === "say") return a.text ? `say "${a.text}"` : "(no other action)";
-  return `${a.type}${pos}${who}`;
+  const worn = a.worn !== undefined ? ` worn ${a.worn}` : "";
+  const item = a.item ? ` "${a.item}"` : "";
+  return `${a.type}${pos}${worn}${item}${who}`;
 }

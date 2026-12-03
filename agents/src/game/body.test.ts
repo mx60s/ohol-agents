@@ -522,3 +522,38 @@ test("writing: saying words while holding a writable thing reports what was writ
   g.world.self!.held = { id: gd.idByName("Written Paper")!, contained: [] };
   assert.equal(body.say("hello"), `said "HELLO"`);
 });
+
+test("containers: take a chosen thing out (REMV x y i), use the held thing on a thing inside (USE x y id i); worn backpack in and out (SELF x y 5, SREMV x y 5 i)", async () => {
+  const BASKET = gd.idByName("Basket")!, STONE = gd.idByName("Stone")!, BERRY = gd.idByName("Gooseberry")!, PACK = gd.idByName("Backpack")!;
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 30, held: 0, female: true, clothing: [0, 0, 0, 0, 0, PACK] });
+  g.setTile(1, 0, BASKET);
+  g.contents.set("1,0", [STONE, BERRY, STONE]);
+  g.start();
+  const body = new Body(g.conn, g.world, gd);
+  // by name: the topmost of that kind
+  const r = await body.takeOut(1, 0, "Gooseberry");
+  assert.equal(g.sent.at(-1), "REMV 1 0 1");
+  assert.equal(g.world.self!.held.id, BERRY, r);
+  assert.deepEqual(g.world.objAt(1, 0).contained.map((c) => c.id), [STONE, STONE]);
+  // not inside: refused before anything is sent, with what is inside
+  const n = g.sent.length;
+  assert.match(await body.takeOut(1, 0, "Wild Carrot"), /^take out at \(1,0\): not done: there is no Wild Carrot in the Basket \(it holds Stone\)$/);
+  assert.equal(g.sent.length, n);
+  // into the worn backpack, then out again by name
+  const put = await body.putInWorn(5);
+  assert.equal(g.sent.at(-1), "SELF 0 0 5");
+  assert.match(put, /^put the Gooseberry into the Backpack you wear \(1 of 4\); now holding nothing$/);
+  assert.equal(g.world.self!.held.id, 0);
+  assert.match(await body.takeOutWorn(5, "Gooseberry"), /^took Gooseberry out of the Backpack you wear$/);
+  assert.equal(g.sent.at(-1), "SREMV 0 0 5 0");
+  // refusals say why
+  assert.match(await body.takeOutWorn(5), /not done: your hands are full/);
+  assert.match(await body.putInWorn(0), /^put into your hat: not done: you wear nothing there$/);
+  g.world.self!.held = { id: 0, contained: [] };
+  assert.match(await body.takeOutWorn(5), /not done: the Backpack has nothing in it/);
+  // use on a thing inside a container: the slot goes with the USE
+  g.world.self!.held = { id: SHARP_STONE, contained: [] };
+  await body.use(1, 0, "Stone");
+  assert.equal(g.sent.at(-1), `USE 1 0 ${BASKET} 1`);
+});

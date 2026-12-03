@@ -263,3 +263,18 @@ test("the action list's search line describes it and nothing more", () => {
   const clock = { cycleMs: 8000, timeScale: 1 };
   for (const baseline of ["new", "playbook"] as const) assert.match(buildSystemPrompt(clock, { craft: false, baseline }), /"type":"search"/);
 });
+
+test("containers: take_out and use take an \"item\"; drop and take_out take \"worn\" (slot number or name) instead of x,y", async () => {
+  const { checkActions } = await import("./reply.ts");
+  const one = (a: unknown) => {
+    const r = checkActions({ action: a }, false, 4);
+    return "error" in r ? r.error : r.steps[0];
+  };
+  assert.deepEqual(one({ type: "take_out", x: 1, y: 2, item: "Gooseberry" }), { type: "take_out", x: 1, y: 2, item: "Gooseberry" });
+  assert.deepEqual(one({ type: "take_out", worn: 5 }), { type: "take_out", worn: 5 });
+  assert.deepEqual(one({ type: "take_out", worn: "backpack", item: "Stone" }), { type: "take_out", worn: 5, item: "Stone" });
+  assert.deepEqual(one({ type: "drop", worn: "5" }), { type: "drop", worn: 5 });
+  assert.deepEqual(one({ type: "use", x: 3, y: 4, item: "Bread" }), { type: "use", x: 3, y: 4, item: "Bread" });
+  assert.match(String(one({ type: "take_out" })), /needs numeric "x" and "y"/);
+  assert.match(String(one({ type: "drop", worn: "pocket" })), /"worn" needs a clothing slot 0-5/);
+});

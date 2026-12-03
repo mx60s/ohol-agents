@@ -18,14 +18,19 @@ export interface Action {
   item?: string;
   /** search: the words to look up ("" clears the last search) */
   what?: string;
+  /** drop / take_out: the container worn in this clothing slot (0 hat .. 5 backpack) instead of a tile */
+  worn?: number;
 }
+
+/** clothing slots as the server numbers them (protocol.txt SELF/SREMV) */
+export const WORN_SLOTS = ["hat", "tunic", "front shoe", "back shoe", "bottom", "backpack"];
 
 /** Required fields per action type (must match prompt.ts actionList). */
 const SPECS: Record<string, { need?: ("xy" | "person" | "item" | "slot" | "what")[]; craft?: boolean }> = {
   use: { need: ["xy"] },
   drop: {},
   swap: { need: ["xy"] },
-  take_out: { need: ["xy"] },
+  take_out: { need: ["xy"] }, // or "worn"
   eat: {},
   forage: {},
   craft: { need: ["item"], craft: true },
@@ -324,6 +329,11 @@ export function sanitizeAction(v: unknown): Action | null {
     const val = num(a[k]);
     if (val !== undefined) out[k] = val;
   }
+  // "worn": 5, "5" or "backpack"
+  if (a.worn !== undefined && a.worn !== null && a.worn !== false) {
+    const w = num(a.worn) ?? (typeof a.worn === "string" ? WORN_SLOTS.indexOf(a.worn.trim().toLowerCase().replace(/_/g, " ")) : -1);
+    out.worn = w ?? -1;
+  }
   if (typeof a.item === "string") {
     // letters, digits, spaces and a little punctuation; object names are short
     const item = cleanText(a.item, 60).replace(/[^A-Za-z0-9 '\-]/g, " ").replace(/\s+/g, " ").trim();
@@ -442,6 +452,7 @@ function checkOne(raw: unknown, craft: boolean, topSay = false): { action: Actio
   }
   if (a.type === "say" && !a.text && !topSay) return { error: `to speak, put the words in "say" (e.g. "say":"HELLO"); you did nothing` };
   for (const need of SPECS[a.type]?.need ?? []) {
+    if (need === "xy" && a.type === "take_out" && a.worn !== undefined) continue;
     if (need === "xy" && !(Number.isFinite(a.x) && Number.isFinite(a.y))) return { error: `"${a.type}" needs numeric "x" and "y" (copy them from your observation); you did nothing` };
     // a person: "person":ID (the number after #), or "x","y" of where they stand (people shown without a number)
     if (need === "person" && !(Number.isFinite(a.person) && a.person! > 0) && !(Number.isFinite(a.x) && Number.isFinite(a.y)))
@@ -450,5 +461,7 @@ function checkOne(raw: unknown, craft: boolean, topSay = false): { action: Actio
     if (need === "what" && a.what === undefined) return { error: `"search" needs "what": the name of a thing, e.g. "Fire" ("" clears the last search); you did nothing` };
     if (need === "slot" && !(Number.isInteger(a.slot) && a.slot! >= 0 && a.slot! <= 5)) return { error: `"undress" needs "slot" 0-5; you did nothing` };
   }
+  if (a.worn !== undefined && (a.type === "drop" || a.type === "take_out") && !(Number.isInteger(a.worn) && a.worn >= 0 && a.worn <= 5))
+    return { error: `"worn" needs a clothing slot 0-5 (5 backpack); you did nothing` };
   return { action: a };
 }

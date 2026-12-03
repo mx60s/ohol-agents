@@ -1,5 +1,5 @@
 // A tiny in-process stand-in for the OHOL server, for tests: it accepts the
-// commands Body sends (MOVE, USE, DROP, SELF, BABY; SWAP and REMV change nothing) and answers with the
+// commands Body sends (MOVE, USE, DROP, SELF, BABY, REMV, SREMV; SWAP changes nothing) and answers with the
 // messages a real server would send (PU, MX, FX), applying transitions from
 // the real game data. Movement is instant; replies arrive after a few ms.
 // Not a faithful server: just enough to test skills end to end.
@@ -27,6 +27,10 @@ export class FakeGame {
   readonly sent: string[] = [];
   readonly players = new Map<number, FakePlayer>();
   readonly tiles = new Map<string, number>();
+  /** what is inside the container on a tile, bottom first (REMV takes from here) */
+  readonly contents = new Map<string, number[]>();
+  /** what is inside each worn clothing slot of the self player, bottom first (SELF x y c, SREMV) */
+  readonly worn: number[][] = [[], [], [], [], [], []];
   food = 10;
   /** what is left in hand after eating a food (Banana -> Banana Peel) */
   readonly eatLeaves = new Map<number, number>();
@@ -67,7 +71,7 @@ export class FakeGame {
     for (let cy = 0; cy < w; cy++)
       for (let cx = 0; cx < w; cx++) {
         const id = this.tile(me.x - radius + cx, me.y - radius + cy);
-        cells.push({ biome: 0, floor: 0, obj: id ? { id, contained: [] } : EMPTY });
+        cells.push({ biome: 0, floor: 0, obj: id ? this.stack(me.x - radius + cx, me.y - radius + cy) : EMPTY });
       }
     // self must be last in the first PU batch (client convention)
     const others = [...this.players.values()].filter((p) => p.id !== this.selfId);
@@ -82,7 +86,7 @@ export class FakeGame {
       id: p.id, displayId: p.female ? 19 : 347, facing: 0, action: false, actionTarget: [0, 0],
       held: { id: p.held, contained: [] }, heldOriginValid: false, heldOrigin: [0, 0], heldTransitionSourceId: 0,
       heat: 0.07, doneMovingSeq: 0, forced: false, x: p.x, y: p.y, age: p.age, ageRate: 60, moveSpeed: 3.75,
-      clothing: (p.clothing ?? [0, 0, 0, 0, 0, 0]).map((c) => (c ? { id: c, contained: [] } : EMPTY)), justAte: false, lastAteId: 0, responsibleId: -1,
+      clothing: (p.clothing ?? [0, 0, 0, 0, 0, 0]).map((c, i) => (c ? { id: c, contained: p.id === this.selfId ? this.worn[i].map((id) => ({ id, sub: [] })) : [] } : EMPTY)), justAte: false, lastAteId: 0, responsibleId: -1,
       heldYum: false, heldLearned: false, ...over,
     };
   }
@@ -98,8 +102,12 @@ export class FakeGame {
   }
 
   private mx(x: number, y: number): ServerMessage {
+    return { type: "MX", changes: [{ x, y, floor: 0, obj: this.stack(x, y), responsibleId: this.selfId }] };
+  }
+
+  private stack(x: number, y: number): ObjStack {
     const id = this.tile(x, y);
-    return { type: "MX", changes: [{ x, y, floor: 0, obj: id ? { id, contained: [] } : EMPTY, responsibleId: this.selfId }] };
+    return id ? { id, contained: (this.contents.get(`${x},${y}`) ?? []).map((c) => ({ id: c, sub: [] })) } : EMPTY;
   }
 
   private near(me: FakePlayer, x: number, y: number) {
@@ -165,6 +173,17 @@ export class FakeGame {
         break;
       }
       case "SELF": {
+        // into a worn container (server.cpp SELF with a clothing index: addHeldToClothingContainer)
+        const c = n[2];
+        const cw = c >= 0 ? this.gd.get(me.clothing?.[c] ?? 0) : undefined;
+        if (me.held > 0 && cw && cw.numSlots > 0) {
+          const h = this.gd.get(me.held)!;
+          if (h.containable && h.containSize <= cw.slotSize && this.worn[c].length < cw.numSlots) {
+            this.worn[c].push(me.held);
+            me.held = 0;
+          }
+          return this.later({ type: "PU", updates: [this.pu(me)] });
+        }
         const f = this.gd.get(me.held)?.food ?? 0;
         if (f > 0 && this.food < this.cap) {
           const ate = me.held;
@@ -191,8 +210,24 @@ export class FakeGame {
         this.later({ type: "PU", updates: [this.pu(me)] }, this.fx());
         break;
       }
+      case "REMV": {
+        // server.cpp REMV x y i: index i (-1 = the top) into empty hands
+        const [x, y, i] = n;
+        const inside = this.contents.get(`${x},${y}`) ?? [];
+        if (!this.near(me, x, y) || me.held !== 0 || !inside.length) return this.later({ type: "PU", updates: [this.pu(me)] });
+        const k = i < 0 || i >= inside.length ? inside.length - 1 : i;
+        me.held = inside.splice(k, 1)[0];
+        return this.later(this.mx(x, y), { type: "PU", updates: [this.pu(me)] });
+      }
+      case "SREMV": {
+        // server.cpp SREMV x y c i: out of worn clothing c, on our own tile, into empty hands
+        const [x, y, c, i] = n;
+        const inside = this.worn[c] ?? [];
+        if (x !== me.x || y !== me.y || me.held !== 0 || !inside.length) return this.later({ type: "PU", updates: [this.pu(me)] });
+        me.held = inside.splice(i < 0 || i >= inside.length ? inside.length - 1 : i, 1)[0];
+        return this.later({ type: "PU", updates: [this.pu(me)] });
+      }
       case "SWAP":
-      case "REMV":
         // not simulated: the server's answer when nothing changes
         this.later({ type: "PU", updates: [this.pu(me)] });
         break;

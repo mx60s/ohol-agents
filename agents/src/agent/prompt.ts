@@ -65,10 +65,11 @@ export function newbornWindowSeconds(bonusS: number): number {
 /** Every action the model may use, exactly as the parser accepts them (see reply.ts). */
 export function actionList(o: PromptOptions): string {
   return [
-    `{"type":"use","x":X,"y":Y}  use what you hold (or bare hands) on the thing at x,y; empty hands pick up small things`,
+    `{"type":"use","x":X,"y":Y}  use what you hold (or bare hands) on the thing at x,y; empty hands pick up small things. Add "item":"NAME" to use it on that thing inside a container at x,y`,
     `{"type":"drop","x":X,"y":Y}  put down what you hold on an empty tile or into a container (omit x,y: next to you)`,
     `{"type":"swap","x":X,"y":Y}  swap what you hold with the thing at x,y`,
-    `{"type":"take_out","x":X,"y":Y}  take an item out of a container at x,y`,
+    `{"type":"take_out","x":X,"y":Y}  take an item out of a container at x,y: the top one, or add "item":"NAME"`,
+    `For drop and take_out, "worn":N instead of x,y is the container you wear in clothing slot N (see undress)`,
     `{"type":"eat"}  eat the food you hold, or put on the clothing you hold`,
     `{"type":"forage","x":X,"y":Y}  walk to that hand-pickable food, pick it and eat it; what you hold comes along, is set down by the food for a moment and picked back up (a baby too). Omit x,y for the nearest`,
     ...(o.craft ? [`{"type":"craft","item":"NAME"}  make an item from things in view: plans the recipe chain and does several steps; reports progress, what's missing, or why it stopped. Repeat to continue`] : []),
