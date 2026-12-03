@@ -951,3 +951,22 @@ test("yum: the client's slips as text: bonus food stored, the chain's Nx, and YU
   assert.match(obs, /^Bonus food stored: \+3\. Yum chain: 4x\.$/m);
   assert.match(obs, /^Holding: Gooseberry \(YUM\)\./m);
 });
+
+test("ground: other biomes in view (nearest tile of each) and floors, grouped; nothing when all one biome without floors", () => {
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 30, held: 0, female: false });
+  g.start();
+  const w = g.world;
+  let obs = buildObservation(w, gd, { recipeHints: false, history: [], pastLifeNotes: [], goal: null });
+  assert.doesNotMatch(obs, /Ground in view|Floors in view/);
+  for (let x = 5; x <= 9; x++) for (let y = -9; y <= 9; y++) w.cell(x, y)!.biome = 4; // tundra to the east
+  w.cell(-3, 8)!.biome = 1;
+  w.cell(-9, 0)!.biome = 1; // outside the view
+  const floor = id("Wooden Floor");
+  for (const [x, y] of [[1, 1], [1, 2], [2, 2]]) w.cell(x, y)!.floor = floor;
+  w.cell(0, 3)!.obj = { id: id("Stone"), contained: [] };
+  w.cell(0, 3)!.floor = floor;
+  obs = buildObservation(w, gd, { recipeHints: false, history: [], pastLifeNotes: [], goal: null });
+  assert.match(obs, /^Ground in view: snowy tundra nearest at \(5, 0\), 5 tiles E; swamp nearest at \(-3, 8\), 8 tiles N\.$/m);
+  assert.match(obs, /^Floors in view: Wooden Floor x4 \(1, 1\) \(1, 2\)\.$/m, "a floor under a thing counts too");
+});

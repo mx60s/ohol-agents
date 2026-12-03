@@ -349,6 +349,7 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
     L.push(`- ${name}${g.pos.length > 1 ? ` x${g.pos.length}` : ""}: ${shown}${timer ? ` (${g.pos.length > 1 ? "nearest " : ""}${timer})` : ""}`);
   }
   if (sorted.length > MAX_KINDS) L.push(`- ...and ${sorted.length - MAX_KINDS} more kinds`);
+  L.push(...groundLines(w, gd, pos));
 
   if (o.recipeHints) {
     const hints = recipeHints(w, gd, sorted.map(([, g]) => g.pos[0]), now, clock);
@@ -481,6 +482,45 @@ export function oldGraveLabel(w: World, g: OldGrave & { t: number }): string {
   const rate = w.self?.ageRate ?? 0;
   const years = g.yearsDead < 0 ? 0 : Math.round(g.yearsDead + (rate > 0 ? (w.now() - g.t) / 1000 / rate : 0));
   return `${g.name ? `${g.name} - ` : ""}${des}${years > 0 ? ` - died ${years} year${years === 1 ? "" : "s"} ago` : ""}`;
+}
+
+/**
+ * The ground in view, as the screen shows it: other biomes (nearest tile of each) and floors
+ * (roads, wooden and stone floors; grouped like THINGS, also under things). Nothing when the
+ * view is all one biome with no floors.
+ */
+export function groundLines(w: World, gd: GameData, pos: [number, number]): string[] {
+  const here = w.cell(pos[0], pos[1])?.biome;
+  const biomes = new Map<number, { d: number; e: number; p: [number, number] }>();
+  const floors = new Map<string, { d: number; pos: [number, number][] }>();
+  for (let dy = -VIEW_RADIUS; dy <= VIEW_RADIUS; dy++)
+    for (let dx = -VIEW_RADIUS; dx <= VIEW_RADIUS; dx++) {
+      const c = w.cell(pos[0] + dx, pos[1] + dy);
+      if (!c) continue;
+      const d = Math.max(Math.abs(dx), Math.abs(dy));
+      const p: [number, number] = [pos[0] + dx, pos[1] + dy];
+      if (c.biome >= 0 && c.biome !== here) {
+        const b = biomes.get(c.biome);
+        const e = dx * dx + dy * dy; // ties: the straighter way
+        if (!b || d < b.d || (d === b.d && e < b.e)) biomes.set(c.biome, { d, e, p });
+      }
+      if (c.floor > 0) {
+        const n = gd.name(c.floor);
+        const f = floors.get(n) ?? { d, pos: [] };
+        f.d = Math.min(f.d, d);
+        f.pos.push(p);
+        floors.set(n, f);
+      }
+    }
+  const out: string[] = [];
+  if (biomes.size)
+    out.push(`Ground in view: ${[...biomes].sort((a, b) => a[1].d - b[1].d).map(([b, v]) => `${BIOMES[b] ?? `biome ${b}`} nearest at (${v.p[0]}, ${v.p[1]}), ${direction(pos, v.p)}`).join("; ")}.`);
+  if (floors.size)
+    out.push(`Floors in view: ${[...floors].sort((a, b) => a[1].d - b[1].d).map(([n, f]) => {
+      f.pos.sort((a, b) => dist(pos, a) - dist(pos, b));
+      return `${n}${f.pos.length > 1 ? ` x${f.pos.length}` : ""} ${f.pos.slice(0, 2).map((p) => `(${p[0]}, ${p[1]})`).join(" ")}`;
+    }).join("; ")}.`);
+  return out;
 }
 
 /** The notes as shown: heading lines ("What worked:") as they are, facts as "- fact". */
