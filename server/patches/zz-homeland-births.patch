@@ -1,0 +1,104 @@
+MTS patch: family homelands no longer decide where a woman can give birth
+(setting mtsNoHomelandBirthRule, default 0 = stock). Applies after
+wait-for-mothers.patch (patches go in name order; hence the zz- prefix).
+
+Stock: a woman can be picked as a mother only where isBirthland() allows
+it. Unless birthland bands are active, that is the family homeland rule
+(map.cpp isHomeland): a +famUse object (a well, a Newcomen pump...) makes
+a homeland for the builder's lineage (|dx|, |dy| < famUseDist, 100 for a
+well); inside it women of other lineages get no babies, women of the
+owning lineage get none outside it, and a woman with no homeland who ever
+walked out of one (everHomesick) gets none.
+
+With mtsNoHomelandBirthRule=1 that check is skipped in the mother search
+(server.cpp processLoggedInPlayer) and in wait-for-mothers.patch's
+readiness count, while birthland bands are inactive (birthlandsActive():
+specialBiomeBandMode and at least minActivePlayersForBirthlands players);
+when bands are active their rule still applies. Everything else about
+homelands stays: they are still created and expire homelandStaleSeconds
+(3600) after the owning family's last birth in them, a non-primary
+homeland's centre object then regresses (a well to a Well Site), the
++HOMESICK+/+HOME+ cues, the HL labels, everHomesick, expert pointers and
+the primary-homeland iron tapout are unchanged. Read on every check.
+
+diff --git a/server/map.cpp b/server/map.cpp
+index 9048a94..831b7c4 100644
+--- a/server/map.cpp
++++ b/server/map.cpp
+@@ -10556,6 +10556,13 @@ int isHomeland( int inX, int inY, int inLineageEveID ) {
+ #include "specialBiomes.h"
+ 
+ 
++char birthlandsActive() {
++    return specialBiomeBandMode && 
++        getNumPlayers() >= minActivePlayersForBirthlands;
++    }
++
++
++
+ int isBirthland( int inX, int inY, int inLineageEveID, int inDisplayID ) {
+     if( specialBiomeBandMode && 
+         getNumPlayers() >= minActivePlayersForBirthlands ) {
+diff --git a/server/map.h b/server/map.h
+index 1d3e2d4..0945fdd 100644
+--- a/server/map.h
++++ b/server/map.h
+@@ -369,6 +369,11 @@ void stepMapLongTermCulling( int inNumCurrentPlayers );
+ // -1 if outside of homeland (or in someone else's)
+ int isHomeland( int inX, int inY, int inLineageEveID );
+ 
++// MTS patch: true if births are currently restricted by birthland bands
++// (specialBiomeBandMode with at least minActivePlayersForBirthlands players)
++// rather than by family homelands
++char birthlandsActive();
++
+ void logHomelandBirth( int inX, int inY, int inLineageEveID );
+ 
+ // get position of homeland center that  (x,y) is within the radius of
+diff --git a/server/server.cpp b/server/server.cpp
+index 04df841..661e74a 100644
+--- a/server/server.cpp
++++ b/server/server.cpp
+@@ -302,6 +302,18 @@ static char *orderPhrase = NULL;
+ static char *eveName = NULL;
+ 
+ 
++// MTS patch: with mtsNoHomelandBirthRule=1, a family homeland (a well or
++// other +famUse object) no longer decides where a woman can give birth:
++// the homeland check in the mother search is skipped, unless birthland
++// bands are active (they still apply). Read on every check.
++static char mtsHomelandBirthsAllowed() {
++    if( birthlandsActive() ) {
++        return false;
++        }
++    return SettingsManager::getIntSetting( "mtsNoHomelandBirthRule", 0 ) == 1;
++    }
++
++
+ // maps extended ascii codes to true/false for characters allowed in SAY
+ // messages
+ static char allowedSayCharMap[256];
+@@ -10389,9 +10401,10 @@ int processLoggedInPlayer( int inAllowOrForceReconnect,
+                                           player->lineageEveID,
+                                           player->displayID );
+             
+-            if( homeStatus == -1 ||
+-                ( homeStatus == 0 &&
+-                  player->everHomesick ) ) {
++            if( ( homeStatus == -1 ||
++                  ( homeStatus == 0 &&
++                    player->everHomesick ) ) &&
++                ! mtsHomelandBirthsAllowed() ) {
+                 // mother can't have babies here
+                 continue;
+                 }
+@@ -20714,7 +20727,8 @@ static void mtsStepBirthReady() {
+             }
+         GridPos pos = getPlayerPos( o );
+         int home = isBirthland( pos.x, pos.y, o->lineageEveID, o->displayID );
+-        if( home == -1 || ( home == 0 && o->everHomesick ) ) {
++        if( ( home == -1 || ( home == 0 && o->everHomesick ) ) &&
++            ! mtsHomelandBirthsAllowed() ) {
+             continue;
+             }
+         if( now < o->birthCoolDown ) {
