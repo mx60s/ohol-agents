@@ -851,3 +851,22 @@ test("view: every kind of thing within VIEW_RADIUS and every person within PEOPL
   const obs2 = buildObservation(g.world, gd, { recipeHints: false, history: [], pastLifeNotes: [], goal: null });
   assert.match(obs2, /- \.\.\.and 1 more kinds/);
 });
+
+test("HEARD: reading aloud is shown as reading, with the map's place and age; others' readings; radio speech by its place", () => {
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 30, held: id("Marked Map"), female: false });
+  g.addPlayer({ id: 2, x: 3, y: 0, age: 22, held: 0, female: true });
+  g.setTile(2, 2, id("Big Hard Rock")); // no speaker object in this data version: any thing at the spot names it
+  g.start();
+  const w = g.world;
+  w.handle({ type: "PS", says: [{ id: 1, isCurse: false, text: ":BERRIES BY THE POND *map 10 -12 300" }] });
+  w.handle({ type: "PS", says: [{ id: 2, isCurse: false, text: ":KEEP THE FIRE" }] });
+  w.handle({ type: "LS", says: [{ x: 2, y: 2, text: "HELLO FROM AFAR" }] });
+  const obs = buildObservation(w, gd, { recipeHints: false, history: [], pastLifeNotes: [], goal: null });
+  // the player's age rate in FakeGame: seconds per year
+  const years = Math.floor(300 / w.self!.ageRate);
+  assert.match(obs, new RegExp(`you read aloud from the Marked Map: "BERRIES BY THE POND" \\(a map: it marks \\(10, -12\\), 12 tiles SE${years > 0 ? `; made ${years} years? ago` : ""}\\)`));
+  assert.match(obs, /#2 \(no name, woman, 22\) read aloud: "KEEP THE FIRE"/);
+  assert.match(obs, /speech from the Big Hard Rock at \(2, 2\): "HELLO FROM AFAR"/);
+  assert.doesNotMatch(obs, /you: ":/, "never shown as our own speech");
+});

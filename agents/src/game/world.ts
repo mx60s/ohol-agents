@@ -78,6 +78,12 @@ export interface Heard {
   named?: number;
   /** the words as spoken, when `text` has a tag added (markNaming) */
   spoken?: string;
+  /** read aloud from a written thing (a ":TEXT" line), not said; `text` is without the ":" */
+  read?: boolean;
+  /** our own reading: the written thing it came from, as named in the game ("Written Paper"), if known */
+  readFrom?: string;
+  /** our own reading of a map: the place it marks */
+  map?: MapMark;
 }
 
 /** Our own child (we are the mother), as last seen: kept while they're out of range. */
@@ -296,6 +302,8 @@ export const HOMESICK_LINE = "You feel homesick: you are outside your family's h
 
 /** a +WORD+ cue in a speech line (the server's client cues: +HOMESICK+, +FREE REIN+, +FAMILY+) */
 const CUE_RE = /\+([A-Z](?:[A-Z ]*[A-Z])?)\+/g;
+/** cues over our own head that are not shown as notices: feelings (World.homesick) and the offspring marker */
+const SELF_CUES_HANDLED = new Set(["HOMESICK", "HOME", "FREE REIN", "FAMILY"]);
 /** a MOVE we sent this long ago (World.now ms) is the walk the server's homeland cue is about */
 const CUE_MOVE_MS = 5000;
 
@@ -616,14 +624,15 @@ export class World {
         for (const s of m.says) {
           const p = this.players.get(s.id);
           const r = readSpeechTags(s.text);
-          // a private line about someone else (your leader, a new baby, an expert...), sent as if we said it:
+          // a private line about someone else (your leader, mother, a new baby, an expert...), sent as if we said it:
           // the client shows it as a pointer, not speech
           if (r.notice) {
-            // where that person is, as the client's arrow shows it
+            // where that person or place is, as the client's arrow shows it: where we see them, else the server's mark
             const who = r.pointerId != null ? this.players.get(r.pointerId) : undefined;
             const me = this.selfId != null ? this.players.get(this.selfId) : undefined;
-            const dist = who && me ? Math.round(Math.hypot(this.posOf(who)[0] - this.posOf(me)[0], this.posOf(who)[1] - this.posOf(me)[1])) : null;
-            const where = who ? ` They are at (${this.posOf(who)[0]}, ${this.posOf(who)[1]})${dist != null ? `, ${dist} tiles from you` : ""}.` : "";
+            const at: [number, number] | null = who ? this.posOf(who) : r.map ? [r.map.x, r.map.y] : null;
+            const dist = at && me ? Math.max(Math.abs(at[0] - this.posOf(me)[0]), Math.abs(at[1] - this.posOf(me)[1])) : null;
+            const where = at ? ` ${r.pointerId != null || who ? "They are" : "It is"} at (${at[0]}, ${at[1]})${dist != null ? `, ${dist} tiles from you` : ""}.` : "";
             this.pushHeard({ t: now, speakerId: null, x: 0, y: 0, text: cleanText(r.notice + where, SPEECH_MAX), notice: true });
             continue;
           }
@@ -633,8 +642,22 @@ export class World {
           const words = r.text.replace(CUE_RE, (_m, w: string) => (cues.push(w), " ")).replace(/\s+/g, " ").trim();
           if (s.id === this.selfId) for (const c of cues) this.selfCue(c, now);
           if (!words) continue;
-          const text = cleanText(words + (r.followerId != null && r.followerId === this.selfId && s.id !== this.selfId ? " [an order to you: you are their nearest follower]" : ""), SPEECH_MAX);
+          // ":TEXT" is reading aloud (server forcePlayerToRead: picking up a written thing, or touching a fixed one);
+          // players can't say ":" (it is not an allowed speech character), so a leading ":" is always reading
+          const read = /^:/.test(words);
+          const said = read ? words.slice(1).trim() : words;
+          if (read && !said) continue;
+          const text = cleanText(said + (r.followerId != null && r.followerId === this.selfId && s.id !== this.selfId ? " [an order to you: you are their nearest follower]" : ""), SPEECH_MAX);
           const h: Heard = { t: now, speakerId: s.id, x: p?.x ?? 0, y: p?.y ?? 0, text };
+          if (read) {
+            h.read = true;
+            if (s.id === this.selfId) {
+              const from = this.readFrom();
+              if (from) h.readFrom = from;
+              // only our own reading carries the map's mark (server: *map is trimmed for everyone else)
+              if (r.map) h.map = r.map;
+            }
+          }
           this.pushHeard(h);
         }
         break;
@@ -720,9 +743,27 @@ export class World {
     this.lastMove = { t: this.now(), from: [from[0], from[1]], to: [to[0], to[1]] };
   }
 
+  /**
+   * What we just read: the written thing in our hands (picked up), else a fixed written thing
+   * next to us (touched: Way Stone). Null if neither is there.
+   */
+  private readFrom(): string | null {
+    const me = this.self;
+    if (!me) return null;
+    if (me.held.id > 0 && this.gd.get(me.held.id)?.written) return this.gd.name(me.held.id);
+    const [x, y] = this.posOf(me);
+    for (const [dx, dy] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const o = this.gd.get(this.objAt(x + dx, y + dy).id);
+      if (o?.written && o.permanent) return this.gd.name(o.id);
+    }
+    return null;
+  }
+
   /** a +WORD+ cue the server put over our own head */
   private selfCue(word: string, now: number) {
     const was = this.homesick != null;
+    // the server's answer over our head (+NO MOTHER+, +NO LEADER+, +EXILED+, +NO PROPERTY+, +MORE FOOD+...): the client shows the words
+    if (!SELF_CUES_HANDLED.has(word)) this.pushHeard({ t: now, speakerId: null, x: 0, y: 0, text: cleanText(word, SPEECH_MAX), notice: true });
     if (word === "HOMESICK") {
       // the walk started inside the homeland (that's what made it a crossing): it lies back toward that start
       const m = this.lastMove && now - this.lastMove.t <= CUE_MOVE_MS ? this.lastMove : null;
@@ -807,7 +848,7 @@ export class World {
     for (let i = this.heard.length - 1; i >= 0; i--) {
       const h = this.heard[i];
       if (now - h.t > 15_000) break;
-      if (h.notice || h.named || !NAMING_LINE.test(h.text) || !new RegExp(`\\b${first.replace(/[^A-Z0-9]/gi, "")}\\b`, "i").test(h.text)) continue;
+      if (h.notice || h.read || h.named || !NAMING_LINE.test(h.text) || !new RegExp(`\\b${first.replace(/[^A-Z0-9]/gi, "")}\\b`, "i").test(h.text)) continue;
       h.named = id;
       h.spoken ??= h.text;
       h.text = `${h.text} [this named ${id === this.selfId ? "you" : `#${id}`}]`;
@@ -1197,34 +1238,48 @@ const NAMING_LINE = /^(YOU ARE|YOU'RE|YOURE|YOUR NAME IS|I NAME YOU|I CALL YOU|I
 
 /** private-line tags (server.cpp PS "... *leader <id> *map x y"): what the line points at */
 const NOTICE_TAGS: Record<string, string> = {
-  leader: "your leader", baby: "a new baby in your family", mother: "your mother", expert: "an expert", owner: "the owner", visitor: "a visitor", prop: "property",
+  leader: "your leader", baby: "a new baby in your family", mother: "your mother", expert: "an expert", owner: "the owner", visitor: "a visitor", prop: "your property",
 };
+
+/** a place a speech line points at (`*map x y [seconds]`): absolute coordinates (absolute-coords.patch), and how old, if given */
+export interface MapMark {
+  x: number;
+  y: number;
+  /** seconds since the map was made (only on a map we read ourselves) */
+  ageS: number | null;
+}
 
 /**
  * Speech lines can carry client metadata the real client turns into arrows:
  * "ORDER, DIG *follower 3 *map 82 15" (public: the leader's order, marking the
- * nearest follower) or "MY LADY *leader 2 *map 82 15" (private: who your leader
- * is). Returns the spoken words without tags; for a private pointer line, a
- * plain notice instead ("Your leader is #2 (your lady)").
+ * nearest follower), "MY LADY *leader 2 *map 82 15" (private: who your leader
+ * is and where), or ":TEXT *map 82 15 3600" (a map we read: the place it marks
+ * and its age in seconds). Returns the spoken words without tags, the marked
+ * place if any, and for a private pointer line a plain notice instead
+ * ("Your leader is #2 (your lady).").
  */
-export function readSpeechTags(raw: string): { text: string; notice: string | null; followerId: number | null; pointerId?: number | null } {
-  const tags: { k: string; n: number | null }[] = [];
+export function readSpeechTags(raw: string): { text: string; notice: string | null; followerId: number | null; pointerId?: number | null; map?: MapMark } {
+  const tags: { k: string; nums: number[] }[] = [];
   const text = raw
     .replace(/\s*\*([a-z]+)((?:\s+-?\d+(?:\.\d+)?)*)/gi, (_m, k: string, nums: string) => {
-      const first = nums.trim().split(/\s+/)[0];
-      tags.push({ k: k.toLowerCase(), n: first ? Number(first) : null });
+      tags.push({ k: k.toLowerCase(), nums: nums.trim() ? nums.trim().split(/\s+/).map(Number) : [] });
       return "";
     })
     .replace(/#\s*$/, "")
     .trim();
+  const m = tags.find((t) => t.k === "map" && t.nums.length >= 2 && t.nums.slice(0, 2).every(Number.isFinite));
+  const map = m ? { map: { x: m.nums[0], y: m.nums[1], ageS: m.nums.length > 2 && Number.isFinite(m.nums[2]) ? m.nums[2] : null } } : {};
+  const first = (t: { nums: number[] } | undefined) => (t && t.nums.length && Number.isFinite(t.nums[0]) ? t.nums[0] : null);
   const follower = tags.find((t) => t.k === "follower");
   const pointer = tags.find((t) => t.k in NOTICE_TAGS);
-  if (!pointer) return { text, notice: null, followerId: follower?.n ?? null };
-  const id = pointer.n != null && Number.isFinite(pointer.n) ? ` #${pointer.n}` : "";
-  const pointerId = pointer.n != null && Number.isFinite(pointer.n) ? pointer.n : null;
+  if (!pointer) return { text, notice: null, followerId: first(follower), ...map };
+  const pointerId = pointer.k === "prop" ? null : first(pointer);
+  const id = pointerId != null ? ` #${pointerId}` : "";
   if (pointer.k === "leader") {
     const title = /^MY\s+(.+)$/i.exec(text)?.[1]?.toLowerCase();
-    return { text, notice: `Your leader is${id || " someone"}${title ? ` (your ${title})` : ""}.`, followerId: null, pointerId };
+    return { text, notice: `Your leader is${id || " someone"}${title ? ` (your ${title})` : ""}.`, followerId: null, pointerId, ...map };
   }
-  return { text, notice: `${text || NOTICE_TAGS[pointer.k]}${id ? ` (${NOTICE_TAGS[pointer.k]}:${id})` : ""}`, followerId: null, pointerId };
+  if (pointer.k === "mother") return { text, notice: `Your mother is${id || " someone"}${/^MY MOTHER\s+(.+)$/i.test(text) ? ` (${/^MY MOTHER\s+(.+)$/i.exec(text)![1]})` : ""}.`, followerId: null, pointerId, ...map };
+  if (pointer.k === "prop") return { text, notice: `Your property${/'([^']+)'/.test(text) ? ` '${/'([^']+)'/.exec(text)![1]}'` : ""}.`, followerId: null, pointerId, ...map };
+  return { text, notice: `${text || NOTICE_TAGS[pointer.k]}${id ? ` (${NOTICE_TAGS[pointer.k]}:${id})` : ""}`, followerId: null, pointerId, ...map };
 }

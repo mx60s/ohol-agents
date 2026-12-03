@@ -165,7 +165,8 @@ export class Acquaintances {
   }
 
   private hear(w: World, h: Heard) {
-    if (h.notice || h.speakerId == null) return;
+    // reading aloud is someone else's words: no naming or introduction
+    if (h.notice || h.read || h.speakerId == null) return;
     // the words as they reached us (another family's language scrambles them): a name counts only if it came through
     const words = h.spoken ?? h.text;
     if (h.named != null) {

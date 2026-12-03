@@ -4,7 +4,7 @@
 // Order: what changes rarely first (identity, home), what changes every turn
 // last, so consecutive prompts share a long prefix. Durations are in turns.
 
-import { HOMESICK_LINE, VIEW_RADIUS, PEOPLE_RADIUS, type World, type Player, type Since, type SeenEvent } from "../game/world.ts";
+import { HOMESICK_LINE, VIEW_RADIUS, PEOPLE_RADIUS, type MapMark, type World, type Player, type Since, type SeenEvent } from "../game/world.ts";
 import { withArticle, type GameData } from "../game/gameData.ts";
 import { DEFAULT_FOOD_BONUS_S, drainSecondsPerPip, newbornWindowSeconds } from "./prompt.ts";
 import { sayLimit } from "../game/body.ts";
@@ -307,11 +307,16 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
       L.push(`- ${turnsAgo(h.t, now, clock)}, notice from the game: "${h.text}"`);
       continue;
     }
-    const who = h.speakerId == null ? `written words at (${h.x}, ${h.y})` : h.speakerId === me.id ? "you" : (() => {
+    const who = h.speakerId == null ? locationSpeaker(w, gd, h.x, h.y) : h.speakerId === me.id ? "you" : (() => {
       const p = w.players.get(h.speakerId!);
       const other = p && relation(w, p) === "other family" && speechLooksScrambled(w, h.speakerId!, h.spoken ?? h.text, o.speechScrambled) ? " [other family: their language differs from yours]" : "";
       return p ? `${pv.label(p)}${other}` : pv.ref(h.speakerId!);
     })();
+    if (h.read) {
+      // read aloud from a written thing (the server makes the reader say it); a map we read also marks a place
+      L.push(`- ${turnsAgo(h.t, now, clock)}, ${who} read aloud${h.readFrom ? ` from the ${h.readFrom}` : ""}: "${pv.tags(h.text)}"${h.map ? mapMarkText(w, pos, h.map) : ""}`);
+      continue;
+    }
     L.push(`- ${turnsAgo(h.t, now, clock)}, ${who}: "${pv.tags(h.text)}"`);
   }
 
@@ -427,6 +432,23 @@ export function thingName(w: World, gd: GameData, pv: PeopleView, x: number, y: 
   const name = gd.name(obj.id);
   const who = pv.deadLabel(e.person, relationTo(w, e.person.id, e.person.ancestors, e.person.eveId));
   return s.startsWith(name) ? `${name} of ${who}${s.slice(name.length)}` : `${s} of ${who}`;
+}
+
+/**
+ * " (a map: it marks (3, -4), 12 tiles NE; made 2 years ago)": the client's arrow and its
+ * "N METERS AWAY - MADE N YEARS AGO" (LivingLifePage.cpp, *map in our own speech).
+ * Years as the client counts them: the map's age over our seconds per year, rounded down; none under 1.
+ */
+export function mapMarkText(w: World, pos: [number, number], m: MapMark): string {
+  const rate = w.self?.ageRate ?? 0;
+  const years = m.ageS != null && rate > 0 ? Math.floor(m.ageS / rate) : 0;
+  return ` (a map: it marks (${m.x}, ${m.y}), ${direction(pos, [m.x, m.y])}${years > 0 ? `; made ${years} year${years === 1 ? "" : "s"} ago` : ""})`;
+}
+
+/** Speech that comes out at a place (LS: a radio's speaker relaying speech from elsewhere): what is there, and where */
+export function locationSpeaker(w: World, gd: GameData, x: number, y: number): string {
+  const id = w.objAt(x, y).id;
+  return `speech from ${id > 0 ? `the ${gd.name(id)}` : "a spot"} at (${x}, ${y})`;
 }
 
 /** The notes as shown: heading lines ("What worked:") as they are, facts as "- fact". */

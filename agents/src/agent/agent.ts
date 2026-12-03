@@ -12,7 +12,7 @@ import type { AgentView } from "../api-types.ts";
 import { Llm, llmLogFields, type ChatMessage, type ChatOptions, type LlmResult } from "./llm.ts";
 import { YearMemory, summaryMaxTokens, yearLinesPath, YEAR_LINE_REPLY_TOKENS, type YearLine } from "./memory.ts";
 import { KEPT_MAX, KeptMemory, keptMemoryPath } from "./kept.ts";
-import { buildObservation, seenText, thingName, THOUGHTS_SHOWN } from "./observe.ts";
+import { buildObservation, locationSpeaker, seenText, thingName, THOUGHTS_SHOWN } from "./observe.ts";
 import { Acquaintances, PeopleView, knownNamesPath, rememberedName } from "./people.ts";
 import { foodBonusOf, systemPromptFor } from "./prompt.ts";
 import { firstNameKey, mergeSurnames, namingMissNote, namingSayAfterStep, reviewSpeech, surnameOf, type NamingContext } from "./naming.ts";
@@ -355,7 +355,10 @@ export class Agent implements TurnAgent<TurnPlan> {
         this.poke();
       },
       onHeard: (h) => {
-        if (h.speakerId === world.selfId) {
+        if (h.speakerId === world.selfId && h.read) {
+          // reading aloud from a written thing: the thing's words, not ours (not lastSaid, not a "say" event)
+          this.mem.heard(`you read aloud${h.readFrom ? ` from the ${h.readFrom}` : ""}: "${h.text}"`);
+        } else if (h.speakerId === world.selfId) {
           // server echo of our own speech = what was actually said (age-truncated)
           this.lastSaid = h.text;
           this.speech?.spoke(this, h.text, h.x, h.y);
@@ -366,8 +369,8 @@ export class Agent implements TurnAgent<TurnPlan> {
           else {
             const pv = this.people(world)!;
             const sp = h.speakerId != null ? world.players.get(h.speakerId) : undefined;
-            const who = h.speakerId != null ? (sp ? pv.label(sp) : pv.ref(h.speakerId)) : `written words at (${h.x}, ${h.y})`;
-            this.mem.heard(`${who}${h.speakerId != null ? " said" : ""}: "${pv.tags(h.text)}"`);
+            const who = h.speakerId != null ? (sp ? pv.label(sp) : pv.ref(h.speakerId)) : locationSpeaker(world, gd, h.x, h.y);
+            this.mem.heard(`${who}${h.speakerId != null ? (h.read ? " read aloud" : " said") : ""}: "${pv.tags(h.text)}"`);
           }
           this.noteSalient(speechEvent(world, h, Date.now(), this.refIn(world)));
         }
