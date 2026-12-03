@@ -21,6 +21,7 @@ cd "$RUN"
 for f in "$SRC"/*; do
   name="$(basename "$f")"
   [ "$name" = "settings" ] && continue
+  [ "$name" = "contentSettings" ] && continue
   # never clobber something the server created in the run dir
   if [ -e "$name" ] && [ ! -L "$name" ]; then continue; fi
   ln -sfn "$f" "$name"
@@ -30,6 +31,16 @@ rm -rf settings
 cp -R "$SRC/settings" settings
 for f in "$HERE"/settings/*.ini; do
   cp "$f" settings/
+done
+
+# Game-content settings (OneLifeData7/contentSettings): a real copy, overlaid
+# with server/contentSettings/*.ini (e.g. periodicPlacements.ini: only the
+# rocket launch site, see README). Delete an overlay file to get stock back.
+rm -rf contentSettings
+cp -RL "$SRC/contentSettings" contentSettings
+for f in "$HERE"/contentSettings/*.ini; do
+  [ -e "$f" ] || continue
+  cp "$f" contentSettings/
 done
 
 # TIME_SCALE=k (same var the agents read): game clock runs k x slower, see
