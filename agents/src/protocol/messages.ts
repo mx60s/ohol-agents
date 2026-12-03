@@ -18,6 +18,7 @@ import type {
   Emote,
   Follow,
   Grave,
+  OldGrave,
 } from "./types.ts";
 
 /** Parses an integer, rejecting junk. */
@@ -212,6 +213,18 @@ function parseGrave(line: string): Grave {
   return { x: int(f[0]), y: int(f[1]), id: int(f[2]) };
 }
 
+// x y p_id po_id death_age underscored_name mother_id grandmother_id ... eve_id eve=eve_id
+// (server.cpp GRAVE: "~" for no name, lineage "0" when nobody is known, death_age -1 when unknown)
+function parseOldGrave(line: string): OldGrave {
+  const f = line.trim().split(/\s+/);
+  if (f.length < 6) throw new Error(`bad GO line: "${line}"`);
+  let eveId: number | null = null;
+  const rest = f.slice(6);
+  if (rest.length && rest[rest.length - 1].startsWith("eve=")) eveId = int(rest.pop()!.slice(4));
+  const name = f[5] === "~" ? null : f[5].replace(/_/g, " ");
+  return { x: int(f[0]), y: int(f[1]), id: int(f[2]), displayId: int(f[3]), yearsDead: num(f[4]), name, ancestors: rest.map(int).filter((n) => n !== 0), eveId: eveId && eveId > 0 ? eveId : null };
+}
+
 /** All whitespace-separated tokens across the message's lines. */
 function tokens(lines: string[]): string[] {
   return lines
@@ -283,6 +296,8 @@ function parseInner(raw: RawMessage): ServerMessage {
       return { type: "FW", follows: lines.map(parseFollow) };
     case "GV":
       return { type: "GV", graves: lines.map(parseGrave) };
+    case "GO":
+      return { type: "GO", graves: lines.filter((l) => l.trim()).map(parseOldGrave) };
     case "LR": {
       const f = tokens(lines);
       if (f.length === 0) throw new Error("LR with no tool ids");

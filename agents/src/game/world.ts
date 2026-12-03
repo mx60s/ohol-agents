@@ -2,7 +2,7 @@
 // in range, its own body state. Built purely from server messages that agent's
 // connection received, so it's exactly what that character could perceive.
 
-import type { ServerMessage, ObjStack, PlayerUpdate } from "../protocol/types.ts";
+import type { ServerMessage, ObjStack, OldGrave, PlayerUpdate } from "../protocol/types.ts";
 import { withArticle, type Condition, type GameData } from "./gameData.ts";
 import { cleanText } from "../safety.ts";
 import { config, VIEW_RADIUS, PEOPLE_RADIUS } from "../config.ts";
@@ -411,6 +411,10 @@ export class World {
   /** deaths and new fresh graves seen in the last moments, not linked yet */
   private pendingDeaths: { p: DeadPerson; x: number; y: number; t: number }[] = [];
   private pendingGraves: { x: number; y: number; t: number }[] = [];
+  /** who lies in each grave the server told us of (GO), and when (World.now) it said so */
+  oldGraves = new Map<string, OldGrave & { t: number }>();
+  /** graves asked about (GRAVE x y), so each is asked once while it stays */
+  private graveAsked = new Set<string>();
 
   /**
    * @param now the clock timestamps and extrapolation run on: wall time, or with
@@ -721,6 +725,9 @@ export class World {
         // the server says whose body a new grave holds (the client keeps it for the grave's hover label)
         for (const g of m.graves) this.graveOf(g.x, g.y, g.id, now);
         break;
+      case "GO":
+        for (const g of m.graves) this.oldGraves.set(`${g.x},${g.y}`, { ...g, t: now });
+        break;
       case "CR":
         this.craving = m.craving.foodId;
         break;
@@ -736,6 +743,31 @@ export class World {
     this.trackChildren(now);
     this.trackCarry();
     this.updateView(now);
+  }
+
+  /**
+   * Graves in view to ask the server about (GRAVE x y), as the client does when the mouse is over
+   * one: every grave or bones (origGrave) within VIEW_RADIUS not asked about yet and not already
+   * known from a death we saw (GraveBook). Each is returned once; a grave that goes away is forgotten.
+   */
+  graveQueries(): [number, number][] {
+    const me = this.self;
+    if (!me || this.dead) return [];
+    const [mx, my] = me.x != null ? [me.x, me.y] : [0, 0];
+    const out: [number, number][] = [];
+    for (let dy = -VIEW_RADIUS; dy <= VIEW_RADIUS; dy++)
+      for (let dx = -VIEW_RADIUS; dx <= VIEW_RADIUS; dx++) {
+        const x = mx + dx, y = my + dy, k = `${x},${y}`;
+        const id = this.objAt(x, y).id;
+        if (!this.gd.isGrave?.(id)) {
+          if (this.graveAsked.delete(k)) this.oldGraves.delete(k);
+          continue;
+        }
+        if (this.graveAsked.has(k) || this.graveBook.at(x, y)) continue;
+        this.graveAsked.add(k);
+        out.push([x, y]);
+      }
+    return out;
   }
 
   /** Body: a walk was sent from `from` to `to` */

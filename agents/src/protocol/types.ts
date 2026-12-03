@@ -137,6 +137,21 @@ export interface Grave {
   id: number;
 }
 
+/** GO: who lies in a grave (answer to GRAVE x y; protocol.txt GRAVE_OLD) */
+export interface OldGrave {
+  x: number;
+  y: number;
+  /** the dead player's id; 0 = nobody known (a "forgotten person") */
+  id: number;
+  displayId: number;
+  /** game years since they died; -1 = unknown */
+  yearsDead: number;
+  name: string | null;
+  /** mother first, as LN */
+  ancestors: number[];
+  eveId: number | null;
+}
+
 export type ServerMessage =
   | { type: "PU"; updates: PlayerUpdate[] }
   | { type: "PM"; moves: PlayerMove[] }
@@ -156,6 +171,7 @@ export type ServerMessage =
   | { type: "CR"; craving: Craving }
   | { type: "FW"; follows: Follow[] }
   | { type: "GV"; graves: Grave[] }
+  | { type: "GO"; graves: OldGrave[] }
   | { type: "LR"; toolIds: number[] }
   /** a server notice to this player (tool slots, inheritance, property...); "_" = space, "**" = line break */
   | { type: "MS"; text: string }

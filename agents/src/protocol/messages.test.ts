@@ -344,3 +344,11 @@ test("MS (server notice) parses: underscores are spaces, ** is a line break", ()
   assert.deepEqual(parseMessage(raw("MS", ["YOU_ALMOST_LEARNED_THE_SHOVEL**REPEAT_TO_LEARN_IT"])), { type: "MS", text: "YOU ALMOST LEARNED THE SHOVEL / REPEAT TO LEARN IT" });
   assert.equal(parseMessage(raw("MS", [])).type, "OTHER");
 });
+
+test("GO: who lies in a grave, in the server's format (server.cpp GRAVE: name with _, lineage, eve=; '~' and 0 for nobody)", () => {
+  const m = parseMessage(raw("GO", ["12 -40 57 19 3.250000 LIRA_STONE 31 8 8 eve=8"]));
+  assert.deepEqual(m, { type: "GO", graves: [{ x: 12, y: -40, id: 57, displayId: 19, yearsDead: 3.25, name: "LIRA STONE", ancestors: [31, 8, 8], eveId: 8 }] });
+  const nobody = parseMessage(raw("GO", ["1 2 0 0 -1.000000 ~ 0 eve=0"]));
+  assert.deepEqual(nobody, { type: "GO", graves: [{ x: 1, y: 2, id: 0, displayId: 0, yearsDead: -1, name: null, ancestors: [], eveId: null }] });
+  assert.equal(parseMessage(raw("GO", ["1 2"])).type, "OTHER");
+});

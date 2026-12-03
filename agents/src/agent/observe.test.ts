@@ -884,3 +884,34 @@ test("writing: the prompt states it as a fact; things that can be written on or 
   assert.match(obs, /^- Paper with Charcoal Writing \(has writing\): \(2, 0\)$/m);
   assert.match(obs, /^- Stone: \(0, 3\)$/m);
 });
+
+test("graves: every grave and bones in view is asked about once (GRAVE x y); the answer labels it as the client's hover does", () => {
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 30, held: 0, female: false });
+  g.setTile(2, 0, id("Grave"));
+  g.setTile(0, 3, id("Bone Pile"));
+  g.setTile(-3, 0, id("Old Grave"));
+  g.setTile(20, 0, id("Grave")); // out of view
+  g.start();
+  const w = g.world;
+  w.lineage.set(1, { ancestors: [31, 8], eveId: 8 });
+  w.self!.ancestors = [31, 8];
+  w.self!.eveId = 8;
+  const asked = w.graveQueries().map(([x, y]) => `${x},${y}`).sort();
+  assert.deepEqual(asked, ["-3,0", "0,3", "2,0"]);
+  assert.deepEqual(w.graveQueries(), [], "asked once");
+  w.handle({ type: "GO", graves: [
+    { x: 2, y: 0, id: 31, displayId: 19, yearsDead: 3.2, name: "LIRA STONE", ancestors: [8], eveId: 8 },
+    { x: 0, y: 3, id: 77, displayId: 19, yearsDead: 0.2, name: "OREN VALE", ancestors: [70], eveId: 70 },
+    { x: -3, y: 0, id: 0, displayId: 0, yearsDead: -1, name: null, ancestors: [], eveId: null },
+  ] });
+  const obs = buildObservation(w, gd, { recipeHints: false, history: [], pastLifeNotes: [], goal: null });
+  assert.match(obs, /^- Grave of LIRA STONE - your mother - died 3 years ago: \(2, 0\)$/m);
+  assert.match(obs, /^- Bone Pile of OREN VALE - other family: \(0, 3\)$/m, "no years under 1; a stranger's grave carries the name, as on the client");
+  assert.match(obs, /^- Old Grave of forgotten person: \(-3, 0\)$/m);
+  // the grave goes: forgotten, asked again if one comes back
+  w.handle({ type: "MX", changes: [{ x: 2, y: 0, floor: 0, obj: { id: 0, contained: [] }, responsibleId: -1 }] });
+  assert.deepEqual(w.graveQueries(), []);
+  w.handle({ type: "MX", changes: [{ x: 2, y: 0, floor: 0, obj: { id: id("Grave"), contained: [] }, responsibleId: -1 }] });
+  assert.deepEqual(w.graveQueries(), [[2, 0]]);
+});

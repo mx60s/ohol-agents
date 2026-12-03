@@ -392,6 +392,8 @@ export class Agent implements TurnAgent<TurnPlan> {
     conn.on("message", (raw) => {
       try {
         world.handle(parseMessage(raw));
+        // graves in view: ask who lies there, as the client does on hover (answered with GO)
+        if (raw.type === "MC" || raw.type === "MX" || raw.type === "PU") for (const [x, y] of world.graveQueries()) conn.send(`GRAVE ${x} ${y}`);
         this.checkWorld(world);
       } catch (e) {
         console.error(this.id, "handle error", raw.type, e);

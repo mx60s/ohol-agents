@@ -6,6 +6,7 @@
 
 import { HOMESICK_LINE, VIEW_RADIUS, PEOPLE_RADIUS, type MapMark, type World, type Player, type Since, type SeenEvent } from "../game/world.ts";
 import { withArticle, type GameData } from "../game/gameData.ts";
+import type { OldGrave } from "../protocol/types.ts";
 import { DEFAULT_FOOD_BONUS_S, drainSecondsPerPip, newbornWindowSeconds } from "./prompt.ts";
 import { sayLimit } from "../game/body.ts";
 import { takenList } from "./naming.ts";
@@ -428,7 +429,13 @@ export function thingName(w: World, gd: GameData, pv: PeopleView, x: number, y: 
   const obj = w.objAt(x, y);
   const s = gd.describeStack(obj);
   const e = gd.isFreshGrave(obj.id) ? w.graveBook.at(x, y) : undefined;
-  if (!e) return s;
+  if (!e) {
+    const g = gd.isGrave(obj.id) ? w.oldGraves.get(`${x},${y}`) : undefined;
+    if (!g) return s;
+    const name = gd.name(obj.id);
+    const who = oldGraveLabel(w, g);
+    return s.startsWith(name) ? `${name} of ${who}${s.slice(name.length)}` : `${s} of ${who}`;
+  }
   const name = gd.name(obj.id);
   const who = pv.deadLabel(e.person, relationTo(w, e.person.id, e.person.ancestors, e.person.eveId));
   return s.startsWith(name) ? `${name} of ${who}${s.slice(name.length)}` : `${s} of ${who}`;
@@ -455,6 +462,20 @@ export function locationSpeaker(w: World, gd: GameData, x: number, y: number): s
 export function writingMark(gd: GameData, id: number): string {
   const o = id > 0 ? gd.get(id) : undefined;
   return o?.writable ? " (can be written on)" : o?.written ? " (has writing)" : "";
+}
+
+/**
+ * Who lies in a grave, as the client's hover label says it (LivingLifePage.cpp GRAVE_OLD):
+ * "LIRA STONE - your mother - died 3 years ago"; without a name "your mother", "no relation",
+ * "nameless person" or "forgotten person" (nobody known); no years under 1 or when unknown.
+ * The name is shown as the server gives it, also for strangers (graves are labelled for everyone).
+ */
+export function oldGraveLabel(w: World, g: OldGrave & { t: number }): string {
+  const rel = relationTo(w, g.id, g.ancestors, g.eveId);
+  const des = rel ?? (g.name ? "no relation" : g.id === 0 ? "forgotten person" : "nameless person");
+  const rate = w.self?.ageRate ?? 0;
+  const years = g.yearsDead < 0 ? 0 : Math.round(g.yearsDead + (rate > 0 ? (w.now() - g.t) / 1000 / rate : 0));
+  return `${g.name ? `${g.name} - ` : ""}${des}${years > 0 ? ` - died ${years} year${years === 1 ? "" : "s"} ago` : ""}`;
 }
 
 /** The notes as shown: heading lines ("What worked:") as they are, facts as "- fact". */
