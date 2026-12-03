@@ -317,14 +317,33 @@ export function compassWord(from: [number, number], to: [number, number]): strin
 }
 
 /**
- * Emote names by the server's emotion index (OneLifeData7 contentSettings/emotionWords.ini, in order;
- * "/word" a player can send, "*word" the server sets: killEmotionIndex 16, victimEmotionIndex 15,
- * victimTerrifiedEmotionIndex 27, homesick 28, home 19, refuseFood 30, starving 31, satisfied 32, ghost 39).
+ * Emotes by the server's emotion index (OneLifeData7 contentSettings/emotionWords.ini, in order).
+ * A player-sent one ("/word") is named by the word the sender typed. One the server puts on someone
+ * ("*word": killEmotionIndex 16, victimTerrifiedEmotionIndex 27, homesick 28, home 19, refuseFood 30,
+ * starving 31, satisfied 32, sicknesses and tattoos) is described by what it shows, from the names of
+ * its sprite objects (contentSettings/emotionObjects.ini), not by a diagnosis.
  */
-export const EMOTE_NAMES = [
-  "happy", "mad", "angry", "sad", "devious", "joy", "blush", "yellow fever", "snow splat", "hubba", "ill", "yoohoo", "hmph", "love", "oreally", "shock",
-  "murder face", "chest tattoo", "pneumonia", "biome relief", "dehydration", "heat stroke", "back tattoo", "mouth tattoo", "head tattoo", "face tattoo", "stomach tattoo",
-  "terrified", "homesick", "spicy food", "refuse food", "starving", "satisfied", "headless", "point", "wait", "wave", "here", "upyours", "bodyless",
+export const EMOTE_NAMES: (string | { shows: string })[] = [
+  "happy", "mad", "angry", "sad", "devious", "joy", "blush",
+  { shows: "yellow skin" }, // 7 yellowFever: Jaundice Head, Jaundice Body
+  { shows: "snow splattered on the face" }, // 8 snowSplat: Snowball Splat Face
+  "hubba", "ill", "yoohoo", "hmph", "love", "oreally", "shock",
+  { shows: "anger brows and a fierce mouth" }, // 16 murderFace: Anger Brows, Murder Mouth
+  { shows: "a tattoo on the chest" }, // 17
+  { shows: "pale skin and a sad mouth" }, // 18 pneumonia: Sad Mouth, Palor Head, Palor Body
+  { shows: "a relieved mouth" }, // 19 biomeRelief: Relief Mouth
+  { shows: "a sad mouth and a parched look" }, // 20 dehydration: Sad Mouth, Dehydration Head and Body
+  { shows: "a sad mouth and a flushed look" }, // 21 heatStroke: Sad Mouth, Heat Stroke Head and Body
+  { shows: "a tattoo on the back" }, { shows: "a tattoo on the mouth" }, { shows: "a tattoo on the head" }, { shows: "a tattoo on the face" }, { shows: "a tattoo on the stomach" }, // 22-26
+  { shows: "a terrified mouth" }, // 27 terrified: Terrified Mouth
+  { shows: "a homesick mouth" }, // 28 homesick: Homesick Mouth
+  { shows: "a shocked mouth and a flushed look" }, // 29 spicyFood: Shock Mouth, Heat Stroke Head and Body
+  { shows: "a refusing mouth" }, // 30 refuseFood: Refuse Mouth
+  { shows: "sad brows and a starving mouth" }, // 31 starving: Sad Brows, Starving Mouth
+  { shows: "a satisfied mouth" }, // 32 satisfied: Satisfied Mouth
+  { shows: "no head" }, // 33 headless (hidden)
+  "point", "wait", "wave", "here", "upyours",
+  { shows: "no body" }, // 39 bodyless (ghosts; hidden)
 ];
 /** not shown: no face to show (33 headless, 39 bodyless: ghosts, off here); our own homesick/home cues are told as feelings */
 const EMOTES_HIDDEN = new Set([33, 39]);
@@ -820,16 +839,17 @@ export class World {
     }
     this.lastEmote.set(id, { emot, t: now });
     if (ttl === -2 || EMOTES_HIDDEN.has(emot)) return;
-    const name = EMOTE_NAMES[emot] ?? `emote ${emot}`;
+    const e = EMOTE_NAMES[emot] ?? { shows: `emote ${emot}` };
+    const text = typeof e === "string" ? `{0} made the "${e}" emote` : `{0} now ${id === this.selfId ? "show" : "shows"} ${e.shows}`;
     if (id === this.selfId) {
       const asked = this.emoteSent && this.emoteSent.emot === emot && now - this.emoteSent.t < 3000;
       if (asked || EMOTES_SELF_TOLD.has(emot)) return;
-      this.pushSeen("emote", `the "${name}" emote showed on {0}`, [{ id }], `emote:${id}`);
+      this.pushSeen("emote", text, [{ id }], `emote:${id}`);
       return;
     }
     const p = this.players.get(id);
     if (!p || !this.inSight(this.posOf(p, now), PEOPLE_RADIUS)) return;
-    this.pushSeen("emote", `{0} made the "${name}" emote`, [this.snap(p)], `emote:${id}`);
+    this.pushSeen("emote", text, [this.snap(p)], `emote:${id}`);
   }
 
   /** Body: a walk was sent from `from` to `to` */

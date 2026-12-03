@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { GameData } from "../game/gameData.ts";
 import { FakeGame } from "../game/fakeGame.ts";
 import { Body } from "../game/body.ts";
+import { EMOTE_NAMES } from "../game/world.ts";
 import { ageText, buildObservation, direction, foodLine, shortTermNote, HISTORY_SHOWN, THOUGHTS_SHOWN } from "./observe.ts";
 import { turnsFor, turnsForWall, turnsText, turnsTextWall, turnClock, turnsAgo } from "./turns.ts";
 import { buildSystemPrompt, drainSecondsPerPip, newbornWindowSeconds, systemPromptFor } from "./prompt.ts";
@@ -928,11 +929,12 @@ test("emotes seen: others' emotes and what the server shows on them; on us only 
   w.handle({ type: "BW", ids: [3] });
   const obs = buildObservation(w, gd, { recipeHints: false, history: [], pastLifeNotes: [], goal: null });
   const seen = obs.split("== WHAT YOU SAW NEARBY ==\n")[1].split("\n\n")[0];
-  assert.match(seen, /#2 \(no name, woman, 30\) made the "murder face" emote$/m, "one line per person per turn: the latest");
+  assert.match(seen, /#2 \(no name, woman, 30\) now shows anger brows and a fierce mouth$/m, "one line per person per turn: the latest; a server face described, not named");
   assert.doesNotMatch(seen, /"wave"/);
   assert.doesNotMatch(seen, /#4/);
-  assert.match(seen, /the "refuse food" emote showed on you$/m);
+  assert.match(seen, /you now show a refusing mouth$/m);
   assert.doesNotMatch(seen, /homesick|tattoo/);
+  for (const e of EMOTE_NAMES) if (typeof e !== "string") assert.doesNotMatch(e.shows, /fever|pneumonia|dehydrat|stroke|murder|spicy/, "no diagnosis");
   assert.match(seen, /#3 \(no name, baby boy, 0\.5\) wiggled on the ground$/m);
 });
 
