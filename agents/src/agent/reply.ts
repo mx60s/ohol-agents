@@ -91,12 +91,29 @@ export function validActionTypes(craft: boolean): string[] {
 export const REMEMBER_CHARS = 200;
 
 /**
- * The reply's optional "remember" text, cleaned like say/goal and kept as
- * written (kept.ts); "" when absent. The old per-turn "note" field stays
- * ignored: it is not read as "remember" (the notebook was removed on purpose).
+ * The reply's optional "remember": the texts to keep, each cleaned like say/goal and kept as written
+ * (kept.ts). A string is one; a list (the shakedown's Qwen3-32B sent lists in 236 of 692 replies) or an
+ * object ({"1": "..."}) gives one per string inside. Empty values ("", null, [], {}) are nothing to keep.
+ * `unusable`: a non-empty value with something that is not text in it (a number, true, ...): the agent is
+ * told it was not kept, never dropped silently. The old per-turn "note" field stays ignored: it is not read
+ * as "remember" (the notebook was removed on purpose).
  */
-export function parseRemember(reply: Record<string, unknown>): string {
-  return cleanText(reply.remember, REMEMBER_CHARS);
+export function parseRemember(reply: Record<string, unknown>): { texts: string[]; unusable: boolean } {
+  const texts: string[] = [];
+  let unusable = false;
+  const walk = (v: unknown, depth: number) => {
+    if (v === undefined || v === null) return;
+    if (typeof v === "string") {
+      const t = cleanText(v, REMEMBER_CHARS);
+      if (t && !texts.includes(t)) texts.push(t);
+      return;
+    }
+    if (depth < 2 && Array.isArray(v)) return v.forEach((x) => walk(x, depth + 1));
+    if (depth < 2 && isObj(v)) return Object.values(v).forEach((x) => walk(x, depth + 1));
+    unusable = true;
+  };
+  walk(reply.remember, 0);
+  return { texts, unusable };
 }
 
 /** "forget" values that mean "nothing to forget" (the shakedown's Qwen3-32B sent 0 in 154 of 692 replies) */

@@ -797,8 +797,13 @@ export class Agent implements TurnAgent<TurnPlan> {
       this.ev("action", `${label} -> ${result}`, { forget: String(forget), ...(r.ok ? { forgotten: r.text } : {}) });
     }
     // "remember": kept verbatim in THINGS YOU CHOSE TO REMEMBER (kept.ts)
-    const remember = parseRemember(reply);
-    if (remember) {
+    const remembered = parseRemember(reply);
+    if (remembered.unusable) {
+      // never dropped silently: what wasn't text is reported like an empty entry
+      this.record("remember", "not kept: no words to keep", false);
+      this.ev("action", "remember -> not kept: no words to keep", { remember: "", notText: true });
+    }
+    for (const remember of remembered.texts) {
       const r = this.kept.remember(remember, madeAt);
       let result = r.kind === "already" ? "already remembered" : r.kind === "empty" ? "not kept: no words to keep" : r.dropped != null ? `kept; you forgot the oldest: "${r.dropped}"` : "kept";
       // the old note-taker (MEMORY_SUMMARY=1) still gets it for its next notes

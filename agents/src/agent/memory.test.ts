@@ -376,12 +376,12 @@ test("agent: \"I FOLLOW YOU\" says whom the server made your leader (FW), and th
 test("remember: parsed and cleaned like say/goal (about 200 chars); \"note\" is not read as remember", () => {
   const r = parseReply('{"thought":"x","remember":"  the pond\\nis at (5, 10)  ","action":{"type":"eat"}}');
   assert.ok(r.ok);
-  assert.equal(parseRemember(r.value), "the pond is at (5, 10)");
-  const long = parseRemember({ remember: "y".repeat(400) });
+  assert.deepEqual(parseRemember(r.value), { texts: ["the pond is at (5, 10)"], unusable: false });
+  const long = parseRemember({ remember: "y".repeat(400) }).texts[0];
   assert.ok(long.length <= 200 && long.length > 160 && long.startsWith("yyy"), String(long.length));
-  assert.equal(parseRemember({ remember: 42 }), "");
-  assert.equal(parseRemember({}), "");
-  assert.equal(parseRemember({ note: "strike flint near tinder" }), "", "the old note field stays ignored");
+  assert.deepEqual(parseRemember({ remember: 42 }), { texts: [], unusable: true }, "not text: reported, not dropped silently");
+  assert.deepEqual(parseRemember({}), { texts: [], unusable: false });
+  assert.deepEqual(parseRemember({ note: "strike flint near tinder" }), { texts: [], unusable: false }, "the old note field stays ignored");
 });
 
 test("remember: in the reply format line of both baselines", () => {
