@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "test": "tsx --test \"src/**/*.test.ts\"",
     "parity-probe": "tsx src/tools/parity-probe.ts",
-    "endgame-probe": "tsx src/tools/endgame-probe.ts"
+    "endgame-probe": "tsx src/tools/endgame-probe.ts",
+    "clock-probe": "tsx src/tools/clock-probe.ts"
   },
   "engines": {
     "node": ">=22"
