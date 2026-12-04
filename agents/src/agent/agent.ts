@@ -19,6 +19,7 @@ import { foodBonusOf, systemPromptFor } from "./prompt.ts";
 import { firstNameKey, mergeSurnames, namingMissNote, namingSayAfterStep, reviewSpeech, surnameOf, type NamingContext } from "./naming.ts";
 import { parseReply, parseRemember, parseForget, checkActions, sanitizeAction, type Action } from "./reply.ts";
 import { parseIssue } from "./tester.ts";
+import { cutDecision } from "./thinkcut.ts";
 import { stepFailed, stepLabel, seenSnapshot, staleness, type Seen } from "./steps.ts";
 import { snapshot, bodyEvents, speechEvent, deathEvent, birthEvent, type Salient, type BodySnapshot } from "./salience.ts";
 import { turnClock, realMs } from "./turns.ts";
@@ -196,6 +197,24 @@ export async function cappedDecision(
   }
   const r2 = await llm.chat(messages);
   return { ...r2, costUsd: r.costUsd + r2.costUsd, latencyMs: r.latencyMs + r2.latencyMs };
+}
+
+/**
+ * A decision call: the sentence / paragraph thinking cut (LLM_THINK_CUT, thinkcut.ts) when it is on and applies
+ * (vLLM style, capped, a thinking budget), else cappedDecision exactly as before.
+ */
+export function decisionCall(
+  llm: Pick<Llm, "chat">,
+  messages: ChatMessage[],
+  cfg: Parameters<typeof cappedDecision>[2] & Partial<Pick<Config, "llmThinkCut" | "llmThinkCutStopTokens" | "llmThinkCutAnswerTokens">>,
+  state: CapState = capState,
+  onUncapped?: (model: string) => void,
+): Promise<LlmResult> {
+  const mode = cfg.llmThinkCut ?? "hard";
+  if (mode !== "hard" && cfg.llmReasoningStyle === "vllm" && capOptions(cfg, state) && cfg.llmReasoningMaxTokens > 0) {
+    return cutDecision(llm, messages, { ...cfg, llmThinkCut: mode });
+  }
+  return cappedDecision(llm, messages, cfg, state, onUncapped);
 }
 
 const BABY_AGE = 3;
@@ -906,9 +925,9 @@ export class Agent implements TurnAgent<TurnPlan> {
     for (const note of notes) this.record("(actions list)", note);
   }
 
-  /** One decision call, under the mild reasoning cap (see cappedDecision). */
+  /** One decision call, under the mild reasoning cap (see decisionCall). */
   private decide(messages: ChatMessage[], route: LifeRoute | null = null, deadline?: number): Promise<LlmResult> {
-    return cappedDecision(this.lifeLlm(route, deadline), messages, this.cfg, capState, (model) =>
+    return decisionCall(this.lifeLlm(route, deadline), messages, this.cfg, capState, (model) =>
       this.log.emitEvent("system", { agentId: this.id, text: `model ${model} keeps running out of tokens under the reasoning cap; using the full budget for it from now on` }),
     );
   }

@@ -405,6 +405,18 @@ export const config = {
   llmReasoningMaxTokens: num("LLM_REASONING_MAX_TOKENS", 300),
   /** total max_tokens for an agent decision when LLM_REASONING_CAP=1 (reasoning + visible reply) */
   llmDecisionMaxTokens: num("LLM_DECISION_MAX_TOKENS", 800),
+  /**
+   * LLM_THINK_CUT: what happens when a decision's thinking reaches LLM_REASONING_MAX_TOKENS (vLLM style, with
+   * LLM_REASONING_CAP=1; agent/thinkcut.ts). "hard" (default): vLLM's thinking_token_budget stops it there
+   * (requests as before). "sentence" / "paragraph": the model finishes the sentence / paragraph it is in, then
+   * answers; thinking never goes past LLM_THINK_CUT_STOP_TOKENS, and the reply after it gets
+   * LLM_THINK_CUT_ANSWER_TOKENS (no retry with more), so a reply is at most their sum. Memory summaries keep the hard cut.
+   */
+  llmThinkCut: (env.LLM_THINK_CUT === "sentence" || env.LLM_THINK_CUT === "paragraph" ? env.LLM_THINK_CUT : "hard") as "hard" | "sentence" | "paragraph",
+  /** thinking tokens at which a sentence/paragraph cut stops the thought anyway (no boundary came); default soft + 200 */
+  llmThinkCutStopTokens: num("LLM_THINK_CUT_STOP_TOKENS", 0),
+  /** max_tokens of the visible reply after a cut thought (sentence/paragraph modes) */
+  llmThinkCutAnswerTokens: num("LLM_THINK_CUT_ANSWER_TOKENS", 400),
   /** a baby with nothing new happening is re-asked at most this often (ms); salient events wake it sooner */
   babyIdleMaxMs: num("BABY_IDLE_MAX_MS", 60000),
   /**

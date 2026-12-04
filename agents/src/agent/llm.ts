@@ -49,6 +49,10 @@ export interface LlmResult {
   route?: { model: string; pod: string | null };
   /** earlier attempts of this call that failed and were retried: a timeout (the attempt timed out) or an error */
   retries?: { outcome: "timeout" | "error"; status: number; ms: number; error: string }[];
+  /** ChatOptions.onReasoning closed the stream (the thinking cut, thinkcut.ts): text and finishReason are partial */
+  stoppedByClient?: boolean;
+  /** the thinking cut (thinkcut.ts): how the thought ended, its tokens, the second step's time */
+  thinkCut?: import("./thinkcut.ts").ThinkCutInfo;
 }
 
 /**
@@ -66,6 +70,7 @@ export function llmLogFields(r: LlmResult, runDir: string | null = null) {
     ...(r.route ? { requestedModel: r.route.model, pod: r.route.pod } : {}),
     ...(r.retries?.length ? { retries: r.retries } : {}),
     ...(r.reasoningText ? { reasoning: r.reasoningText } : {}),
+    ...(r.thinkCut ? { thinkCut: r.thinkCut } : {}),
     ...replayFields(r, runDir),
   };
 }
@@ -306,7 +311,7 @@ export class Llm {
     const model = route?.model ?? opts.model ?? this.cfg.llmModel;
     const agentModel = route != null || model === this.cfg.llmModel;
     const baseUrl = route?.baseUrl ?? this.cfg.llmBaseUrl;
-    const stream = this.cfg.llmStream === true;
+    const stream = opts.stream ?? this.cfg.llmStream === true;
     const body: Record<string, unknown> = {
       model,
       messages: wireMessages(messages, model, this.cfg.llmPromptCache ?? true),
@@ -316,7 +321,7 @@ export class Llm {
       usage: { include: true },
       // routing/reasoning config is for the agents' model only; overhead models (narrator, director, story) keep defaults
       ...requestOptions(agentModel ? this.cfg : {}, opts),
-      ...(stream ? { stream: true, stream_options: { include_usage: true } } : {}),
+      ...(stream ? { stream: true, stream_options: opts.onReasoning ? { include_usage: true, continuous_usage_stats: true } : { include_usage: true } } : {}),
       // agent-supplied fields (e.g. the reasoning cap) win over config defaults
       ...(opts.extra ?? {}),
     };
@@ -349,7 +354,7 @@ export class Llm {
           const errText = await res.text();
           // some providers reject response_format; retry without it
           const extraKeys = Object.keys(opts.extra ?? {}).filter((k) => k in body);
-          if (res.status === 400 && (body.response_format || extraKeys.length)) {
+          if (res.status === 400 && !opts.noFallback && (body.response_format || extraKeys.length)) {
             delete body.response_format;
             for (const k of extraKeys) delete body[k];
             lastErr = new LlmHttpError(400, errorMessage(errText));
@@ -357,7 +362,7 @@ export class Llm {
           }
           throw new LlmHttpError(res.status, errorMessage(errText), retryAfterMs(res.headers.get("retry-after")));
         }
-        const { j, ttftMs } = stream ? await readStream(res, t0) : { j: (await res.json()) as any, ttftMs: null };
+        const { j, ttftMs, stopped } = stream ? await readStream(res, t0, opts.onReasoning, () => ctl.abort()) : { j: (await res.json()) as any, ttftMs: null, stopped: false };
         const message = j.choices?.[0]?.message;
         const text: string = message?.content ?? "";
         const u = j.usage ?? {};
@@ -386,6 +391,7 @@ export class Llm {
           servedModel: typeof j.model === "string" ? j.model : null,
           ...(retries.length ? { retries } : {}),
           ...(route ? { route: { model: route.model, pod: route.pod ?? null } } : {}),
+          ...(stopped ? { stoppedByClient: true } : {}),
         };
       } catch (e) {
         lastErr = e;
@@ -420,7 +426,15 @@ export class Llm {
  * ({ model, provider, choices: [{ message, finish_reason }], usage }), so the
  * caller parses both the same way. ttftMs = first content or reasoning delta.
  */
-export async function readStream(res: Response, t0: number): Promise<{ j: any; ttftMs: number | null }> {
+export async function readStream(
+  res: Response,
+  t0: number,
+  onReasoning?: (reasoning: string, completionTokens: number) => boolean,
+  abort?: () => void,
+): Promise<{ j: any; ttftMs: number | null; stopped: boolean }> {
+  let stopped = false;
+  /** content has started: the thought is over (by itself or at the server's budget); never cut after that */
+  let contentSeen = false;
   let content = "";
   let reasoning = "";
   const details: any[] = [];
@@ -455,18 +469,27 @@ export async function readStream(res: Response, t0: number): Promise<{ j: any; t
     if (typeof d.reasoning === "string") reasoning += d.reasoning;
     if (Array.isArray(d.reasoning_details)) details.push(...d.reasoning_details);
     if (ch.finish_reason) j.choices[0].finish_reason = ch.finish_reason;
+    if (typeof d.content === "string" && d.content) contentSeen = true;
+    if (onReasoning && !contentSeen && !ch.finish_reason && typeof d.reasoning === "string" && d.reasoning) {
+      const toks = Number(c.usage?.completion_tokens) || 0;
+      if (onReasoning(reasoning, toks)) stopped = true;
+    }
   };
-  for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+  read: for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
     buf += decoder.decode(chunk, { stream: true });
     let i;
     while ((i = buf.indexOf("\n")) >= 0) {
       handle(buf.slice(0, i).replace(/\r$/, ""));
       buf = buf.slice(i + 1);
+      if (stopped) break read;
     }
   }
-  if (buf) handle(buf);
+  if (stopped) {
+    // close the connection so the server stops generating (vLLM aborts a request whose client went away)
+    abort?.();
+  } else if (buf) handle(buf);
   j.choices[0].message = { role: "assistant", content, ...(reasoning ? { reasoning } : {}), ...(details.length ? { reasoning_details: details } : {}) };
-  return { j, ttftMs };
+  return { j, ttftMs, stopped };
 }
 
 /** Per-call options. reasoning / provider override the config (LLM_REASONING_EFFORT, LLM_PROVIDER_*); null = send none. */
@@ -487,6 +510,16 @@ export interface ChatOptions {
   route?: { model: string; baseUrl: string | null; pod?: string | null } | null;
   /** hard deadline (ms epoch) for the whole call, retries included: aborted then (LlmDeadlineError); never sent */
   deadline?: number;
+  /** stream this call (default LLM_STREAM); never sent as such */
+  stream?: boolean;
+  /**
+   * Streamed calls: called after each reasoning delta (before any content) with the reasoning so far and the
+   * completion tokens reported so far (continuous usage stats are requested); true = close the stream now and
+   * return what came (stoppedByClient). The thinking cut (thinkcut.ts).
+   */
+  onReasoning?: (reasoning: string, completionTokens: number) => boolean;
+  /** a 400 is a failure: response_format and the extra fields are never dropped for a retry */
+  noFallback?: boolean;
 }
 
 /**
