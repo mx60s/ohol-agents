@@ -48,17 +48,22 @@ kill_timeout = "60s"
   EVE_MIN_GAP_S = "300"
   # new-player prompt: controls and our rules only, no recipes or strategy (agents/src/agent/prompt.ts)
   PROMPT_BASELINE = "new"
-  # agents: self-hosted Qwen3-32B-FP8 + EAGLE-3 on one RunPod H200 (MODEL=q3 deploy/gpu/launch-qwen.sh; GPUS=2 for more agents;
+  # agents: self-hosted Qwen3-32B-FP8 + EAGLE-3 on one RunPod H200 (MODEL=q3 deploy/gpu/launch-qwen.sh;
   # docs/research/selfhost-optimize.md). LLM_BASE_URL and LLM_API_KEY are secrets (pod URL changes per pod).
   # Narrator, story and director stay on OpenRouter (OPENROUTER_API_KEY): Gemini 3.1 Flash-Lite and Jev.
-  LLM_MODEL = "anthropic/claude-sonnet-5.5"
-  LLM_REASONING_EFFORT = "medium"
-  # mild reasoning: thinking on, 400-token thinking budget inside 800 tokens (vLLM thinking_token_budget;
-  # 400 removes Qwen3-32B's ~1% empty replies at 300, docs/research/selfhost-optimize.md)
-  # OpenRouter: 0 = reasoning effort LLM_REASONING_EFFORT (no token budget); room for thinking + the JSON reply
-  LLM_REASONING_MAX_TOKENS = "0"
+  # vLLM serves the model as "m"; LLM_MODEL_NAME is what the site and records show.
+  LLM_MODEL = "m"
+  LLM_MODEL_NAME = "Qwen/Qwen3-32B-FP8"
+  # thinking on (chat_template_kwargs.enable_thinking) with vLLM's thinking_token_budget = 2000,
+  # max_tokens 4000 per reply (thinking + JSON). LLM_MAX_TOKENS is the retry's total when a reply is cut
+  # off (agents/src/agent/agent.ts cappedDecision): 4000 too, so no call goes past 4000 tokens.
+  LLM_REASONING_STYLE = "vllm"
+  LLM_REASONING_CAP = "1"
+  LLM_REASONING_MAX_TOKENS = "2000"
   LLM_DECISION_MAX_TOKENS = "4000"
-  RUN_LABEL = "Claude Sonnet 5.5 · 3 personalities"
+  LLM_MAX_TOKENS = "4000"
+  LLM_STREAM = "1"
+  RUN_LABEL = "Qwen3-32B · control (dev)"
   # hard stop: the run halts past MAX_COST_USD; DAILY_COST_USD (rolling 24 h, includes r10) also survives restarts
   MAX_COST_USD = "450"
   # turn-based clock (docs/turn-clock.md): the world is frozen while everyone thinks, then runs
