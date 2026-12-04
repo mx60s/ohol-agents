@@ -1,0 +1,376 @@
+// The sentence / paragraph thinking cut (thinkcut.ts): boundary detection on recorded thoughts, the two-step
+// call against a fake vLLM (each failure path), and mode `hard` sending exactly the requests of 0ee3dbd.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import { readFileSync } from "node:fs";
+import type { AddressInfo } from "node:net";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { findBoundary, cutDecision, cutLimits } from "./thinkcut.ts";
+import { Llm, LlmDeadlineError, llmLogFields } from "./llm.ts";
+import { decisionCall } from "./agent.ts";
+import { goldenRequests } from "./hard-golden.ts";
+import type { Config } from "../config.ts";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const S = (t: string, from = 0) => {
+  const b = findBoundary(t, from, "sentence");
+  return b == null ? null : t.slice(0, b);
+};
+
+test("sentence end: full stop, question mark, exclamation, with closing quotes; needs the next character to be sure", () => {
+  assert.equal(S("I need food. Then I can rest."), "I need food.");
+  assert.equal(S("How can I do both in one turn? Maybe not."), "How can I do both in one turn?");
+  assert.equal(S('So, say "YOU ARE Lira." Then go.'), 'So, say "YOU ARE Lira."');
+  assert.equal(S("(the bush is close.) Next"), "(the bush is close.)");
+  assert.equal(S("Wait!\nOkay"), "Wait!");
+  assert.equal(S("I need food."), null, "the next character decides");
+  assert.equal(S("I need food. "), null);
+  assert.equal(S("I need food.\n"), "I need food.", "a line break confirms it");
+});
+
+test("not a sentence end: decimals, coordinates, list markers, abbreviations, a lowercase word after, JSON drafts", () => {
+  assert.equal(S("My food is 2.5 of 4 and the time is 0.3 years. Next"), "My food is 2.5 of 4 and the time is 0.3 years.");
+  assert.equal(S("Go to (-168,45). Then"), "Go to (-168,45).");
+  assert.equal(S("The sequence is:\n\n1. Drop Luna"), null, "list marker; the line ending in ':' is no end either");
+  assert.equal(S("Some food, e.g. Gooseberries are near. Yes"), "Some food, e.g. Gooseberries are near.");
+  assert.equal(S("It works vs. Wolves maybe. Ok"), "It works vs. Wolves maybe.");
+  assert.equal(S("berries, carrots, etc. and then. So"), "berries, carrots, etc. and then.");
+  assert.equal(S("YOU ARE... something. Then"), "YOU ARE... something.");
+  assert.equal(S('{\n  "thought": "I need food.",\n  "action": {"type": "forage"}\n}\nDone. X'), '{\n  "thought": "I need food.",\n  "action": {"type": "forage"}\n}\nDone.');
+  assert.equal(S('  "thought": "I need to gather food."\nSo. Then'), '  "thought": "I need to gather food."\nSo.', "a JSON line ending in a full stop is no end");
+});
+
+test("list items end at their line break", () => {
+  const t = "So she could do:\n\n1. Drop Luna\n2. Use (-168,45)\n3. Pick up Luna\n\nBut";
+  assert.equal(S(t), "So she could do:\n\n1. Drop Luna");
+  assert.equal(S(t, t.indexOf("2.")), "So she could do:\n\n1. Drop Luna\n2. Use (-168,45)");
+  assert.equal(S("- forage first,\n"), null, "an item line ending in ',' goes on");
+});
+
+test("only ends after the soft point count; one that started before but ends after does", () => {
+  const t = "First sentence. Second one goes on and on. Third.";
+  assert.equal(S(t, 5), "First sentence.");
+  assert.equal(S(t, 16), "First sentence. Second one goes on and on.");
+  assert.equal(S(t, 15), "First sentence.", "the full stop ends exactly at the soft point: still counts as after it");
+});
+
+test("paragraph end: a blank line after text, not after a line ending in ':'", () => {
+  const P = (t: string, from = 0) => {
+    const b = findBoundary(t, from, "paragraph");
+    return b == null ? null : t.slice(0, b);
+  };
+  assert.equal(P("One. Two.\n\nThree."), "One. Two.");
+  assert.equal(P("The plan is:\n\n1. a\n2. b\n\nNext"), "The plan is:\n\n1. a\n2. b");
+  assert.equal(P("One. Two.\n"), null);
+});
+
+test("recorded thoughts (shakedown run): every boundary is followed by text that starts a new sentence, line or item", () => {
+  const rows = readFileSync(path.join(here, "fixtures/thoughts-sample.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { reasoning: string });
+  let n = 0;
+  for (const { reasoning: t } of rows) {
+    let from = 0;
+    for (;;) {
+      const b = findBoundary(t, from, "sentence");
+      if (b == null) break;
+      n++;
+      const after = t.slice(b).replace(/^[ \t]+/, "");
+      assert.ok(after === "" || after[0] === "\n" || !/[a-z]/.test(after[0]), `boundary followed by ${JSON.stringify(t.slice(b - 30, b + 20))}`);
+      assert.ok(!/\b(e\.g|i\.e|vs)\.$/.test(t.slice(0, b)), `abbreviation: ${JSON.stringify(t.slice(b - 30, b))}`);
+      assert.ok(!/(^|\n)\s*\d+\.$/.test(t.slice(0, b)), `list marker: ${JSON.stringify(t.slice(b - 30, b))}`);
+      from = b + 1;
+    }
+  }
+  assert.ok(n > 500, `found ${n} boundaries`);
+});
+
+// --- the two-step call against a fake vLLM
+
+type Handler = (n: number, body: any, res: http.ServerResponse) => "hang" | void;
+async function server(h: Handler) {
+  let n = 0;
+  const bodies: any[] = [];
+  let closedEarly = 0;
+  const s = http.createServer((req, res) => {
+    let b = "";
+    req.on("data", (c) => (b += c));
+    req.on("end", () => {
+      n++;
+      const body = JSON.parse(b);
+      bodies.push(body);
+      res.on("close", () => {
+        if (!res.writableEnded) closedEarly++;
+      });
+      h(n, body, res);
+    });
+  });
+  s.listen(0, "127.0.0.1");
+  await new Promise((r) => s.once("listening", r));
+  return { base: `http://127.0.0.1:${(s.address() as AddressInfo).port}/v1`, bodies, hits: () => n, closedEarly: () => closedEarly, close: () => (s.closeAllConnections(), s.close()) };
+}
+
+/** streams reasoning pieces (each `tokPer` tokens), then content (or not), like vLLM with continuous usage stats */
+function stream(res: http.ServerResponse, reasoning: string[], content: string | null, o: { tokPer?: number; finish?: string; reasoningTokens?: number; delayMs?: number; hangAfter?: boolean } = {}) {
+  res.writeHead(200, { "content-type": "text/event-stream" });
+  const tokPer = o.tokPer ?? 10;
+  let toks = 0;
+  const ev: string[] = [];
+  for (const r of reasoning) {
+    toks += tokPer;
+    ev.push(JSON.stringify({ choices: [{ delta: { reasoning: r }, finish_reason: null }], usage: { completion_tokens: toks } }));
+  }
+  if (content != null) {
+    toks += 20;
+    ev.push(JSON.stringify({ choices: [{ delta: { content }, finish_reason: null }], usage: { completion_tokens: toks } }));
+    ev.push(JSON.stringify({ choices: [{ delta: {}, finish_reason: o.finish ?? "stop" }], usage: { completion_tokens: toks, prompt_tokens: 100, completion_tokens_details: { reasoning_tokens: o.reasoningTokens ?? toks - 20 } } }));
+  }
+  let i = 0;
+  const next = () => {
+    if (res.destroyed) return;
+    if (i < ev.length) {
+      res.write(`data: ${ev[i++]}\n\n`);
+      setTimeout(next, o.delayMs ?? 2);
+    } else if (!o.hangAfter) res.end("data: [DONE]\n\n");
+  };
+  next();
+}
+const json = (res: http.ServerResponse, content: string, finish = "stop"): void => void
+  res.end(JSON.stringify({ choices: [{ message: { content }, finish_reason: finish }], usage: { prompt_tokens: 110, completion_tokens: 15, prompt_tokens_details: { cached_tokens: 100 } } }));
+
+const REPLY = '{"thought":"eat","action":{"type":"wait"}}';
+const msgs = [{ role: "system" as const, content: "sys" }, { role: "user" as const, content: "obs" }];
+const cfg = (base: string, over: Record<string, unknown> = {}) =>
+  ({
+    llmBaseUrl: base, llmApiKey: "k", llmModel: "base", llmMaxTokens: 4000, maxCostUsd: 0, llmReasoningStyle: "vllm", llmReasoningCap: true,
+    llmReasoningMaxTokens: 40, llmDecisionMaxTokens: 4000, llmThinkCut: "sentence", llmThinkCutStopTokens: 100, llmThinkCutAnswerTokens: 400,
+    llmAttemptTimeoutMs: 10_000, llmTimeoutRetries: 0, ...over,
+  }) as unknown as Config;
+const withDeadline = (llm: Llm, ms = 5_000) => {
+  const deadline = Date.now() + ms;
+  return { chat: (m: any, o: any = {}) => llm.chat(m, { ...o, deadline }) };
+};
+// 10 tokens per piece: the soft limit (40) is reached in the 4th piece
+const LONG = ["Okay, let me see. ", "I am hungry and ", "the bush is near ", "so I go there and ", "pick berries. Then ", "I eat them all ", "and rest. Maybe "];
+
+test("a thought that ends by itself before the limit: one request, the answer from it, logged as natural", async () => {
+  const p = await server((_n, _b, res) => stream(res, ["Short. ", "Done."], REPLY));
+  try {
+    const c = cfg(p.base);
+    const r = await decisionCall(withDeadline(new Llm(c)), msgs, c);
+    assert.equal(p.hits(), 1);
+    assert.equal(r.text, REPLY);
+    assert.equal(r.thinkCut!.end, "natural");
+    const b = p.bodies[0];
+    assert.equal(b.stream, true);
+    assert.deepEqual(b.stream_options, { include_usage: true, continuous_usage_stats: true });
+    assert.equal(b.thinking_token_budget, 100, "the server's budget is the hard stop");
+    assert.equal(b.max_tokens, 500, "hard stop + answer tokens");
+    assert.deepEqual(b.response_format, { type: "json_object" });
+    assert.deepEqual(llmLogFields(r).thinkCut, r.thinkCut);
+  } finally {
+    p.close();
+  }
+});
+
+test("past the limit: the stream is closed at the next sentence end and a second request writes the answer after the closed thought", async () => {
+  const p = await server((n, _b, res) => (n === 1 ? stream(res, LONG, REPLY, { delayMs: 5 }) : json(res, REPLY)));
+  try {
+    const c = cfg(p.base);
+    const r = await decisionCall(withDeadline(new Llm(c)), msgs, c);
+    assert.equal(p.hits(), 2);
+    assert.equal(r.text, REPLY);
+    assert.equal(r.thinkCut!.end, "boundary");
+    assert.equal(r.thinkCut!.thinkTokens, 50);
+    assert.equal(r.reasoningText, "Okay, let me see. I am hungry and the bush is near so I go there and pick berries.");
+    const b2 = p.bodies[1];
+    assert.deepEqual(b2.messages.at(-1), { role: "assistant", content: "<think>\nOkay, let me see. I am hungry and the bush is near so I go there and pick berries.\n</think>\n\n" });
+    assert.deepEqual(b2.messages.slice(0, 2), msgs);
+    assert.equal(b2.continue_final_message, true);
+    assert.equal(b2.add_generation_prompt, false);
+    assert.deepEqual(b2.response_format, { type: "json_object" });
+    assert.equal(b2.max_tokens, 400);
+    assert.equal(b2.stream, undefined);
+    assert.equal(b2.thinking_token_budget, undefined);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(p.closedEarly(), 1, "the first stream was closed (the server stops generating)");
+    assert.ok(r.thinkCut!.step2Ms != null && r.thinkCut!.step2Ms >= 0);
+  } finally {
+    p.close();
+  }
+});
+
+test("no sentence end before the hard stop: the server ends the thought and the answer comes in the same request (logged as hard)", async () => {
+  const pieces = Array.from({ length: 10 }, () => "and on and on ");
+  const p = await server((_n, _b, res) => stream(res, pieces, REPLY, { reasoningTokens: 100 }));
+  try {
+    const c = cfg(p.base);
+    const r = await decisionCall(withDeadline(new Llm(c)), msgs, c);
+    assert.equal(p.hits(), 1);
+    assert.equal(r.thinkCut!.end, "hard");
+    assert.equal(r.text, REPLY);
+  } finally {
+    p.close();
+  }
+});
+
+test("a reply that runs out of tokens is returned as it is: no retry with a larger total", async () => {
+  const p = await server((_n, _b, res) => stream(res, ["Short. ", "Done."], '{"thought":"aaaa', { finish: "length" }));
+  try {
+    const c = cfg(p.base);
+    const r = await decisionCall(withDeadline(new Llm(c)), msgs, c);
+    assert.equal(p.hits(), 1);
+    assert.equal(r.finishReason, "length");
+  } finally {
+    p.close();
+  }
+});
+
+test("step 2 fails (5xx every time): the call throws, so the turn is a missed one; never a reply from step 1's partial output", async () => {
+  const p = await server((n, _b, res) => (n === 1 ? stream(res, LONG, REPLY) : void res.writeHead(500).end("{}")));
+  try {
+    const c = cfg(p.base);
+    await assert.rejects(decisionCall(withDeadline(new Llm(c)), msgs, c), (e: any) => e.status === 500);
+    assert.equal(p.hits(), 4, "step 1 once, step 2 with the usual error retries");
+  } finally {
+    p.close();
+  }
+});
+
+test("step 2 never answers: aborted at the decision's deadline (shared by both steps)", async () => {
+  const p = await server((n, _b, res) => (n === 1 ? stream(res, LONG, REPLY) : "hang"));
+  try {
+    const c = cfg(p.base);
+    const t0 = Date.now();
+    await assert.rejects(decisionCall(withDeadline(new Llm(c), 600), msgs, c), (e) => e instanceof LlmDeadlineError);
+    assert.ok(Date.now() - t0 < 1500);
+  } finally {
+    p.close();
+  }
+});
+
+test("step 1 stalls mid-thought: aborted at the deadline, no second request", async () => {
+  const p = await server((_n, _b, res) => stream(res, ["Okay, "], null, { hangAfter: true }));
+  try {
+    const c = cfg(p.base);
+    await assert.rejects(decisionCall(withDeadline(new Llm(c), 400), msgs, c), (e) => e instanceof LlmDeadlineError);
+    assert.equal(p.hits(), 1);
+  } finally {
+    p.close();
+  }
+});
+
+test("a 400 is a failure in either step: the budget and the JSON constraint are never dropped for a retry", async () => {
+  const p = await server((_n, _b, res) => void res.writeHead(400).end('{"error":{"message":"bad"}}'));
+  try {
+    const c = cfg(p.base);
+    await assert.rejects(decisionCall(withDeadline(new Llm(c)), msgs, c), (e: any) => e.status === 400);
+    assert.equal(p.hits(), 1);
+  } finally {
+    p.close();
+  }
+  const q = await server((n, _b, res) => (n === 1 ? stream(res, LONG, REPLY) : void res.writeHead(400).end('{"error":{"message":"bad"}}')));
+  try {
+    const c = cfg(q.base);
+    await assert.rejects(decisionCall(withDeadline(new Llm(c)), msgs, c), (e: any) => e.status === 400);
+    assert.equal(q.hits(), 2);
+  } finally {
+    q.close();
+  }
+});
+
+test("content in the same chunk as a sentence end after the limit: the thought ended by itself, no cut", async () => {
+  const p = await server((_n, _b, res) => {
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.write(`data: ${JSON.stringify({ choices: [{ delta: { reasoning: "a b c d e f g h. " } }], usage: { completion_tokens: 30 } })}\n\n`);
+    res.write(`data: ${JSON.stringify({ choices: [{ delta: { reasoning: "Fine. Go.", content: REPLY } }], usage: { completion_tokens: 60 } })}\n\n`);
+    res.end(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }], usage: { completion_tokens: 60, completion_tokens_details: { reasoning_tokens: 45 } } })}\n\ndata: [DONE]\n\n`);
+  });
+  try {
+    const c = cfg(p.base);
+    const r = await decisionCall(withDeadline(new Llm(c)), msgs, c);
+    assert.equal(p.hits(), 1);
+    assert.equal(r.thinkCut!.end, "natural");
+  } finally {
+    p.close();
+  }
+});
+
+test("paragraph mode cuts at a blank line", async () => {
+  const pieces = ["One idea here. ", "More of it. ", "And more. ", "Still the same. ", "Last one.\n\n", "New paragraph. ", "x. "];
+  const p = await server((n, _b, res) => (n === 1 ? stream(res, pieces, REPLY) : json(res, REPLY)));
+  try {
+    const c = cfg(p.base, { llmThinkCut: "paragraph" });
+    const r = await decisionCall(withDeadline(new Llm(c)), msgs, c);
+    assert.equal(r.thinkCut!.end, "boundary");
+    assert.equal(r.reasoningText, "One idea here. More of it. And more. Still the same. Last one.");
+  } finally {
+    p.close();
+  }
+});
+
+test("limits: hard stop defaults to soft + 200, the total is hard stop + answer tokens", () => {
+  assert.deepEqual(cutLimits({ llmReasoningMaxTokens: 400 }), { soft: 400, stop: 600, answer: 400, total: 1000 });
+  assert.deepEqual(cutLimits({ llmReasoningMaxTokens: 600, llmThinkCutStopTokens: 800, llmThinkCutAnswerTokens: 300 }), { soft: 600, stop: 800, answer: 300, total: 1100 });
+  assert.equal(cutLimits({ llmReasoningMaxTokens: 600, llmThinkCutStopTokens: 500 }).stop, 800, "a stop at or below the soft limit is ignored");
+});
+
+test("cutDecision is only used for the vLLM style with a cap; otherwise the decision is as before", async () => {
+  const p = await server((_n, _b, res) => json(res, REPLY));
+  try {
+    const c = cfg(p.base, { llmReasoningStyle: "openrouter" });
+    const r = await decisionCall(withDeadline(new Llm(c)), msgs, c);
+    assert.equal(r.thinkCut, undefined);
+    assert.equal(p.bodies[0].stream, undefined);
+  } finally {
+    p.close();
+  }
+  void cutDecision;
+});
+
+test("mode hard: the decision requests are byte-identical to the study build 0ee3dbd (golden recorded from that commit)", async () => {
+  const golden = JSON.parse(readFileSync(path.join(here, "fixtures/hard-requests-0ee3dbd.json"), "utf8"));
+  const now = await goldenRequests(path.dirname(here), "decisionCall");
+  assert.equal(now.length, 3);
+  assert.deepEqual(now, golden);
+});
+
+test("in an agent: a failed second step is a missed turn (nothing acted, nothing in history, logged); a cut decision is logged with how its thought ended", async () => {
+  const { GameData } = await import("../game/gameData.ts");
+  const { FakeGame } = await import("../game/fakeGame.ts");
+  const { Body } = await import("../game/body.ts");
+  const { Agent } = await import("./agent.ts");
+  const p = await server((n, _b, res) => (n === 1 ? stream(res, LONG, REPLY) : n <= 4 ? void res.writeHead(500).end("{}") : n === 5 ? stream(res, LONG, REPLY) : json(res, '{"thought":"ok","action":{"type":"wait"}}')));
+  const gd = new GameData();
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
+  g.start();
+  const logged: Record<string, unknown>[] = [];
+  const log = { emitEvent: () => {}, write: (_f: string, r: Record<string, unknown>) => logged.push(r), dir: null } as any;
+  const c = cfg(p.base, {
+    runId: "t", recipeHints: false, craftMacro: false, decisionIntervalMs: 0, babyDecisionIntervalMs: 0, babyIdleMaxMs: 0,
+    decisionCycleMs: 0, memoryMode: "per-life", actionListMax: 3, llmCallDeadlineMs: 10_000,
+  });
+  try {
+    const a = new Agent("a1", c, gd, new Llm(c), log);
+    const A = a as unknown as Record<string, any>;
+    A.world = g.world;
+    A.conn = { closed: false, close() {} };
+    A.body = new Body(g.conn, g.world, gd);
+    A.body.interrupt = () => A.urgentSinceActionStart();
+    A.sleepInterruptible = async () => {};
+    assert.equal(await A.think(), null);
+    assert.equal(A.history.length, 0);
+    assert.equal(A.lastThought, null);
+    assert.ok(logged.some((r) => r.error), "the failure is logged");
+    await new Promise((r) => setTimeout(r, 2100)); // the provider backoff after a failure
+    await A.turn();
+    assert.equal(p.hits(), 6, "one new decision of two steps; nothing re-sent");
+    assert.equal(A.lastThought, "ok");
+    const ok = logged.find((r) => r.thinkCut) as any;
+    assert.equal(ok.thinkCut.end, "boundary");
+    assert.equal(ok.reasoning, "Okay, let me see. I am hungry and the bush is near so I go there and pick berries.");
+  } finally {
+    p.close();
+  }
+});
