@@ -64,7 +64,11 @@ export async function collectEffective(o: { env: NodeJS.ProcessEnv; serverSettin
       h.update(f);
     }
   }
-  return { config: cfg, constants, regen: { ...regen, pidFile: null, requestFile: null }, server, contentSettingsSha256: h.digest("hex"), mapSeed: o.mapSeed };
+  return {
+    config: cfg, constants, regen: { ...regen, pidFile: null, requestFile: null }, server, contentSettingsSha256: h.digest("hex"), mapSeed: o.mapSeed,
+    // the founders' tiles as recorded in the study settings (deploy/study/shared.env), checked against the server's offsets
+    founderTiles: o.env.STUDY_FOUNDER_TILES ?? null,
+  };
 }
 
 function sha256File(f: string): string | null {

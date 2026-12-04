@@ -98,20 +98,17 @@ file on the machine (`~/.config/ohol/serving_api_key`).
 
 ## Founder positions
 
-Only the first founder's tile is the same in both worlds. The other five are placed by `scatter-eves.patch`:
-3-10 tiles from a random living founder, in a random direction, with the server's random generator (seeded from
-the clock), so they differ between the worlds. Two ways to make all six identical, neither made yet:
-
-- **Force each founder's tile**: a setting with six offsets (e.g. `mtsFounderOffsets=0,0;4,-3;...`) used by
-  `mtsScatterEve` for the first `mtsEveScatterStartCount` Eves instead of the random pick, falling back to the
-  random pick when the tile is not walkable or holds a deadly object. About 20-30 lines in one function of an
-  existing patch, settings-only to switch off. Risk: low; the offsets must be checked against the map at
-  (-245, 100) on this seed (an unwalkable tile would silently use the fallback, so the server should log it).
-- **Seed the scatter**: a separate seeded generator for the Eve placement only. Smaller, but the identical
-  outcome also needs the same order of placement calls and the same living players at each call; any difference
-  in login timing between the worlds diverges it. Risk: medium (fragile rather than wrong).
-
-Forcing the tiles is the one that guarantees identical positions.
+All six founders start on the same tiles in both worlds (`server/patches/zz-founder-tiles.patch`, setting
+`mtsFounderOffsets`, default empty = the stock scatter). The k-th starting Eve lands exactly on the founding spot
+plus offset k: `0,0;5,0;4,-4;0,-5;-4,-4;-4,2`, i.e. (-245,100) (-240,100) (-241,96) (-245,95) (-249,96)
+(-249,102), 4-10 tiles apart, south and west of the spot (a pond with a wild boar lies 4-8 tiles north-east).
+A tile that is not usable (blocking, or a deadly object on it) falls back to the random scatter for that founder,
+logged loudly (`MTS FOUNDER TILE FALLBACK: ...` in the server log and on stdout). The absolute tiles are
+`STUDY_FOUNDER_TILES` in `shared.env`; study-diff checks spot + offsets = those tiles = the tiles checked on this
+seed (`RECORDED_FOUNDER_TILES`), and one offset per founder. Each run's `settings.json` records them.
+`npm run founder-tiles-probe -- <build> <scratch>` starts two fresh worlds and checks both place the six founders
+on these tiles with no fallback, each tile walkable with nothing deadly within 2 tiles (`SCAN=1` prints the
+area). Animals move: "nothing deadly within 2" holds at the start of a fresh world, not later.
 
 ## Fewer founders (5 or 4)
 

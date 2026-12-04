@@ -1,0 +1,87 @@
+MTS patch: the run's founders on fixed tiles (setting mtsFounderOffsets, default
+empty = the scatter of scatter-eves.patch as before). Applies after the other
+patches (name order).
+
+With mtsFounderOffsets = "dx,dy;dx,dy;..." (no spaces) the run's k-th starting
+Eve (one of the first mtsEveScatterStartCount since the server started, as
+scatter-eves.patch counts them) lands exactly on forceEveLocationX + dx,
+forceEveLocationY + dy of the k-th offset, so two worlds with the same settings
+and map seed start with their founders on the same tiles. A tile that is not
+usable (mtsEveSpotUsable: blocking, or a deadly object on it) falls back to the
+stock scatter for that founder, with a loud line in the log and on stdout:
+"MTS FOUNDER TILE FALLBACK: founder k's tile (x,y) is not usable; scattering
+instead". Founders past the list, later Eves and band mode are unchanged. The
+placement is logged as "MTS Eve scatter: ... founder tile (mtsFounderOffsets)".
+
+diff --git a/server/server.cpp b/server/server.cpp
+index 4db7c6d..5b37832 100644
+--- a/server/server.cpp
++++ b/server/server.cpp
+@@ -9718,7 +9718,66 @@ static void mtsScatterEve( int inID, char inBandMode, int inBandY,
+             }
+         }
+ 
+-    if( living.size() == 0 ) {
++    // MTS patch (zz-founder-tiles.patch): with mtsFounderOffsets set
++    // ("dx,dy;dx,dy;..." from forceEveLocationX/Y), the run's k-th starting
++    // Eve lands exactly on offset k, so every world with the same settings
++    // places its founders on the same tiles. A tile that is not usable
++    // (blocking, or a deadly object on it) falls back to the scatter below,
++    // logged loudly.
++    char forcedTile = false;
++    if( starting && ! inBandMode ) {
++        char *offs = SettingsManager::getStringSetting( "mtsFounderOffsets",
++                                                        "" );
++        if( offs != NULL ) {
++            int k = 0;
++            char *p = offs;
++            while( *p != '\0' && ! forcedTile ) {
++                int dx, dy, used = 0;
++                if( sscanf( p, " %d , %d %n", &dx, &dy, &used ) < 2 ) {
++                    break;
++                    }
++                if( k == mtsEveScatterCount ) {
++                    int fx = SettingsManager::getIntSetting( 
++                        "forceEveLocationX", 0 ) + dx;
++                    int fy = SettingsManager::getIntSetting( 
++                        "forceEveLocationY", 0 ) + dy;
++                    if( mtsEveSpotUsable( fx, fy ) ) {
++                        x = fx;
++                        y = fy;
++                        anchor.x = fx - dx;
++                        anchor.y = fy - dy;
++                        forcedTile = true;
++                        how = "founder tile (mtsFounderOffsets)";
++                        }
++                    else {
++                        AppLog::errorF( 
++                            "MTS FOUNDER TILE FALLBACK: founder %d's tile "
++                            "(%d,%d) is not usable; scattering instead",
++                            k, fx, fy );
++                        printf( "MTS FOUNDER TILE FALLBACK: founder %d's tile "
++                                "(%d,%d) is not usable; scattering instead\n",
++                                k, fx, fy );
++                        fflush( stdout );
++                        }
++                    break;
++                    }
++                k++;
++                p += used;
++                if( *p == ';' ) {
++                    p++;
++                    }
++                else {
++                    break;
++                    }
++                }
++            delete [] offs;
++            }
++        }
++
++    if( forcedTile ) {
++        // placed above
++        }
++    else if( living.size() == 0 ) {
+         // nobody alive: the forced location, small spread if set
+         anchor.x = SettingsManager::getIntSetting( "forceEveLocationX", 0 );
+         anchor.y = SettingsManager::getIntSetting( "forceEveLocationY", 0 );

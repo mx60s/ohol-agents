@@ -35,6 +35,13 @@ export const RECORDED_SITES: Record<string, [number, number]> = {
   "818632245 2460700523": [-245, 100],
 };
 
+/** The founders' tiles checked on each recorded seed (npm run founder-tiles-probe: walkable, nothing deadly within 2) */
+export const RECORDED_FOUNDER_TILES: Record<string, string> = {
+  "818632245 2460700523": "-245,100;-240,100;-241,96;-245,95;-249,96;-249,102",
+};
+
+const tilesOf = (s: string) => s.split(";").filter(Boolean).map((t) => t.split(",").map((v) => Number(v.trim())));
+
 /** Paths in the effective configuration allowed to differ between the arms (all follow from ARM_KEYS). */
 export const ALLOWED: RegExp[] = [
   /^config\.studyArm$/, /^config\.traitSource$/, /^config\.runId$/, /^config\.runLabel$/, /^config\.pods\./, /^config\.llmBaseUrl$/,
@@ -124,6 +131,14 @@ export function consistency(e: any): string[] {
     if (!spot) out.push(`MAP_SEED ${e.mapSeed} has no recorded founding spot (RECORDED_SITES)`);
     else if (String(sv.forceEveLocationX) !== String(spot[0]) || String(sv.forceEveLocationY) !== String(spot[1]))
       out.push(`founding spot (${sv.forceEveLocationX}, ${sv.forceEveLocationY}) is not the one recorded for MAP_SEED ${e.mapSeed}: (${spot[0]}, ${spot[1]})`);
+  }
+  // the founders' tiles: spot + offsets (server) = STUDY_FOUNDER_TILES = the tiles checked on this seed, one per founder
+  if (sv.mtsFounderOffsets != null || e.founderTiles != null) {
+    const offs = tilesOf(String(sv.mtsFounderOffsets ?? ""));
+    const fromServer = offs.map(([dx, dy]) => `${Number(sv.forceEveLocationX) + dx},${Number(sv.forceEveLocationY) + dy}`).join(";");
+    eq("forceEveLocation + mtsFounderOffsets vs STUDY_FOUNDER_TILES", fromServer, e.founderTiles);
+    eq("STUDY_FOUNDER_TILES vs the tiles checked on this map seed (RECORDED_FOUNDER_TILES)", e.founderTiles, RECORDED_FOUNDER_TILES[String(e.mapSeed)] ?? "(none recorded)");
+    eq("number of founder offsets vs INITIAL_EVES", offs.length, c.initialEves);
   }
   // the stream's overhead calls must not go to the agents' serving pods (load, shared backoff)
   const streamOn = [c.narratorIntervalMs, c.directorIntervalMs, c.storyIntervalMs, c.fieldNotesIntervalMs].some((x: number) => x > 0);

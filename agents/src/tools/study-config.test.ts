@@ -158,3 +158,22 @@ test("the thinking-limit line: off by default; on, one factual line from the bud
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("the founders' tiles: spot + server offsets = STUDY_FOUNDER_TILES = the tiles checked on the seed", () => {
+  const e = effective([files.shared, files.mixed]) as any;
+  assert.equal(e.founderTiles, "-245,100;-240,100;-241,96;-245,95;-249,96;-249,102");
+  assert.equal(e.server.mtsFounderOffsets, "0,0;5,0;4,-4;0,-5;-4,-4;-4,2");
+  const t = e.founderTiles.split(";").map((p: string) => p.split(",").map(Number));
+  for (let i = 0; i < t.length; i++) for (let j = i + 1; j < t.length; j++) {
+    const d = Math.hypot(t[i][0] - t[j][0], t[i][1] - t[j][1]);
+    assert.ok(d >= 3 && d <= 10, `founders ${i} and ${j} are ${d.toFixed(1)} apart`);
+  }
+  const dir = mkdtempSync(path.join(tmpdir(), "study-"));
+  try {
+    const shared = path.join(dir, "shared.env");
+    writeFileSync(shared, readFileSync(files.shared, "utf8").replace("OHOL_SETTING_mtsFounderOffsets=0,0;5,0;", "OHOL_SETTING_mtsFounderOffsets=0,0;6,0;"));
+    assert.ok(diffArms(shared, files.mixed, files.control).inconsistent.some((x) => /mtsFounderOffsets/.test(x)));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
