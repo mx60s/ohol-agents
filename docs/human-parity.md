@@ -8,7 +8,7 @@ cd agents && npm test && npm run typecheck
 # against a locally built server (never a live world: VOG mode places objects):
 PORT_OVERRIDE=8105 OHOL_SETTING_allowVOGMode=1 OHOL_SETTING_vogAllowAccounts='*' \
   ../server/run.sh <build dir> <fresh, empty run dir>     # e.g. ../.ohol-build /tmp/parity-run
-npm run parity-probe -- 127.0.0.1 8105                     # 27 checks, needs a fresh world (it must log in as an Eve)
+npm run parity-probe -- 127.0.0.1 8105                     # 30 checks, needs a fresh world (it must log in as an Eve)
 ```
 
 Unit tests are in `agents/src/**.test.ts`; "probe" is `agents/src/tools/parity-probe.ts`. Source references
