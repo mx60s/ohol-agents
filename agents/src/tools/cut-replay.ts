@@ -51,7 +51,21 @@ for (let r = 0; r < rounds; r++) {
       const ta = Date.now();
       let rec: Record<string, unknown>;
       try {
-        const res = await decisionCall({ chat: (m, o = {}) => llm.chat(m, { ...o, deadline }) }, [{ role: "system", content: row.system }, { role: "user", content: row.user }], cfg, { uncapped: new Set(), strikes: new Map() });
+        // the gaps between reasoning chunks of the streamed first step (ms), for the idle limit
+        const gaps: number[] = [];
+        let last = 0;
+        const chat = (m: Parameters<Llm["chat"]>[0], o: Parameters<Llm["chat"]>[1] = {}) => {
+          const inner = o.onReasoning;
+          const onAttempt = o.onAttempt;
+          return llm.chat(m, {
+            ...o, deadline,
+            ...(inner ? {
+              onAttempt: () => { gaps.length = 0; last = 0; onAttempt?.(); },
+              onReasoning: (r: string, t: number) => { const now = Date.now(); if (last) gaps.push(now - last); last = now; return inner(r, t); },
+            } : {}),
+          });
+        };
+        const res = await decisionCall({ chat }, [{ role: "system", content: row.system }, { role: "user", content: row.user }], cfg, { uncapped: new Set(), strikes: new Map() });
         const p = parseReply(res.text);
         let valid = false, error: string | null = null;
         if (p.ok) {
@@ -64,6 +78,7 @@ for (let r = 0; r < rounds; r++) {
           reasoning: res.reasoningText ?? "", content: res.text, finish: res.finishReason, latency: (Date.now() - ta) / 1000,
           reasoning_tokens: res.thinkCut?.thinkTokens ?? rt, completion_tokens: res.completionTokens, prompt_tokens: res.promptTokens, cached_tokens: res.cachedTokens,
           end: res.thinkCut?.end ?? (rt >= soft ? "hard" : "natural"), step1_ms: res.thinkCut?.step1Ms ?? null, step2_ms: res.thinkCut?.step2Ms ?? null,
+          gap_max_ms: gaps.length ? Math.max(...gaps) : null, gaps_ms: gaps,
           parsed: p.ok, valid, error, retries: res.retries?.length ?? 0, tokens_at_cut: res.thinkCut?.tokensAtCut ?? null,
           step1_prompt_tokens: res.thinkCut?.step1PromptTokens ?? null, step2_prompt_tokens: res.thinkCut?.step2PromptTokens ?? null,
         };
