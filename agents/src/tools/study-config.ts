@@ -28,18 +28,18 @@ export const ARM_KEYS = new Set([
   "STUDY_ARM", "RUN_ID", "LLM_PODS", "LLM_BASE_URL", "MIXER_URL", "LLM_API_KEY", "LLM_API_KEY_FILE", "MIXER_API_KEY", "MIXER_API_KEY_FILE",
   "OPENROUTER_API_KEY", "OPENROUTER_API_KEY_FILE", "POD_LAUNCH_FLAGS", "MONITOR_PAUSE_COMMAND", "MONITOR_RESUME_COMMAND", "MONITOR_LOG_LINK",
   "MONITOR_OUTBOX", "ALERT_EMAIL_TO", "ALERT_EMAIL_FROM", "SMTP_USER", "SMTP_PASS", "SMTP_HOST", "SMTP_PORT", "SMTP_SECURITY", "MONITOR_GITHUB_REPO",
-  "MONITOR_GITHUB_ISSUE", "MONITOR_GITHUB_TOKEN",
+  "MONITOR_GITHUB_ISSUE", "MONITOR_GITHUB_TOKEN", "STUDY_OHOL_BUILD", "APP_ROOT",
   "DATA_DIR", "WORLD_DIR", "LOG_DIR", "GAME_PORT", "PORT", "MTS_CLOCK_DIR", "RUN_LABEL", "CONTROL_TOKEN",
 ]);
 
-/** Map seeds with the founding spot scored on them (forceEveLocationX/Y): ~/ohol-shakedown-run/sitescan/top-near.txt */
+/** Map seeds with the founding spot chosen on them (forceEveLocationX/Y): docs/study-config.md "Founding site" */
 export const RECORDED_SITES: Record<string, [number, number]> = {
-  "818632245 2460700523": [-245, 100],
+  "818632245 2460700523": [-300, 470],
 };
 
-/** The founders' tiles checked on each recorded seed (npm run founder-tiles-probe: walkable, nothing deadly within 2) */
+/** The founders' tiles checked on each recorded seed (npm run founder-tiles-probe: walkable, no dangerous animal within 15) */
 export const RECORDED_FOUNDER_TILES: Record<string, string> = {
-  "818632245 2460700523": "-245,100;-240,100;-241,96;-245,95;-249,96;-249,102",
+  "818632245 2460700523": "-300,470;-295,470;-296,466;-300,465;-304,466;-304,472",
 };
 
 const tilesOf = (s: string) => s.split(";").filter(Boolean).map((t) => t.split(",").map((v) => Number(v.trim())));
@@ -82,6 +82,8 @@ export function effective(files: string[]): Record<string, unknown> {
   if (r.status !== 0) throw new Error(`config failed for ${files.join(" + ")}:\n${r.stderr}`);
   const out = JSON.parse(r.stdout.trim().split("\n").at(-1)!);
   out.secrets = secrets;
+  // what the files say (the tool itself always runs the child without a .env)
+  out.noDotenv = vars.OHOL_NO_DOTENV ?? null;
   out.deploy = { DATA_DIR: vars.DATA_DIR ?? null, WORLD_DIR: vars.WORLD_DIR ?? null, GAME_PORT: vars.GAME_PORT ?? null };
   return out;
 }
@@ -137,6 +139,11 @@ export function consistency(e: any): string[] {
     else if (String(sv.forceEveLocationX) !== String(spot[0]) || String(sv.forceEveLocationY) !== String(spot[1]))
       out.push(`founding spot (${sv.forceEveLocationX}, ${sv.forceEveLocationY}) is not the one recorded for MAP_SEED ${e.mapSeed}: (${spot[0]}, ${spot[1]})`);
   }
+  // a local .env must not leak into a study world (config.ts reads <repo>/.env and agents/.env unless this is set)
+  if (e.noDotenv !== "1") out.push("OHOL_NO_DOTENV=1 is required (else a local .env, ignored by git, can change settings)");
+  // the founders' offsets must parse as a whole ("dx,dy;dx,dy;..."): the server would only log a malformed value
+  if (sv.mtsFounderOffsets != null && !/^-?\d+,-?\d+(;-?\d+,-?\d+)*$/.test(String(sv.mtsFounderOffsets)))
+    out.push(`mtsFounderOffsets "${sv.mtsFounderOffsets}" is malformed (expected "dx,dy;dx,dy;...")`);
   // the founders' tiles: spot + offsets (server) = STUDY_FOUNDER_TILES = the tiles checked on this seed, one per founder
   if (sv.mtsFounderOffsets != null || e.founderTiles != null) {
     const offs = tilesOf(String(sv.mtsFounderOffsets ?? ""));
@@ -182,6 +189,7 @@ export const RUN_ENV_ALLOWED = new Set([
   ...ARM_KEYS, "PATH", "HOME", "USER", "LOGNAME", "PWD", "OLDPWD", "SHLVL", "_", "TERM", "LANG", "LC_ALL", "TZ", "TMPDIR", "SHELL", "HOSTNAME",
   "APP_VERSION", "GAME_SERVER_EPOCH", "OHOL_PORT", "PORT_OVERRIDE", "REGEN_REQUEST_FILE", "SUPERVISOR_PIDFILE", "VIEWER_DIST", "WORLDS_DIR",
   "APP_ROOT", "STUDY_COMMIT", "STUDY_SETTINGS_SHA256", "POD_LAUNCH_FLAGS", "NODE_OPTIONS", "INIT_CWD", "npm_config_cache",
+  "IMAGE_APP_DIR", "SERVER_DIR", "AGENTS_DIR", "OHOL_BUILD", "STUDY_OHOL_BUILD",
 ]);
 
 /**
@@ -194,7 +202,7 @@ export function diffRuns(fileA: string, fileB: string): StudyDiff & { notes: str
   const pick = (r: any) => {
     const env: Record<string, string> = {};
     for (const [k, v] of Object.entries(r.env ?? {})) if (!RUN_ENV_ALLOWED.has(k) && !/^npm_/.test(k)) env[k] = v as string;
-    return { effective: r.effective, env, commit: r.commit, serverBinarySha256: r.serverBinarySha256 };
+    return { effective: r.effective, env, commit: r.commit, serverBinarySha256: r.serverBinarySha256, serverPatches: r.serverPatches ?? null };
   };
   const a = flatten(pick(A)), b = flatten(pick(B));
   const keys = [...new Set([...Object.keys(a), ...Object.keys(b)])].sort();
@@ -206,6 +214,7 @@ export function diffRuns(fileA: string, fileB: string): StudyDiff & { notes: str
   for (const [label, r] of [["A", A], ["B", B]] as const) {
     if (!r.commit) res.unexpected.push({ path: "commit", a: A.commit, b: B.commit });
     if (!r.serverBinarySha256) res.notes.push(`${label}: no server binary digest recorded`);
+    if (r.serverPatchesMatch === false) res.unexpected.push({ path: `${label}.serverPatches`, a: r.serverPatches?.digest, b: r.env?.STUDY_PATCHES_SHA256 });
     res.inconsistent.push(...consistency(r.effective).map((x) => `${label}: ${x}`));
     res.notes.push(`${label}: pods ${JSON.stringify((r.pods ?? []).map((p: any) => ({ name: p.name, models: p.models?.body?.data?.map((m: any) => m.id) ?? p.models, poleSets: p.mixerHealth?.body?.pole_sets ? Object.fromEntries(Object.entries(p.mixerHealth.body.pole_sets).map(([k, v]: [string, any]) => [k, v?.signature])) : null })))}; launch flags: ${r.podLaunchFlags ?? "(not recorded: set POD_LAUNCH_FLAGS)"}`);
   }

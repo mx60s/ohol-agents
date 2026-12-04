@@ -10,8 +10,9 @@
 #
 # --check: only the arm check (npm run study-diff). --print-env: print the environment the world would get
 # (key variables as set/unset) and exit. The arm check always runs first; a failure stops the start. A
-# checkout with uncommitted changes is refused (the recorded commit must be what runs) unless
-# STUDY_ALLOW_DIRTY=1. With STUDY_MONITOR=1 the distress monitor runs next to the world as its own supervised
+# checkout with uncommitted changes is refused (the recorded commit must be what runs; no bypass), and so is a
+# hot-update override or a game server not built from this checkout's patches. start.sh is pointed at this
+# checkout ($REPO) for the agents, the viewer and the server scripts. With STUDY_MONITOR=1 the distress monitor runs next to the world as its own supervised
 # process (see below).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -22,11 +23,6 @@ mode="${2:-}"
 
 (cd "$REPO/agents" && npx tsx src/tools/study-config.ts diff >&2) || { echo "study-diff failed: not starting" >&2; exit 1; }
 [ "$mode" = --check ] && exit 0
-
-if [ "$mode" != --print-env ] && [ "${STUDY_ALLOW_DIRTY:-0}" != 1 ] && [ -n "$(git -C "$REPO" status --porcelain 2>/dev/null)" ]; then
-  echo "uncommitted changes in $REPO: commit them (or STUDY_ALLOW_DIRTY=1) so the recorded commit is what runs" >&2
-  exit 1
-fi
 
 # what the calling shell may pass through: process plumbing only, nothing that changes play
 AMBIENT=(PATH HOME USER LOGNAME LANG LC_ALL TZ TMPDIR SHELL TERM)
@@ -48,8 +44,25 @@ load() {
 }
 load "$HERE/shared.env"
 load "$HERE/$arm.env"
-vars+=("STUDY_COMMIT=$(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo unknown)")
-vars+=("STUDY_SETTINGS_SHA256=$(cat "$HERE/shared.env" "$HERE/$arm.env" | shasum -a 256 | cut -d' ' -f1)")
+envval() { local k="$1" kv v=""; for kv in "${vars[@]}"; do [ "${kv%%=*}" = "$k" ] && v="${kv#*=}"; done; printf '%s' "$v"; }
+
+# run exactly the tree checked: start.sh's code paths point into $REPO, never at /app, /opt/ohol or a hot-update
+# override. The game server comes from STUDY_OHOL_BUILD (default $REPO/.ohol-build, made by server/build.sh from
+# this checkout's patches). launch-checks.sh refuses uncommitted changes (no bypass), an override, or a server
+# built from other patches.
+build="$(envval STUDY_OHOL_BUILD)"; build="${build:-$REPO/.ohol-build}"
+data="$(envval DATA_DIR)"; app_root="$(envval APP_ROOT)"; app_root="${app_root:-${data:-/data}/app}"
+if [ "$mode" = --print-env ]; then
+  commit="$(git -C "$REPO" rev-parse HEAD 2>/dev/null || tr -d '[:space:]' < "$REPO/STUDY_COMMIT" 2>/dev/null || echo unknown)"
+  patches="(not checked with --print-env)"
+else
+  checks="$("$HERE/launch-checks.sh" "$REPO" "$build" "$app_root")" || exit 1
+  commit="$(printf '%s\n' "$checks" | sed -n 's/^commit //p')"
+  patches="$(printf '%s\n' "$checks" | sed -n 's/^patches //p')"
+fi
+vars+=("IMAGE_APP_DIR=$REPO" "SERVER_DIR=$REPO/server" "AGENTS_DIR=$REPO/agents" "VIEWER_DIST=$REPO/viewer/dist" "OHOL_BUILD=$build")
+vars+=("STUDY_COMMIT=$commit" "STUDY_PATCHES_SHA256=$patches")
+vars+=("STUDY_SETTINGS_SHA256=$(cat "$HERE/shared.env" "$HERE/$arm.env" | (sha256sum 2>/dev/null || shasum -a 256) | cut -d' ' -f1)")
 
 if [ "$mode" = --print-env ]; then
   for kv in "${vars[@]}"; do
@@ -63,7 +76,6 @@ fi
 # the distress monitor (STUDY_MONITOR=1): a separate, low-priority process from the same clean environment,
 # restarted 30 s after it exits, stopped when the world (this pid, after exec) is gone. It only reads logs; if it
 # fails, the game goes on. Output: <LOG_DIR>/monitor.out
-envval() { local k="$1" kv v=""; for kv in "${vars[@]}"; do [ "${kv%%=*}" = "$k" ] && v="${kv#*=}"; done; printf '%s' "$v"; }
 if [ "$(envval STUDY_MONITOR)" = 1 ]; then
   logdir="$(envval LOG_DIR)"
   mkdir -p "$logdir"

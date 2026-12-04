@@ -12,12 +12,16 @@ stock scatter for that founder, with a loud line in the log and on stdout:
 "MTS FOUNDER TILE FALLBACK: founder k's tile (x,y) is not usable; scattering
 instead". Founders past the list, later Eves and band mode are unchanged. The
 placement is logged as "MTS Eve scatter: ... founder tile (mtsFounderOffsets)".
+A setting that doesn't parse as a whole ("dx,dy;dx,dy;...") is logged as loudly
+("MTS FOUNDER OFFSETS MALFORMED: ...") and no founder is forced; the study's
+settings check (agents: npm run study-diff, run by deploy/study/run-world.sh)
+refuses such a value before a start.
 
 diff --git a/server/server.cpp b/server/server.cpp
-index 4db7c6d..5b37832 100644
+index 4db7c6d..0058f3a 100644
 --- a/server/server.cpp
 +++ b/server/server.cpp
-@@ -9718,7 +9718,66 @@ static void mtsScatterEve( int inID, char inBandMode, int inBandY,
+@@ -9718,7 +9718,87 @@ static void mtsScatterEve( int inID, char inBandMode, int inBandY,
              }
          }
  
@@ -32,48 +36,69 @@ index 4db7c6d..5b37832 100644
 +    if( starting && ! inBandMode ) {
 +        char *offs = SettingsManager::getStringSetting( "mtsFounderOffsets",
 +                                                        "" );
-+        if( offs != NULL ) {
-+            int k = 0;
++        if( offs != NULL && offs[0] != '\0' ) {
++            // parse the whole list first: "dx,dy;dx,dy;..."
++            SimpleVector<GridPos> list;
++            char malformed = false;
 +            char *p = offs;
-+            while( *p != '\0' && ! forcedTile ) {
++            while( true ) {
 +                int dx, dy, used = 0;
-+                if( sscanf( p, " %d , %d %n", &dx, &dy, &used ) < 2 ) {
++                if( sscanf( p, " %d , %d %n", &dx, &dy, &used ) < 2 ||
++                    used == 0 ) {
++                    malformed = true;
 +                    break;
 +                    }
-+                if( k == mtsEveScatterCount ) {
-+                    int fx = SettingsManager::getIntSetting( 
-+                        "forceEveLocationX", 0 ) + dx;
-+                    int fy = SettingsManager::getIntSetting( 
-+                        "forceEveLocationY", 0 ) + dy;
-+                    if( mtsEveSpotUsable( fx, fy ) ) {
-+                        x = fx;
-+                        y = fy;
-+                        anchor.x = fx - dx;
-+                        anchor.y = fy - dy;
-+                        forcedTile = true;
-+                        how = "founder tile (mtsFounderOffsets)";
-+                        }
-+                    else {
-+                        AppLog::errorF( 
-+                            "MTS FOUNDER TILE FALLBACK: founder %d's tile "
-+                            "(%d,%d) is not usable; scattering instead",
-+                            k, fx, fy );
-+                        printf( "MTS FOUNDER TILE FALLBACK: founder %d's tile "
-+                                "(%d,%d) is not usable; scattering instead\n",
-+                                k, fx, fy );
-+                        fflush( stdout );
-+                        }
-+                    break;
-+                    }
-+                k++;
++                GridPos o = { dx, dy };
++                list.push_back( o );
 +                p += used;
 +                if( *p == ';' ) {
 +                    p++;
 +                    }
 +                else {
++                    if( *p != '\0' ) {
++                        malformed = true;
++                        }
 +                    break;
 +                    }
 +                }
++            if( malformed ) {
++                AppLog::errorF( 
++                    "MTS FOUNDER OFFSETS MALFORMED: mtsFounderOffsets=\"%s\" "
++                    "is not \"dx,dy;dx,dy;...\"; founders scatter instead",
++                    offs );
++                printf( "MTS FOUNDER OFFSETS MALFORMED: mtsFounderOffsets="
++                        "\"%s\" is not \"dx,dy;dx,dy;...\"; founders scatter "
++                        "instead\n", offs );
++                fflush( stdout );
++                }
++            else if( mtsEveScatterCount < list.size() ) {
++                int k = mtsEveScatterCount;
++                GridPos o = list.getElementDirect( k );
++                int fx = SettingsManager::getIntSetting( 
++                    "forceEveLocationX", 0 ) + o.x;
++                int fy = SettingsManager::getIntSetting( 
++                    "forceEveLocationY", 0 ) + o.y;
++                if( mtsEveSpotUsable( fx, fy ) ) {
++                    x = fx;
++                    y = fy;
++                    anchor.x = fx - o.x;
++                    anchor.y = fy - o.y;
++                    forcedTile = true;
++                    how = "founder tile (mtsFounderOffsets)";
++                    }
++                else {
++                    AppLog::errorF( 
++                        "MTS FOUNDER TILE FALLBACK: founder %d's tile "
++                        "(%d,%d) is not usable; scattering instead",
++                        k, fx, fy );
++                    printf( "MTS FOUNDER TILE FALLBACK: founder %d's tile "
++                            "(%d,%d) is not usable; scattering instead\n",
++                            k, fx, fy );
++                    fflush( stdout );
++                    }
++                }
++            }
++        if( offs != NULL ) {
 +            delete [] offs;
 +            }
 +        }

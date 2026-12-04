@@ -64,6 +64,16 @@ test("remember: a list (the shakedown's 236 list replies) or an object keeps eve
   assert.deepEqual(parseRemember({ remember: true }), { texts: [], unusable: true });
 });
 
+test("remember as an object keeps only its text: {text, importance} never stores the importance; a numbered object is a list", () => {
+  assert.deepEqual(parseRemember({ remember: { text: "the pond is east", importance: "high" } }), { texts: ["the pond is east"], unusable: false });
+  assert.deepEqual(parseRemember({ remember: { importance: "high", memory: "my name is Sera" } }), { texts: ["my name is Sera"], unusable: false });
+  assert.deepEqual(parseRemember({ remember: [{ text: "a", priority: 1 }, { note: "b", tag: "x" }] }).texts, ["a", "b"]);
+  assert.deepEqual(parseRemember({ remember: { "1": "first", "2": "second" } }).texts, ["first", "second"]);
+  // an object without a text key and not a numbered list: nothing stored, the agent is told
+  assert.deepEqual(parseRemember({ remember: { importance: "high", where: "east" } }), { texts: [], unusable: true });
+  assert.deepEqual(parseRemember({ remember: { text: 5 } }), { texts: [], unusable: true });
+});
+
 test("agent: a remembered list keeps each entry; a non-text one is told \"not kept\"", async () => {
   const replies = ['{"remember":["the pond is east","my name is Sera"],"action":{"type":"wait","turns":1}}', '{"remember":5,"action":{"type":"wait","turns":1}}'];
   const { a, A } = agent({}, () => replies.shift() ?? '{"action":{"type":"wait","turns":1}}');

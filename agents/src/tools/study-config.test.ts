@@ -74,7 +74,7 @@ test("agents and server settings must agree: founders, the founders' grace and t
 test("the map seed and the founding spot are the recorded pair; the stream never calls a study pod", () => {
   const e = effective([files.shared, files.control]) as any;
   assert.equal(e.mapSeed, "818632245 2460700523");
-  assert.deepEqual([e.server.forceEveLocationX, e.server.forceEveLocationY], ["-245", "100"]);
+  assert.deepEqual([e.server.forceEveLocationX, e.server.forceEveLocationY], ["-300", "470"]);
   assert.ok(e.config.narratorIntervalMs > 0 && e.config.directorIntervalMs > 0 && e.config.storyIntervalMs > 0 && e.config.fieldNotesIntervalMs > 0);
   assert.equal(e.config.overheadBaseUrl, "https://openrouter.ai/api/v1");
   const dir = mkdtempSync(path.join(tmpdir(), "study-"));
@@ -83,7 +83,7 @@ test("the map seed and the founding spot are the recorded pair; the stream never
     const text = readFileSync(files.shared, "utf8");
     writeFileSync(shared, text.replace("MAP_SEED=818632245 2460700523", "MAP_SEED=1206400121 3735928559"));
     assert.ok(diffArms(shared, files.mixed, files.control).inconsistent.some((x) => /no recorded founding spot/.test(x)));
-    writeFileSync(shared, text.replace("OHOL_SETTING_forceEveLocationX=-245", "OHOL_SETTING_forceEveLocationX=-150"));
+    writeFileSync(shared, text.replace("OHOL_SETTING_forceEveLocationX=-300", "OHOL_SETTING_forceEveLocationX=-150"));
     assert.ok(diffArms(shared, files.mixed, files.control).inconsistent.some((x) => /not the one recorded/.test(x)));
     writeFileSync(shared, text.replace("OVERHEAD_BASE_URL=https://openrouter.ai/api/v1", "OVERHEAD_BASE_URL="));
     assert.ok(diffArms(shared, files.mixed, files.control).inconsistent.some((x) => /serving pod/.test(x)));
@@ -100,7 +100,12 @@ test("run-world.sh starts from an empty environment: a stray MAX_LIVES or OHOL_S
   assert.equal(r.status, 0, r.stderr);
   const keys = r.stdout.trim().split("\n").map((l) => l.split("=")[0]);
   for (const k of ["MAX_LIVES", "DECISION_INTERVAL_MS", "OHOL_SETTING_maxPlayers", "EXTINCT_GRACE_S"]) assert.ok(!keys.includes(k), k);
-  for (const k of ["AGENT_COUNT", "STUDY_ARM", "MAP_SEED", "STUDY_COMMIT", "STUDY_SETTINGS_SHA256", "PATH"]) assert.ok(keys.includes(k), k);
+  for (const k of ["AGENT_COUNT", "STUDY_ARM", "MAP_SEED", "STUDY_COMMIT", "STUDY_SETTINGS_SHA256", "PATH", "OHOL_NO_DOTENV"]) assert.ok(keys.includes(k), k);
+  // start.sh is pointed at this checkout, never /app, /opt/ohol or a hot-update override
+  const repo = path.resolve(study, "../..");
+  for (const [k, v] of [["IMAGE_APP_DIR", repo], ["AGENTS_DIR", `${repo}/agents`], ["SERVER_DIR", `${repo}/server`], ["VIEWER_DIST", `${repo}/viewer/dist`], ["OHOL_BUILD", `${repo}/.ohol-build`]])
+    assert.ok(r.stdout.includes(`\n${k}=${v}\n`), `${k}=${v}`);
+  assert.doesNotMatch(r.stdout, /STUDY_ALLOW_DIRTY/);
   assert.match(r.stdout, /OPENROUTER_API_KEY_FILE=<set>/);
 });
 
@@ -161,7 +166,7 @@ test("the thinking-limit line: off by default; on, one factual line from the bud
 
 test("the founders' tiles: spot + server offsets = STUDY_FOUNDER_TILES = the tiles checked on the seed", () => {
   const e = effective([files.shared, files.mixed]) as any;
-  assert.equal(e.founderTiles, "-245,100;-240,100;-241,96;-245,95;-249,96;-249,102");
+  assert.equal(e.founderTiles, "-300,470;-295,470;-296,466;-300,465;-304,466;-304,472");
   assert.equal(e.server.mtsFounderOffsets, "0,0;5,0;4,-4;0,-5;-4,-4;-4,2");
   const t = e.founderTiles.split(";").map((p: string) => p.split(",").map(Number));
   for (let i = 0; i < t.length; i++) for (let j = i + 1; j < t.length; j++) {
@@ -202,4 +207,63 @@ test("the distress monitor's settings are shared: files only (no credentials nee
   assert.equal(m.smtpPass, "<unset>");
   assert.match(m.pauseCommand, /\/data\/mixed\/logs\/research\/pause.flag/);
   assert.ok(d.allowed.some((x) => x.path === "monitor.pauseCommand"));
+});
+
+test("launch checks: uncommitted changes, a hot-update override, or a server built from other patches refuse the start", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "launch-"));
+  const run = (repo: string, build: string, appRoot: string) => spawnSync("bash", [path.join(study, "launch-checks.sh"), repo, build, appRoot], { encoding: "utf8" });
+  const git = (cwd: string, ...a: string[]) => spawnSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...a], { cwd, encoding: "utf8" });
+  try {
+    const repo = path.join(dir, "repo");
+    mkdirSync(path.join(repo, "server", "patches"), { recursive: true });
+    writeFileSync(path.join(repo, "server", "patches", "a.patch"), "A\n");
+    writeFileSync(path.join(repo, "server", "patches", "b.patch"), "B\n");
+    git(repo, "init", "-q");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-qm", "x");
+    const build = path.join(dir, "build");
+    mkdirSync(path.join(build, "OneLife", "server"), { recursive: true });
+    writeFileSync(path.join(build, "OneLife", "server", "OneLifeServer"), "#!/bin/sh\n", { mode: 0o755 });
+    // the list server/build.sh writes
+    const lines = spawnSync("bash", ["-c", `cd ${repo}/server/patches && for p in *.patch; do printf '%s  %s\\n' "$( (sha256sum 2>/dev/null || shasum -a 256) < "$p" | cut -d' ' -f1)" "$p"; done`], { encoding: "utf8" }).stdout;
+    writeFileSync(path.join(build, "OneLife", "server", "mtsPatches.txt"), lines + "digest x\n");
+    const appRoot = path.join(dir, "app");
+    const ok = run(repo, build, appRoot);
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.match(ok.stdout, /^commit [0-9a-f]{40}\npatches [0-9a-f]{64}$/m);
+    // a patch the binary wasn't built with
+    writeFileSync(path.join(repo, "server", "patches", "c.patch"), "C\n");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-qm", "y");
+    const stale = run(repo, build, appRoot);
+    assert.equal(stale.status, 1);
+    assert.match(stale.stderr, /not built from this checkout's 3 patches/);
+    // uncommitted changes (no bypass)
+    writeFileSync(path.join(repo, "dirty.txt"), "x");
+    const dirty = spawnSync("bash", [path.join(study, "launch-checks.sh"), repo, build, appRoot], { encoding: "utf8", env: { ...process.env, STUDY_ALLOW_DIRTY: "1" } });
+    assert.equal(dirty.status, 1);
+    assert.match(dirty.stderr, /uncommitted changes/);
+    rmSync(path.join(repo, "dirty.txt"));
+    // a hot-update override
+    mkdirSync(path.join(appRoot, "current"), { recursive: true });
+    const over = run(repo, build, appRoot);
+    assert.equal(over.status, 1);
+    assert.match(over.stderr, /hot-update override/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a local .env can't reach a study world (OHOL_NO_DOTENV=1 required); malformed founder offsets refuse the start", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "study-"));
+  try {
+    const shared = path.join(dir, "shared.env");
+    const text = readFileSync(files.shared, "utf8");
+    writeFileSync(shared, text.replace("OHOL_NO_DOTENV=1", "OHOL_NO_DOTENV=0"));
+    assert.ok(diffArms(shared, files.mixed, files.control).inconsistent.some((x) => /OHOL_NO_DOTENV=1 is required/.test(x)));
+    writeFileSync(shared, text.replace("OHOL_SETTING_mtsFounderOffsets=0,0;5,0;", "OHOL_SETTING_mtsFounderOffsets=0,0;5;0;"));
+    assert.ok(diffArms(shared, files.mixed, files.control).inconsistent.some((x) => /mtsFounderOffsets .* is malformed/.test(x)));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

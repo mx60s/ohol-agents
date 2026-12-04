@@ -53,6 +53,10 @@ for p in "$HERE"/patches/*.patch; do
   echo "applied $(basename "$p")"
 done
 
+# the patches this binary is built with, for the study launch check (deploy/study/run-world.sh): one line per
+# patch (sha256, name) and a digest of them all; run.sh links it into the run dir with the binary
+( cd "$HERE/patches" && for p in *.patch; do printf '%s  %s\n' "$( (sha256sum "$p" 2>/dev/null || shasum -a 256 "$p") | cut -d' ' -f1)" "$p"; done ) > "$BUILD/OneLife/server/mtsPatches.txt"
+echo "digest $( (sha256sum "$BUILD/OneLife/server/mtsPatches.txt" 2>/dev/null || shasum -a 256 "$BUILD/OneLife/server/mtsPatches.txt") | cut -d' ' -f1)" >> "$BUILD/OneLife/server/mtsPatches.txt"
 echo "== building server"
 cd "$BUILD/OneLife/server"
 cp "$HERE/tools/mtsDumpGameData.h" ./mtsDumpGameData.h

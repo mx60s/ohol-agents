@@ -71,6 +71,7 @@ export async function collectEffective(o: { env: NodeJS.ProcessEnv; serverSettin
     // the distress monitor (a separate process, deploy/study/run-world.sh; it only reads logs): its settings, keys masked
     monitor: await monitorEffective(o.env),
     studyMonitor: o.env.STUDY_MONITOR ?? null,
+    noDotenv: o.env.OHOL_NO_DOTENV ?? null,
   };
 }
 
@@ -84,6 +85,16 @@ async function monitorEffective(env: NodeJS.ProcessEnv) {
 function sha256File(f: string): string | null {
   try {
     return createHash("sha256").update(readFileSync(realpathSync(f))).digest("hex");
+  } catch {
+    return null;
+  }
+}
+
+function patchList(f: string): { patches: string[]; digest: string | null } | null {
+  try {
+    const lines = readFileSync(f, "utf8").trim().split("\n");
+    const digest = lines.find((l) => l.startsWith("digest "))?.slice(7).trim() ?? null;
+    return { patches: lines.filter((l) => !l.startsWith("digest ")), digest };
   } catch {
     return null;
   }
@@ -153,6 +164,10 @@ export async function writeRunSettings(runDir: string, cfg: Config, env: NodeJS.
       effective, env: envOut,
       serverBinary: fromRunDir ? path.join(worldDir, "OneLifeServer") : null,
       serverBinarySha256: fromRunDir ? sha256File(path.join(worldDir, "OneLifeServer")) : null,
+      // the patches the binary was built with (server/build.sh mtsPatches.txt, linked into the run dir), and whether
+      // they are this checkout's (STUDY_PATCHES_SHA256, set by deploy/study/run-world.sh)
+      serverPatches: fromRunDir ? patchList(path.join(worldDir, "mtsPatches.txt")) : null,
+      serverPatchesMatch: fromRunDir && env.STUDY_PATCHES_SHA256 ? patchList(path.join(worldDir, "mtsPatches.txt"))?.digest === env.STUDY_PATCHES_SHA256 : null,
       pods: podState, podLaunchFlags: env.POD_LAUNCH_FLAGS ?? null,
     };
     const file = path.join(runDir, "settings.json");

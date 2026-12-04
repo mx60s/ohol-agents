@@ -21,7 +21,7 @@ setting as `server/run.sh` leaves it, a hash of `server/contentSettings/`, `MAP_
   `mtsEveBirthCooldownSeconds`, `TURN_CLOCK` = `mtsTurnClock`, `TIME_SCALE` = `timeScale`, and the grace needs
   `mtsNoCooldownBypass=1`.
 
-`run-world.sh` refuses to start when the check fails, or when the checkout has uncommitted changes. It starts the
+`run-world.sh` refuses to start when the check fails, or when `launch-checks.sh` refuses: uncommitted changes (no bypass), a hot-update override at `$DATA_DIR/app/current`, or a game server not built from this checkout's 19 patches (`server/build.sh` writes the list it applied, `mtsPatches.txt`, next to the binary; the check compares it with `server/patches/`). It points `start.sh` at this checkout (`IMAGE_APP_DIR`, `AGENTS_DIR`, `SERVER_DIR`, `VIEWER_DIST`) and at `STUDY_OHOL_BUILD` (default `<repo>/.ohol-build`) for the server, never at `/app` or `/opt/ohol`; in an image without `.git` the commit comes from a `STUDY_COMMIT` file written at build time. It starts the
 world from an empty environment: only `PATH HOME USER LOGNAME LANG LC_ALL TZ TMPDIR SHELL TERM` pass through from
 the calling shell, so a stray `MAX_LIVES`, `DECISION_INTERVAL_MS`, `EXTINCT_GRACE_S` or `OHOL_SETTING_*` cannot
 reach either world (`--print-env` shows what would). It adds `STUDY_COMMIT` and `STUDY_SETTINGS_SHA256`.
@@ -71,12 +71,12 @@ one world's effective configuration.
   latency on the pods.
 - **What agents see**: the human-parity prompt and observation (`PROMPT_BASELINE=new`, no prompted personalities,
   year lines, recipe hints, 4 actions per reply, the default radii).
-- **Same land, same first spot**: `MAP_SEED=818632245 2460700523` (written to a fresh world's `biomeRandSeed.txt`
-  by `server/run.sh`) and the founding spot (-245, 100) (`forceEveLocationX/Y`), scored 74.9/100 on that seed
-  (`~/ohol-shakedown-run/sitescan/top-near.txt`). study-diff fails unless the seed and spot are a pair in
-  `RECORDED_SITES` (`agents/src/tools/study-config.ts`). `mtsForceEveSpread=0`: the first founder lands exactly
-  on the spot in both worlds. The other five land 3-10 tiles from a living founder in a random direction
-  (`scatter-eves.patch`), so their tiles differ between the worlds.
+- **Same land, same founding site**: `MAP_SEED=818632245 2460700523` (written to a fresh world's `biomeRandSeed.txt`
+  by `server/run.sh`) and the founding spot (-300, 470) (`forceEveLocationX/Y`); see "Founding site" below.
+  study-diff fails unless the seed, spot and founder tiles are the recorded triple (`RECORDED_SITES`,
+  `RECORDED_FOUNDER_TILES` in `agents/src/tools/study-config.ts`).
+- **No local `.env`**: `OHOL_NO_DOTENV=1` (config.ts would otherwise read `<repo>/.env` and `agents/.env`, which
+  git ignores, so the clean-tree check can't see them); study-diff fails without it.
 - The endgame settings of human-parity are the shared `server/settings/` and `server/contentSettings/` files.
 - **The stream** (narrator, camera director, story, field notes) is on in both worlds. Their output never reaches an
   agent: they read run events and write narration, the camera focus, the story and field notes for the site;
@@ -122,19 +122,50 @@ file on the machine (`~/.config/ohol/serving_api_key`).
   (`GENOME CHECK: ...`; `/api/state` `study.genomeProblems`). Founders take the lowest vertex no founder of the
   run has, so six founders get six distinct vertices.
 
+## Founding site
+
+How far dangerous animals move, from the game data and the server (`OneLifeData7/transitions/-1_<id>.txt`,
+`map.cpp` moving objects):
+
+| animal (natural spawn) | biome it lives in | movement | deadly at |
+| --- | --- | --- | --- |
+| Wolf | 3 | every 3 s up to 4 tiles: away from a player within 10 tiles, else a random direction | 1 tile |
+| Wild Boar (with Piglet) | 1 | the same, 4 tiles (1 with a piglet) every 3 s | 1 tile |
+| Rattle Snake | 5 | the same, 4 tiles every 10 s | 1 tile |
+| Mosquito Swarm | 6 | random, 1 tile every 3 s | 1 tile |
+| Bear Cave -> Grizzly Bear | cave in 3; the bear: any | a cave wakes when a player is near; the bear walks 4 tiles every 3 s in any biome, and chases when hungry | 1 tile |
+
+All four natural wanderers have their biome set, and the server keeps such an animal in its biome both when it
+moves randomly and when it flees (`stayInBiome`); none of them chases. So over time each can be on any tile of the
+connected patch of its biome that it spawned in, and nowhere else. A founder is in danger only next to one (deadly
+distance 1). The exclusion radius is 15 tiles: the 10-tile range in which an animal reacts to a player, plus one
+4-tile move, plus the 1-tile deadly distance. The site rule: no founder tile within 15 tiles of a biome patch that
+holds a wolf, boar, snake or mosquito spawn, and no bear cave within 15 tiles; plus water within 30 tiles, at least
+200 hand-food points, all four fire and tool materials, fertile soil and clay within the scoring radius, and six
+empty, walkable founder tiles in a heat-free biome.
+
+The site scan of this seed (`~/ohol-shakedown-run/sitescan/`, `~/ohol-stream-shakedown/tools/site-score/`)
+rescored with that exclusion: 129 candidate sites pass. The chosen one is **(-300, 470), score 73.0 of 100**
+(food 22.8, regrowth 14.3, water 11.2 with the nearest pond 15 tiles away, fire and tools 15.0, soil 7.5, clay 7.2,
+danger -4.9, no heat biome). Nearest dangers: the patch wolves can roam is 29 tiles away (the nearest wolf spawn 38),
+wild boars' patch 62 (spawn 75), the nearest bear cave 45, snakes and mosquitoes more than 400 tiles. A
+higher-scoring site, (-310, 450) at 75.3, was passed over because its wolf patch is only 22 tiles away. The earlier
+spot (-245, 100) failed the rule: a wild boar's swamp touched the founder tiles (the reviewer saw a boar one tile
+from a founder in 2 of 4 probe runs).
+
 ## Founder positions
 
 All six founders start on the same tiles in both worlds (`server/patches/zz-founder-tiles.patch`, setting
 `mtsFounderOffsets`, default empty = the stock scatter). The k-th starting Eve lands exactly on the founding spot
-plus offset k: `0,0;5,0;4,-4;0,-5;-4,-4;-4,2`, i.e. (-245,100) (-240,100) (-241,96) (-245,95) (-249,96)
-(-249,102), 4-10 tiles apart, south and west of the spot (a pond with a wild boar lies 4-8 tiles north-east).
-A tile that is not usable (blocking, or a deadly object on it) falls back to the random scatter for that founder,
-logged loudly (`MTS FOUNDER TILE FALLBACK: ...` in the server log and on stdout). The absolute tiles are
-`STUDY_FOUNDER_TILES` in `shared.env`; study-diff checks spot + offsets = those tiles = the tiles checked on this
-seed (`RECORDED_FOUNDER_TILES`), and one offset per founder. Each run's `settings.json` records them.
-`npm run founder-tiles-probe -- <build> <scratch>` starts two fresh worlds and checks both place the six founders
-on these tiles with no fallback, each tile walkable with nothing deadly within 2 tiles (`SCAN=1` prints the
-area). Animals move: "nothing deadly within 2" holds at the start of a fresh world, not later.
+plus offset k: `0,0;5,0;4,-4;0,-5;-4,-4;-4,2`, i.e. (-300,470) (-295,470) (-296,466) (-300,465) (-304,466)
+(-304,472), 4-10 tiles apart. A tile that is not usable (blocking, or a deadly object on it) falls back to the random
+scatter for that founder, logged loudly (`MTS FOUNDER TILE FALLBACK: ...` in the server log and on stdout); a value
+that doesn't parse is logged as `MTS FOUNDER OFFSETS MALFORMED: ...`, and study-diff refuses it before a start.
+The absolute tiles are `STUDY_FOUNDER_TILES` in `shared.env`; study-diff checks spot + offsets = those tiles = the
+tiles checked on this seed, and one offset per founder. Each run's `settings.json` records them.
+`npm run founder-tiles-probe -- <build> <scratch> [port] [--repeat N]` starts two fresh worlds per run and checks
+both place the six founders on these tiles with no fallback, each tile walkable with no dangerous animal within 15
+tiles of any founder tile (as far as the first founder's map shows), and that a malformed setting is logged.
 
 ## Fewer founders (5 or 4)
 

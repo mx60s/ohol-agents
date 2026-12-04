@@ -90,26 +90,42 @@ export function validActionTypes(craft: boolean): string[] {
 /** max length of a "remember" entry (kept verbatim, see kept.ts) */
 export const REMEMBER_CHARS = 200;
 
+/** keys of a "remember" object that hold the memory itself ({"text": "...", "importance": "high"} keeps only the text) */
+const REMEMBER_TEXT_KEYS = ["text", "memory", "remember", "note", "content", "fact"];
+
 /**
- * The reply's optional "remember": the texts to keep, each cleaned like say/goal and kept as written
- * (kept.ts). A string is one; a list (the shakedown's Qwen3-32B sent lists in 236 of 692 replies) or an
- * object ({"1": "..."}) gives one per string inside. Empty values ("", null, [], {}) are nothing to keep.
- * `unusable`: a non-empty value with something that is not text in it (a number, true, ...): the agent is
- * told it was not kept, never dropped silently. The old per-turn "note" field stays ignored: it is not read
- * as "remember" (the notebook was removed on purpose).
+ * The reply's optional "remember": the texts to keep, each cleaned like say/goal and kept as written (kept.ts).
+ * The rule:
+ * - a string is one memory;
+ * - a list (the shakedown's Qwen3-32B sent lists in 236 of 692 replies) is one memory per item, each item read
+ *   by this rule (strings, or objects as below);
+ * - an object is read for its text only: the value of its first text key (REMEMBER_TEXT_KEYS: "text", "memory",
+ *   ...), so {"text": "...", "importance": "high"} keeps the text and never "high"; an object whose keys are all
+ *   list numbers ({"1": "...", "2": "..."}) is a numbered list, one memory per value; any other object is not
+ *   read;
+ * - empty values ("", null, [], {}) are nothing to keep.
+ * `unusable`: a non-empty value (or part of one) the rule can't read (a number, true, an object without text):
+ * the agent is told it was not kept, never dropped silently. The old per-turn "note" field stays ignored: it is not
+ * read as "remember" (the notebook was removed on purpose).
  */
 export function parseRemember(reply: Record<string, unknown>): { texts: string[]; unusable: boolean } {
   const texts: string[] = [];
   let unusable = false;
+  const add = (v: string) => {
+    const t = cleanText(v, REMEMBER_CHARS);
+    if (t && !texts.includes(t)) texts.push(t);
+  };
   const walk = (v: unknown, depth: number) => {
     if (v === undefined || v === null) return;
-    if (typeof v === "string") {
-      const t = cleanText(v, REMEMBER_CHARS);
-      if (t && !texts.includes(t)) texts.push(t);
-      return;
-    }
+    if (typeof v === "string") return add(v);
     if (depth < 2 && Array.isArray(v)) return v.forEach((x) => walk(x, depth + 1));
-    if (depth < 2 && isObj(v)) return Object.values(v).forEach((x) => walk(x, depth + 1));
+    if (depth < 2 && isObj(v)) {
+      const keys = Object.keys(v);
+      if (!keys.length) return;
+      const k = REMEMBER_TEXT_KEYS.find((t) => typeof v[t] === "string");
+      if (k) return add(v[k] as string);
+      if (keys.every((x) => /^\d+$/.test(x))) return keys.forEach((x) => walk(v[x], depth + 1));
+    }
     unusable = true;
   };
   walk(reply.remember, 0);
