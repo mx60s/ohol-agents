@@ -9,7 +9,8 @@ import { parseTesterGoals } from "./agent/tester.ts";
 
 // load repo-root .env for local dev (Railway injects env directly)
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-for (const f of [path.join(root, ".env"), path.join(root, "agents/.env")]) {
+// OHOL_NO_DOTENV=1: env only (tools/study-config.ts reads settings files and must not pick up a local .env)
+for (const f of process.env.OHOL_NO_DOTENV === "1" ? [] : [path.join(root, ".env"), path.join(root, "agents/.env")]) {
   if (!existsSync(f)) continue;
   for (const line of readFileSync(f, "utf8").split("\n")) {
     const m = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$/);

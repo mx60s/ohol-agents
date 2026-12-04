@@ -13,7 +13,9 @@
     "endgame-probe": "tsx src/tools/endgame-probe.ts",
     "clock-probe": "tsx src/tools/clock-probe.ts",
     "lineage-probe": "tsx src/tools/lineage-probe.ts",
-    "curse-probe": "tsx src/tools/curse-probe.ts"
+    "curse-probe": "tsx src/tools/curse-probe.ts",
+    "study-diff": "tsx src/tools/study-config.ts diff",
+    "fake-mixer": "tsx src/tools/fake-mixer.ts"
   },
   "engines": {
     "node": ">=22"

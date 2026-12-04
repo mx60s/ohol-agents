@@ -66,6 +66,19 @@ while IFS='=' read -r key value; do
   echo "setting override: $name=$value"
 done < <(env | grep '^OHOL_SETTING_' || true)
 
+# MAP_SEED="<a> <b>" (two unsigned ints): the terrain seed of a fresh world (map.cpp reads biomeRandSeed.txt;
+# without it a new world gets a new seed). Written only when the run dir has no seed yet, so an existing world
+# keeps its land. The study's two worlds share one (deploy/study/shared.env).
+if [ -n "${MAP_SEED:-}" ]; then
+  if ! [[ "$MAP_SEED" =~ ^[0-9]+\ [0-9]+$ ]]; then echo "MAP_SEED must be two unsigned integers, \"<a> <b>\"" >&2; exit 1; fi
+  if [ ! -s biomeRandSeed.txt ]; then
+    printf '%s' "$MAP_SEED" > biomeRandSeed.txt
+    echo "map seed: $MAP_SEED (MAP_SEED, fresh world)"
+  elif [ "$(tr -s ' \n' ' ' < biomeRandSeed.txt | sed 's/ *$//')" != "$MAP_SEED" ]; then
+    echo "WARNING: MAP_SEED=$MAP_SEED but this world already has seed $(cat biomeRandSeed.txt); keeping the world's" >&2
+  fi
+fi
+
 # Periodic placement on without our placement list would run the stock one
 # (Dark Nosaj with a false apocalypse message, Cluestones): refuse to start.
 pp="$(tr -d '[:space:]' < settings/allowPeriodicPlacements.ini 2>/dev/null || true)"
