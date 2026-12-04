@@ -250,6 +250,8 @@ export class Population implements SpeechSink {
         memorySummary: c.memorySummary ? "notes" : c.memoryYears ? "years" : null, noNewEves: this.noNewEves(),
       },
     });
+    // a pause.flag left in place across a restart holds the first logins too
+    this.checkOwnerPause();
     this.limitTimer = setInterval(() => this.checkLimits(), 5000);
     if (c.turnClock) {
       this.turns = new TurnCoordinator(this.extras.clockPort ?? new FileClockPort(c.clockDir), () => this.agents, {
