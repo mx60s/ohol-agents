@@ -4,7 +4,7 @@
 // local vLLM; every call has the harness's hard deadline.
 //
 //   npx tsx src/tools/cut-replay.ts --data turns.jsonl --out out.jsonl --mode sentence --soft 400 --stop 700
-//        [--answer 400] (--stop: the hard stop, or --allowance past the limit) [--rounds 20] [--conc 36] [--base http://127.0.0.1:8000/v1] [--deadline-s 120] [--key-file f]
+//        [--models base,<adapter names>] [--answer 400] (--stop: the hard stop, or --allowance past the limit) [--rounds 20] [--conc 36] [--base http://127.0.0.1:8000/v1] [--deadline-s 120] [--key-file f]
 // turns.jsonl: {id, system, user} per line. Round r uses rows r*conc .. r*conc+conc-1 (wrapping).
 // Output: one line per call, and a last line {rounds: [seconds...]}.
 
@@ -28,6 +28,8 @@ const base = arg("base", "http://127.0.0.1:8000/v1")!;
 const deadlineS = Number(arg("deadline-s", "120"));
 const keyFile = arg("key-file");
 const out = arg("out")!;
+/** --models a,b,...: the k-th call of a round uses models[k % n] (a mixed-arm pod: each agent its own adapter) */
+const models = (arg("models") ?? "base").split(",").filter(Boolean);
 const rows = readFileSync(arg("data")!, "utf8").trim().split("\n").map((l) => JSON.parse(l) as { id: string; system: string; user: string });
 
 const cfg = {
@@ -46,7 +48,8 @@ for (let r = 0; r < rounds; r++) {
     Array.from({ length: conc }, async (_, k) => {
       const row = rows[(r * conc + k) % rows.length];
       // a fresh client per call: one failure must not put the other agents of the replay into backoff
-      const llm = new Llm(cfg);
+      const model = models[k % models.length];
+      const llm = new Llm({ ...cfg, llmModel: model } as Config);
       const deadline = Date.now() + deadlineS * 1000;
       const ta = Date.now();
       let rec: Record<string, unknown>;
@@ -65,7 +68,7 @@ for (let r = 0; r < rounds; r++) {
             } : {}),
           });
         };
-        const res = await decisionCall({ chat }, [{ role: "system", content: row.system }, { role: "user", content: row.user }], cfg, { uncapped: new Set(), strikes: new Map() });
+        const res = await decisionCall({ chat }, [{ role: "system", content: row.system }, { role: "user", content: row.user }], { ...cfg, llmModel: model } as Config, { uncapped: new Set(), strikes: new Map() });
         const p = parseReply(res.text);
         let valid = false, error: string | null = null;
         if (p.ok) {
@@ -85,7 +88,7 @@ for (let r = 0; r < rounds; r++) {
       } catch (e) {
         rec = { error: String(e).slice(0, 300), deadline: e instanceof LlmDeadlineError, latency: (Date.now() - ta) / 1000 };
       }
-      appendFileSync(out, JSON.stringify({ id: row.id, round: r, mode, soft, stop, ...rec }) + "\n");
+      appendFileSync(out, JSON.stringify({ id: row.id, round: r, mode, soft, stop, model, ...rec }) + "\n");
     }),
   );
   roundS.push((Date.now() - t0) / 1000);
