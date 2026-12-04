@@ -38,7 +38,75 @@ export interface PromptOptions {
   baseline?: "new" | "playbook";
   /** tester mode (TESTER_GOALS set): the reply format gains the optional "issue" field (tester.ts) */
   tester?: boolean;
+  /** thinking turns (THINK_TURN=1, thinkturn.ts): the "think" action line; absent = no such action */
+  think?: ThinkPromptOptions;
 }
+
+export interface ThinkPromptOptions {
+  /** rounds the body stands still (THINK_TURNS) */
+  turns: number;
+  /** THINK_COOLDOWN_TURNS */
+  cooldownTurns: number;
+  /** THINK_REMEMBER_MAX */
+  rememberMax: number;
+  /** dangerous-animal alerts are on (DANGER_ALERT_TILES > 0): the animal is one of the urgent things */
+  danger: boolean;
+}
+
+// --- thinking turns: every piece of text the agent sees about them (owner review: docs/turn-clock.md "Thinking turns")
+
+const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
+
+/**
+ * The urgent events that end a thinking turn: every urgent salient event (salience.ts) an agent aged 3 or more can get,
+ * no more: food crossing a quarter or starving, its own baby's hungry cry (not while it holds the baby: holding nurses
+ * it), giving birth, its mother or child dying near it, a dangerous animal close by (when on). Keep in step with salience.ts.
+ */
+export function thinkUrgentList(t: ThinkPromptOptions): string {
+  return [
+    "your food falling to a quarter",
+    "your baby crying",
+    "giving birth",
+    "your mother or child dying near you",
+    ...(t.danger ? ["a dangerous animal close by"] : []),
+  ].join(", ");
+}
+
+/** the calm statement about food, on the action line */
+export function thinkFoodLine(t: ThinkPromptOptions): string {
+  return `You won't run out of food while thinking: ${plural(t.turns, "turn")} is less time than one food pip takes to drain, and low food pulls you out anyway`;
+}
+
+/** The "think" line of the action list. */
+export function thinkActionLine(t: ThinkPromptOptions): string {
+  return `{"type":"think"}  spend this turn thinking. Your body stands still for ${plural(t.turns, "turn")} while the world goes on around you, and you can think far longer than usual. Urgent things pull you out at once (${thinkUrgentList(t)}); then nothing from the thinking is kept. It is good to end it by setting a goal and/or remembering something for later. ${thinkFoodLine(t)}. From age 3, at most once every ${plural(t.cooldownTurns, "turn")}, and not when your food is at a quarter or less or you are wounded`;
+}
+
+/** The end of the thinking call's user message (after the observation). */
+export function thinkSuffix(t: ThinkPromptOptions): string {
+  const remember = t.rememberMax > 0 ? `,"remember":"optional: anything you want to remember for later (up to ${plural(t.rememberMax, "thing")})"` : "";
+  return `You are spending this turn thinking. Your body stands still for ${plural(t.turns, "turn")} while the world goes on; take as long as you need. You won't run out of food in that time: it is less than one food pip, and anything urgent pulls you out at once. Nothing is done while you think; you act again when you come back. It is good to end by setting a goal${t.rememberMax > 0 ? " and/or remembering something for later" : ""}.
+Reply with JSON only: {"thought":"one short sentence","goal":"optional: what you are working on now"${remember}}`;
+}
+
+/** Result lines in YOUR LAST ACTIONS ("think -> ...") and the "not now" lines in the observation. */
+export const THINK_TEXT = {
+  refusedYoung: "you are too young to think at length (from age 3)",
+  refusedHurt: "you are hurt; you can't settle into thought now",
+  refusedHungry: "you are too hungry to settle into thought (your food is at a quarter or less); eat first",
+  refusedFull: "you can't settle into thought right now; try again later",
+  refusedCooldown: (n: number) => `you thought deeply not long ago; possible again in ${plural(n, "turn")}`,
+  kept: (n: number) => `you thought for ${plural(n, "turn")}`,
+  interrupted: (n: number, reason: string) => `interrupted after ${plural(n, "turn")}: ${reason}; nothing from it is kept`,
+  noCome: "your thoughts did not come together; nothing was kept",
+  unreadable: (reason: string) => `your thoughts did not come together (${reason}); nothing was kept`,
+  actionsNotDone: "the actions in your reply were not done (you were thinking)",
+  rememberCapped: (k: number, dropped: number) => `only ${plural(k, "thing")} can be kept from one thinking turn; ${dropped} more not kept`,
+  /** the observation's line when "think" is not possible this turn (absent when it is, and for children under 3) */
+  notNowCooldown: (ago: number, left: number) => `Thinking at length ("think"): not now: you thought deeply ${plural(ago, "turn")} ago; possible again in ${plural(left, "turn")}.`,
+  notNowHurt: `Thinking at length ("think"): not now: you are hurt.`,
+  notNowHungry: `Thinking at length ("think"): not now: you are too hungry (your food is at a quarter or less).`,
+};
 
 /** OHOL server.cpp maxSpeechRadius */
 export const SPEECH_RADIUS_TILES = 16;
@@ -96,6 +164,7 @@ export function actionList(o: PromptOptions): string {
         ]
       : []),
     `{"type":"wait","turns":N}  do nothing for 1-4 turns; you are woken early if something important happens`,
+    ...(o.think ? [thinkActionLine(o.think)] : []),
     `{"type":"search","what":"<thing>"}  look up how a thing is made, step by step (the game's hint search)`,
   ].map((l) => `- ${l}`).join("\n");
 }
@@ -217,7 +286,7 @@ If an action fails, read why and try something different.`;
 const cache = new Map<string, string>();
 
 /** The system prompt for this config (cached: identical on every call). */
-export function systemPromptFor(cfg: object & { craftMacro?: boolean; actionListMax?: number; foodBonusS?: number; promptBaseline?: "new" | "playbook"; testerGoals?: readonly string[]; promptThinkingLimit?: boolean; llmReasoningCap?: boolean; llmReasoningMaxTokens?: number }, personality?: string | null): string {
+export function systemPromptFor(cfg: object & ThinkPromptCfg & { craftMacro?: boolean; actionListMax?: number; foodBonusS?: number; promptBaseline?: "new" | "playbook"; testerGoals?: readonly string[]; promptThinkingLimit?: boolean; llmReasoningCap?: boolean; llmReasoningMaxTokens?: number }, personality?: string | null): string {
   const clock = turnClock(cfg);
   const baseline = cfg.promptBaseline ?? "new";
   // the craft macro is on by default only with the playbook (config.ts does the same)
@@ -226,8 +295,18 @@ export function systemPromptFor(cfg: object & { craftMacro?: boolean; actionList
   if (personality) o.personality = personality;
   // the thinking budget line: only when switched on and a token budget is in force
   if (cfg.promptThinkingLimit && cfg.llmReasoningCap !== false && (cfg.llmReasoningMaxTokens ?? 0) > 0) o.thinkingLimit = cfg.llmReasoningMaxTokens;
-  const key = `${clock.cycleMs}|${clock.timeScale}|${o.craft}|${o.actionListMax}|${o.foodBonusS}|${o.baseline}|${o.tester === true}|${o.personality ?? ""}|${o.thinkingLimit ?? ""}`;
+  const think = thinkPromptOptions(cfg);
+  if (think) o.think = think;
+  const key = `${clock.cycleMs}|${clock.timeScale}|${o.craft}|${o.actionListMax}|${o.foodBonusS}|${o.baseline}|${o.tester === true}|${o.personality ?? ""}|${o.thinkingLimit ?? ""}${think ? `|think:${think.turns},${think.cooldownTurns},${think.rememberMax},${think.danger}` : ""}`;
   let p = cache.get(key);
   if (!p) cache.set(key, (p = buildSystemPrompt(clock, o)));
   return p;
+}
+
+type ThinkPromptCfg = { thinkTurn?: boolean; turnClock?: boolean; thinkTurns?: number; thinkCooldownTurns?: number; thinkRememberMax?: number; dangerAlertTiles?: number };
+
+/** the "think" action's prompt options for this config, or null when thinking turns are off (THINK_TURN=0 or no turn clock) */
+export function thinkPromptOptions(cfg: ThinkPromptCfg): ThinkPromptOptions | null {
+  if (!cfg.thinkTurn || !cfg.turnClock) return null;
+  return { turns: cfg.thinkTurns ?? 3, cooldownTurns: cfg.thinkCooldownTurns ?? 25, rememberMax: cfg.thinkRememberMax ?? 2, danger: (cfg.dangerAlertTiles ?? 5) > 0 };
 }

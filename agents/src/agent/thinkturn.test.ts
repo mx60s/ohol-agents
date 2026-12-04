@@ -1,0 +1,379 @@
+// Thinking turns (THINK_TURN=1; thinkturn.ts): the action, its prompt text, and the turn itself under the turn clock
+// (TurnCoordinator + fake server clock + FakeGame + a scripted model): the fixed return round, applying goal /
+// remember / thought, the cooldown, the cap, the food and wound gates, interrupts, the deadline drop, death while
+// thinking, other agents' decide phases, and THINK_TURN=0 changing nothing.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { GameData } from "../game/gameData.ts";
+import { FakeGame } from "../game/fakeGame.ts";
+import { FakeClockPort } from "../game/fakeClock.ts";
+import { Body } from "../game/body.ts";
+import { Agent } from "./agent.ts";
+import { TurnCoordinator } from "../turnclock.ts";
+import { checkActions, parseReply, validActionTypes } from "./reply.ts";
+import { systemPromptFor, thinkPromptOptions, thinkSuffix } from "./prompt.ts";
+import { ThinkCooldown, ThinkGate, readThinkReply, thinkTurnProblems } from "./thinkturn.ts";
+import { speechEvent } from "./salience.ts";
+import { THINKING_MARK } from "./observe.ts";
+import { LlmAbortedError, type ChatMessage, type ChatOptions, type Llm } from "./llm.ts";
+import type { Config } from "../config.ts";
+import type { EventLog } from "../events.ts";
+
+const gd = new GameData();
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+const base = {
+  runId: "t", recipeHints: true, craftMacro: false, llmModel: "fake", llmReasoningCap: false, llmDecisionMaxTokens: 800, llmReasoningMaxTokens: 300,
+  decisionIntervalMs: 8000, babyDecisionIntervalMs: 8000, babyIdleMaxMs: 60000, decisionCycleMs: 8000, memoryMode: "per-life", actionListMax: 3,
+  turnClock: true, turnGameS: 2.4, timeScale: 1, babyIdleTurns: 10,
+};
+const thinkCfg = {
+  ...base, thinkTurn: true, thinkTurns: 3, thinkTokens: 1800, thinkAnswerTokens: 500, thinkCooldownTurns: 25, thinkMaxConcurrent: 0,
+  thinkDeadlineMs: 5000, thinkModel: "route", thinkRememberMax: 2, llmThinkCutIdleMs: 60000,
+};
+
+// --- the action and its text
+
+test("reply: think only with the feature on; plan/reflect are aliases; alone or last in a list; off = the same errors as before", () => {
+  const r = (v: unknown) => v as Record<string, unknown>;
+  assert.deepEqual(checkActions(r({ action: { type: "think" } }), false, 4, true), { steps: [{ type: "think" }], notes: [] });
+  for (const t of ["plan", "reflect", "Think"]) assert.equal((checkActions(r({ action: { type: t } }), false, 4, true) as { steps: { type: string }[] }).steps[0].type, "think");
+  assert.equal((checkActions(r({ action: { think: {} } }), false, 4, true) as { steps: { type: string }[] }).steps[0].type, "think");
+  // last in a list: the steps before it run first
+  const last = checkActions(r({ actions: [{ type: "go", x: 1, y: 0 }, { type: "think" }] }), false, 4, true) as { steps: { type: string }[] };
+  assert.deepEqual(last.steps.map((s) => s.type), ["go", "think"]);
+  // not last: cut there
+  const mid = checkActions(r({ actions: [{ type: "go", x: 1, y: 0 }, { type: "think" }, { type: "eat" }] }), false, 4, true) as { steps: { type: string }[]; notes: string[] };
+  assert.deepEqual(mid.steps.map((s) => s.type), ["go"]);
+  assert.match(mid.notes[0], /step 2 and later not done: "think" can only be the only action or the last one/);
+  assert.match((checkActions(r({ actions: [{ type: "think" }, { type: "eat" }] }), false, 4, true) as { error: string }).error, /^step 1: "think" can only be/);
+  // off: exactly the old messages
+  assert.deepEqual(validActionTypes(false), validActionTypes(false, false));
+  assert.ok(!validActionTypes(false).includes("think"));
+  assert.ok(validActionTypes(false, true).includes("think"));
+  assert.match((checkActions(r({ action: { type: "think" } }), false, 4) as { error: string }).error, /^unknown action type "think"; valid types: use, drop/);
+  assert.match((checkActions(r({ action: { type: "plan" } }), false, 4) as { error: string }).error, /^unknown action type "plan"/);
+  assert.match((checkActions(r({ action: { think: {} } }), false, 4) as { error: string }).error, /^"action" needs a "type"/);
+});
+
+test("prompt: THINK_TURN=0 leaves the system prompt byte-identical; on, one line is added to the action list", () => {
+  const plain = systemPromptFor({ ...base });
+  const off = systemPromptFor({ ...thinkCfg, thinkTurn: false });
+  assert.equal(off, plain);
+  // no turn clock: off too
+  assert.equal(systemPromptFor({ ...thinkCfg, turnClock: false }), systemPromptFor({ ...base, turnClock: false }));
+  const on = systemPromptFor({ ...thinkCfg });
+  const added = on.split("\n").filter((l) => !plain.split("\n").includes(l));
+  assert.equal(added.length, 1);
+  assert.match(added[0], /^- \{"type":"think"\}  spend this turn thinking\. Your body stands still for 3 turns/);
+  assert.match(added[0], /less time than one food pip/);
+  assert.match(added[0], /a dangerous animal close by/);
+  assert.equal(on.replace(`${added[0]}\n`, ""), plain);
+  // danger alerts off: not promised
+  assert.doesNotMatch(systemPromptFor({ ...thinkCfg, dangerAlertTiles: 0 }), /think".*dangerous animal/);
+  const t = thinkPromptOptions(thinkCfg)!;
+  assert.match(thinkSuffix(t), /Reply with JSON only: \{"thought":"one short sentence","goal":"[^"]+","remember":"[^"]+up to 2 things\)"\}$/);
+  assert.doesNotMatch(thinkSuffix({ ...t, rememberMax: 0 }), /remember/);
+});
+
+test("the thinking reply: goal, thought, remember capped, actions noticed; settings that don't fit", () => {
+  const r = readThinkReply('{"thought":"slow down","goal":"fire","remember":["a","b","c"],"action":{"type":"go","x":1,"y":1}}', 2);
+  assert.ok(r.ok);
+  if (r.ok) {
+    assert.deepEqual([r.thought, r.goal, r.remember, r.rememberDropped, r.hadActions], ["slow down", "fire", ["a", "b"], 1, true]);
+  }
+  assert.equal(readThinkReply("hmm", 2).ok, false);
+  assert.deepEqual(thinkTurnProblems({ thinkTurn: false }), []);
+  assert.deepEqual(thinkTurnProblems({ ...thinkCfg, foodBonusS: 18, turnDecideTimeoutMs: 120_000 }), []);
+  assert.match(thinkTurnProblems({ ...thinkCfg, turnClock: false }).join(), /needs TURN_CLOCK=1/);
+  assert.match(thinkTurnProblems({ ...thinkCfg, foodBonusS: 0 }).join(), /food statement would be false/);
+  assert.match(thinkTurnProblems({ ...thinkCfg, thinkDeadlineMs: 200_000, turnDecideTimeoutMs: 120_000 }).join(), /THINK_DEADLINE_S/);
+});
+
+test("ThinkGate: no cap by default; with a cap, a thinker past it is refused (counted), never queued", () => {
+  const free = new ThinkGate(0);
+  const held = Array.from({ length: 40 }, () => free.tryAcquire());
+  assert.ok(held.every(Boolean));
+  assert.equal(free.running, 40);
+  const g = new ThinkGate(1);
+  const a = g.tryAcquire()!;
+  assert.equal(g.tryAcquire(), null);
+  a.release();
+  a.release();
+  assert.equal(g.running, 0);
+  assert.equal(g.counts().refusedFull, 1);
+});
+
+test("the cooldown counts rounds of game time and is restored after a restart (same life only)", async () => {
+  const { mkdtempSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const file = `${mkdtempSync(`${tmpdir()}/think-`)}/a.json`;
+  const c = new ThinkCooldown(file);
+  c.reset(7);
+  assert.equal(c.roundsLeft(1000, 2.4, 25), 0);
+  c.started(1000);
+  assert.equal(c.roundsLeft(1000 + 2.4 * 3, 2.4, 25), 22);
+  const after = new ThinkCooldown(file);
+  after.restore(7);
+  assert.equal(after.roundsLeft(1000 + 2.4 * 10, 2.4, 25), 15);
+  const other = new ThinkCooldown(file);
+  other.restore(8);
+  assert.equal(other.roundsLeft(1000, 2.4, 25), 0, "another life starts fresh");
+});
+
+test("a held baby's cry is urgent but doesn't end a thinking turn; an unheld one's does", () => {
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: -2, female: true });
+  g.addPlayer({ id: 2, x: 0, y: 0, age: 0.5, held: 0, female: true, motherId: 1 });
+  g.start();
+  const held = speechEvent(g.world, { t: 0, speakerId: 2, x: 0, y: 0, text: "F" })!;
+  assert.equal(held.urgent, true);
+  assert.equal(held.notWhileThinking, true);
+  const g2 = new FakeGame(gd);
+  g2.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
+  g2.addPlayer({ id: 2, x: 1, y: 0, age: 0.5, held: 0, female: true, motherId: 1 });
+  g2.start();
+  assert.equal(speechEvent(g2.world, { t: 0, speakerId: 2, x: 1, y: 0, text: "F" })!.notWhileThinking, undefined);
+});
+
+// --- the turn itself, under the turn clock
+
+type Step = string | { delayMs?: number; text: string; hang?: boolean };
+
+interface Rig {
+  coord: TurnCoordinator;
+  agents: Agent[];
+  games: FakeGame[];
+  /** decision calls: [agent, round, last message] */
+  calls: { agent: string; turn: number; obs: string; at: number }[];
+  thinkCalls: { agent: string; turn: number; user: string; opts: ChatOptions; aborted: () => boolean }[];
+  lines: Record<string, any>[];
+  events: { kind: string; text: string; data?: any }[];
+  gate: ThinkGate;
+}
+
+/** n agents (ids 1..n, 20 years old, food 15/20), each with its own decisions script and thinking replies */
+function rig(n: number, decisions: Step[][], thinks: Step[][], over: Record<string, unknown> = {}, decideTimeoutMs = 3000): Rig {
+  const cfg = { ...thinkCfg, ...over } as unknown as Config;
+  const port = new FakeClockPort(500, 8);
+  const agents: Agent[] = [];
+  const coord = new TurnCoordinator(port, () => agents, { turnGameS: 2.4, timeScale: 1, decideTimeoutMs, babyIdleTurns: 10, pollMs: 2, idleMs: 5 });
+  const gate = new ThinkGate((over.thinkMaxConcurrent as number) ?? 0);
+  const R: Rig = { coord, agents, games: [], calls: [], thinkCalls: [], lines: [], events: [], gate };
+  for (let i = 0; i < n; i++) {
+    const g = new FakeGame(gd, i + 1, 5, () => coord.now());
+    for (let j = 0; j < n; j++) g.addPlayer({ id: j + 1, x: j * 2, y: 0, age: 20, held: 0, female: true });
+    g.food = 15;
+    g.start();
+    R.games.push(g);
+    const id = `a${i + 1}`;
+    const run = (s: Step, signal?: AbortSignal) => {
+      const r = typeof s === "string" ? { text: s } : s;
+      return new Promise<any>((resolve, reject) => {
+        const done = () => resolve({ text: r.text, promptTokens: 0, completionTokens: 0, costUsd: 0, latencyMs: 1, model: "fake", finishReason: "stop" });
+        const t = r.hang ? null : setTimeout(done, r.delayMs ?? 0);
+        signal?.addEventListener("abort", () => {
+          if (t) clearTimeout(t);
+          reject(new LlmAbortedError(0));
+        });
+      });
+    };
+    const llm = {
+      overBudget: false,
+      cutHealth: {},
+      isolatedCalls: 0,
+      chat: async (m: ChatMessage[], o: ChatOptions = {}) => {
+        if (o.isolated) {
+          const ac = o.signal!;
+          R.thinkCalls.push({ agent: id, turn: coord.n, user: String(m[m.length - 1].content), opts: o, aborted: () => ac.aborted });
+          return run(thinks[i].shift() ?? '{"thought":"..."}', o.signal);
+        }
+        R.calls.push({ agent: id, turn: coord.n, obs: String(m[m.length - 1].content), at: Date.now() });
+        return run(decisions[i].shift() ?? '{"action":{"type":"wait","turns":1}}');
+      },
+    } as unknown as Llm;
+    const log = {
+      emitEvent: (kind: string, e: any) => void R.events.push({ kind, text: e.text, data: e.data }),
+      write: (_f: string, line: any) => void R.lines.push(line),
+    } as unknown as EventLog;
+    const a = new Agent(id, cfg, gd, llm, log, undefined, {
+      turns: coord.link(), thinkGate: gate,
+      thinkingNow: (pid: number) => agents.some((x) => x.thinkingNow && x.world?.selfId === pid),
+    });
+    const A = a as unknown as Record<string, any>;
+    A.world = g.world;
+    A.conn = { closed: false, close() {} };
+    A.body = new Body(g.conn, g.world, gd);
+    A.status = "alive";
+    A.thinkCooldown.reset(i + 1);
+    agents.push(a);
+  }
+  return R;
+}
+
+async function until(R: Rig, cond: () => boolean, ms = 8000) {
+  R.coord.start();
+  const end = Date.now() + ms;
+  while (!cond() && Date.now() < end) await sleep(5);
+  await R.coord.stop();
+}
+
+const THINK = '{"thought":"I need a plan","action":{"type":"think"}}';
+
+test("think: the body stands still 3 rounds, back at the decide phase of t+3 even when the call came back early; goal, remember (capped), thought applied", async () => {
+  const R = rig(1, [[THINK, '{"action":{"type":"think"}}', '{"action":{"type":"jump"}}']], [['{"thought":"water first, then fire","goal":"make a fire by the pond","remember":["the pond is east","berries north","third"],"action":{"type":"go","x":5,"y":5}}']]);
+  await until(R, () => R.calls.length >= 3);
+  assert.deepEqual(R.calls.slice(0, 2).map((c) => c.turn), [1, 4], "decides at round 1, then not before round 4");
+  assert.equal(R.thinkCalls.length, 1);
+  assert.equal(R.thinkCalls[0].turn, 1);
+  // the thinking call: same system prompt, an observation, the suffix; one streamed isolated request with its budget
+  assert.match(R.thinkCalls[0].user, /== YOU ==[\s\S]*You are spending this turn thinking/);
+  const o = R.thinkCalls[0].opts;
+  assert.deepEqual([o.maxTokens, o.stream, o.isolated, o.onReasoning], [2300, true, true, undefined]);
+  const obs = R.calls[1].obs;
+  assert.match(obs, /think -> you thought for 3 turns; goal set: "make a fire by the pond"; you chose to remember 2 things; only 2 things can be kept from one thinking turn; 1 more not kept; the actions in your reply were not done \(you were thinking\)/);
+  assert.match(obs, /Your current goal[^:]*: make a fire by the pond/);
+  assert.match(obs, /the pond is east/);
+  assert.doesNotMatch(obs, /third/);
+  assert.match(obs, /water first, then fire/);
+  assert.equal(R.games[0].world.self!.x, 0, "nothing from the thinking reply was done");
+  // the cooldown: shown, and a second think is refused
+  assert.match(obs, /Thinking at length \("think"\): not now: you thought deeply 3 turns ago; possible again in 22 turns\./);
+  assert.match(R.calls[2].obs, /think -> you thought deeply not long ago; possible again in 2[12] turns/);
+  const line = R.lines.find((l) => l.kind === "think")!;
+  assert.deepEqual([line.outcome, line.startRound, line.returnRound, line.roundsOut, line.returnWaitMs], ["kept", 1, 4, 3, 0]);
+  assert.deepEqual(line.set.remember, ["the pond is east", "berries north"]);
+  assert.ok(R.lines.filter((l) => l.observation && l.kind == null).every((l) => typeof l.round === "number"), "decision lines carry the round");
+  assert.equal(R.gate.counts().kept, 1);
+  assert.equal(R.gate.counts().running, 0);
+});
+
+test("an unfinished call: the decide phase of the return round waits for it (recorded), then applies it", async () => {
+  const R = rig(1, [[THINK, '{"action":{"type":"jump"}}']], [[{ delayMs: 1800, text: '{"thought":"ok","goal":"rest"}' }]]);
+  await until(R, () => R.calls.length >= 2);
+  assert.equal(R.calls[1].turn, 4);
+  const line = R.lines.find((l) => l.kind === "think")!;
+  assert.equal(line.outcome, "kept");
+  assert.ok(line.returnWaitMs > 0, `waited ${line.returnWaitMs} ms`);
+  assert.equal(R.gate.counts().returnWaits, 1);
+});
+
+test("past THINK_DEADLINE_S the call is dropped at the return round: nothing kept, the agent plays on", async () => {
+  const R = rig(1, [[THINK, '{"action":{"type":"jump"}}']], [[{ hang: true, text: "" }]], { thinkDeadlineMs: 1500 });
+  await until(R, () => R.calls.length >= 2);
+  assert.equal(R.calls[1].turn, 4);
+  assert.match(R.calls[1].obs, /think -> your thoughts did not come together; nothing was kept/);
+  const line = R.lines.find((l) => l.kind === "think")!;
+  assert.equal(line.outcome, "deadline");
+  assert.ok(R.thinkCalls[0].aborted(), "the request was cancelled");
+  assert.equal(R.agents[0].goal, null);
+});
+
+test("an urgent event ends the thinking at once: call aborted, nothing kept, back at the next decide phase", async () => {
+  const R = rig(1, [[THINK, '{"action":{"type":"jump"}}']], [[{ hang: true, text: "" }]]);
+  R.coord.start();
+  const end = Date.now() + 5000;
+  while (!R.thinkCalls.length && Date.now() < end) await sleep(5);
+  // a held baby's cry does not interrupt
+  R.agents[0].noteSalient({ reason: "your baby #9 says \"F\"", urgent: true, t: Date.now(), notWhileThinking: true });
+  // ordinary speech does not
+  R.agents[0].noteSalient({ reason: "#2 spoke nearby", urgent: false, t: Date.now() });
+  assert.ok(R.agents[0].thinkingNow);
+  R.agents[0].noteSalient({ reason: "a wolf is 3 tiles away to the east, at (3, 0)", urgent: true, t: Date.now() });
+  assert.equal(R.agents[0].thinkingNow, false, "the mark others see clears at once");
+  assert.ok(R.thinkCalls[0].aborted());
+  while (R.calls.length < 2 && Date.now() < end) await sleep(5);
+  await R.coord.stop();
+  assert.ok(R.calls[1].turn <= 3, `back at round ${R.calls[1].turn}`);
+  assert.match(R.calls[1].obs, /think -> interrupted after 1 turn: a wolf is 3 tiles away[^\n]*nothing from it is kept/);
+  assert.match(R.calls[1].obs, /== JUST HAPPENED ==[\s\S]*a wolf is 3 tiles away/);
+  assert.equal(R.lines.find((l) => l.kind === "think")!.outcome, "interrupted");
+});
+
+test("death while thinking: the call is aborted and its reply dropped", async () => {
+  const R = rig(1, [[THINK]], [[{ delayMs: 400, text: '{"goal":"never"}' }]]);
+  R.coord.start();
+  const end = Date.now() + 5000;
+  while (!R.thinkCalls.length && Date.now() < end) await sleep(5);
+  const w = R.games[0].world;
+  w.dead = true;
+  (R.agents[0] as unknown as { checkWorld(w: unknown): void }).checkWorld(w);
+  await sleep(600);
+  await R.coord.stop();
+  assert.ok(R.thinkCalls[0].aborted());
+  assert.equal(R.lines.find((l) => l.kind === "think")!.outcome, "dropped");
+  assert.equal(R.agents[0].goal, null);
+  assert.ok(!R.events.some((e) => /^think ->/.test(e.text)), "no history or event line for a dropped one");
+});
+
+test("gates: food at a quarter or less, a wound, a full cap (no cooldown charged); the observation says when it isn't possible", async () => {
+  const R = rig(2, [[THINK, '{"action":{"type":"jump"}}'], [THINK, THINK, '{"action":{"type":"jump"}}']], [[{ hang: true, text: "" }], ['{"thought":"x"}']], { thinkMaxConcurrent: 1 });
+  await until(R, () => R.calls.filter((c) => c.agent === "a2").length >= 2);
+  const a2 = R.calls.filter((c) => c.agent === "a2");
+  assert.match(a2[1].obs, /think -> you can't settle into thought right now; try again later/);
+  assert.doesNotMatch(a2[1].obs, /not now: you thought deeply/, "a refusal for the cap charges no cooldown");
+  assert.match(a2[1].obs, new RegExp(`- a woman, 20 \\(no name\\) at \\(0, 0\\)[^\\n]*, ${THINKING_MARK}\\n`), "the thinker is seen deep in thought");
+  // hungry
+  const H = rig(1, [['{"action":{"type":"jump"}}', THINK, '{"action":{"type":"jump"}}']], [[]]);
+  H.games[0].food = 5;
+  H.games[0].world.handle({ type: "FX", food: { food: 5, capacity: 20, lastAteId: 0, lastAteFillMax: 0, moveSpeed: 3.75, responsibleId: -1, yumBonus: 0, yumMultiplier: 0 } } as never);
+  await until(H, () => H.calls.length >= 3);
+  assert.match(H.calls[1].obs, /Thinking at length \("think"\): not now: you are too hungry/);
+  assert.match(H.calls[2].obs, /think -> you are too hungry to settle into thought/);
+  assert.equal(H.thinkCalls.length, 0);
+  // wounded (a wound kills unless treated): not now
+  let wound = 0;
+  for (let id = 1; id < 20000 && !wound; id++) if (gd.condition(id)?.kind === "wound") wound = id;
+  const W = rig(1, [[THINK, '{"action":{"type":"jump"}}']], [[]]);
+  W.games[0].world.self!.held = { id: wound, contained: [] };
+  await until(W, () => W.calls.length >= 2);
+  assert.match(W.calls[0].obs, /Thinking at length \("think"\): not now: you are hurt\./);
+  assert.match(W.calls[1].obs, /think -> you are hurt; you can't settle into thought now/);
+  assert.equal(W.thinkCalls.length, 0);
+});
+
+test("a thinker does not hold up the others' decide phases", async () => {
+  // a1 thinks for ~1.5 s; a2 decides every round meanwhile, its rounds as quick as without a thinker
+  const R = rig(2, [[THINK], ['{"action":{"type":"jump"}}', '{"action":{"type":"jump"}}', '{"action":{"type":"jump"}}', '{"action":{"type":"jump"}}']], [[{ delayMs: 1500, text: '{"thought":"ok"}' }], []]);
+  await until(R, () => R.calls.filter((c) => c.agent === "a2").length >= 3);
+  const a2 = R.calls.filter((c) => c.agent === "a2");
+  assert.deepEqual(a2.slice(0, 3).map((c) => c.turn), [1, 2, 3]);
+  const gaps = a2.slice(1, 3).map((c, i) => c.at - a2[i].at);
+  // a round here is a 300 ms act window plus a few ms of deciding
+  assert.ok(gaps.every((g) => g < 900), `a2's rounds took ${gaps.join(", ")} ms`);
+});
+
+test("the observation build has no side effects; with THINK_TURN=0 the observation is the one without the feature", () => {
+  const mk = (over: Record<string, unknown>) => {
+    const g = new FakeGame(gd);
+    g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
+    g.start();
+    const log = { emitEvent: () => {}, write: () => {} } as unknown as EventLog;
+    const a = new Agent("a1", { ...base, ...over } as unknown as Config, gd, { overBudget: false } as unknown as Llm, log);
+    const A = a as unknown as Record<string, any>;
+    A.world = g.world;
+    A.body = new Body(g.conn, g.world, gd);
+    A.status = "alive";
+    return A;
+  };
+  const A = mk({});
+  A.noteSalient({ reason: "#2 spoke nearby", urgent: false, t: Date.now() });
+  const before = { pending: A.pending.length, decisions: A.decisionsThisLife, seen: A.seen, ticks: A.mem.years?.length ?? 0 };
+  const o1 = A.observation(A.world, A.pending.map((p: { reason: string }) => p.reason), false);
+  const o2 = A.observation(A.world, A.pending.map((p: { reason: string }) => p.reason), true);
+  assert.equal(o1, o2);
+  assert.match(o1, /JUST HAPPENED[\s\S]*#2 spoke nearby/);
+  assert.deepEqual({ pending: A.pending.length, decisions: A.decisionsThisLife, seen: A.seen, ticks: A.mem.years?.length ?? 0 }, before);
+  const off = mk({ ...thinkCfg, thinkTurn: false });
+  const plain = mk({});
+  assert.equal(off.observation(off.world, [], true), plain.observation(plain.world, [], true));
+});
+
+test("the distress monitor reads a thinking turn's reply like a decision (its thought and reasoning are monitored)", async () => {
+  const { parseLlmLine } = await import("../monitor/logreader.ts");
+  const it = parseLlmLine({ t: 1, kind: "think", agentId: "a1", playerId: 4, lifeIndex: 1, observation: "== YOU ==\n#4 LUNA", reply: '{"thought":"I feel lost","goal":"x"}', reasoning: "long thought" }, "r");
+  assert.equal(it?.kind, "turn");
+  const t = (it as { turn: { thought: string; reasoning: string; actions: string[]; thinking?: boolean } }).turn;
+  assert.deepEqual([t.thought, t.reasoning, t.actions, t.thinking], ["I feel lost", "long thought", ["think"], true]);
+  assert.equal(parseLlmLine({ t: 1, kind: "think", agentId: "a1", outcome: "interrupted" }, "r"), null, "no reply: nothing to read");
+});

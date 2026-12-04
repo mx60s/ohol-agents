@@ -7,6 +7,7 @@ import { genomeParamsFromEnv } from "./traits.ts";
 import { parseControlAdapter, parsePods, parseStudyArm } from "./agent/pods.ts";
 import { parseTesterGoals } from "./agent/tester.ts";
 import { thinkCutProblems } from "./agent/thinkcut.ts";
+import { thinkTurnProblems } from "./agent/thinkturn.ts";
 
 // load repo-root .env for local dev (Railway injects env directly)
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -485,6 +486,26 @@ export const config = {
    */
   dangerAlertTiles: Math.max(0, Math.floor(num("DANGER_ALERT_TILES", 5))),
   dangerAlertCooldownRounds: Math.max(0, Math.floor(num("DANGER_ALERT_COOLDOWN_ROUNDS", 5))),
+  /**
+   * Thinking turns (agent/thinkturn.ts, docs/turn-clock.md "Thinking turns"). THINK_TURN=1 adds the "think" action
+   * (turn clock only): the agent stands still for THINK_TURNS rounds while one long call (thinking budget
+   * THINK_TOKENS, max_tokens THINK_TOKENS + THINK_ANSWER_TOKENS, streamed, no cut) runs in the background; it comes back
+   * at the decide phase THINK_TURNS rounds later, waiting there for an unfinished call until THINK_DEADLINE_S after the
+   * call began. Its reply sets only goal / remember (at most THINK_REMEMBER_MAX entries) / a thought. THINK_MAX_CONCURRENT:
+   * at most this many thinkers per world, more are refused (no cooldown charged); 0 = no cap (the default: each agent
+   * either decides or thinks, so there are never more streams than agents). Once per THINK_COOLDOWN_TURNS rounds
+   * per agent. THINK_MODEL: "route" = the life's own model and pod (as its ordinary turns), else that model name on the
+   * life's pod. 0 = off: prompts and behaviour exactly as without the feature.
+   */
+  thinkTurn: env.THINK_TURN === "1",
+  thinkTurns: Math.max(1, Math.floor(num("THINK_TURNS", 3))),
+  thinkTokens: Math.max(1, Math.floor(num("THINK_TOKENS", 1800))),
+  thinkAnswerTokens: Math.max(1, Math.floor(num("THINK_ANSWER_TOKENS", 500))),
+  thinkCooldownTurns: Math.max(0, Math.floor(num("THINK_COOLDOWN_TURNS", 25))),
+  thinkMaxConcurrent: Math.max(0, Math.floor(num("THINK_MAX_CONCURRENT", 0))),
+  thinkDeadlineMs: Math.max(1, num("THINK_DEADLINE_S", 120)) * 1000,
+  thinkModel: (env.THINK_MODEL ?? "").trim() || "route",
+  thinkRememberMax: Math.max(0, Math.floor(num("THINK_REMEMBER_MAX", 2))),
   // --- turn-based clock (lockstep; docs/turn-clock.md). Needs the game server's mtsTurnClock=1.
   /** 1 = the game clock runs only in act windows the agents service opens (TurnCoordinator, turnclock.ts) */
   turnClock: env.TURN_CLOCK === "1",
@@ -519,6 +540,12 @@ export const config = {
 };
 
 export type Config = typeof config;
+
+// thinking turns: settings that don't fit together stop the start (agent/thinkturn.ts thinkTurnProblems)
+{
+  const problems = thinkTurnProblems(config);
+  if (problems.length) throw new Error(`thinking turn settings: ${problems.join("; ")}`);
+}
 
 // the thinking cut's settings must fit together; a mistyped LLM_THINK_CUT must not silently become "hard"
 {

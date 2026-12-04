@@ -23,6 +23,8 @@ export interface TurnRecord {
   prevResult: string | null;
   /** the observation shows anything to act on (things, food, people) */
   thingsInView: boolean;
+  /** a thinking turn's reply (llm.jsonl kind "think"), not a decision */
+  thinking?: boolean;
 }
 
 /** The year note-taker ran for an agent (kind "yearline" or "summary" in llm.jsonl). */

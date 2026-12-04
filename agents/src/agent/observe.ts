@@ -34,6 +34,8 @@ const MADE_HINTS = 3;
 export const HISTORY_SHOWN = 30;
 /** recent thoughts shown back each turn (agent.ts keeps this many; dated, in full up to the 400-char thought limit) */
 export const THOUGHTS_SHOWN = 10;
+/** a person in a thinking turn, as others see them in PEOPLE (like someone visibly standing still, lost in thought) */
+export const THINKING_MARK = "standing still, deep in thought";
 const FERTILE_MIN = 14, FERTILE_MAX = 40;
 /** timers are shown for things that change on their own within this many game seconds */
 const TIMER_MAX_S = 300;
@@ -91,6 +93,8 @@ export interface ObservationOptions {
    * Absent: everyone is shown with #id and name (tools and older tests).
    */
   people?: Acquaintances | null;
+  /** thinking turns (THINK_TURN=1): this person is in one now (shown as THINKING_MARK); absent = nobody is */
+  thinking?: (playerId: number) => boolean;
   /** how graves name the dead; default config.ts GRAVE_NAMES */
   graveNames?: "shown" | "as-heard";
 }
@@ -282,7 +286,8 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
     // clothing is on their body for anyone to see
     const wears = p.clothing.filter((c) => c.id > 0).map((c) => gd.name(c.id));
     const wearing = PARITY && wears.length ? `, wearing ${wears.join(", ")}` : "";
-    L.push(`- ${pv.label(p, true, true)}${rel ? ` [${rel}]` : ""} at (${pp[0]}, ${pp[1]}), ${dist(pos, pp)} away${held}${wearing}${by ? `, carried by ${pv.ref(by.id)}` : w.isWalking(p, now) ? `, walking to (${p.x}, ${p.y})` : ""}${othersCondition(gd, p)}`);
+    const thinking = o.thinking?.(p.id) ? `, ${THINKING_MARK}` : "";
+    L.push(`- ${pv.label(p, true, true)}${rel ? ` [${rel}]` : ""} at (${pp[0]}, ${pp[1]}), ${dist(pos, pp)} away${held}${wearing}${by ? `, carried by ${pv.ref(by.id)}` : w.isWalking(p, now) ? `, walking to (${p.x}, ${p.y})` : ""}${othersCondition(gd, p)}${thinking}`);
   }
   if (people.length > MAX_PEOPLE) L.push(`- ...and ${people.length - MAX_PEOPLE} more`);
   const myBabies = [...w.players.values()].filter((p) => p.ancestors[0] === me.id && w.currentAge(p) < 3);

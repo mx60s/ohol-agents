@@ -106,6 +106,8 @@ export interface TurnLink {
   now(): number;
   /** turns started so far this run (TurnInfo.n) */
   n?(): number;
+  /** the server's game time (s; continuous across restarts), for counts of rounds that must survive a restart */
+  gameTime?(): number;
 }
 
 export interface TurnClockOptions {
@@ -235,6 +237,7 @@ export class TurnCoordinator {
       turns: (n, wake) => this.turns(n, wake),
       now: () => this.now(),
       n: () => this.n,
+      gameTime: () => this.gameTime(),
     };
   }
 

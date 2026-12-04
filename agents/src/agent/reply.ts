@@ -40,7 +40,7 @@ export const EMOTES: Record<string, number> = {
 export const COMMANDS: Record<string, string> = { MOTHER: "MOTH", LEADER: "LEAD", PROPERTY: "PROP", ORDER: "ORDR", UNFOLLOW: "UNFOL" };
 
 /** Required fields per action type (must match prompt.ts actionList). */
-const SPECS: Record<string, { need?: ("xy" | "person" | "item" | "slot" | "what" | "name")[]; craft?: boolean }> = {
+const SPECS: Record<string, { need?: ("xy" | "person" | "item" | "slot" | "what" | "name")[]; craft?: boolean; think?: boolean }> = {
   use: { need: ["xy"] },
   drop: {},
   swap: { need: ["xy"] },
@@ -58,6 +58,8 @@ const SPECS: Record<string, { need?: ("xy" | "person" | "item" | "slot" | "what"
   search: { need: ["what"] },
   emote: { need: ["name"] },
   command: { need: ["name"] },
+  // a thinking turn (THINK_TURN=1, thinkturn.ts): only when the feature is on, else unknown like any other word
+  think: { think: true },
 };
 
 /**
@@ -80,11 +82,18 @@ const ALIASES: Record<string, string> = {
   use_on_person: "feed", feed_baby: "feed",
   wiggle: "jump",
   idle: "wait",
+  plan: "think", reflect: "think",
   lookup: "search", look_up: "search", how: "search", how_to: "search", how_to_make: "search", recipe: "search", hint: "search", hints: "search", find_recipe: "search",
 };
 
-export function validActionTypes(craft: boolean): string[] {
-  return Object.keys(SPECS).filter((k) => craft || !SPECS[k].craft);
+export function validActionTypes(craft: boolean, think = false): string[] {
+  return Object.keys(SPECS).filter((k) => (craft || !SPECS[k].craft) && (think || !SPECS[k].think));
+}
+
+/** a known type (or alias of one) that is available: "think" and its aliases only with thinking turns on */
+function knownType(n: string, think: boolean): boolean {
+  const t = SPECS[n] ? n : ALIASES[n];
+  return !!t && (think || !SPECS[t]?.think);
 }
 
 /** max length of a "remember" entry (kept verbatim, see kept.ts) */
@@ -372,10 +381,10 @@ function coords(a: Record<string, unknown>): [number, number] | null {
  * into action event text and from there into the narrator's prompt and the
  * stream). A bare string is a type with no arguments ("forage").
  */
-export function sanitizeAction(v: unknown): Action | null {
+export function sanitizeAction(v: unknown, think = false): Action | null {
   if (typeof v === "string") v = { type: v };
   if (!isObj(v)) return null;
-  const a = typeof v.type === "string" ? v : keyedType(v);
+  const a = typeof v.type === "string" ? v : keyedType(v, think);
   if (!a || typeof a.type !== "string") return null;
   const n = normType(a.type);
   const out: Action = { type: "invalid" };
@@ -447,11 +456,11 @@ export function sanitizeAction(v: unknown): Action | null {
  * the only key, its arguments as the value (Qwen does this). Only when that key
  * is a known type or alias; otherwise null.
  */
-function keyedType(v: Record<string, unknown>): Record<string, unknown> | null {
+function keyedType(v: Record<string, unknown>, think = false): Record<string, unknown> | null {
   const keys = Object.keys(v);
   if (keys.length !== 1) return null;
   const k = keys[0], n = normType(k);
-  if (!(SPECS[n] || ALIASES[n] || n === "pick_up" || n === "pickup" || n === "say")) return null;
+  if (!(knownType(n, think) || n === "pick_up" || n === "pickup" || n === "say")) return null;
   const val = v[k];
   if (val == null) return { type: k };
   if (isObj(val)) return { ...val, type: k };
@@ -468,13 +477,13 @@ function keyedType(v: Record<string, unknown>): Record<string, unknown> | null {
  * ("action":"forage"), and the action's fields at the top level of the reply
  * ({"type":"go","x":1,"y":2}).
  */
-export function checkAction(reply: Record<string, unknown>, craft: boolean): { action: Action } | { error: string } {
+export function checkAction(reply: Record<string, unknown>, craft: boolean, think = false): { action: Action } | { error: string } {
   let raw: unknown = reply.action;
   if (raw == null && typeof reply.type === "string") raw = reply;
   // speaking was the whole turn: not an invalid reply
   if (raw == null && hasSay(reply)) return { action: { type: "say" } as Action };
   if (raw == null) return { error: `your reply had no "action", so you did nothing. ${FORMAT}` };
-  return checkOne(raw, craft, hasSay(reply));
+  return checkOne(raw, craft, hasSay(reply), think);
 }
 
 /** the reply also has top-level "say" words (then {"type":"say"} without text just means "speaking is my turn") */
@@ -487,13 +496,13 @@ function hasSay(reply: Record<string, unknown>): boolean {
  * array under "action") of up to `max` steps, run in order. Steps past `max`
  * and everything from the first invalid step on are not run; notes say so.
  */
-export function checkActions(reply: Record<string, unknown>, craft: boolean, max: number): { steps: Action[]; notes: string[] } | { error: string } {
+export function checkActions(reply: Record<string, unknown>, craft: boolean, max: number, think = false): { steps: Action[]; notes: string[] } | { error: string } {
   // also {"action":{"type":"actions","actions":[...]}}: the list wrapped as one action (Qwen does this)
   // (the list key also comes as "steps" or "items")
   const wrapped = wrappedList(reply.action);
   const listed = Array.isArray(reply.actions) ? reply.actions : Array.isArray(reply.action) ? reply.action : wrapped;
   if (!listed) {
-    const c = checkAction(reply, craft);
+    const c = checkAction(reply, craft, think);
     return "error" in c ? c : { steps: [c.action], notes: [] };
   }
   if (!listed.length) return { error: `your "actions" list was empty, so you did nothing. ${FORMAT}` };
@@ -505,7 +514,9 @@ export function checkActions(reply: Record<string, unknown>, craft: boolean, max
   }
   const steps: Action[] = [];
   for (let i = 0; i < list.length; i++) {
-    const c = checkOne(list[i], craft, hasSay(reply));
+    let c = checkOne(list[i], craft, hasSay(reply), think);
+    // a thinking turn takes the rest of the turn: only alone or as the last step
+    if (!("error" in c) && c.action.type === "think" && i < list.length - 1) c = { error: `"think" can only be the only action or the last one in a list; you did nothing` };
     if ("error" in c) {
       if (i === 0) return { error: list.length > 1 ? `step 1: ${c.error}` : c.error };
       notes.push(`step ${i + 1} and later not done: ${c.error.replace(/; you did nothing$|\. You did nothing$/, "")}`);
@@ -525,13 +536,13 @@ function wrappedList(a: unknown): unknown[] | null {
   return null;
 }
 
-function checkOne(raw: unknown, craft: boolean, topSay = false): { action: Action } | { error: string } {
-  const types = validActionTypes(craft);
+function checkOne(raw: unknown, craft: boolean, topSay = false, think = false): { action: Action } | { error: string } {
+  const types = validActionTypes(craft, think);
   if (Array.isArray(raw)) return { error: `"action" must be one object like {"type":"go",...}, not a list; you did nothing` };
-  const a = sanitizeAction(raw);
+  const a = sanitizeAction(raw, think);
   if (!a) return { error: `"action" needs a "type" (one of: ${types.join(", ")}); you did nothing` };
   const given = typeof raw === "string" ? raw : (raw as { type: string }).type;
-  if (a.type === "invalid" || (a.type !== "say" && SPECS[a.type].craft && !craft)) {
+  if (a.type === "invalid" || (a.type !== "say" && SPECS[a.type].craft && !craft) || (a.type !== "say" && SPECS[a.type].think && !think)) {
     const shown = cleanText(given, 24).replace(/[^A-Za-z0-9_ ]/g, "");
     return { error: `unknown action type "${shown}"; valid types: ${types.join(", ")}. You did nothing` };
   }

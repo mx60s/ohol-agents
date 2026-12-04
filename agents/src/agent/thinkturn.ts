@@ -1,0 +1,177 @@
+// Thinking turns (THINK_TURN=1, turn clock only; docs/turn-clock.md "Thinking turns").
+//
+// One of the agent's actions is to spend its turn thinking ("think"). Its body then stands still for THINK_TURNS
+// rounds while the world goes on, and one long model call runs in the background (the life's own model, the same
+// system prompt, a fresh observation, a thinking budget of THINK_TOKENS). It comes back at the decide phase
+// THINK_TURNS rounds after the round it started in, also when the call finished early, so every thinker loses the
+// same number of rounds; an unfinished call is waited for there until THINK_DEADLINE_S after it began, then dropped.
+// The reply carries only goal / remember / a short thought, applied as on an ordinary turn; no action is run.
+// An urgent salient event (salience.ts) ends it at once: the call is aborted and nothing is kept.
+//
+// This file: the per-world limit on concurrent thinkers (ThinkGate, also the counts for /api/state), the per-agent
+// cooldown kept across restarts (ThinkCooldown), the settings check (thinkTurnProblems) and reading the reply.
+// The prompt text is in prompt.ts (thinkActionLine, thinkSuffix); the turn itself in agent.ts.
+// No import of config.ts here (config.ts imports thinkTurnProblems).
+
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { cleanText } from "../safety.ts";
+import { parseReply, parseRemember } from "./reply.ts";
+
+/** How a thinking turn ended (llm.jsonl kind "think" outcome). */
+export type ThinkOutcome = "kept" | "interrupted" | "deadline" | "unreadable" | "error" | "dropped";
+
+export interface ThinkCounts {
+  started: number;
+  kept: number;
+  interrupted: number;
+  deadline: number;
+  unreadable: number;
+  error: number;
+  dropped: number;
+  /** refused because THINK_MAX_CONCURRENT thinkers were running (no cooldown charged) */
+  refusedFull: number;
+  /** thinking now (call running or finished and waiting for the return round) */
+  running: number;
+  /** returns where the decide phase waited for an unfinished call, and the total wait (ms) */
+  returnWaits: number;
+  returnWaitMs: number;
+}
+
+/**
+ * The thinkers of one world and their counts for /api/state. With a cap (THINK_MAX_CONCURRENT > 0; the study runs
+ * without one) a thinker past it is refused at once, never queued: a queue would keep agents standing longer than they
+ * were told, depending on GPU load.
+ */
+export class ThinkGate {
+  private holders = new Set<object>();
+  private c: Omit<ThinkCounts, "running"> = { started: 0, kept: 0, interrupted: 0, deadline: 0, unreadable: 0, error: 0, dropped: 0, refusedFull: 0, returnWaits: 0, returnWaitMs: 0 };
+
+  /** max: thinkers at once; 0 = no cap */
+  constructor(readonly max: number) {}
+
+  /** a slot for a new thinker, or null when `max` are thinking (counted as refusedFull); release() frees it (once) */
+  tryAcquire(): { release: () => void } | null {
+    if (this.max > 0 && this.holders.size >= this.max) {
+      this.c.refusedFull++;
+      return null;
+    }
+    const token = {};
+    this.holders.add(token);
+    this.c.started++;
+    return { release: () => void this.holders.delete(token) };
+  }
+
+  ended(outcome: ThinkOutcome, returnWaitMs = 0) {
+    this.c[outcome]++;
+    if (returnWaitMs > 0) {
+      this.c.returnWaits++;
+      this.c.returnWaitMs += returnWaitMs;
+    }
+  }
+
+  get running(): number {
+    return this.holders.size;
+  }
+
+  counts(): ThinkCounts {
+    return { ...this.c, running: this.holders.size };
+  }
+}
+
+/**
+ * When this agent's current life last started a thinking turn, as game time (seconds of the server's turn clock, which
+ * is continuous across server and agents-service restarts), saved per agent so a restart doesn't make every agent
+ * eligible at once. Rounds since = game seconds since / TURN_GAME_S.
+ */
+export class ThinkCooldown {
+  /** game seconds when the current life last started one; null = never */
+  at: number | null = null;
+  private playerId: number | null = null;
+
+  constructor(private file: string | null) {}
+
+  /** a new life: nothing yet */
+  reset(playerId: number) {
+    this.playerId = playerId;
+    this.at = null;
+  }
+
+  /** a resumed life: what was saved for it (nothing if the file is for another life) */
+  restore(playerId: number) {
+    this.reset(playerId);
+    if (!this.file) return;
+    try {
+      const j = JSON.parse(readFileSync(this.file, "utf8"));
+      if (j?.playerId === playerId && typeof j.gameTime === "number") this.at = j.gameTime;
+    } catch {
+      // no file yet
+    }
+  }
+
+  started(gameTime: number) {
+    this.at = gameTime;
+    if (!this.file) return;
+    try {
+      mkdirSync(path.dirname(this.file), { recursive: true });
+      const tmp = `${this.file}.tmp`;
+      writeFileSync(tmp, JSON.stringify({ playerId: this.playerId, gameTime }));
+      renameSync(tmp, this.file);
+    } catch (e) {
+      console.error("think cooldown not saved", e);
+    }
+  }
+
+  /** rounds still to wait (0 = it may think now) */
+  roundsLeft(gameTimeNow: number, turnGameS: number, cooldownTurns: number): number {
+    if (this.at == null || cooldownTurns <= 0) return 0;
+    const since = Math.round((gameTimeNow - this.at) / turnGameS);
+    return Math.max(0, cooldownTurns - since);
+  }
+}
+
+export function thinkCooldownPath(logDir: string, runId: string, agentId: string): string {
+  const safe = (s: string) => s.replace(/[^A-Za-z0-9_.-]/g, "_");
+  return path.join(logDir, "research", "think-cooldown", safe(runId), `${safe(agentId)}.json`);
+}
+
+/** A thinking reply, read: a thought, a goal, what to remember (at most `rememberMax`), and whether it held actions. */
+export type ThinkReply =
+  | { ok: true; thought: string | null; goal: string | null; remember: string[]; rememberDropped: number; rememberUnusable: boolean; hadActions: boolean }
+  | { ok: false; reason: string };
+
+export function readThinkReply(text: string, rememberMax: number): ThinkReply {
+  const p = parseReply(text);
+  if (!p.ok) return { ok: false, reason: p.reason };
+  const v = p.value as Record<string, unknown>;
+  const rem = parseRemember(v);
+  return {
+    ok: true,
+    thought: cleanText(v.thought, 400) || null,
+    goal: cleanText(v.goal, 200) || null,
+    remember: rem.texts.slice(0, rememberMax),
+    rememberDropped: Math.max(0, rem.texts.length - rememberMax),
+    rememberUnusable: rem.unusable,
+    hadActions: v.action != null || v.actions != null,
+  };
+}
+
+type ThinkCfg = {
+  thinkTurn?: boolean; turnClock?: boolean; thinkTurns?: number; turnGameS?: number; foodBonusS?: number; thinkDeadlineMs?: number;
+  turnDecideTimeoutMs?: number; thinkModel?: string; thinkTokens?: number; thinkAnswerTokens?: number;
+};
+
+/** Settings that don't fit together (empty = fine; only checked with THINK_TURN=1). Stops the start; study-diff reports them. */
+export function thinkTurnProblems(c: ThinkCfg): string[] {
+  if (!c.thinkTurn) return [];
+  const out: string[] = [];
+  if (!c.turnClock) out.push("THINK_TURN=1 needs TURN_CLOCK=1 (a thinking turn is counted in the coordinator's rounds)");
+  const gameS = (c.thinkTurns ?? 3) * (c.turnGameS ?? 2.4);
+  // the prompt says thinking costs less than one food pip: the fastest drain is 4 game s + the per-life bonus per pip
+  const pip = 4 + (c.foodBonusS ?? 18);
+  if (gameS >= pip) out.push(`THINK_TURNS x TURN_GAME_S (${gameS} game s) is not less than the fastest food drain per pip (${pip} game s): the prompt's food statement would be false`);
+  if (c.turnClock && (c.thinkDeadlineMs ?? 0) > (c.turnDecideTimeoutMs ?? Infinity))
+    out.push(`THINK_DEADLINE_S (${(c.thinkDeadlineMs ?? 0) / 1000}) exceeds TURN_DECIDE_TIMEOUT_S (${(c.turnDecideTimeoutMs ?? 0) / 1000}): the wait at the return round must stay within one decide phase`);
+  if (!c.thinkModel) out.push("THINK_MODEL is empty (use \"route\" for the life's own model)");
+  return out;
+}

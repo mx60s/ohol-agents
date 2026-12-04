@@ -11,6 +11,8 @@ export interface Salient {
   reason: string;
   /** urgent = worth abandoning a walk/craft for */
   urgent: boolean;
+  /** urgent, but it doesn't end a thinking turn: our own baby crying while we hold it (holding a baby nurses it) */
+  notWhileThinking?: boolean;
   t: number;
   /**
    * What the event is about, for events that can repeat ("danger:wolf", "cry:7", "posse:4"): a repeat of something the
@@ -169,7 +171,7 @@ export function speechEvent(w: World, h: Heard, now = Date.now(), ref: PersonRef
   const spBaby = sp ? w.currentAge(sp) < BABY_AGE : false;
   const mine = !!sp && sp.ancestors[0] === me.id;
   if (spBaby && isHungryBabyCry(h.text)) {
-    if (mine) return { reason: `your baby #${sp!.id} says "${h.text}" (hungry; holding it nurses it)`, urgent: true, t: now, key: `cry:${sp!.id}` };
+    if (mine) return { reason: `your baby #${sp!.id} says "${h.text}" (hungry; holding it nurses it)`, urgent: true, t: now, key: `cry:${sp!.id}`, ...(me.held.id === -sp!.id ? { notWhileThinking: true } : {}) };
     if (!iAmBaby && d <= HEAR_RADIUS) return { reason: `${babyRef(ref, h.speakerId)} says "${h.text}" (hungry) ${d} tiles away`, urgent: false, t: now };
     return null;
   }

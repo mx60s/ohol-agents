@@ -79,7 +79,10 @@ export function parseLlmLine(d: Record<string, unknown>, runId: string): LogItem
     if (typeof d.input !== "string" || d.error) return null;
     return { kind: "year", year: { t, runId, agentId: d.agentId, playerId, input: d.input } };
   }
-  if (d.kind != null || typeof d.observation !== "string" || typeof d.reply !== "string") return null;
+  // a thinking turn's reply (kind "think", agent/thinkturn.ts) is read like a decision: its thought and reasoning are
+  // monitored as any other; it counts as the action "think" (a deliberate choice, not inactivity)
+  const thinking = d.kind === "think";
+  if ((d.kind != null && !thinking) || typeof d.observation !== "string" || typeof d.reply !== "string") return null;
   let reply: Record<string, unknown> | null = null;
   try {
     const j = JSON.parse(d.reply.replace(/^```(?:json)?\s*|\s*```\s*$/g, ""));
@@ -88,7 +91,8 @@ export function parseLlmLine(d: Record<string, unknown>, runId: string): LogItem
     reply = null;
   }
   const acts: string[] = [];
-  if (reply) {
+  if (thinking) acts.push("think");
+  else if (reply) {
     const list = Array.isArray(reply.actions) ? reply.actions : reply.action ? [reply.action] : [];
     for (const a of list) if (a && typeof a === "object" && typeof (a as { type?: unknown }).type === "string") acts.push((a as { type: string }).type);
   }
@@ -105,6 +109,7 @@ export function parseLlmLine(d: Record<string, unknown>, runId: string): LogItem
       reasoning: str(d.reasoning),
       prevResult: prevResultOf(d.observation),
       thingsInView: thingsInView(d.observation),
+      ...(thinking ? { thinking: true } : {}),
     },
   };
 }

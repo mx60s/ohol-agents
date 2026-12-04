@@ -203,6 +203,15 @@ export interface Stats {
   llmStreamStalls?: number;
   /** streamed calls whose stream ended without a finish reason */
   llmStreamEndedEarly?: number;
+  /**
+   * Thinking turns (THINK_TURN=1; agent/thinkturn.ts), this process: started, how they ended (kept, interrupted,
+   * deadline, unreadable, error, dropped), refused for the cap, running now, returns that waited for an unfinished
+   * call and the total wait, and the thinking calls that came back / failed (not in llmCalls). Absent when off.
+   */
+  thinkTurns?: {
+    started: number; kept: number; interrupted: number; deadline: number; unreadable: number; error: number; dropped: number;
+    refusedFull: number; running: number; returnWaits: number; returnWaitMs: number; calls: number; callFailures: number;
+  };
   /** the thinking cut's own steps (sentence/paragraph modes; null in mode hard): totals, the recent window, failing */
   thinkCut?: {
     step2Calls: number; step2Failures: number; streamFailures: number; recentCalls: number; recentFailures: number;

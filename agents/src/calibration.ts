@@ -183,7 +183,8 @@ export function scoreRecords(llm: any[], events: RunEvent[], meta: ScoreMeta): S
   const gameYears = wallMs / yearMs;
   const agentHours = (meta.agentCount * wallMs) / 3_600_000;
 
-  // --- LLM
+  // --- LLM (thinking turns, kind "think", are long calls of their own: kept out of the turn statistics)
+  llm = llm.filter((r) => r?.kind !== "think");
   const replies = llm.filter((r) => typeof r.reply === "string");
   const errorLines = llm.filter((r) => r.error != null);
   // older agents logged a reply that didn't parse as { error, raw }: the call itself succeeded

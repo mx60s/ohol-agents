@@ -318,3 +318,21 @@ test("study-diff: an arm without a control token file is inconsistent (the owner
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("thinking turns: on in both arms with the same settings; a THINK_* in one arm file is caught", () => {
+  const c = (effective([files.shared, files.control]) as any).config;
+  assert.deepEqual(
+    [c.thinkTurn, c.thinkTurns, c.thinkTokens, c.thinkAnswerTokens, c.thinkCooldownTurns, c.thinkMaxConcurrent, c.thinkDeadlineMs, c.thinkModel, c.thinkRememberMax],
+    [true, 3, 1800, 500, 25, 0, 120_000, "route", 2],
+  );
+  const dir = mkdtempSync(path.join(tmpdir(), "study-"));
+  try {
+    const bad = path.join(dir, "control.env");
+    writeFileSync(bad, readFileSync(files.control, "utf8") + "\nTHINK_TOKENS=900\nTHINK_TURN=0\n");
+    const d = diffArms(files.shared, files.mixed, bad);
+    const paths = d.unexpected.map((x) => x.path);
+    for (const p of ["config.thinkTokens", "config.thinkTurn"]) assert.ok(paths.includes(p), p);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -24,6 +24,7 @@ import { FileClockPort, TurnCoordinator, type ClockPort } from "./turnclock.ts";
 import { LiveTesterGoals, taskFor } from "./agent/tester.ts";
 import { LifeRouter, type LifeRoute } from "./agent/router.ts";
 import { servedIdentityProblem } from "./agent/served-adapter.ts";
+import { ThinkGate } from "./agent/thinkturn.ts";
 
 /** positions.jsonl without the turn clock: one snapshot this often */
 export const POSITIONS_INTERVAL_MS = 10_000;
@@ -213,6 +214,8 @@ export class Population implements SpeechSink {
   readonly logins: LoginScheduler;
   /** TURN_CLOCK=1: paces every agent in lockstep turns (turnclock.ts) */
   turns: TurnCoordinator | null = null;
+  /** thinking turns (THINK_TURN=1 with the turn clock): the world's thinkers and their counts (agent/thinkturn.ts) */
+  thinkGate: ThinkGate | null = null;
   /** per-life model routing for the study arm (agent/router.ts); null without a life store */
   readonly router: LifeRouter | null;
   private reconcileTimer: NodeJS.Timeout | null = null;
@@ -350,7 +353,15 @@ export class Population implements SpeechSink {
     }
     // every slot starts now; the login scheduler decides when each one actually logs in
     this.graves.flowerOf = (pid: number) => this.extras.lives?.flowerLabel(pid) ?? null;
+    this.thinkGate = c.thinkTurn && this.turns ? new ThinkGate(c.thinkMaxConcurrent) : null;
     const hooks = {
+      ...(this.thinkGate
+        ? {
+            thinkGate: this.thinkGate,
+            // a person in a thinking turn is seen standing still, deep in thought (observe.ts THINKING_MARK)
+            thinkingNow: (pid: number) => this.agents.some((x) => x.thinkingNow && x.world?.selfId === pid),
+          }
+        : {}),
       beforeLogin: (a: Agent) => this.logins.beforeLogin(a.id, a.lifeIndex === 0),
       flowerOf: (pid: number) => this.extras.lives?.flowerLabel(pid) ?? null,
       graves: this.graves,
@@ -1016,7 +1027,15 @@ export class Population implements SpeechSink {
       }
       if (!players.length) return;
       players.sort((a, b) => a[0] - b[0]);
-      this.log.write("positions.jsonl", { t: Date.now(), turn, gameTime, players });
+      // with the turn clock: what each of our characters did this round (deciding, walking, waiting, thinking, ...)
+      const states = this.turns
+        ? Object.fromEntries(this.agents.flatMap((a) => {
+            const st = a.roundState();
+            const id = a.world?.selfId;
+            return st && id != null ? [[String(id), st]] : [];
+          }))
+        : null;
+      this.log.write("positions.jsonl", { t: Date.now(), turn, gameTime, players, ...(states ? { states } : {}) });
     } catch (e) {
       console.error("positions log failed", e);
     }
@@ -1116,6 +1135,7 @@ export class Population implements SpeechSink {
         llmStreamStalls: this.llm.streamStalls,
         llmStreamEndedEarly: this.llm.streamEndedEarly,
         thinkCut: this.cfg.llmThinkCut !== "hard" ? this.llm.cutHealth.status() : null,
+        ...(this.thinkGate ? { thinkTurns: { ...this.thinkGate.counts(), calls: this.llm.isolatedCalls, callFailures: this.llm.isolatedFailures } } : {}),
       },
     };
   }

@@ -140,6 +140,14 @@ export class LlmDeadlineError extends Error {
   }
 }
 
+/** The caller aborted the call (ChatOptions.signal): not a provider failure, never counted against its health. */
+export class LlmAbortedError extends Error {
+  constructor(readonly elapsedMs: number) {
+    super(`call aborted by the caller after ${elapsedMs} ms`);
+    this.name = "LlmAbortedError";
+  }
+}
+
 /**
  * No call was made: the run's spend cap is reached, LLM calls are paused, or the client is backing off after provider
  * failures. Not a failure of the call itself (the thinking cut's alarm does not count it).
@@ -205,6 +213,11 @@ export class LlmHealth {
     if (this.unavailable) return false;
     if (!this.ok) this.probing = true;
     return true;
+  }
+
+  /** a claimed call slot ended without an outcome (the caller aborted it): a probe may go out again; nothing else changes */
+  release() {
+    this.probing = false;
   }
 
   success() {
@@ -298,6 +311,10 @@ export class Llm {
   streamStalls = 0;
   /** streamed calls whose stream ended without a finish reason (LlmStreamError "ended") */
   streamEndedEarly = 0;
+  /** isolated calls (ChatOptions.isolated: thinking turns) that returned a reply; they are not in `calls` */
+  isolatedCalls = 0;
+  /** isolated calls that failed, timed out or passed their deadline (caller aborts not included); not in `failures` */
+  isolatedFailures = 0;
   readonly health: LlmHealth;
   /** the thinking cut's own steps (second requests, broken streams), for the cut's failure alarm (thinkcut.ts) */
   readonly cutHealth: CutHealth;
@@ -340,8 +357,17 @@ export class Llm {
    */
   async chat(messages: ChatMessage[], opts: ChatOptions = {}): Promise<LlmResult> {
     if (this.overRunBudget || this.pausedReason != null) throw new LlmUnavailableError(`LLM calls stopped: ${this.pausedReason ?? "run spend cap reached"}`);
-    if (!this.health.begin()) throw new LlmUnavailableError(`LLM backing off after errors: ${this.health.status().lastError ?? "unavailable"}`);
+    // an isolated call (a thinking turn) never touches the shared health: it doesn't claim the probe slot, and its
+    // outcome neither starts nor ends a backoff or an outage; while the others back off it is not made either
+    const iso = opts.isolated === true;
+    if (iso ? this.health.unavailable : !this.health.begin()) throw new LlmUnavailableError(`LLM backing off after errors: ${this.health.status().lastError ?? "unavailable"}`);
     const t0 = Date.now();
+    const signal = opts.signal;
+    const aborted = () => {
+      if (!iso) this.health.release();
+      return new LlmAbortedError(Date.now() - t0);
+    };
+    if (signal?.aborted) throw aborted();
     // a life's route (agent/router.ts): its model name on its pod; the call is still the agents' model
     const route = opts.route ?? null;
     const model = route?.model ?? opts.model ?? this.cfg.llmModel;
@@ -369,10 +395,13 @@ export class Llm {
     for (; attempt < 3; attempt++) {
       const left = deadline - Date.now();
       if (left <= 0) break;
+      if (signal?.aborted) throw aborted();
       const ctl = new AbortController();
+      const onAbort = () => ctl.abort();
+      signal?.addEventListener("abort", onAbort, { once: true });
       opts.onAttempt?.();
       // covers the whole exchange, body included (a stalled body used to hang the caller forever); never past the deadline
-      const attemptMs = Math.min(this.timeoutMs, left);
+      const attemptMs = Math.min(opts.attemptTimeoutMs ?? this.timeoutMs, left);
       const byDeadline = attemptMs === left;
       const ta = Date.now();
       const timer = setTimeout(() => ctl.abort(), attemptMs);
@@ -405,9 +434,12 @@ export class Llm {
         const u = j.usage ?? {};
         const cost = typeof u.cost === "number" ? u.cost : 0;
         this.totalCost += cost;
-        this.calls++;
         this.gate?.onCost(cost);
-        this.health.success();
+        if (iso) this.isolatedCalls++;
+        else {
+          this.calls++;
+          this.health.success();
+        }
         return {
           text,
           promptTokens: u.prompt_tokens ?? 0,
@@ -432,11 +464,13 @@ export class Llm {
           ...(stopped ? { stoppedByClient: true } : {}),
         };
       } catch (e) {
+        // the caller's abort: no outcome, nothing counted
+        if (signal?.aborted) throw aborted();
         lastErr = e;
         const streamBreak = e instanceof LlmStreamError;
         const timedOut = ctl.signal.aborted && !streamBreak;
-        if (timedOut) this.attemptTimeouts++;
-        if (streamBreak) e.kind === "stalled" ? this.streamStalls++ : this.streamEndedEarly++;
+        if (timedOut && !iso) this.attemptTimeouts++;
+        if (streamBreak && !iso) e.kind === "stalled" ? this.streamStalls++ : this.streamEndedEarly++;
         // the deadline aborted it: no retry
         if (timedOut && byDeadline) break;
         // a broken stream (streamIdleMs): a missed turn, never re-sent
@@ -451,11 +485,17 @@ export class Llm {
         }
       } finally {
         clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
       }
     }
+    if (signal?.aborted) throw aborted();
     if (Date.now() >= deadline) {
-      this.deadlineAborts++;
+      if (!iso) this.deadlineAborts++;
       lastErr = new LlmDeadlineError(Date.now() - t0, Math.min(attempt + 1, 3));
+    }
+    if (iso) {
+      this.isolatedFailures++;
+      throw lastErr;
     }
     this.failures++;
     this.health.failure(lastErr);
@@ -584,6 +624,16 @@ export interface ChatOptions {
    * return what came (stoppedByClient). The thinking cut (thinkcut.ts).
    */
   onReasoning?: (reasoning: string, completionTokens: number) => boolean;
+  /** the caller's abort: the request is cancelled (vLLM frees the sequence) and LlmAbortedError thrown; never a health failure */
+  signal?: AbortSignal;
+  /** this call's attempt timeout (ms) instead of the client's LLM_ATTEMPT_TIMEOUT_S */
+  attemptTimeoutMs?: number;
+  /**
+   * The call never touches the shared provider health (no probe slot, no success or failure: no backoff, no outage clock,
+   * no recovery) or the shared counters (calls, failures, deadline aborts, attempt timeouts, stream breaks); it is counted
+   * in isolatedCalls / isolatedFailures instead. Refused (LlmUnavailableError) while the others back off. Thinking turns.
+   */
+  isolated?: boolean;
   /** a 400 is a failure: response_format and the extra fields are never dropped for a retry */
   noFallback?: boolean;
   /** called at the start of each attempt (retries included): state kept by onReasoning must start over */
