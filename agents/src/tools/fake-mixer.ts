@@ -1,0 +1,157 @@
+// A local stand-in for the serving pod's mixer service (~/ohol-traits/serving/lora_mix/mixer.py), for tests
+// and for running a whole local world in the mixed arm without a GPU:
+//
+//   npx tsx src/tools/fake-mixer.ts [--port 8792] [--latency-ms 200] [--fail 503] [--key k] [--traits O,C,E,A,N]
+//
+// Same HTTP contract: POST /agents {"id", "coefficients", "set"} -> {"model", "rank", "norm", "ms", "created"}
+// ("base" for an all-zero genome; same id and genome again -> the same entry, created false; a different genome
+// -> 409; unknown pole or bad value -> 400), DELETE /agents/<id> -> {"deleted"}, GET /agents, GET /health.
+// Bearer key when --key is set (/health open). Faults for tests: --fail <status> answers every POST with it;
+// POST /fault?status=503&count=3 fails the next 3 POSTs (count 0 = until changed; status 200 = off).
+// Model names look like the real ones: agent-<id>-<10 hex>. The fake LLM (fake-llm.ts) accepts any model name.
+
+import http from "node:http";
+import { createHash } from "node:crypto";
+import type { AddressInfo } from "node:net";
+
+export interface FakeMixerOptions {
+  port?: number;
+  latencyMs?: number;
+  /** every POST /agents answers this status (e.g. 503) */
+  failStatus?: number;
+  /** only the first n POSTs fail with failStatus (default: all) */
+  failCount?: number;
+  key?: string;
+  /** trait names; poles are <trait>_high and <trait>_low (default O,C,E,A,N) */
+  traits?: string[];
+  sets?: string[];
+}
+
+export interface FakeMixerCall {
+  method: string;
+  path: string;
+  body: any;
+  status: number;
+}
+
+const SAFE = /[^A-Za-z0-9_.-]/g;
+
+export async function startFakeMixer(o: FakeMixerOptions = {}) {
+  const traits = o.traits ?? ["O", "C", "E", "A", "N"];
+  const poles = new Set(traits.flatMap((t) => [`${t}_high`, `${t}_low`]));
+  const sets = new Set(o.sets ?? ["cleaned", "raw"]);
+  const registry = new Map<string, { id: string; model: string; set: string; coefficients: Record<string, number> }>();
+  const calls: FakeMixerCall[] = [];
+  let fail = { status: o.failStatus ?? 200, left: o.failCount ?? 0 };
+  let latency = o.latencyMs ?? 0;
+
+  const send = (res: http.ServerResponse, code: number, obj: unknown) => {
+    const b = JSON.stringify(obj);
+    res.writeHead(code, { "content-type": "application/json", "content-length": Buffer.byteLength(b) });
+    res.end(b);
+  };
+
+  const server = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", async () => {
+      const url = new URL(req.url ?? "/", "http://x");
+      let body: any = null;
+      try {
+        body = raw ? JSON.parse(raw) : null;
+      } catch {
+        body = undefined;
+      }
+      const reply = (code: number, obj: unknown) => {
+        calls.push({ method: req.method ?? "", path: url.pathname, body, status: code });
+        send(res, code, obj);
+      };
+      if (latency > 0) await new Promise((r) => setTimeout(r, latency));
+      if (req.method === "POST" && url.pathname === "/fault") {
+        fail = { status: Number(url.searchParams.get("status") ?? 200), left: Number(url.searchParams.get("count") ?? 0) };
+        if (url.searchParams.has("latency")) latency = Number(url.searchParams.get("latency"));
+        return reply(200, { fail, latency });
+      }
+      if (req.method === "GET" && url.pathname === "/health") {
+        return reply(200, { vllm: "up", agents: registry.size, loaded: [...registry.values()].filter((e) => e.model !== "base").length, fake: true });
+      }
+      if (o.key && req.headers.authorization !== `Bearer ${o.key}`) return reply(401, { error: "unauthorized" });
+      if (req.method === "GET" && url.pathname === "/agents") {
+        return reply(200, { agents: [...registry.values()].map((e) => ({ ...e, norm: 0, loaded: true })) });
+      }
+      if (req.method === "DELETE" && url.pathname.startsWith("/agents/")) {
+        const id = decodeURIComponent(url.pathname.slice("/agents/".length));
+        const e = registry.get(id);
+        registry.delete(id);
+        return reply(200, e ? { deleted: true, model: e.model } : { deleted: false });
+      }
+      if (req.method === "POST" && url.pathname === "/agents") {
+        if (fail.status !== 200) {
+          const status = fail.status;
+          if (fail.left > 0 && --fail.left === 0) fail = { status: 200, left: 0 };
+          return reply(status, { error: `fake mixer fault ${status}` });
+        }
+        if (!body || typeof body !== "object") return reply(400, { error: "body must be an object" });
+        const id = body.id;
+        if (typeof id !== "string" || !id || id.length > 128) return reply(400, { error: "id must be a non-empty string (<= 128 chars)" });
+        const set = body.set ?? "cleaned";
+        if (!sets.has(set)) return reply(400, { error: `unknown set ${set}` });
+        const canon: Record<string, number> = {};
+        for (const [k, v] of Object.entries(body.coefficients ?? {})) {
+          if (!poles.has(k)) return reply(400, { error: `unknown pole '${k}' in set '${set}'` });
+          if (typeof v !== "number" || !Number.isFinite(v)) return reply(400, { error: `coefficient for '${k}' must be a finite number` });
+          if (v !== 0) canon[k] = v;
+        }
+        const sorted = Object.fromEntries(Object.entries(canon).sort(([a], [b]) => (a < b ? -1 : 1)));
+        const old = registry.get(id);
+        if (old) {
+          if (old.set !== set || JSON.stringify(old.coefficients) !== JSON.stringify(sorted)) {
+            return reply(409, { error: `agent '${id}' exists with a different genome; DELETE it first`, model: old.model });
+          }
+          return reply(200, { model: old.model, rank: 16, norm: 0, ms: 1, created: false });
+        }
+        const key = JSON.stringify({ set, c: sorted });
+        const model = Object.keys(sorted).length ? `agent-${id.replace(SAFE, "_").slice(0, 64)}-${createHash("sha256").update(key).digest("hex").slice(0, 10)}` : "base";
+        registry.set(id, { id, model, set, coefficients: sorted });
+        return reply(200, { model, rank: Object.keys(sorted).length ? 16 : 0, norm: 0, ms: 1, created: true });
+      }
+      reply(404, { error: "not found" });
+    });
+  });
+  server.listen(o.port ?? 0, "127.0.0.1");
+  await new Promise((r) => server.once("listening", r));
+  const port = (server.address() as AddressInfo).port;
+  return {
+    url: `http://127.0.0.1:${port}`,
+    port,
+    registry,
+    calls,
+    /** fail the next `count` POSTs with `status` (count 0 = until changed; 200 = off) */
+    fault(status: number, count = 0) {
+      fail = { status, left: count };
+    },
+    setLatency(ms: number) {
+      latency = ms;
+    },
+    close: () => new Promise<void>((r) => {
+      server.closeAllConnections();
+      server.close(() => r());
+    }),
+  };
+}
+
+// CLI
+if (process.argv[1]?.endsWith("fake-mixer.ts")) {
+  const arg = (k: string) => {
+    const i = process.argv.indexOf(k);
+    return i >= 0 ? process.argv[i + 1] : undefined;
+  };
+  const m = await startFakeMixer({
+    port: Number(arg("--port") ?? 8792),
+    latencyMs: Number(arg("--latency-ms") ?? 0),
+    failStatus: arg("--fail") ? Number(arg("--fail")) : undefined,
+    key: arg("--key"),
+    traits: arg("--traits")?.split(","),
+  });
+  console.log(`fake mixer on ${m.url} (POST /fault?status=503&count=3 to inject failures)`);
+}

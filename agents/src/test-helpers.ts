@@ -1,7 +1,7 @@
-import { genomeParamsFromEnv, type GenomeParams } from "./traits.ts";
 // Fake RunEvents for tests (lives, lifestore, api).
 
 import type { RunEvent, RunEventKind } from "./api-types.ts";
+import { genomeParamsFromEnv, type GenomeParams } from "./traits.ts";
 
 export class FakeEvents {
   seq = 0;

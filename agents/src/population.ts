@@ -15,6 +15,7 @@ import { LoginScheduler, type LoginDeps } from "./logins.ts";
 import { LANGUAGES_MIN_PLAYERS } from "./agent/observe.ts";
 import { FileClockPort, TurnCoordinator, type ClockPort } from "./turnclock.ts";
 import { LiveTesterGoals, taskFor } from "./agent/tester.ts";
+import { LifeRouter } from "./agent/router.ts";
 
 /** positions.jsonl without the turn clock: one snapshot this often */
 export const POSITIONS_INTERVAL_MS = 10_000;
@@ -177,6 +178,9 @@ export class Population implements SpeechSink {
   readonly logins: LoginScheduler;
   /** TURN_CLOCK=1: paces every agent in lockstep turns (turnclock.ts) */
   turns: TurnCoordinator | null = null;
+  /** per-life model routing for the study arm (agent/router.ts); null without a life store */
+  readonly router: LifeRouter | null;
+  private reconcileTimer: NodeJS.Timeout | null = null;
 
   constructor(private cfg: Config, private gd: GameData, private log: EventLog, private extras: PopulationExtras = {}) {
     this.llm = new Llm(cfg, extras.spend, extras.llmHealth);
@@ -185,6 +189,24 @@ export class Population implements SpeechSink {
       cfg.overheadBaseUrl === cfg.llmBaseUrl && cfg.overheadApiKey === cfg.llmApiKey
         ? this.llm
         : new Llm({ ...cfg, llmBaseUrl: cfg.overheadBaseUrl, llmApiKey: cfg.overheadApiKey }, extras.spend);
+    const lives = extras.lives;
+    this.router = lives
+      ? new LifeRouter(
+        {
+          studyArm: cfg.studyArm ?? null, llmModel: cfg.llmModel, pods: cfg.pods ?? { pods: [{ name: "default", llm: cfg.llmBaseUrl, mixer: null }], explicit: false },
+          mixerApiKey: cfg.mixerApiKey ?? "", mixerSet: cfg.mixerSet ?? "cleaned", mixerTimeoutMs: cfg.mixerTimeoutMs ?? 120_000,
+          mixerRetryMaxMs: cfg.mixerRetryMaxMs ?? 60_000, motherWaitMs: cfg.motherWaitMs ?? 30_000,
+        },
+        {
+          lives,
+          write: (rec) => log.write("adapters.jsonl", rec),
+          event: (text, data) => {
+            log.emitEvent("system", { text, data });
+            console.error(text);
+          },
+        },
+      )
+      : null;
     this.logins = new LoginScheduler(
       cfg,
       { paused: () => this.outage != null || (extras.holdLogins?.() ?? false), familyRoom: () => this.familyRoom(), motherComing: () => this.motherComing(), ...extras.loginDeps },
@@ -235,6 +257,8 @@ export class Population implements SpeechSink {
         turnClock: c.turnClock ? { turnGameS: c.turnGameS, decideTimeoutMs: c.turnDecideTimeoutMs, babyIdleTurns: c.babyIdleTurns } : null,
         personalities: c.personalities?.length ? c.personalities : null,
         memorySummary: c.memorySummary ? "notes" : c.memoryYears ? "years" : null, noNewEves: this.noNewEves(),
+        studyArm: c.studyArm ?? null, genome: c.genome ?? null, traitSource: c.traitSource,
+        pods: c.pods ? c.pods.pods.map((p) => ({ name: p.name, mixer: !!p.mixer })) : null, mixerSet: c.studyArm === "mixed" ? c.mixerSet : null,
       },
     });
     this.limitTimer = setInterval(() => this.checkLimits(), 5000);
@@ -274,6 +298,15 @@ export class Population implements SpeechSink {
       // tester mode: each family's task list, by its founding position in this run (agent/tester.ts)
       ...(c.personalities?.length ? { personality: (playerId: number) => taskFor(c.personalities, this.extras.lives?.founderIndexOf(this.cfg.runId, playerId) ?? null) } : {}),
       ...(c.testerGoals?.length ? { testTask: (playerId: number) => taskFor(this.testerGoals.get(), this.extras.lives?.founderIndexOf(this.cfg.runId, playerId) ?? null) } : {}),
+      // the study arm: each life's model (its personality adapter in the mixed arm) and pod; agent/router.ts
+      openLife: (a: Agent, playerId: number) => {
+        const lifeId = this.extras.lives?.agentFields(this.cfg.runId, a.id, playerId).lifeId;
+        return lifeId && this.router ? this.router.open(lifeId) : null;
+      },
+      closeLife: (a: Agent, playerId: number, died: boolean) => {
+        const lifeId = this.extras.lives?.agentFields(this.cfg.runId, a.id, playerId).lifeId;
+        if (lifeId) this.router?.close(lifeId, died);
+      },
       lifeOf: (a: Agent, playerId: number) => {
         const f = this.extras.lives?.agentFields(this.cfg.runId, a.id, playerId);
         return { lifeId: f?.lifeId ?? null, lineageId: f?.lineageId ?? null };
@@ -291,6 +324,12 @@ export class Population implements SpeechSink {
         to.noteSalient({ reason: `${who} put ${/^[AEIOU]/i.test(item) ? "an" : "a"} ${item} down next to you at (${at[0]}, ${at[1]})`, urgent: false, t: Date.now() });
       },
     };
+    // the civ mean of a newborn's genome: our living adults, ages from the game
+    if (this.extras.lives) this.extras.lives.livingAdults = (runId) => (runId === this.cfg.runId ? this.livingAdultLives() : null);
+    if (this.router && c.studyArm === "mixed") {
+      this.reconcileTimer = setInterval(() => void this.router!.reconcile().catch((e) => console.error("router reconcile", e)), 60_000);
+      this.reconcileTimer.unref();
+    }
     for (let i = 0; i < c.agentCount && !this.halted; i++) {
       const a = new Agent(agentIdOf(i), c, this.gd, this.llm, this.log, this, hooks);
       this.agents.push(a);
@@ -313,6 +352,9 @@ export class Population implements SpeechSink {
   stop() {
     // the clock stays paused at the last target (nothing new is written)
     void this.turns?.stop();
+    if (this.reconcileTimer) clearInterval(this.reconcileTimer);
+    this.reconcileTimer = null;
+    this.router?.stop();
     if (this.positionsTimer) clearInterval(this.positionsTimer);
     this.positionsTimer = null;
     this.logins.close();
@@ -338,6 +380,19 @@ export class Population implements SpeechSink {
       this.llmDownAnnounced = false;
       this.log.emitEvent("system", { text: "LLM provider recovered" });
     }
+  }
+
+  /** lifeIds of our living characters of genome.adultAge or older, ages from the game (a newborn's civ mean) */
+  livingAdultLives(): string[] {
+    const adultAge = this.cfg.genome?.adultAge ?? 14;
+    const out: string[] = [];
+    for (const a of this.agents) {
+      const me = a.status === "alive" ? a.world?.self : null;
+      if (!me || !a.world || a.world.dead || a.world.currentAge(me) < adultAge) continue;
+      const id = this.extras.lives?.agentFields(this.cfg.runId, a.id, me.id).lifeId;
+      if (id) out.push(id);
+    }
+    return out;
   }
 
   /**
@@ -753,6 +808,7 @@ export class Population implements SpeechSink {
       },
       traitDims: this.cfg.traitDims,
       traitSource: this.cfg.traitSource,
+      ...(this.router && this.cfg.studyArm ? { study: this.router.summary() } : {}),
       now: Date.now(),
       agents: views,
       players: [...players.values()],

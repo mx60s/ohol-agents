@@ -10,6 +10,7 @@ import type { Config } from "../config.ts";
 import type { EventLog } from "../events.ts";
 import type { AgentView } from "../api-types.ts";
 import { Llm, llmLogFields, type ChatMessage, type ChatOptions, type LlmResult } from "./llm.ts";
+import type { LifeRoute, LifeRouteHandle } from "./router.ts";
 import { YearMemory, summaryMaxTokens, yearLinesPath, YEAR_LINE_REPLY_TOKENS, type YearLine } from "./memory.ts";
 import { KEPT_MAX, KeptMemory, keptMemoryPath } from "./kept.ts";
 import { buildObservation, locationSpeaker, seenText, thingName, THOUGHTS_SHOWN } from "./observe.ts";
@@ -104,6 +105,13 @@ export interface AgentHooks {
   personality?(playerId: number): string | null;
   /** the life and lineage ids of our life with this player id (LifeStore), for logs */
   lifeOf?(agent: Agent, playerId: number): { lifeId: string | null; lineageId: string | null };
+  /**
+   * STUDY_ARM (router.ts): start routing our life with this player id, after its birth (or reconnect) is
+   * recorded and before its first model call. null = no routing (calls go out as configured).
+   */
+  openLife?(agent: Agent, playerId: number): LifeRouteHandle | null;
+  /** the life's play ended: died, or the connection dropped (the body may be played again) */
+  closeLife?(agent: Agent, playerId: number, died: boolean): void;
 }
 
 /** A decision waiting for the act window (turn clock): the parsed reply, or the starving reflex. */
@@ -243,6 +251,13 @@ export class Agent implements TurnAgent<TurnPlan> {
   private get clock() {
     return turnClock(this.cfg);
   }
+  /** this life's model routing (STUDY_ARM, router.ts); null = none */
+  private route: LifeRouteHandle | null = null;
+  /** the agents' LLM for this life: every call carries the life's route (its adapter's model name and pod) */
+  private lifeLlm(route: LifeRoute | null): Pick<Llm, "chat"> {
+    if (!route) return this.llm;
+    return { chat: (m: ChatMessage[], o: ChatOptions = {}) => this.llm.chat(m, { ...o, route }) };
+  }
 
   constructor(
     readonly id: string,
@@ -268,7 +283,10 @@ export class Agent implements TurnAgent<TurnPlan> {
       call: (messages) => {
         const cap = capOptions(this.cfg);
         const reply = years ? YEAR_LINE_REPLY_TOKENS : undefined;
-        return this.llm.chat(messages, { ...(cap ? { ...cap, maxTokens: summaryMaxTokens(this.cfg.llmDecisionMaxTokens, this.cfg.llmReasoningMaxTokens, reply) } : {}), json: false });
+        // the life's own model (its adapter in the mixed arm); never another model while it isn't ready
+        const route = this.route ? this.route.route() : null;
+        if (this.route && !route) return Promise.reject(new Error("adapter not ready"));
+        return this.lifeLlm(route).chat(messages, { ...(cap ? { ...cap, maxTokens: summaryMaxTokens(this.cfg.llmDecisionMaxTokens, this.cfg.llmReasoningMaxTokens, reply) } : {}), json: false });
       },
       onDone: (r) =>
         this.log.write("llm.jsonl", {
@@ -460,6 +478,7 @@ export class Agent implements TurnAgent<TurnPlan> {
         x: me.x, y: me.y, age: Math.round(age * 100) / 100, female: me.female, displayId: me.displayId,
       });
       this.log.write("lives.jsonl", { t: Date.now(), agentId: this.id, lifeIndex: this.lifeIndex, playerId: me.id, reconnect: true, x: me.x, y: me.y });
+      this.route = this.hooks.openLife?.(this, me.id) ?? null;
       await this.playLife(world, conn);
       return;
     }
@@ -485,6 +504,8 @@ export class Agent implements TurnAgent<TurnPlan> {
       age: Math.round(age * 100) / 100, female: me.female, displayId: me.displayId,
     });
     this.log.write("lives.jsonl", { t: Date.now(), agentId: this.id, lifeIndex: this.lifeIndex, playerId: me.id, eve: isEve, motherId: me.ancestors[0] ?? null, eveId: me.eveId, x: me.x, y: me.y });
+    // the birth is recorded (LifeStore, genome drawn): route the life before its first model call
+    this.route = this.hooks.openLife?.(this, me.id) ?? null;
     await this.playLife(world, conn);
   }
 
@@ -501,6 +522,8 @@ export class Agent implements TurnAgent<TurnPlan> {
     }
     this.lastDied = world.dead;
     if (!world.dead && !this.stopped) this.ev("system", `${this.id} lost connection`);
+    if (world.selfId != null) this.hooks.closeLife?.(this, world.selfId, world.dead);
+    this.route = null;
     conn.close();
     this.status = "dead";
     await sleep(3000);
@@ -668,8 +691,20 @@ export class Agent implements TurnAgent<TurnPlan> {
     return !r.startsWith("no food");
   }
 
-  /** Observe and call the model. null = the call failed (logged only). */
+  /** Observe and call the model. null = the call failed or was held (logged only). */
   private async think(): Promise<Decision | null> {
+    // the life's model (STUDY_ARM): wait a little for its adapter; if it isn't ready, hold this turn: no
+    // call, nothing consumed or shown to the agent (never the base model in its place)
+    let route: LifeRoute | null = null;
+    if (this.route) {
+      route = await this.route.wait(this.cfg.adapterWaitMs ?? 15_000);
+      if (!route) {
+        this.route?.held();
+        this.log.write("llm.jsonl", { t: Date.now(), agentId: this.id, playerId: this.world?.selfId ?? null, lifeIndex: this.lifeIndex, held: "adapter not ready" });
+        return null;
+      }
+      if (!this.alive || !this.body || !this.world?.self) return null;
+    }
     const world = this.world!;
     const body = this.body!;
     const me = world.self!;
@@ -711,7 +746,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     ];
     let llmRes: LlmResult | undefined;
     try {
-      llmRes = await this.decide(messages);
+      llmRes = await this.decide(messages, route);
     } catch (e) {
       this.log.write("llm.jsonl", { t: Date.now(), agentId: this.id, playerId: world.selfId, error: String(e) });
       return null;
@@ -854,8 +889,8 @@ export class Agent implements TurnAgent<TurnPlan> {
   }
 
   /** One decision call, under the mild reasoning cap (see cappedDecision). */
-  private decide(messages: ChatMessage[]): Promise<LlmResult> {
-    return cappedDecision(this.llm, messages, this.cfg, capState, (model) =>
+  private decide(messages: ChatMessage[], route: LifeRoute | null = null): Promise<LlmResult> {
+    return cappedDecision(this.lifeLlm(route), messages, this.cfg, capState, (model) =>
       this.log.emitEvent("system", { agentId: this.id, text: `model ${model} keeps running out of tokens under the reasoning cap; using the full budget for it from now on` }),
     );
   }

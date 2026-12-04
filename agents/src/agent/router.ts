@@ -1,0 +1,415 @@
+// Which model serves each life (study design §6.3, §6.5): the study arm's per-life routing.
+//
+// STUDY_ARM=mixed   at birth the life's genome becomes pole-adapter coefficients (traits.ts poleCoefficients);
+//                   the life is pinned to one serving pod and registered with that pod's mixer service
+//                   (POST /agents), and every model call of the life uses the model name the mixer returns,
+//                   on that pod. At death the registration is deleted (DELETE /agents/<id>). An all-zero
+//                   genome uses the base model and never calls the mixer.
+// STUDY_ARM=control the base model for everyone; the life is only pinned to a pod (when LLM_PODS lists
+//                   several). Never calls a mixer.
+// no arm            no routing at all: calls go out exactly as before this file existed.
+//
+// The mixer being slow or down: registration retries with backoff for as long as the life lasts; until it
+// succeeds the life's model calls are held (agent.ts: no call, nothing shown to the agent), never sent to the
+// base model. Every attempt, success, failure and release is logged to adapters.jsonl; failures and
+// recoveries also go out as system events, and /api/state shows the pending lives (summary()).
+//
+// Mixer contract (~/ohol-traits/serving/lora_mix/mixer.py): POST /agents {"id", "coefficients", "set"} ->
+// 200 {"model", ...}; same id and genome again -> the same entry (idempotent); different genome -> 409;
+// unknown pole -> 400; vLLM down -> 503 (registered, loaded later: retry). DELETE /agents/<id>; GET /agents;
+// GET /health. Bearer MIXER_API_KEY when set.
+
+import type { LifeAdapter, LifeRecord } from "../api-types.ts";
+import { poleCoefficients } from "../traits.ts";
+import type { Pod, StudyArm } from "./pods.ts";
+
+/** Where one life's model calls go. */
+export interface LifeRoute {
+  /** model name for every call of this life */
+  model: string;
+  /** base URL of the pod; null = the configured LLM_BASE_URL (single pod, LLM_PODS unset) */
+  baseUrl: string | null;
+  /** pod name, for logs */
+  pod: string | null;
+}
+
+export interface RouterConfig {
+  studyArm: StudyArm | null;
+  llmModel: string;
+  pods: { pods: Pod[]; explicit: boolean };
+  mixerApiKey: string;
+  mixerSet: string;
+  mixerTimeoutMs: number;
+  mixerRetryMaxMs: number;
+  motherWaitMs: number;
+  /** first retry delay (default 1000; tests use less) */
+  mixerRetryBaseMs?: number;
+}
+
+/** What the router needs from the life records (LifeStore). */
+export interface RouterLives {
+  get(lifeId: string): LifeRecord | null;
+  ensureGenome(lifeId: string, noMother?: boolean): LifeRecord | null;
+  setAdapter(lifeId: string, patch: Partial<LifeAdapter> & Pick<LifeAdapter, "arm">): LifeAdapter | null;
+  flush?(): void;
+}
+
+export interface RouterDeps {
+  lives: RouterLives;
+  /** append a record to the run's adapters.jsonl */
+  write?(rec: Record<string, unknown>): void;
+  /** a system event (shown on the site and in events.jsonl) */
+  event?(text: string, data?: Record<string, unknown>): void;
+  fetch?: typeof fetch;
+  now?: () => number;
+}
+
+/** A live life's routing: the route once known, and a way to wait for it. */
+export interface LifeRouteHandle {
+  readonly lifeId: string;
+  /** the route if ready, else null */
+  route(): LifeRoute | null;
+  /** the route, waiting at most `ms` for it; null = not ready (hold the call) */
+  wait(ms: number): Promise<LifeRoute | null>;
+  /** a model call was held because the route was not ready */
+  held(): void;
+}
+
+class MixerError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** HTTP client for one pod's mixer. */
+export class MixerClient {
+  constructor(readonly base: string, private key: string, private timeoutMs: number, private f: typeof fetch = fetch) {}
+
+  private async call(method: string, path: string, body?: unknown): Promise<any> {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), this.timeoutMs);
+    try {
+      const res = await this.f(`${this.base}${path}`, {
+        method,
+        headers: { "content-type": "application/json", ...(this.key ? { authorization: `Bearer ${this.key}` } : {}) },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        signal: ctl.signal,
+      });
+      const text = await res.text();
+      let j: any = null;
+      try {
+        j = text ? JSON.parse(text) : null;
+      } catch {
+        // not JSON
+      }
+      if (!res.ok) throw new MixerError(res.status, String(j?.error ?? text).slice(0, 300));
+      return j;
+    } catch (e) {
+      if (e instanceof MixerError) throw e;
+      const err = e as { name?: string; message?: string; cause?: { code?: string } };
+      throw new MixerError(0, err?.name === "AbortError" ? `timed out after ${this.timeoutMs} ms` : err?.cause?.code ?? err?.message ?? String(e));
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  register(id: string, coefficients: Record<string, number>, set: string): Promise<{ model: string; [k: string]: unknown }> {
+    return this.call("POST", "/agents", { id, coefficients, set });
+  }
+  release(id: string): Promise<{ deleted: boolean }> {
+    return this.call("DELETE", `/agents/${encodeURIComponent(id)}`);
+  }
+  list(): Promise<{ agents: { id: string; model: string; set: string; coefficients: Record<string, number>; loaded?: boolean }[] }> {
+    return this.call("GET", "/agents");
+  }
+  health(): Promise<Record<string, unknown>> {
+    return this.call("GET", "/health");
+  }
+}
+
+interface Entry {
+  lifeId: string;
+  route: LifeRoute | null;
+  ready: Promise<LifeRoute | null>;
+  resolve: (r: LifeRoute | null) => void;
+  /** the life ended (death) or the router stopped: background work stops */
+  closed: boolean;
+}
+
+export class LifeRouter {
+  private entries = new Map<string, Entry>();
+  private clients = new Map<string, MixerClient>();
+  private stopped = false;
+  private readonly now: () => number;
+
+  constructor(readonly cfg: RouterConfig, private deps: RouterDeps) {
+    this.now = deps.now ?? Date.now;
+    if (cfg.studyArm === "mixed" && !cfg.pods.pods.some((p) => p.mixer)) {
+      throw new Error("STUDY_ARM=mixed needs a mixer: set MIXER_URL, or \"mixer\" on the pods in LLM_PODS");
+    }
+  }
+
+  private client(pod: Pod): MixerClient {
+    let c = this.clients.get(pod.name);
+    if (!c) this.clients.set(pod.name, (c = new MixerClient(pod.mixer!, this.cfg.mixerApiKey, this.cfg.mixerTimeoutMs, this.deps.fetch ?? fetch)));
+    return c;
+  }
+
+  private log(kind: string, lifeId: string, data: Record<string, unknown> = {}) {
+    this.deps.write?.({ t: this.now(), kind, lifeId, arm: this.cfg.studyArm, ...data });
+  }
+
+  /**
+   * Start routing a life (call at birth or reconnect, before its first model call). Null when there is no
+   * study arm: then calls carry no route at all. The genome of a baby whose mother's record is late is
+   * drawn after TRAIT_MOTHER_WAIT_S in every case (in the background without an arm).
+   */
+  open(lifeId: string): LifeRouteHandle | null {
+    if (!this.cfg.studyArm) {
+      void this.genomeOf(lifeId);
+      return null;
+    }
+    let e = this.entries.get(lifeId);
+    if (!e || e.closed) {
+      let resolve!: (r: LifeRoute | null) => void;
+      const ready = new Promise<LifeRoute | null>((r) => (resolve = r));
+      e = { lifeId, route: null, ready, resolve, closed: false };
+      this.entries.set(lifeId, e);
+      const entry = e;
+      void this.prepare(entry).catch((err) => {
+        console.error(`router: preparing ${lifeId} failed`, err);
+        this.deps.event?.(`adapter routing for ${lifeId} failed: ${(err as Error).message}`, { lifeId, adapterError: true });
+      });
+    }
+    return this.handle(e);
+  }
+
+  private handle(e: Entry): LifeRouteHandle {
+    return {
+      lifeId: e.lifeId,
+      route: () => e.route,
+      wait: async (ms: number) => {
+        if (e.route) return e.route;
+        if (ms <= 0) return null;
+        let t: NodeJS.Timeout | undefined;
+        const timeout = new Promise<null>((r) => (t = setTimeout(() => r(null), ms)));
+        try {
+          return await Promise.race([e.ready, timeout]);
+        } finally {
+          clearTimeout(t);
+        }
+      },
+      held: () => {
+        const l = this.deps.lives.get(e.lifeId);
+        const n = (l?.adapter?.heldTurns ?? 0) + 1;
+        this.deps.lives.setAdapter(e.lifeId, { arm: this.cfg.studyArm!, heldTurns: n });
+        this.log("held", e.lifeId, { heldTurns: n, status: l?.adapter?.status ?? null, lastError: l?.adapter?.lastError ?? null });
+      },
+    };
+  }
+
+  /** the life's genome: waits for a late mother's record, then draws without her */
+  private async genomeOf(lifeId: string): Promise<LifeRecord | null> {
+    const t0 = this.now();
+    for (;;) {
+      const l = this.deps.lives.get(lifeId);
+      if (!l) return null;
+      if (l.genome) return l;
+      if (this.stopped) return null;
+      if (this.now() - t0 >= this.cfg.motherWaitMs) {
+        const r = this.deps.lives.ensureGenome(lifeId, true);
+        this.log("genome-without-mother", lifeId, { motherPlayerId: l.motherPlayerId, waitedMs: this.now() - t0 });
+        this.deps.event?.(`${lifeId}: mother's record never arrived; genome drawn without her`, { lifeId, genomeWithoutMother: true });
+        return r;
+      }
+      // a mother's record can arrive a moment after her baby's (LifeBook.relinkOrphans draws it then)
+      await sleep(Math.min(250, this.cfg.motherWaitMs));
+    }
+  }
+
+  /** the pod for a new life: its earlier pin if it has one (a reconnect), else the least loaded (ties: listed first) */
+  private pick(lifeId: string, needMixer: boolean): Pod {
+    const pods = this.cfg.pods.pods.filter((p) => !needMixer || p.mixer);
+    const prev = this.deps.lives.get(lifeId)?.adapter?.pod;
+    const pinned = pods.find((p) => p.name === prev);
+    if (pinned) return pinned;
+    const load = new Map(pods.map((p) => [p.name, 0]));
+    for (const e of this.entries.values()) {
+      if (e.closed) continue;
+      const pod = this.deps.lives.get(e.lifeId)?.adapter?.pod;
+      if (pod && load.has(pod)) load.set(pod, load.get(pod)! + 1);
+    }
+    return pods.reduce((a, b) => (load.get(b.name)! < load.get(a.name)! ? b : a));
+  }
+
+  private routeOn(pod: Pod, model: string): LifeRoute {
+    return { model, baseUrl: this.cfg.pods.explicit ? pod.llm : null, pod: this.cfg.pods.explicit ? pod.name : null };
+  }
+
+  private async prepare(e: Entry) {
+    const arm = this.cfg.studyArm!;
+    if (arm === "control") {
+      // the base model; the genome is still drawn (recorded, never applied)
+      const pod = this.pick(e.lifeId, false);
+      const route = this.routeOn(pod, this.cfg.llmModel);
+      this.deps.lives.setAdapter(e.lifeId, { arm, coefficients: {}, set: "", pod: route.pod, model: route.model, status: "base" });
+      this.log("base", e.lifeId, { pod: route.pod, model: route.model, reason: "control arm" });
+      e.route = route;
+      e.resolve(route);
+      void this.genomeOf(e.lifeId);
+      return;
+    }
+    const life = await this.genomeOf(e.lifeId);
+    if (!life?.genome || e.closed) return e.resolve(null);
+    const coefficients = poleCoefficients(life.genome.traits, life.genome.p);
+    const set = this.cfg.mixerSet;
+    if (!Object.keys(coefficients).length) {
+      const pod = this.pick(e.lifeId, false);
+      const route = this.routeOn(pod, this.cfg.llmModel);
+      this.deps.lives.setAdapter(e.lifeId, { arm, coefficients, set, pod: route.pod, model: route.model, status: "base" });
+      this.log("base", e.lifeId, { pod: route.pod, model: route.model, reason: "all-zero genome" });
+      e.route = route;
+      return e.resolve(route);
+    }
+    const pod = this.pick(e.lifeId, true);
+    const podName = this.cfg.pods.explicit ? pod.name : null;
+    this.deps.lives.setAdapter(e.lifeId, { arm, coefficients, set, pod: podName, model: null, status: "pending" });
+    this.deps.lives.flush?.();
+    const base = this.cfg.mixerRetryBaseMs ?? 1000;
+    let attempt = this.deps.lives.get(e.lifeId)?.adapter?.attempts ?? 0;
+    let announced = false;
+    for (let n = 0; !e.closed && !this.stopped; n++) {
+      attempt++;
+      const t0 = this.now();
+      try {
+        const r = await this.client(pod).register(e.lifeId, coefficients, set);
+        const model = typeof r?.model === "string" ? r.model : "";
+        if (!model || model === "base" || model === this.cfg.llmModel) {
+          // never play a non-zero genome on the base model
+          throw new MixerError(200, `mixer answered model ${JSON.stringify(model)} for a non-zero genome`);
+        }
+        if (e.closed || this.stopped) {
+          void this.release(e.lifeId);
+          return;
+        }
+        const route = this.routeOn(pod, model);
+        this.deps.lives.setAdapter(e.lifeId, { arm, status: "ready", model, registeredAt: this.now(), attempts: attempt, lastError: null });
+        this.deps.lives.flush?.();
+        this.log("registered", e.lifeId, { pod: podName, model, coefficients, set, attempts: attempt, ms: this.now() - t0, response: r });
+        if (announced) this.deps.event?.(`adapter for ${e.lifeId} registered after ${attempt} attempts`, { lifeId: e.lifeId, adapterRecovered: true });
+        e.route = route;
+        e.resolve(route);
+        return;
+      } catch (err) {
+        const me = err instanceof MixerError ? err : new MixerError(0, String(err));
+        const msg = `${me.status ? `HTTP ${me.status}: ` : ""}${me.message}`;
+        this.deps.lives.setAdapter(e.lifeId, { arm, attempts: attempt, lastError: msg });
+        this.log("register-failed", e.lifeId, { pod: podName, attempts: attempt, status: me.status, error: msg, ms: this.now() - t0 });
+        console.error(`router: registering ${e.lifeId} on ${pod.name} failed (attempt ${attempt}): ${msg}`);
+        if (!announced || attempt % 10 === 0) {
+          announced = true;
+          this.deps.event?.(`adapter for ${e.lifeId} not ready (attempt ${attempt}): ${msg}; its turns are held`, { lifeId: e.lifeId, adapterError: true, status: me.status });
+        }
+        if (me.status === 409) {
+          // the mixer holds this id with another genome (a stale registration of this same life): replace it
+          await this.client(pod).release(e.lifeId).catch(() => {});
+        }
+        await sleep(Math.min(this.cfg.mixerRetryMaxMs, base * 2 ** Math.min(n, 16)));
+      }
+    }
+  }
+
+  /**
+   * The life ended. died: release its adapter now (retried in the background). A dropped connection keeps
+   * it (the same body may be played again); the reconciler releases lives that end up lost.
+   */
+  close(lifeId: string, died: boolean) {
+    const e = this.entries.get(lifeId);
+    if (!died) return;
+    if (e) {
+      e.closed = true;
+      e.resolve(e.route);
+    }
+    if (this.cfg.studyArm === "mixed") void this.release(lifeId);
+  }
+
+  /** DELETE the life's registration on its pod (retried a few times); no-op for base-model lives */
+  async release(lifeId: string): Promise<boolean> {
+    const l = this.deps.lives.get(lifeId);
+    const a = l?.adapter;
+    if (!a || a.arm !== "mixed" || a.status === "base" || a.status === "released") return false;
+    const pod = this.cfg.pods.pods.find((p) => p.mixer && (a.pod == null || p.name === a.pod));
+    if (!pod) return false;
+    for (let n = 0; n < 6 && !this.stopped; n++) {
+      try {
+        const r = await this.client(pod).release(lifeId);
+        this.deps.lives.setAdapter(lifeId, { arm: "mixed", status: "released", releasedAt: this.now() });
+        this.deps.lives.flush?.();
+        this.log("released", lifeId, { pod: a.pod, model: a.model, deleted: r?.deleted ?? null });
+        this.entries.delete(lifeId);
+        return true;
+      } catch (err) {
+        this.log("release-failed", lifeId, { pod: a.pod, error: (err as Error).message, attempt: n + 1 });
+        await sleep(Math.min(this.cfg.mixerRetryMaxMs, (this.cfg.mixerRetryBaseMs ?? 1000) * 2 ** n));
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Release registrations of our lives that are no longer played (dead or lost), e.g. after a crash or a
+   * lost connection. Ids the pod lists that are not our lives (another world on a shared pod) are left alone.
+   */
+  async reconcile(): Promise<number> {
+    if (this.cfg.studyArm !== "mixed") return 0;
+    let n = 0;
+    for (const pod of this.cfg.pods.pods.filter((p) => p.mixer)) {
+      let list: Awaited<ReturnType<MixerClient["list"]>>;
+      try {
+        list = await this.client(pod).list();
+      } catch (err) {
+        this.log("list-failed", "", { pod: pod.name, error: (err as Error).message });
+        continue;
+      }
+      for (const a of list?.agents ?? []) {
+        const l = this.deps.lives.get(a.id);
+        if (!l || l.status === "alive") continue;
+        const e = this.entries.get(a.id);
+        if (e) e.closed = true;
+        if (l.adapter && l.adapter.status !== "released") {
+          if (await this.release(a.id)) n++;
+        } else {
+          await this.client(pod).release(a.id).catch(() => {});
+          this.log("released", a.id, { pod: pod.name, reason: "reconcile: no adapter record" });
+          n++;
+        }
+      }
+    }
+    return n;
+  }
+
+  /** for /api/state: lives waiting for an adapter, and the arm */
+  summary(): { arm: StudyArm | null; open: number; pending: { lifeId: string; attempts: number; lastError: string | null }[] } {
+    const pending: { lifeId: string; attempts: number; lastError: string | null }[] = [];
+    let open = 0;
+    for (const e of this.entries.values()) {
+      if (e.closed) continue;
+      open++;
+      if (!e.route) {
+        const a = this.deps.lives.get(e.lifeId)?.adapter;
+        pending.push({ lifeId: e.lifeId, attempts: a?.attempts ?? 0, lastError: a?.lastError ?? null });
+      }
+    }
+    return { arm: this.cfg.studyArm, open, pending };
+  }
+
+  stop() {
+    this.stopped = true;
+    for (const e of this.entries.values()) {
+      e.closed = true;
+      e.resolve(e.route);
+    }
+  }
+}

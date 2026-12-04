@@ -1,0 +1,320 @@
+// Per-life routing for the study arm (router.ts) against the fake mixer and a fake provider: genome to
+// coefficients, registration, holding while the mixer is down, release at death, pods, the control arm.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import { mkdtempSync, readFileSync, rmSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { LifeStore } from "../lifestore.ts";
+import { FakeEvents } from "../test-helpers.ts";
+import { drawGenome, genomeParamsFromEnv, lifeSeed, poleCoefficients, simplexFounder, type GenomeParams } from "../traits.ts";
+import { LifeRouter, type RouterConfig } from "./router.ts";
+import { parsePods } from "./pods.ts";
+import { Llm } from "./llm.ts";
+import type { Config } from "../config.ts";
+import { startFakeMixer } from "../tools/fake-mixer.ts";
+
+async function fakeProvider() {
+  const calls: { url: string; body: any; raw: string }[] = [];
+  const server = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => {
+      const body = JSON.parse(raw);
+      calls.push({ url: req.url ?? "", body, raw });
+      res.end(JSON.stringify({ model: body.model, choices: [{ message: { content: '{"action":{"type":"wait"}}' }, finish_reason: "stop" }], usage: {} }));
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await new Promise((r) => server.once("listening", r));
+  return { base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, calls, close: () => (server.closeAllConnections(), server.close()) };
+}
+
+function setup(genome: GenomeParams = genomeParamsFromEnv({})) {
+  const dir = mkdtempSync(path.join(tmpdir(), "router-"));
+  const f = new FakeEvents();
+  const lives = new LifeStore({ logDir: dir, genome, traitSource: "adapter", now: () => f.t });
+  lives.load();
+  const runDir = path.join(dir, "run1-x");
+  const written: Record<string, unknown>[] = [];
+  const events: string[] = [];
+  const router = (over: Partial<RouterConfig> = {}) =>
+    new LifeRouter(
+      {
+        studyArm: "mixed", llmModel: "base-model", pods: parsePods(undefined, "http://unused/v1", "http://unused"), mixerApiKey: "", mixerSet: "cleaned",
+        mixerTimeoutMs: 2000, mixerRetryMaxMs: 40, motherWaitMs: 200, mixerRetryBaseMs: 5, ...over,
+      },
+      { lives, write: (r) => written.push(r), event: (t) => events.push(t), now: () => f.t },
+    );
+  return { dir, f, lives, runDir, written, events, router, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+test("mixed arm: an Eve's genome becomes pole coefficients, registered on the mixer; every call uses the returned model", async () => {
+  const s = setup();
+  const mixer = await startFakeMixer({ key: "mk" });
+  const prov = await fakeProvider();
+  try {
+    s.lives.handle("run1", s.runDir, s.f.eve("a01", 10));
+    const life = s.lives.get("run1:10")!;
+    assert.equal(life.genome!.kind, "founder");
+    // founder 0 = vertex 0 of the run's simplex
+    assert.deepEqual(life.genome!.g, simplexFounder(genomeParamsFromEnv({}), 0).g);
+    assert.deepEqual(life.genome!.p, life.genome!.g.map((g, i) => Math.max(-1, Math.min(1, g + life.genome!.e[i]))));
+    const r = s.router({ pods: parsePods(undefined, prov.base, mixer.url), mixerApiKey: "mk" });
+    const h = r.open("run1:10")!;
+    const route = await h.wait(2000);
+    assert.ok(route);
+    const coef = poleCoefficients(life.genome!.traits, life.genome!.p);
+    assert.equal(Object.keys(coef).length, 5);
+    assert.deepEqual(mixer.calls[0].body, { id: "run1:10", coefficients: coef, set: "cleaned" });
+    assert.match(route!.model, /^agent-run1_10-[0-9a-f]{10}$/);
+    assert.equal(route!.baseUrl, null, "single pod: calls go to LLM_BASE_URL as before");
+    const a = s.lives.get("run1:10")!.adapter!;
+    assert.deepEqual([a.arm, a.status, a.model, a.attempts], ["mixed", "ready", route!.model, 1]);
+    assert.deepEqual(a.coefficients, coef);
+    assert.ok(s.written.some((w) => w.kind === "registered" && w.model === route!.model));
+    // a call with the route: the adapter's model name, and it still counts as the agents' model
+    const llm = new Llm({ llmBaseUrl: prov.base, llmApiKey: "k", llmModel: "base-model", llmMaxTokens: 10, maxCostUsd: 0 } as unknown as Config);
+    const res = await llm.chat([{ role: "user", content: "hi" }], { route });
+    assert.equal(prov.calls.at(-1)!.body.model, route!.model);
+    assert.equal(res.model, route!.model);
+    assert.deepEqual(res.route, { model: route!.model, pod: null });
+    // death: released on the mixer
+    r.close("run1:10", true);
+    for (let i = 0; i < 50 && mixer.registry.size; i++) await new Promise((x) => setTimeout(x, 10));
+    assert.equal(mixer.registry.size, 0);
+    assert.equal(s.lives.get("run1:10")!.adapter!.status, "released");
+    r.stop();
+  } finally {
+    await mixer.close();
+    prov.close();
+    s.cleanup();
+  }
+});
+
+test("mixer down: turns are held (no route, never the base model) until registration succeeds; failures are logged and announced", async () => {
+  const s = setup();
+  const mixer = await startFakeMixer();
+  try {
+    mixer.fault(503, 4);
+    s.lives.handle("run1", s.runDir, s.f.eve("a01", 10));
+    const r = s.router({ pods: parsePods(undefined, "http://llm/v1", mixer.url) });
+    const h = r.open("run1:10")!;
+    assert.equal(await h.wait(0), null);
+    assert.equal(h.route(), null);
+    h.held();
+    const route = await h.wait(3000);
+    assert.ok(route && route.model !== "base-model");
+    const a = s.lives.get("run1:10")!.adapter!;
+    assert.equal(a.attempts, 5);
+    assert.equal(a.heldTurns, 1);
+    assert.equal(a.lastError, null);
+    assert.equal(s.written.filter((w) => w.kind === "register-failed").length, 4);
+    assert.ok(s.events.some((e) => /not ready .*503/.test(e)));
+    assert.ok(s.events.some((e) => /registered after 5 attempts/.test(e)));
+    r.stop();
+  } finally {
+    await mixer.close();
+    s.cleanup();
+  }
+});
+
+test("a mixer that answers the base model for a non-zero genome is refused (the life stays held)", async () => {
+  const s = setup();
+  const fake = (async (_u: string, init: RequestInit) => {
+    void init;
+    return new Response(JSON.stringify({ model: "base" }), { status: 200 });
+  }) as unknown as typeof fetch;
+  try {
+    s.lives.handle("run1", s.runDir, s.f.eve("a01", 10));
+    const r = new LifeRouter(
+      { studyArm: "mixed", llmModel: "base", pods: parsePods(undefined, "http://llm/v1", "http://mixer"), mixerApiKey: "", mixerSet: "cleaned", mixerTimeoutMs: 1000, mixerRetryMaxMs: 20, motherWaitMs: 100, mixerRetryBaseMs: 5 },
+      { lives: s.lives, write: (x) => s.written.push(x), fetch: fake },
+    );
+    const h = r.open("run1:10")!;
+    assert.equal(await h.wait(150), null);
+    assert.match(s.lives.get("run1:10")!.adapter!.lastError!, /base/);
+    assert.equal(s.lives.get("run1:10")!.adapter!.status, "pending");
+    r.stop();
+  } finally {
+    s.cleanup();
+  }
+});
+
+test("an all-zero genome uses the base model and never calls the mixer", async () => {
+  const s = setup(genomeParamsFromEnv({ TRAIT_FOUNDERS: "normal", TRAIT_FOUNDER_SD: "0", TRAIT_NOISE_SD: "0" }));
+  const mixer = await startFakeMixer();
+  try {
+    s.lives.handle("run1", s.runDir, s.f.eve("a01", 10));
+    assert.deepEqual(s.lives.get("run1:10")!.genome!.p, [0, 0, 0, 0, 0]);
+    const r = s.router({ pods: parsePods(undefined, "http://llm/v1", mixer.url) });
+    const route = await r.open("run1:10")!.wait(1000);
+    assert.deepEqual(route, { model: "base-model", baseUrl: null, pod: null });
+    assert.equal(mixer.calls.length, 0);
+    assert.equal(s.lives.get("run1:10")!.adapter!.status, "base");
+    r.close("run1:10", true);
+    await new Promise((x) => setTimeout(x, 30));
+    assert.equal(mixer.calls.length, 0, "nothing to release");
+    r.stop();
+  } finally {
+    await mixer.close();
+    s.cleanup();
+  }
+});
+
+test("control arm: base model at once, no mixer calls, genome still drawn and recorded", async () => {
+  const s = setup();
+  const mixer = await startFakeMixer();
+  try {
+    s.lives.handle("run1", s.runDir, s.f.eve("a01", 10));
+    const r = s.router({ studyArm: "control", pods: parsePods(undefined, "http://llm/v1", mixer.url) });
+    const h = r.open("run1:10")!;
+    assert.deepEqual(h.route(), { model: "base-model", baseUrl: null, pod: null }, "ready without waiting");
+    r.close("run1:10", true);
+    await new Promise((x) => setTimeout(x, 30));
+    assert.equal(mixer.calls.length, 0);
+    const l = s.lives.get("run1:10")!;
+    assert.equal(l.adapter!.status, "base");
+    assert.ok(l.genome && l.genome.e.some((x) => x !== 0));
+    r.stop();
+  } finally {
+    await mixer.close();
+    s.cleanup();
+  }
+});
+
+test("no arm: no routing at all", () => {
+  const s = setup();
+  try {
+    s.lives.handle("run1", s.runDir, s.f.eve("a01", 10));
+    const r = s.router({ studyArm: null });
+    assert.equal(r.open("run1:10"), null);
+    r.stop();
+  } finally {
+    s.cleanup();
+  }
+});
+
+test("several pods: each life is pinned to the least loaded pod, and keeps it on a reconnect", async () => {
+  const s = setup();
+  const m1 = await startFakeMixer();
+  const m2 = await startFakeMixer();
+  try {
+    const pods = parsePods(JSON.stringify([{ name: "p1", llm: "http://p1/v1", mixer: m1.url }, { name: "p2", llm: "http://p2/v1/", mixer: m2.url }]), "http://unused/v1", undefined);
+    const r = s.router({ pods });
+    const routes = [];
+    for (let i = 0; i < 4; i++) {
+      s.lives.handle("run1", s.runDir, s.f.eve(`a0${i + 1}`, 10 + i));
+      routes.push(await r.open(`run1:${10 + i}`)!.wait(1000));
+    }
+    assert.deepEqual(routes.map((x) => x!.pod), ["p1", "p2", "p1", "p2"]);
+    assert.deepEqual(routes.map((x) => x!.baseUrl), ["http://p1/v1", "http://p2/v1", "http://p1/v1", "http://p2/v1"]);
+    assert.equal(m1.registry.size, 2);
+    assert.equal(m2.registry.size, 2);
+    // a restarted service opens the same life again: same pod, same registration (idempotent)
+    const r2 = s.router({ pods });
+    const again = await r2.open("run1:11")!.wait(1000);
+    assert.deepEqual(again, routes[1]);
+    assert.equal(m2.registry.size, 2);
+    r.stop();
+    r2.stop();
+  } finally {
+    await m1.close();
+    await m2.close();
+    s.cleanup();
+  }
+});
+
+test("reconcile releases registrations of our dead or lost lives, and leaves other ids alone", async () => {
+  const s = setup();
+  const mixer = await startFakeMixer();
+  try {
+    const r = s.router({ pods: parsePods(undefined, "http://llm/v1", mixer.url) });
+    s.lives.handle("run1", s.runDir, s.f.eve("a01", 10));
+    s.lives.handle("run1", s.runDir, s.f.eve("a02", 11));
+    await r.open("run1:10")!.wait(1000);
+    await r.open("run1:11")!.wait(1000);
+    mixer.registry.set("other-world:5", { id: "other-world:5", model: "agent-x", set: "cleaned", coefficients: { O_high: 0.1 } });
+    // a01 dies while the service is down (no close() call); a02 lives on
+    s.lives.handle("run1", s.runDir, s.f.death("a01", 10));
+    assert.equal(await r.reconcile(), 1);
+    assert.deepEqual([...mixer.registry.keys()].sort(), ["other-world:5", "run1:11"]);
+    r.stop();
+  } finally {
+    await mixer.close();
+    s.cleanup();
+  }
+});
+
+test("a child's genome: 0.90 mother + 0.05 mean of the living adults + mutation, then noise; logged to genomes.jsonl", () => {
+  const s = setup();
+  try {
+    s.lives.handle("run1", s.runDir, s.f.eve("a01", 10));
+    s.lives.handle("run1", s.runDir, s.f.eve("a02", 11));
+    s.lives.livingAdults = () => ["run1:10", "run1:11"];
+    s.lives.handle("run1", s.runDir, s.f.child("a03", 12, 10));
+    const kid = s.lives.get("run1:12")!;
+    const mom = s.lives.get("run1:10")!.genome!;
+    const aunt = s.lives.get("run1:11")!.genome!;
+    const civ = mom.g.map((g, i) => (g + aunt.g[i]) / 2);
+    const params = genomeParamsFromEnv({});
+    const want = drawGenome(params, { kind: "child", motherG: mom.g, civMean: civ }, lifeSeed(params.seed, "run1:12"));
+    assert.equal(kid.genome!.kind, "child");
+    assert.deepEqual(kid.genome!.g, want.g);
+    assert.deepEqual(kid.genome!.e, want.e);
+    assert.deepEqual(kid.genome!.civ, { n: 2, mean: civ, lifeIds: ["run1:10", "run1:11"], source: "game" });
+    assert.deepEqual(kid.genome!.motherG, mom.g);
+    assert.equal(kid.inherited, true);
+    assert.deepEqual(kid.traits, Object.fromEntries(kid.genome!.traits.map((t, i) => [t, want.p[i]])));
+    // second founder is vertex 1
+    assert.equal(s.lives.get("run1:11")!.genome!.founderVertex, 1);
+    const lines = readFileSync(path.join(s.runDir, "genomes.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    assert.deepEqual(lines.map((l) => l.lifeId), ["run1:10", "run1:11", "run1:12"]);
+    assert.deepEqual(lines[2].e, want.e, "e recoverable exactly from the log");
+    assert.deepEqual(lines[2].seed, lifeSeed(params.seed, "run1:12"));
+  } finally {
+    s.cleanup();
+  }
+});
+
+test("a baby recorded before its mother waits for her; one whose mother never comes is drawn without her", async () => {
+  const s = setup();
+  try {
+    s.lives.handle("run1", s.runDir, s.f.child("a02", 21, 20));
+    assert.equal(s.lives.get("run1:21")!.genome, null);
+    s.lives.handle("run1", s.runDir, s.f.eve("a01", 20));
+    const kid = s.lives.get("run1:21")!;
+    assert.equal(kid.motherLifeId, "run1:20");
+    assert.equal(kid.genome!.kind, "child");
+    assert.deepEqual(kid.genome!.motherG, s.lives.get("run1:20")!.genome!.g);
+    // an orphan for good: after TRAIT_MOTHER_WAIT_S (200 ms here) the router draws it without a mother
+    s.lives.handle("run1", s.runDir, s.f.child("a03", 31, 99));
+    const r = s.router({ studyArm: null });
+    r.open("run1:31");
+    for (let i = 0; i < 100 && !s.lives.get("run1:31")!.genome; i++) await new Promise((x) => setTimeout(x, 10));
+    s.f.wait(500);
+    for (let i = 0; i < 100 && !s.lives.get("run1:31")!.genome; i++) await new Promise((x) => setTimeout(x, 10));
+    const o = s.lives.get("run1:31")!;
+    assert.equal(o.genome!.kind, "no-mother");
+    assert.equal(o.inherited, false);
+    r.stop();
+    assert.ok(existsSync(path.join(s.runDir, "genomes.jsonl")));
+  } finally {
+    s.cleanup();
+  }
+});
+
+test("pods and arm settings: parsing and refusals", () => {
+  assert.deepEqual(parsePods(undefined, "http://a/v1/", " http://m:8002/ "), { pods: [{ name: "default", llm: "http://a/v1", mixer: "http://m:8002" }], explicit: false });
+  assert.throws(() => parsePods("{}", "x", undefined));
+  assert.throws(() => parsePods('[{"name":"a b","llm":"http://x"}]', "x", undefined));
+  assert.throws(() => parsePods('[{"name":"a","llm":"http://x"},{"name":"a","llm":"http://y"}]', "x", undefined));
+  const s = setup();
+  try {
+    assert.throws(() => s.router({ studyArm: "mixed", pods: parsePods(undefined, "http://llm/v1", undefined) }), /needs a mixer/);
+  } finally {
+    s.cleanup();
+  }
+});

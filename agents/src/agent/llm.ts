@@ -45,6 +45,8 @@ export interface LlmResult {
   request?: Record<string, unknown>;
   /** the model the server reports (the response's `model`), null if absent */
   servedModel?: string | null;
+  /** the life's route the call used (STUDY_ARM; agent/router.ts): the model name sent and the pod */
+  route?: { model: string; pod: string | null };
 }
 
 /**
@@ -59,6 +61,7 @@ export function llmLogFields(r: LlmResult, runDir: string | null = null) {
     latencyMs: r.latencyMs, promptTokens: r.promptTokens, completionTokens: r.completionTokens,
     cachedTokens: r.cachedTokens ?? 0, cacheWriteTokens: r.cacheWriteTokens ?? 0, reasoningTokens: r.reasoningTokens ?? 0,
     costUsd: r.costUsd, model: r.model, provider: r.provider ?? null, ttftMs: r.ttftMs ?? null,
+    ...(r.route ? { requestedModel: r.route.model, pod: r.route.pod } : {}),
     ...(r.reasoningText ? { reasoning: r.reasoningText } : {}),
     ...replayFields(r, runDir),
   };
@@ -278,7 +281,11 @@ export class Llm {
     if (this.overRunBudget || this.pausedReason != null) throw new Error(`LLM calls stopped: ${this.pausedReason ?? "run spend cap reached"}`);
     if (!this.health.begin()) throw new Error(`LLM backing off after errors: ${this.health.status().lastError ?? "unavailable"}`);
     const t0 = Date.now();
-    const model = opts.model ?? this.cfg.llmModel;
+    // a life's route (agent/router.ts): its model name on its pod; the call is still the agents' model
+    const route = opts.route ?? null;
+    const model = route?.model ?? opts.model ?? this.cfg.llmModel;
+    const agentModel = route != null || model === this.cfg.llmModel;
+    const baseUrl = route?.baseUrl ?? this.cfg.llmBaseUrl;
     const stream = this.cfg.llmStream === true;
     const body: Record<string, unknown> = {
       model,
@@ -288,7 +295,7 @@ export class Llm {
       ...(opts.json === false ? {} : { response_format: { type: "json_object" } }),
       usage: { include: true },
       // routing/reasoning config is for the agents' model only; overhead models (narrator, director, story) keep defaults
-      ...requestOptions(model === this.cfg.llmModel ? this.cfg : {}, opts),
+      ...requestOptions(agentModel ? this.cfg : {}, opts),
       ...(stream ? { stream: true, stream_options: { include_usage: true } } : {}),
       // agent-supplied fields (e.g. the reasoning cap) win over config defaults
       ...(opts.extra ?? {}),
@@ -299,7 +306,7 @@ export class Llm {
       // covers the whole exchange, body included (a stalled body used to hang the caller forever)
       const timer = setTimeout(() => ctl.abort(), this.timeoutMs);
       try {
-        const res = await fetch(`${this.cfg.llmBaseUrl}/chat/completions`, {
+        const res = await fetch(`${baseUrl}/chat/completions`, {
           method: "POST",
           headers: {
             "content-type": "application/json",
@@ -348,6 +355,7 @@ export class Llm {
           sentMessages: body.messages as unknown[],
           request: requestForLog(body),
           servedModel: typeof j.model === "string" ? j.model : null,
+          ...(route ? { route: { model: route.model, pod: route.pod ?? null } } : {}),
         };
       } catch (e) {
         lastErr = e;
@@ -429,6 +437,11 @@ export interface ChatOptions {
   provider?: Record<string, unknown> | null;
   /** extra provider fields merged last into the request (dropped on a 400 like response_format) */
   extra?: Record<string, unknown>;
+  /**
+   * A life's route (STUDY_ARM, agent/router.ts): this model name at this base URL (null = LLM_BASE_URL).
+   * The call counts as the agents' model (request options, reported name). Absent = as before.
+   */
+  route?: { model: string; baseUrl: string | null; pod?: string | null } | null;
 }
 
 /**
