@@ -26,6 +26,8 @@ kill_timeout = "60s"
   # the game server saves living characters (mtsPlayerSaves), so a server restart keeps the run and agents log back in
   RESUME_ACROSS_SERVER_RESTART = "1"
   AUTOSTART = "1"
+  # never wipe the world on extinction: an extinct world stays as it is for a decision (deploy/README.md)
+  REGEN_ON_EXTINCTION = "0"
   # start/stop from the dashboard needs CONTROL_TOKEN
   OPEN_CONTROL = "0"
   # control civilisation (dev run): 6 founders side by side (server mtsEveScatterStartCount=6), 36 slots, the
