@@ -443,8 +443,8 @@ export interface LifeAdapter {
   pod: string | null;
   /** model name every call of this life uses; null while not registered */
   model: string | null;
-  /** base = no adapter (control, all-zero); pending = waiting for the mixer (retrying); ready = registered; released = deregistered */
-  status: "base" | "pending" | "ready" | "released";
+  /** base = no adapter (control, all-zero); pending = waiting for the mixer (retrying); ready = registered; failed = refused permanently (400 / 422: no retry, the life is held); released = deregistered */
+  status: "base" | "pending" | "ready" | "failed" | "released";
   registeredAt: number | null;
   releasedAt: number | null;
   /** registration attempts so far, and the last error */

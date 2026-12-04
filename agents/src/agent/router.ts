@@ -14,10 +14,14 @@
 // base model. Every attempt, success, failure and release is logged to adapters.jsonl; failures and
 // recoveries also go out as system events, and /api/state shows the pending lives (summary()).
 //
-// Mixer contract (~/ohol-traits/serving/lora_mix/mixer.py): POST /agents {"id", "coefficients", "set"} ->
-// 200 {"model", ...}; same id and genome again -> the same entry (idempotent); different genome -> 409;
-// unknown pole -> 400; vLLM down -> 503 (registered, loaded later: retry). DELETE /agents/<id>; GET /agents;
-// GET /health. Bearer MIXER_API_KEY when set.
+// Mixer contract (~/ohol-traits/serving/SERVING.md, lora_mix/mixer.py): POST /agents {"id", "coefficients":
+// {pole: c in [0, 1]}, "set"} with at most one pole per trait -> 200 {"model", ...} ("base" for an all-zero
+// genome); same id and genome again -> the same entry (idempotent). Errors are {"error", "transient", ...}:
+//   503 transient   vLLM unreachable or starting: retry (the mixer keeps the agent)      -> retried, turns held
+//   409             same id with another genome, or the pole files changed ("stale")     -> DELETE, POST again (logged "rebuild")
+//   400 / 422       bad request / vLLM rejected the adapter (permanent)                  -> no retry: alert, the life stays held
+// No answer, a timeout or a 5xx without "transient": false (a proxy error) counts as transient.
+// DELETE /agents/<id>; GET /agents (rows carry "stale" and "load_error"); GET /health. Bearer MIXER_API_KEY.
 
 import type { LifeAdapter, LifeRecord } from "../api-types.ts";
 import { poleCoefficients } from "../traits.ts";
@@ -76,9 +80,34 @@ export interface LifeRouteHandle {
 }
 
 class MixerError extends Error {
-  constructor(readonly status: number, message: string) {
+  /** the error body's "transient" flag, if it had one */
+  constructor(readonly status: number, message: string, readonly transientFlag: boolean | null = null) {
     super(message);
   }
+  /** worth retrying: no answer, a 503 / transient error, or a 5xx without an explicit "transient": false */
+  get transient(): boolean {
+    if (this.transientFlag != null) return this.transientFlag;
+    return this.status === 0 || this.status >= 500;
+  }
+}
+
+/** How many DELETE + POST rebuilds one life gets after 409s before it is treated as failed. */
+const MAX_REBUILDS = 3;
+
+/**
+ * The mixer's rules for coefficients (§6.3): each in (0, 1], at most one pole per trait, pole names
+ * <trait>_high / <trait>_low. Returns the problem, or null. poleCoefficients satisfies it whenever |p| <= 1.
+ */
+export function coefficientProblem(coefficients: Record<string, number>): string | null {
+  const traits = new Set<string>();
+  for (const [k, v] of Object.entries(coefficients)) {
+    const m = /^(.+)_(high|low)$/.exec(k);
+    if (!m) return `pole name ${k} is not <trait>_high or <trait>_low`;
+    if (traits.has(m[1])) return `two poles for trait ${m[1]}`;
+    traits.add(m[1]);
+    if (!(typeof v === "number" && Number.isFinite(v) && v > 0 && v <= 1)) return `coefficient ${k}=${v} is not in (0, 1]`;
+  }
+  return null;
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -104,7 +133,7 @@ export class MixerClient {
       } catch {
         // not JSON
       }
-      if (!res.ok) throw new MixerError(res.status, String(j?.error ?? text).slice(0, 300));
+      if (!res.ok) throw new MixerError(res.status, String(j?.error ?? text).slice(0, 300), typeof j?.transient === "boolean" ? j.transient : null);
       return j;
     } catch (e) {
       if (e instanceof MixerError) throw e;
@@ -121,7 +150,7 @@ export class MixerClient {
   release(id: string): Promise<{ deleted: boolean }> {
     return this.call("DELETE", `/agents/${encodeURIComponent(id)}`);
   }
-  list(): Promise<{ agents: { id: string; model: string; set: string; coefficients: Record<string, number>; loaded?: boolean }[] }> {
+  list(): Promise<{ agents: { id: string; model: string; set: string; coefficients: Record<string, number>; loaded?: boolean; stale?: boolean; load_error?: string | null }[] }> {
     return this.call("GET", "/agents");
   }
   health(): Promise<Record<string, unknown>> {
@@ -143,6 +172,8 @@ export class LifeRouter {
   private clients = new Map<string, MixerClient>();
   private stopped = false;
   private readonly now: () => number;
+  /** mixer row problems already reported (reconcile) */
+  private reported = new Set<string>();
 
   constructor(readonly cfg: RouterConfig, private deps: RouterDeps) {
     this.now = deps.now ?? Date.now;
@@ -277,6 +308,9 @@ export class LifeRouter {
     const podName = this.cfg.pods.explicit ? pod.name : null;
     this.deps.lives.setAdapter(e.lifeId, { arm, coefficients, set, pod: podName, model: null, status: "pending" });
     this.deps.lives.flush?.();
+    const bad = coefficientProblem(coefficients);
+    if (bad) return this.fail(e, podName, 0, `not sent: ${bad}`);
+    let rebuilds = 0;
     const base = this.cfg.mixerRetryBaseMs ?? 1000;
     let attempt = this.deps.lives.get(e.lifeId)?.adapter?.attempts ?? 0;
     let announced = false;
@@ -306,19 +340,40 @@ export class LifeRouter {
         const me = err instanceof MixerError ? err : new MixerError(0, String(err));
         const msg = `${me.status ? `HTTP ${me.status}: ` : ""}${me.message}`;
         this.deps.lives.setAdapter(e.lifeId, { arm, attempts: attempt, lastError: msg });
-        this.log("register-failed", e.lifeId, { pod: podName, attempts: attempt, status: me.status, error: msg, ms: this.now() - t0 });
+        this.log("register-failed", e.lifeId, { pod: podName, attempts: attempt, status: me.status, transient: me.transient, error: msg, ms: this.now() - t0 });
         console.error(`router: registering ${e.lifeId} on ${pod.name} failed (attempt ${attempt}): ${msg}`);
+        if (me.status === 409 && rebuilds < MAX_REBUILDS) {
+          // the mixer holds this id with another genome, or its pole files changed since ("stale"): rebuild it
+          rebuilds++;
+          let deleted: unknown = null;
+          try {
+            deleted = await this.client(pod).release(e.lifeId);
+          } catch (de) {
+            deleted = { error: (de as Error).message };
+          }
+          this.log("rebuild", e.lifeId, { pod: podName, reason: me.message, rebuilds, delete: deleted });
+          this.deps.event?.(`adapter for ${e.lifeId} rebuilt on the mixer (409: ${me.message})`, { lifeId: e.lifeId, adapterRebuild: true });
+          continue;
+        }
+        if (!me.transient) return this.fail(e, podName, attempt, msg);
         if (!announced || attempt % 10 === 0) {
           announced = true;
           this.deps.event?.(`adapter for ${e.lifeId} not ready (attempt ${attempt}): ${msg}; its turns are held`, { lifeId: e.lifeId, adapterError: true, status: me.status });
         }
-        if (me.status === 409) {
-          // the mixer holds this id with another genome (a stale registration of this same life): replace it
-          await this.client(pod).release(e.lifeId).catch(() => {});
-        }
         await sleep(Math.min(this.cfg.mixerRetryMaxMs, base * 2 ** Math.min(n, 16)));
       }
     }
+  }
+
+  /** a permanent failure (400 / 422, or coefficients the mixer would refuse): no retries; the life stays held */
+  private fail(e: Entry, pod: string | null, attempts: number, msg: string) {
+    this.deps.lives.setAdapter(e.lifeId, { arm: "mixed", status: "failed", attempts, lastError: msg });
+    this.deps.lives.flush?.();
+    this.log("failed", e.lifeId, { pod, attempts, error: msg });
+    const text = `adapter for ${e.lifeId} FAILED permanently: ${msg}; the life is held (never played on the base model)`;
+    console.error(`router: ${text}`);
+    this.deps.event?.(text, { lifeId: e.lifeId, adapterError: true, permanent: true });
+    e.resolve(null);
   }
 
   /**
@@ -375,6 +430,15 @@ export class LifeRouter {
       }
       for (const a of list?.agents ?? []) {
         const l = this.deps.lives.get(a.id);
+        if (l && l.status === "alive" && (a.stale || a.load_error)) {
+          // a living life's adapter is stale (pole files changed) or failed to load: report, don't rebuild mid-life here
+          const key = `${a.id}|${a.stale ? "stale" : ""}|${a.load_error ?? ""}`;
+          if (!this.reported.has(key)) {
+            this.reported.add(key);
+            this.log("mixer-row-problem", a.id, { pod: pod.name, stale: a.stale ?? false, loadError: a.load_error ?? null });
+            this.deps.event?.(`mixer reports ${a.id}: ${a.stale ? "stale (pole files changed since birth)" : ""}${a.load_error ? ` load error: ${a.load_error}` : ""}`, { lifeId: a.id, adapterError: true });
+          }
+        }
         if (!l || l.status === "alive") continue;
         const e = this.entries.get(a.id);
         if (e) e.closed = true;

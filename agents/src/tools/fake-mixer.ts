@@ -6,6 +6,8 @@
 // Same HTTP contract: POST /agents {"id", "coefficients", "set"} -> {"model", "rank", "norm", "ms", "created"}
 // ("base" for an all-zero genome; same id and genome again -> the same entry, created false; a different genome
 // -> 409; unknown pole or bad value -> 400), DELETE /agents/<id> -> {"deleted"}, GET /agents, GET /health.
+// Errors are {"error", "transient"} (503: transient; 400 / 409 / 422: not); coefficients must be in [0, 1], one
+// pole per trait. A registry entry with stale: true answers a re-POST with 409 {"stale": true}.
 // Bearer key when --key is set (/health open). Faults for tests: --fail <status> answers every POST with it;
 // POST /fault?status=503&count=3 fails the next 3 POSTs (count 0 = until changed; status 200 = off).
 // Model names look like the real ones: agent-<id>-<10 hex>. The fake LLM (fake-llm.ts) accepts any model name.
@@ -40,7 +42,7 @@ export async function startFakeMixer(o: FakeMixerOptions = {}) {
   const traits = o.traits ?? ["O", "C", "E", "A", "N"];
   const poles = new Set(traits.flatMap((t) => [`${t}_high`, `${t}_low`]));
   const sets = new Set(o.sets ?? ["cleaned", "raw"]);
-  const registry = new Map<string, { id: string; model: string; set: string; coefficients: Record<string, number> }>();
+  const registry = new Map<string, { id: string; model: string; set: string; coefficients: Record<string, number>; stale?: boolean; load_error?: string | null }>();
   const calls: FakeMixerCall[] = [];
   let fail = { status: o.failStatus ?? 200, left: o.failCount ?? 0 };
   let latency = o.latencyMs ?? 0;
@@ -75,9 +77,9 @@ export async function startFakeMixer(o: FakeMixerOptions = {}) {
       if (req.method === "GET" && url.pathname === "/health") {
         return reply(200, { vllm: "up", agents: registry.size, loaded: [...registry.values()].filter((e) => e.model !== "base").length, fake: true });
       }
-      if (o.key && req.headers.authorization !== `Bearer ${o.key}`) return reply(401, { error: "unauthorized" });
+      if (o.key && req.headers.authorization !== `Bearer ${o.key}`) return reply(401, { error: "unauthorized", transient: false });
       if (req.method === "GET" && url.pathname === "/agents") {
-        return reply(200, { agents: [...registry.values()].map((e) => ({ ...e, norm: 0, loaded: true })) });
+        return reply(200, { agents: [...registry.values()].map((e) => ({ ...e, norm: 0, loaded: true, stale: e.stale ?? false, load_error: e.load_error ?? null })) });
       }
       if (req.method === "DELETE" && url.pathname.startsWith("/agents/")) {
         const id = decodeURIComponent(url.pathname.slice("/agents/".length));
@@ -89,7 +91,7 @@ export async function startFakeMixer(o: FakeMixerOptions = {}) {
         if (fail.status !== 200) {
           const status = fail.status;
           if (fail.left > 0 && --fail.left === 0) fail = { status: 200, left: 0 };
-          return reply(status, { error: `fake mixer fault ${status}` });
+          return reply(status, { error: `fake mixer fault ${status}`, transient: status === 503 });
         }
         if (!body || typeof body !== "object") return reply(400, { error: "body must be an object" });
         const id = body.id;
@@ -98,16 +100,19 @@ export async function startFakeMixer(o: FakeMixerOptions = {}) {
         if (!sets.has(set)) return reply(400, { error: `unknown set ${set}` });
         const canon: Record<string, number> = {};
         for (const [k, v] of Object.entries(body.coefficients ?? {})) {
-          if (!poles.has(k)) return reply(400, { error: `unknown pole '${k}' in set '${set}'` });
-          if (typeof v !== "number" || !Number.isFinite(v)) return reply(400, { error: `coefficient for '${k}' must be a finite number` });
+          if (!poles.has(k)) return reply(400, { error: `unknown pole '${k}' in set '${set}'`, transient: false });
+          if (typeof v !== "number" || !Number.isFinite(v) || v < 0 || v > 1) return reply(400, { error: `coefficient for '${k}' must be in [0, 1], got ${v}`, transient: false });
           if (v !== 0) canon[k] = v;
         }
+        const perTrait = Object.keys(canon).map((k) => k.replace(/_(high|low)$/, ""));
+        if (new Set(perTrait).size !== perTrait.length) return reply(400, { error: "use one pole per trait", transient: false });
         const sorted = Object.fromEntries(Object.entries(canon).sort(([a], [b]) => (a < b ? -1 : 1)));
         const old = registry.get(id);
         if (old) {
           if (old.set !== set || JSON.stringify(old.coefficients) !== JSON.stringify(sorted)) {
-            return reply(409, { error: `agent '${id}' exists with a different genome; DELETE it first`, model: old.model });
+            return reply(409, { error: `agent '${id}' exists with a different genome; DELETE it first`, transient: false, model: old.model });
           }
+          if (old.stale) return reply(409, { error: `agent '${id}' is stale (pole files changed); DELETE it and POST again to rebuild`, transient: false, model: old.model, stale: true });
           return reply(200, { model: old.model, rank: 16, norm: 0, ms: 1, created: false });
         }
         const key = JSON.stringify({ set, c: sorted });
@@ -115,7 +120,7 @@ export async function startFakeMixer(o: FakeMixerOptions = {}) {
         registry.set(id, { id, model, set, coefficients: sorted });
         return reply(200, { model, rank: Object.keys(sorted).length ? 16 : 0, norm: 0, ms: 1, created: true });
       }
-      reply(404, { error: "not found" });
+      reply(404, { error: "not found", transient: false });
     });
   });
   server.listen(o.port ?? 0, "127.0.0.1");

@@ -10,7 +10,7 @@ import path from "node:path";
 import { LifeStore } from "../lifestore.ts";
 import { FakeEvents } from "../test-helpers.ts";
 import { drawGenome, genomeParamsFromEnv, lifeSeed, poleCoefficients, simplexFounder, type GenomeParams } from "../traits.ts";
-import { LifeRouter, type RouterConfig } from "./router.ts";
+import { LifeRouter, coefficientProblem, type RouterConfig } from "./router.ts";
 import { parsePods } from "./pods.ts";
 import { Llm } from "./llm.ts";
 import type { Config } from "../config.ts";
@@ -121,7 +121,7 @@ test("mixer down: turns are held (no route, never the base model) until registra
   }
 });
 
-test("a mixer that answers the base model for a non-zero genome is refused (the life stays held)", async () => {
+test("a mixer that answers the base model for a non-zero genome is refused (failed, the life stays held)", async () => {
   const s = setup();
   const fake = (async (_u: string, init: RequestInit) => {
     void init;
@@ -136,7 +136,7 @@ test("a mixer that answers the base model for a non-zero genome is refused (the 
     const h = r.open("run1:10")!;
     assert.equal(await h.wait(150), null);
     assert.match(s.lives.get("run1:10")!.adapter!.lastError!, /base/);
-    assert.equal(s.lives.get("run1:10")!.adapter!.status, "pending");
+    assert.equal(s.lives.get("run1:10")!.adapter!.status, "failed", "a contract breach: not retried, the life stays held");
     r.stop();
   } finally {
     s.cleanup();
@@ -315,6 +315,72 @@ test("pods and arm settings: parsing and refusals", () => {
   try {
     assert.throws(() => s.router({ studyArm: "mixed", pods: parsePods(undefined, "http://llm/v1", undefined) }), /needs a mixer/);
   } finally {
+    s.cleanup();
+  }
+});
+
+test("coefficients never break the mixer's rules: one pole per trait, each in (0, 1], over many genomes and the edges", () => {
+  const params = genomeParamsFromEnv({});
+  const names = params.traits;
+  const edge = [-1, -0.9999999, -1e-300, -0, 0, 1e-300, 0.5, 1, -2, 2];
+  for (let i = 0; i < 4000; i++) {
+    const d = drawGenome(params, { kind: "child", motherG: names.map((_, k) => edge[(i + k) % edge.length]), civMean: names.map(() => 0.9) }, [3, i]);
+    const c = poleCoefficients(names, d.p);
+    assert.equal(coefficientProblem(c), null, JSON.stringify(c));
+    for (const t of names) assert.ok(!(`${t}_high` in c && `${t}_low` in c));
+    assert.ok(Object.values(c).every((v) => v > 0 && v <= 1));
+  }
+  // straight from clipped settings at the bounds
+  assert.deepEqual(poleCoefficients(["O", "C", "E"], [1, -1, 0]), { O_high: 1, C_low: 1 });
+  assert.equal(coefficientProblem(poleCoefficients(["O", "C"], [-0, 0])), null);
+  assert.match(coefficientProblem({ O_high: 1.2 })!, /not in/);
+  assert.match(coefficientProblem({ O_high: 0.2, O_low: 0.1 })!, /two poles/);
+  assert.match(coefficientProblem({ O_hi: 0.2 })!, /pole name/);
+});
+
+test("422 (vLLM rejected the adapter): no retry, the life is held and the failure announced", async () => {
+  const s = setup();
+  const mixer = await startFakeMixer();
+  try {
+    mixer.fault(422);
+    s.lives.handle("run1", s.runDir, s.f.eve("a01", 10));
+    const r = s.router({ pods: parsePods(undefined, "http://llm/v1", mixer.url) });
+    assert.equal(await r.open("run1:10")!.wait(500), null);
+    await new Promise((x) => setTimeout(x, 100));
+    assert.equal(mixer.calls.filter((c) => c.method === "POST").length, 1, "not retried");
+    const a = s.lives.get("run1:10")!.adapter!;
+    assert.equal(a.status, "failed");
+    assert.match(a.lastError!, /422/);
+    assert.ok(s.events.some((e) => /FAILED permanently/.test(e)));
+    assert.ok(s.written.some((w) => w.kind === "failed"));
+    r.stop();
+  } finally {
+    await mixer.close();
+    s.cleanup();
+  }
+});
+
+test("409 stale (pole files changed): DELETE, POST again, logged as a rebuild; stale rows of living lives are reported", async () => {
+  const s = setup();
+  const mixer = await startFakeMixer();
+  try {
+    s.lives.handle("run1", s.runDir, s.f.eve("a01", 10));
+    const r = s.router({ pods: parsePods(undefined, "http://llm/v1", mixer.url) });
+    const first = await r.open("run1:10")!.wait(1000);
+    mixer.registry.get("run1:10")!.stale = true;
+    assert.equal(await r.reconcile(), 0);
+    assert.ok(s.events.some((e) => /run1:10: stale/.test(e)));
+    // a restarted service opens the life again: the mixer answers 409 stale, the router rebuilds it
+    const r2 = s.router({ pods: parsePods(undefined, "http://llm/v1", mixer.url) });
+    const again = await r2.open("run1:10")!.wait(1000);
+    assert.equal(again!.model, first!.model);
+    assert.deepEqual(mixer.calls.map((c) => `${c.method} ${c.status}`).slice(-4), ["GET 200", "POST 409", "DELETE 200", "POST 200"]);
+    assert.ok(s.written.some((w) => w.kind === "rebuild"));
+    assert.equal(mixer.registry.get("run1:10")!.stale, undefined);
+    r.stop();
+    r2.stop();
+  } finally {
+    await mixer.close();
     s.cleanup();
   }
 });

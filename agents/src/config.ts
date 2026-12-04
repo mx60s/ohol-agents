@@ -31,7 +31,13 @@ const llmModel = env.LLM_MODEL ?? "google/gemini-3.8-flash";
  */
 const OPENROUTER = "https://openrouter.ai/api/v1";
 const isOpenRouter = (u: string) => /openrouter\.ai/.test(u);
-const llmApiKey = env.LLM_API_KEY ?? env.OPENROUTER_API_KEY ?? "";
+/** a secret from VAR, or from the file named by VAR_FILE (e.g. ~/.config/ohol/serving_api_key); never logged */
+const secret = (k: string): string | undefined => {
+  if (env[k]) return env[k];
+  const f = env[`${k}_FILE`]?.replace(/^~(?=\/)/, env.HOME ?? "~");
+  return f && existsSync(f) ? readFileSync(f, "utf8").trim() : undefined;
+};
+const llmApiKey = secret("LLM_API_KEY") ?? env.OPENROUTER_API_KEY ?? "";
 /**
  * Endpoint for the overhead calls (narrator, story, director; Jev always uses
  * OpenRouter). Default: OpenRouter when the agents use another endpoint (e.g.
@@ -45,6 +51,8 @@ if (env.TRAIT_SOURCE) console.warn(`TRAIT_SOURCE=${env.TRAIT_SOURCE} is no longe
 const genome = genomeParamsFromEnv(env);
 /** STUDY_ARM: "mixed" (personality adapters), "control" (base model), unset = no study arm (traits recorded only) */
 const studyArm = parseStudyArm(env.STUDY_ARM);
+// the mixer takes coefficients in [0, 1]: a mixed arm with a wider clip would send values it refuses
+if (studyArm === "mixed" && genome.clip > 1) throw new Error(`STUDY_ARM=mixed needs TRAIT_CLIP <= 1 (adapter coefficients are in [0, 1]); got ${genome.clip}`);
 
 const int = (k: string, d: number) => {
   const v = env[k] ? Math.floor(Number(env[k])) : d;
@@ -320,8 +328,8 @@ export const config = {
    * is pinned to one for its whole life. Unset: one pod, LLM_BASE_URL with MIXER_URL (calls go out exactly as without pods)
    */
   pods: parsePods(env.LLM_PODS, llmBaseUrl, env.MIXER_URL),
-  /** bearer key for the mixer service (MIXER_API_KEY; "" = none) */
-  mixerApiKey: env.MIXER_API_KEY ?? "",
+  /** bearer key for the mixer service (MIXER_API_KEY, or the file MIXER_API_KEY_FILE; "" = none). LLM_API_KEY_FILE works the same for the pods' vLLM */
+  mixerApiKey: secret("MIXER_API_KEY") ?? "",
   /** the mixer's pole set: "cleaned" (default) | "raw" */
   mixerSet: env.MIXER_SET || "cleaned",
   /** one mixer request's timeout (MIXER_TIMEOUT_S, default 120: building an adapter takes seconds, loading it into vLLM more) */
