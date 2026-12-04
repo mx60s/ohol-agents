@@ -275,7 +275,7 @@ class StudyServer extends FakeServer {
   override login(agentId: string): { eve: boolean } {
     const now = this.clockNow();
     const fertile = this.players.filter((p) => p.female && this.age(p) >= 14 && this.age(p) <= 40);
-    const moms = fertile.filter((p) => now >= p.cooldownUntil && p.kids < 4 && !((this.gen.get(p.agentId) ?? 1) <= 5 && p.kids >= 3));
+    const moms = this.readyMoms();
     const mom = moms.length ? moms[Math.floor(this.rand() * moms.length)] : null;
     if (mom) {
       mom.kids++;
@@ -286,12 +286,16 @@ class StudyServer extends FakeServer {
     this.log.push({ agentId, eve: !mom, mother: mom?.agentId ?? null });
     return { eve: !mom };
   }
-  /** mtsBirthReady.txt: no woman ready but one coming off cooldown */
-  coming = () => {
+  /** fertile women off cooldown, below the cap of 4 living children and the early cap (3 in generations 1-5) */
+  readyMoms() {
     const now = this.clockNow();
-    const fertile = this.players.filter((p) => p.female && this.age(p) >= 14 && this.age(p) <= 40);
-    return !fertile.some((p) => now >= p.cooldownUntil) && fertile.some((p) => p.cooldownUntil > now);
-  };
+    return this.players.filter((p) => p.female && this.age(p) >= 14 && this.age(p) <= 40 && now >= p.cooldownUntil && p.kids < 4 && !((this.gen.get(p.agentId) ?? 1) <= 5 && p.kids >= 3));
+  }
+  /**
+   * Population.familyRoom with the server's mtsBirthReady.txt and NO_NEW_EVES=1: a login waits while no
+   * woman can take a baby now (whether one is coming or not), then the helpless-babies rule
+   */
+  studyRoom = () => this.readyMoms().length > 0 && this.room();
   /** Population.foundersGraceOver: every living founder has lived `years` since she appeared */
   graceOver = (years: number) => () => this.players.filter((p) => p.age0 === 14).every((p) => this.age(p) - 14 >= years);
 }
@@ -305,9 +309,7 @@ for (const [label, eveCooldownS] of [["with the server's Eve cooldown", 180], ["
       const years = 3;
       const sched = new LoginScheduler(plan({ initialEves: 6, agentCount: 36, founderGraceYears: years, familyRoomMaxHoldMs: 0 }), {
         now: () => clock.now, sleep: clock.sleep, random: rnd,
-        // Population.familyRoom with the server's readiness file and NO_NEW_EVES: wait while a mother is coming
-        familyRoom: () => !server.coming() && server.room(),
-        motherComing: () => server.coming(),
+        familyRoom: () => server.studyRoom(),
         foundersGraceOver: server.graceOver(years),
       });
       startSlots(sched, server, clock, 36);
