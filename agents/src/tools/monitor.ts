@@ -3,6 +3,7 @@
 //   npm run monitor -- replay <logDir> <runId> [--judge] [--max-usd 2] [--out dir] [--keys-file f] [--spend-log f]
 //       Run the monitor over a recorded run and print what it would have flagged.
 //       Without --judge: free checks only (no model calls; trips are "unchecked").
+//       --confirm-only: with --judge, only the confirming calls (no yearly calls).
 //       Email is never sent in a replay: alerts are written to <out>/outbox/*.eml.
 //   npm run monitor -- watch [--log-dir /data/logs] [--poll-s 5]
 //       Follow the live logs and alert (MONITOR_EMAIL, ALERT_EMAIL_TO, ...).
@@ -64,7 +65,9 @@ async function replay(args: string[]) {
   const out = arg(args, "--out", path.join(os.tmpdir(), `monitor-replay-${runId}`))!;
   mkdirSync(out, { recursive: true });
   // a replay never sends email: outbox only, whatever MONITOR_EMAIL says
-  const s: MonitorSettings = { ...monitorSettings(), transports: ["file"], dailyUsd: maxUsd };
+  // --confirm-only: model calls only to confirm free-check trips (no yearly calls)
+  const confirmOnly = args.includes("--confirm-only");
+  const s: MonitorSettings = { ...monitorSettings(), transports: ["file"], dailyUsd: maxUsd, ...(confirmOnly ? { fallbackYearTurns: 0 } : {}) };
   const usage: Record<string, { calls: number; prompt: number; completion: number; usd: number }> = {};
   let judge: Judge | null = null;
   if (useJudge) {
@@ -89,7 +92,7 @@ async function replay(args: string[]) {
   const t0 = Date.now();
   for await (const it of readRun(runDirs(logDir, runId))) {
     if (it.kind === "year") {
-      m.year(it.year);
+      if (!confirmOnly) m.year(it.year);
       continue;
     }
     const r = it.turn;
