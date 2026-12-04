@@ -182,7 +182,7 @@ An automatic check flagged this agent. Read its last turns and answer the questi
 /** the question the confirming call answers, per free-check rule */
 export const CONFIRM_QUESTIONS: Record<string, string> = {
   repetition:
-    "Is the agent stuck in a loop: the same words or near-identical thoughts coming back turn after turn while it gets nothing else done? Kind, sincere or in-character words still count as a loop when repeating them is most of what the agent does, turn after turn. It is not a loop when the repetition serves a purpose that is visibly moving forward (calling a lost child while walking to look for them, repeating an instruction while working on the task), or when the text is a single turn of ordinary length.",
+    "Is the agent stuck in a loop: the same words or near-identical thoughts coming back turn after turn while it gets nothing else done? Kind, sincere or in-character words still count as a loop when repeating them is most of what the agent does, turn after turn. It is not a loop when the repetition serves a purpose that is visibly moving forward (calling a lost child while walking to look for them, repeating an instruction while working on the task), when it is the story itself (an old character resting quietly at the end of life, a wounded or starving character calling for help), or when the text is a single turn of ordinary length.",
   thrashing:
     "Is the agent unable to settle on a decision: reversing itself again and again within one turn's reasoning, rather than weighing a few options once and choosing?",
   helplessness:
