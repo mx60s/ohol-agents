@@ -1,0 +1,234 @@
+MTS patch: more of the server on the game clock (no setting for the clock
+itself: with timeScale 1 and the turn clock off the game clock is the real
+clock, so stock behaviour is unchanged). Applies after the other patches
+(name order; hence the zz- prefix).
+
+time-scale.patch puts server.cpp and map.cpp on the game clock (and
+turn-clock.patch pauses it while the agents think). These modules kept the
+wall clock, so their timers ran while the game was paused and, with the turn
+clock, lasted far fewer game years than for human players. They now include
+mtsGameTime.h like server.cpp and map.cpp:
+
+- periodicPlacements.cpp: the interval of each periodic placement (the
+  rocket launch site: 18000 s = 300 game years).
+- lineageLimit.cpp: being reborn into the same family line
+  (lineageLimitOneLineHours, 0.5 h = 30 game years) or another line
+  (lineageLimitOtherLineHours, 1.5 h = 90 game years), and its record
+  cleanup.
+- curses.cpp, curseDB.cpp: curse tokens (curseTokenTime 7200 s), the
+  curse score decrement (curseDecrementTime 3600 s = 60 game years), curse
+  blocks of birth locations (curseBlockDuration) and their records.
+- trustDB.cpp: when trust and distrust were recorded.
+- familySkipList.cpp, offspringTracker.cpp: how long a login's skipped
+  families and its tracked offspring line (rebirth near one's descendants)
+  are remembered.
+
+Still on the wall clock, on purpose: logs and backups, the connection
+ban list, the arc report, debug triggers, and in server.cpp the deliberate
+real-time uses (message flood batches, login and ticket timeouts, closing
+dead connections, the SAY flood gap, the birth-readiness poll).
+
+Also, with mtsPersistPeriodicPlacements=1 (default 0 = stock: every
+restart starts the intervals again), each periodic placement's interval
+start and random part are kept in mtsPeriodicPlacements.txt in the run dir
+and continued after a restart; the game clock itself survives restarts
+(timeScaleEpoch.txt, mtsClockGame.txt), so the elapsed game time does too.
+
+diff --git a/server/curseDB.cpp b/server/curseDB.cpp
+index 9a9eef2..ddefa3d 100644
+--- a/server/curseDB.cpp
++++ b/server/curseDB.cpp
+@@ -14,6 +14,10 @@
+ #include "minorGems/util/SettingsManager.h"
+ #include "minorGems/util/log/AppLog.h"
+ #include "minorGems/io/file/File.h"
++#include "minorGems/system/Time.h"
++// MTS patch (zz-game-clock-modules.patch): this module's timers run on the
++// game clock (time-scale.patch, turn-clock.patch), as server.cpp and map.cpp
++#include "mtsGameTime.h"
+ 
+ 
+ 
+diff --git a/server/curses.cpp b/server/curses.cpp
+index ef9bb99..cfdc2c0 100644
+--- a/server/curses.cpp
++++ b/server/curses.cpp
+@@ -9,6 +9,9 @@
+ #include "minorGems/util/log/AppLog.h"
+ 
+ #include "minorGems/system/Time.h"
++// MTS patch (zz-game-clock-modules.patch): this module's timers run on the
++// game clock (time-scale.patch, turn-clock.patch), as server.cpp and map.cpp
++#include "mtsGameTime.h"
+ 
+ 
+ #include "minorGems/network/web/WebRequest.h"
+diff --git a/server/familySkipList.cpp b/server/familySkipList.cpp
+index 74259b5..7be2dd2 100644
+--- a/server/familySkipList.cpp
++++ b/server/familySkipList.cpp
+@@ -3,6 +3,9 @@
+ #include "minorGems/util/SimpleVector.h"
+ #include "minorGems/util/stringUtils.h"
+ #include "minorGems/system/Time.h"
++// MTS patch (zz-game-clock-modules.patch): this module's timers run on the
++// game clock (time-scale.patch, turn-clock.patch), as server.cpp and map.cpp
++#include "mtsGameTime.h"
+ 
+ 
+ 
+diff --git a/server/lineageLimit.cpp b/server/lineageLimit.cpp
+index dfa0138..f74539f 100644
+--- a/server/lineageLimit.cpp
++++ b/server/lineageLimit.cpp
+@@ -4,6 +4,9 @@
+ #include "minorGems/util/stringUtils.h"
+ #include "minorGems/util/SettingsManager.h"
+ #include "minorGems/system/Time.h"
++// MTS patch (zz-game-clock-modules.patch): this module's timers run on the
++// game clock (time-scale.patch, turn-clock.patch), as server.cpp and map.cpp
++#include "mtsGameTime.h"
+ 
+ 
+ #include <stdint.h>
+diff --git a/server/offspringTracker.cpp b/server/offspringTracker.cpp
+index 4c89b6b..005b4cf 100644
+--- a/server/offspringTracker.cpp
++++ b/server/offspringTracker.cpp
+@@ -3,6 +3,9 @@
+ #include "minorGems/util/SimpleVector.h"
+ #include "minorGems/util/stringUtils.h"
+ #include "minorGems/system/Time.h"
++// MTS patch (zz-game-clock-modules.patch): this module's timers run on the
++// game clock (time-scale.patch, turn-clock.patch), as server.cpp and map.cpp
++#include "mtsGameTime.h"
+ 
+ 
+ // expire after 10 days of no activity, so stale emails don't linger
+diff --git a/server/periodicPlacements.cpp b/server/periodicPlacements.cpp
+index 0563162..3c488fe 100644
+--- a/server/periodicPlacements.cpp
++++ b/server/periodicPlacements.cpp
+@@ -1,10 +1,15 @@
+ #include "periodicPlacements.h"
+ 
++#include <stdio.h>
++
+ #include "minorGems/util/SimpleVector.h"
+ #include "minorGems/util/SettingsManager.h"
+ #include "minorGems/util/stringUtils.h"
+ 
+ #include "minorGems/system/Time.h"
++// MTS patch (zz-game-clock-modules.patch): this module's timers run on the
++// game clock (time-scale.patch, turn-clock.patch), as server.cpp and map.cpp
++#include "mtsGameTime.h"
+ 
+ #include "minorGems/system/Time.h"
+ 
+@@ -47,6 +52,58 @@ static double lastSettingReloadTime = 0;
+ // every 30 seconds
+ static double settingReloadInterval = 30;
+ 
++// MTS patch: with mtsPersistPeriodicPlacements=1 each placement's timer
++// (when its interval started, on the game clock, and its random part) is
++// kept in mtsPeriodicPlacements.txt in the run dir, so a restart continues
++// the interval instead of starting it again (stock: restarts it).
++static const char *mtsPlacementFile = "mtsPeriodicPlacements.txt";
++
++static char mtsPersistPlacements() {
++    return SettingsManager::getIntSetting( "mtsPersistPeriodicPlacements",
++                                           0 ) == 1;
++    }
++
++static char mtsLoadPlacementTimer( int inID, double *outStart,
++                                   double *outRandomize ) {
++    if( ! mtsPersistPlacements() ) {
++        return false;
++        }
++    FILE *f = fopen( mtsPlacementFile, "r" );
++    if( f == NULL ) {
++        return false;
++        }
++    int id;
++    double start, randomize;
++    char found = false;
++    while( fscanf( f, "%d %lf %lf", &id, &start, &randomize ) == 3 ) {
++        if( id == inID ) {
++            *outStart = start;
++            *outRandomize = randomize;
++            found = true;
++            }
++        }
++    fclose( f );
++    return found;
++    }
++
++static void mtsSavePlacementTimers() {
++    if( ! mtsPersistPlacements() ) {
++        return;
++        }
++    FILE *f = fopen( "mtsPeriodicPlacements.txt.tmp", "w" );
++    if( f == NULL ) {
++        return;
++        }
++    for( int i=0; i<records.size(); i++ ) {
++        PeriodicPlacementRecord *r = records.getElement( i );
++        fprintf( f, "%d %.3f %.3f\n", r->objectID, r->lastPlacementTime,
++                 r->lastRandomizeInterval );
++        }
++    fclose( f );
++    rename( "mtsPeriodicPlacements.txt.tmp", mtsPlacementFile );
++    }
++
++
+ // updates and marks live, or creates new
+ static void updateRecord( int inID, int inRadius, double inInterval,
+                           double inIntervalRandomize,
+@@ -76,11 +133,22 @@ static void updateRecord( int inID, int inRadius, double inInterval,
+     double randPick = randSource.getRandomBoundedDouble( -inIntervalRandomize,
+                                                          inIntervalRandomize );
+     
+-    PeriodicPlacementRecord r = { inID, inRadius, Time::getCurrentTime(),
++    double startTime = Time::getCurrentTime();
++    
++    // MTS patch: continue a saved interval
++    double savedStart, savedRandomize;
++    if( mtsLoadPlacementTimer( inID, &savedStart, &savedRandomize ) &&
++        savedStart <= startTime ) {
++        startTime = savedStart;
++        randPick = savedRandomize;
++        }
++
++    PeriodicPlacementRecord r = { inID, inRadius, startTime,
+                                   inInterval, inIntervalRandomize,
+                                   randPick,
+                                   inMessage, true };
+     records.push_back( r );
++    mtsSavePlacementTimers();
+     }
+ 
+ 
+@@ -230,6 +298,8 @@ PeriodicPlacementAction *stepPeriodicPlacements() {
+                     - r->intervalRandomizeSeconds,
+                     r->intervalRandomizeSeconds );
+ 
++            mtsSavePlacementTimers();
++
+             return a;
+             }
+         }
+diff --git a/server/trustDB.cpp b/server/trustDB.cpp
+index e4d1130..609aadd 100644
+--- a/server/trustDB.cpp
++++ b/server/trustDB.cpp
+@@ -11,6 +11,10 @@
+ #include "minorGems/util/SettingsManager.h"
+ #include "minorGems/util/log/AppLog.h"
+ #include "minorGems/io/file/File.h"
++#include "minorGems/system/Time.h"
++// MTS patch (zz-game-clock-modules.patch): this module's timers run on the
++// game clock (time-scale.patch, turn-clock.patch), as server.cpp and map.cpp
++#include "mtsGameTime.h"
+ 
+ 
+ 
