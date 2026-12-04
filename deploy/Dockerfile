@@ -82,6 +82,7 @@ RUN apt-get update \
 COPY --from=ohol /opt/ohol /opt/ohol
 COPY server/run.sh   /app/server/run.sh
 COPY server/settings /app/server/settings
+COPY server/contentSettings /app/server/contentSettings
 
 COPY --from=agents /app/agents/node_modules /app/agents/node_modules
 # package-lock.json: hot updates (deploy/app-switch.sh) reuse these node_modules only if their lockfile matches
