@@ -3,11 +3,11 @@
 # 127.0.0.1:8005 and the agents service (viewer at /, API at /api) on :8787.
 # See deploy/README.md for the commands, secrets and costs.
 #
-# Secrets (fly secrets set, never in this file):
-#   LLM_API_KEY          the agents' endpoint key (the serving pod's vLLM --api-key); the endpoint itself is
-#                        LLM_BASE_URL in deploy/study/control.env
-#   OPENROUTER_API_KEY   narrator, story, director (Jev)
-#   CONTROL_TOKEN        password for POST /api/start and /api/halt
+# Deploy with deploy/study/fly-deploy.sh (refuses uncommitted changes, records the commit in the image).
+# Secrets (fly secrets set, never in this file). run-world.sh starts the world from an empty environment, so
+# the keys reach it as files ([[files]] below; Fly wants these secrets base64-encoded):
+#   LLM_API_KEY_B64          the serving pod's vLLM key -> /run/secrets/llm_api_key (LLM_API_KEY_FILE)
+#   OPENROUTER_API_KEY_B64   narrator, story, director, monitor judge -> /run/secrets/openrouter_api_key
 
 app = "artificial-selection"
 primary_region = "sjc"
@@ -28,6 +28,14 @@ kill_timeout = "60s"
   entrypoint = ["/app/deploy/study/run-world.sh", "control"]
 
 [env]
+
+[[files]]
+  guest_path = "/run/secrets/llm_api_key"
+  secret_name = "LLM_API_KEY_B64"
+
+[[files]]
+  guest_path = "/run/secrets/openrouter_api_key"
+  secret_name = "OPENROUTER_API_KEY_B64"
 
 [[mounts]]
   source = "as_data"
