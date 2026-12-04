@@ -104,6 +104,18 @@ const int = (k: string, d: number) => {
 export const OBS_LEGACY = env.OBS_LEGACY === "1";
 
 /**
+ * OBS_LAYOUT: how the observation is laid out (observe.ts ObsLayout). "current" (default): as it always was, byte
+ * for byte. "stable": the same lines, with what changes least first and events stamped with the turn they happened
+ * in, so one agent's consecutive prompts share a longer prefix in the model server's cache (docs/study-config.md, "Observation layout").
+ * Anything else is refused at startup.
+ */
+export const OBS_LAYOUT: "current" | "stable" = (() => {
+  const v = (env.OBS_LAYOUT ?? "").trim() || "current";
+  if (v !== "current" && v !== "stable") throw new Error(`OBS_LAYOUT must be "current" or "stable", not "${v}"`);
+  return v;
+})();
+
+/**
  * What an agent sees, in tiles (Chebyshev distance from its own tile). Things
  * within VIEW_RADIUS (default 8: a 17x17 square) are listed under THINGS (also
  * what it sees others do); people within PEOPLE_RADIUS (default 12) under

@@ -6,14 +6,14 @@ import { parseMessage } from "../protocol/messages.ts";
 import { World, GraveBook, homesickNotice, type Heard, type SeenEvent, type TriedNothing } from "../game/world.ts";
 import { Body } from "../game/body.ts";
 import type { GameData } from "../game/gameData.ts";
-import type { Config } from "../config.ts";
+import { OBS_LAYOUT, type Config } from "../config.ts";
 import type { EventLog } from "../events.ts";
 import type { AgentView } from "../api-types.ts";
 import { Llm, LlmDeadlineError, llmLogFields, type ChatMessage, type ChatOptions, type LlmResult } from "./llm.ts";
 import type { LifeRoute, LifeRouteHandle } from "./router.ts";
 import { YearMemory, summaryMaxTokens, yearLinesPath, YEAR_LINE_REPLY_TOKENS, type YearLine } from "./memory.ts";
 import { KEPT_MAX, KeptMemory, keptMemoryPath } from "./kept.ts";
-import { buildObservation, locationSpeaker, seenText, thingName, THOUGHTS_SHOWN } from "./observe.ts";
+import { buildObservation, lifeTurnEpoch, locationSpeaker, seenText, thingName, THOUGHTS_SHOWN } from "./observe.ts";
 import { Acquaintances, PeopleView, knownNamesPath, rememberedName } from "./people.ts";
 import { foodBonusOf, systemPromptFor } from "./prompt.ts";
 import { firstNameKey, mergeSurnames, namingMissNote, namingSayAfterStep, reviewSpeech, surnameOf, type NamingContext } from "./naming.ts";
@@ -242,6 +242,8 @@ export class Agent implements TurnAgent<TurnPlan> {
   private seen: Seen | null = null;
   /** counts lives (logins); the turn coordinator ignores work left over from an earlier one */
   private lifeSeq = 0;
+  /** OBS_LAYOUT=stable: turn 0 of this life on the World clock, fixed at the life's first observation (stamps never shift) */
+  private turnEpoch: { life: number; at: number } | null = null;
   /** whom this character knows by name (people.ts), saved per agent for the current life */
   readonly acq: Acquaintances;
   /** false while a login hasn't settled which life this is (nothing is learned into the wrong one) */
@@ -745,6 +747,8 @@ export class Agent implements TurnAgent<TurnPlan> {
       takenSurnames: me.ancestors.length === 0 && !me.name ? this.takenSurnames() : undefined,
       people: this.acq,
       testTask: this.hooks.testTask?.(me.id) ?? null,
+      layout: OBS_LAYOUT,
+      turnEpoch: OBS_LAYOUT === "stable" ? this.lifeTurnEpoch(world) : undefined,
     });
     if (alerts.length) obs += `\n\n== JUST HAPPENED ==\n${[...new Set(alerts)].map((a) => `- ${a}`).join("\n")}`;
     const obsBuiltAt = Date.now(); // turn timing for calibration: observation built -> action dispatched
@@ -770,6 +774,18 @@ export class Agent implements TurnAgent<TurnPlan> {
     const parsed = parseReply(llmRes.text);
     if (!parsed.ok) return { kind: "unparseable", reason: parsed.reason, cut: llmRes.finishReason === "length" };
     return { kind: "reply", reply: parsed.value as Record<string, any>, obsBuiltAt, obsWorldT };
+  }
+
+  /**
+   * Turn 0 of this life (OBS_LAYOUT=stable), from the age at the life's first observation, then kept: the stamps of
+   * old lines must read the same on every turn. A restart recomputes it from the age (at most a turn's difference).
+   */
+  private lifeTurnEpoch(world: World): number {
+    if (this.turnEpoch?.life !== this.lifeSeq) {
+      const me = world.self!;
+      this.turnEpoch = { life: this.lifeSeq, at: lifeTurnEpoch(world.currentAge(me), me.ancestors.length === 0, world.now(), this.clock) };
+    }
+    return this.turnEpoch.at;
   }
 
   /** Act on a decision: thought, goal, forget, remember, speech, then the action list ("note" is ignored: the notebook is gone). */

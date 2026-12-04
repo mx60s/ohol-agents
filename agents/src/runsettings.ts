@@ -39,7 +39,7 @@ export async function collectEffective(o: { env: NodeJS.ProcessEnv; serverSettin
   const cfg: Record<string, unknown> = { ...cfgMod.config };
   for (const k of ["llmApiKey", "overheadApiKey", "mixerApiKey", "controlToken"]) cfg[k] = cfg[k] ? "<set>" : "<unset>";
   const constants = {
-    OBS_LEGACY: cfgMod.OBS_LEGACY, VIEW_RADIUS: cfgMod.VIEW_RADIUS, PEOPLE_RADIUS: cfgMod.PEOPLE_RADIUS, MAX_KINDS: cfgMod.MAX_KINDS,
+    OBS_LEGACY: cfgMod.OBS_LEGACY, OBS_LAYOUT: cfgMod.OBS_LAYOUT, VIEW_RADIUS: cfgMod.VIEW_RADIUS, PEOPLE_RADIUS: cfgMod.PEOPLE_RADIUS, MAX_KINDS: cfgMod.MAX_KINDS,
     MAX_PEOPLE: cfgMod.MAX_PEOPLE, DANGER_RADIUS: cfgMod.DANGER_RADIUS, HINT_RADIUS: cfgMod.HINT_RADIUS, GRAVE_NAMES: cfgMod.GRAVE_NAMES,
   };
   const regen = regenSettingsFromEnv(o.env, cfgMod.config.continuous);

@@ -71,6 +71,14 @@ one world's effective configuration.
   latency on the pods.
 - **What agents see**: the human-parity prompt and observation (`PROMPT_BASELINE=new`, no prompted personalities,
   year lines, recipe hints, 4 actions per reply, the default radii).
+- **Observation layout**: `OBS_LAYOUT=current` (the observation as before, byte for byte). `stable` shows the same
+  lines in another order for prefix-cache reuse: YOU (who you are), YOUR PAST YEARS, notes, THINGS YOU CHOSE TO
+  REMEMBER, SEARCH, YOUR LAST ACTIONS (actions, then recent thoughts), then `== NOW: turn N ==` with the rest of YOU,
+  PEOPLE, WHAT YOU SAW NEARBY, HEARD, THINGS, YOU COULD, JUST HAPPENED. Events are stamped with the turn of this life
+  they happened in ("turn 41") instead of "5 turns ago"; the current turn is in the NOW heading. The memory windows
+  are unchanged. One shared line, so both arms always match (study-diff compares `constants.OBS_LAYOUT`). Checks:
+  `agents/src/agent/layout.test.ts` (same facts as `current` on synthetic turns and on the shakedown logs when
+  present); replay tool `agents/src/tools/layout-replay.ts`.
 - **Same land, same founding site**: `MAP_SEED=818632245 2460700523` (written to a fresh world's `biomeRandSeed.txt`
   by `server/run.sh`) and the founding spot (-300, 470) (`forceEveLocationX/Y`); see "Founding site" below.
   study-diff fails unless the seed, spot and founder tiles are the recorded triple (`RECORDED_SITES`,
