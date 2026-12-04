@@ -65,3 +65,24 @@ test("agents and server settings must agree: founders, the founders' grace and t
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("the map seed and the founding spot are the recorded pair; the stream never calls a study pod", () => {
+  const e = effective([files.shared, files.control]) as any;
+  assert.equal(e.mapSeed, "818632245 2460700523");
+  assert.deepEqual([e.server.forceEveLocationX, e.server.forceEveLocationY], ["-245", "100"]);
+  assert.ok(e.config.narratorIntervalMs > 0 && e.config.directorIntervalMs > 0 && e.config.storyIntervalMs > 0 && e.config.fieldNotesIntervalMs > 0);
+  assert.equal(e.config.overheadBaseUrl, "https://openrouter.ai/api/v1");
+  const dir = mkdtempSync(path.join(tmpdir(), "study-"));
+  try {
+    const shared = path.join(dir, "shared.env");
+    const text = readFileSync(files.shared, "utf8");
+    writeFileSync(shared, text.replace("MAP_SEED=818632245 2460700523", "MAP_SEED=1206400121 3735928559"));
+    assert.ok(diffArms(shared, files.mixed, files.control).inconsistent.some((x) => /no recorded founding spot/.test(x)));
+    writeFileSync(shared, text.replace("OHOL_SETTING_forceEveLocationX=-245", "OHOL_SETTING_forceEveLocationX=-150"));
+    assert.ok(diffArms(shared, files.mixed, files.control).inconsistent.some((x) => /not the one recorded/.test(x)));
+    writeFileSync(shared, text.replace("OVERHEAD_BASE_URL=https://openrouter.ai/api/v1", "OVERHEAD_BASE_URL="));
+    assert.ok(diffArms(shared, files.mixed, files.control).inconsistent.some((x) => /serving pod/.test(x)));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

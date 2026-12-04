@@ -38,6 +38,11 @@ const secret = (k: string): string | undefined => {
   const f = env[`${k}_FILE`]?.replace(/^~(?=\/)/, env.HOME ?? "~");
   return f && existsSync(f) ? readFileSync(f, "utf8").trim() : undefined;
 };
+// OPENROUTER_API_KEY_FILE works too (the study's overhead key); the value is put back in env for the readers below
+if (!env.OPENROUTER_API_KEY) {
+  const k = secret("OPENROUTER_API_KEY");
+  if (k) env.OPENROUTER_API_KEY = k;
+}
 const llmApiKey = secret("LLM_API_KEY") ?? env.OPENROUTER_API_KEY ?? "";
 /**
  * Endpoint for the overhead calls (narrator, story, director; Jev always uses

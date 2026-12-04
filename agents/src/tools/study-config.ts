@@ -26,8 +26,14 @@ const repo = path.resolve(here, "../../..");
 /** Variables an arm file may set: the switch, endpoints, keys, ports, paths, the run id. */
 export const ARM_KEYS = new Set([
   "STUDY_ARM", "RUN_ID", "LLM_PODS", "LLM_BASE_URL", "MIXER_URL", "LLM_API_KEY", "LLM_API_KEY_FILE", "MIXER_API_KEY", "MIXER_API_KEY_FILE",
+  "OPENROUTER_API_KEY", "OPENROUTER_API_KEY_FILE",
   "DATA_DIR", "WORLD_DIR", "LOG_DIR", "GAME_PORT", "PORT", "MTS_CLOCK_DIR", "RUN_LABEL", "CONTROL_TOKEN",
 ]);
+
+/** Map seeds with the founding spot scored on them (forceEveLocationX/Y): ~/ohol-shakedown-run/sitescan/top-near.txt */
+export const RECORDED_SITES: Record<string, [number, number]> = {
+  "818632245 2460700523": [-245, 100],
+};
 
 /** Paths in the effective configuration allowed to differ between the arms (all follow from ARM_KEYS). */
 export const ALLOWED: RegExp[] = [
@@ -110,6 +116,17 @@ export function consistency(e: any): string[] {
   eq("TIME_SCALE vs server timeScale", c.timeScale, sv.timeScale ?? 1);
   if (sv.mtsNewPlayerFoodBonus === "1") eq("FOOD_BONUS_S vs server newPlayerFoodDecrementSecondsBonus", c.foodBonusS, sv.newPlayerFoodDecrementSecondsBonus);
   if ((c.founderGraceYears ?? 0) > 0 && sv.mtsNoCooldownBypass !== "1") out.push("FOUNDER_GRACE_YEARS needs server mtsNoCooldownBypass=1 (else a mother on cooldown still gets the baby)");
+  // the founding spot was scored on one map seed: the pair must be a recorded one
+  if (e.mapSeed != null || sv.forceEveLocationX != null) {
+    const spot = RECORDED_SITES[String(e.mapSeed)];
+    if (!spot) out.push(`MAP_SEED ${e.mapSeed} has no recorded founding spot (RECORDED_SITES)`);
+    else if (String(sv.forceEveLocationX) !== String(spot[0]) || String(sv.forceEveLocationY) !== String(spot[1]))
+      out.push(`founding spot (${sv.forceEveLocationX}, ${sv.forceEveLocationY}) is not the one recorded for MAP_SEED ${e.mapSeed}: (${spot[0]}, ${spot[1]})`);
+  }
+  // the stream's overhead calls must not go to the agents' serving pods (load, shared backoff)
+  const streamOn = [c.narratorIntervalMs, c.directorIntervalMs, c.storyIntervalMs, c.fieldNotesIntervalMs].some((x: number) => x > 0);
+  const podUrls = new Set([c.llmBaseUrl, ...(c.pods?.pods ?? []).map((p: { llm: string }) => p.llm)].map((u: string) => String(u).replace(/\/+$/, "")));
+  if (streamOn && podUrls.has(String(c.overheadBaseUrl).replace(/\/+$/, ""))) out.push("the stream services (narrator/director/story/field notes) would call the agents' serving pod: set OVERHEAD_BASE_URL elsewhere");
   return out;
 }
 

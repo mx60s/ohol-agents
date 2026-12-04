@@ -46,12 +46,19 @@ one world's effective configuration.
   latency on the pods.
 - **What agents see**: the human-parity prompt and observation (`PROMPT_BASELINE=new`, no prompted personalities,
   year lines, recipe hints, 4 actions per reply, the default radii).
-- **Same land, same first spot**: `MAP_SEED` (written to a fresh world's `biomeRandSeed.txt` by `server/run.sh`)
-  and `mtsForceEveSpread=0`, so the first founder lands exactly on `forceEveLocationX/Y` in both worlds. The other
-  five land 3-10 tiles from a living founder in a random direction (`scatter-eves.patch`), so their tiles differ
-  between the worlds.
+- **Same land, same first spot**: `MAP_SEED=818632245 2460700523` (written to a fresh world's `biomeRandSeed.txt`
+  by `server/run.sh`) and the founding spot (-245, 100) (`forceEveLocationX/Y`), scored 74.9/100 on that seed
+  (`~/ohol-shakedown-run/sitescan/top-near.txt`). study-diff fails unless the seed and spot are a pair in
+  `RECORDED_SITES` (`agents/src/tools/study-config.ts`). `mtsForceEveSpread=0`: the first founder lands exactly
+  on the spot in both worlds. The other five land 3-10 tiles from a living founder in a random direction
+  (`scatter-eves.patch`), so their tiles differ between the worlds.
 - The endgame settings of human-parity are the shared `server/settings/` and `server/contentSettings/` files.
-- Not play: narrator, director, story and field notes are off.
+- **The stream** (narrator, camera director, story, field notes) is on in both worlds. Their output never reaches an
+  agent: they read run events and write narration, the camera focus, the story and field notes for the site;
+  nothing in `agents/src/agent/` reads them. What could touch play is the endpoint: on the agents' pod they would
+  add GPU load and share the agents' outage backoff. So they call OpenRouter (`OVERHEAD_BASE_URL`, key
+  `OPENROUTER_API_KEY_FILE` in the arm files), with their own client and backoff, and study-diff fails if the
+  overhead endpoint is a study pod. They run in the agents' Node process (a little CPU).
 
 To fill in before a start: the pod ids in `mixed.env` / `control.env` (`LLM_PODS`, `LLM_BASE_URL`), and the key
 file on the machine (`~/.config/ohol/serving_api_key`).

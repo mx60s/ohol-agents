@@ -1,6 +1,8 @@
 // The arm switch changes nothing but the model: tools/wire-capture.ts plays one scripted life and records
 // every model request byte for byte. fixtures/wire-human-parity.json is that capture made by the
-// human-parity branch (commit 65885a0) with the same script:
+// human-parity branch (commit 65885a0) with the same script. Re-checked on 2026-12-04 against a baseline of 65885a0
+// plus the three reply-handling fixes (08009ab person forms, 2135aa6 forget 0, f7fddb4 remember lists): that
+// baseline's capture is byte-identical to this fixture (the fixes change how replies are read, not the requests):
 //   git archive human-parity agents data | tar -x -C /tmp/hp && cp agents/src/tools/wire-capture.ts /tmp/hp/agents/src/tools/
 //   ln -s $PWD/agents/node_modules /tmp/hp/agents/ && (cd /tmp/hp/agents && npx tsx src/tools/wire-capture.ts none) > agents/src/agent/fixtures/wire-human-parity.json
 import { test } from "node:test";
