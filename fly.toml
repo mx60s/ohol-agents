@@ -28,15 +28,12 @@ kill_timeout = "60s"
   AUTOSTART = "1"
   # start/stop from the dashboard needs CONTROL_TOKEN
   OPEN_CONTROL = "0"
-  # few starting camps that grow by births: 2 Eves, 28 slots (one H200's comfortable load); a free slot waits to be born to a
-  # mother (no forced Eves); a new Eve appears only when no woman alive can have a baby
-  # r11 (Sonnet 5.5, 3 prompted personalities): 3 Eves side by side (server mtsEveScatterStartCount=3), the other
-  # slots born as their children; never a new Eve (NO_NEW_EVES): a family that dies out stays dead
-  AGENT_COUNT = "9"
-  INITIAL_EVES = "3"
+  # control civilisation (dev run): 6 founders side by side (server mtsEveScatterStartCount=6), 36 slots, the
+  # other slots born as their children; never a new Eve (NO_NEW_EVES): a family that dies out stays dead.
+  # No PERSONALITIES: the control world has no personality descriptor in the prompt.
+  AGENT_COUNT = "36"
+  INITIAL_EVES = "6"
   NO_NEW_EVES = "1"
-  # one heritable descriptor per Eve's family, in founding order, as the system prompt's second sentence
-  PERSONALITIES = "sociable and sentimental|adventurous and creative|conscientious and restless"
   # year lines: one factual line per game year of this life, the last 2 shown (agents/src/agent/memory.ts)
   MEMORY_SUMMARY = "years"
   FAMILY_ROOM_MAX_HOLD_S = "0"
