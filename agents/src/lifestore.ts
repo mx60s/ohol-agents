@@ -171,6 +171,11 @@ export class LifeStore {
     return toRecord(l);
   }
 
+  /** genome problems of a run (LifeBook.genomeProblems) */
+  genomeProblems(runId: string, pendingMs: number): { lifeId: string; problem: string }[] {
+    return this.book.genomeProblems(runId, this.now(), pendingMs);
+  }
+
   /** Update a life's adapter record (agent/router.ts) and persist it. */
   setAdapter(lifeId: string, patch: Partial<LifeAdapter> & Pick<LifeAdapter, "arm">): LifeAdapter | null {
     const l = this.book.get(lifeId);

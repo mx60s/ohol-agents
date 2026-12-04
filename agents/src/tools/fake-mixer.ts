@@ -46,6 +46,8 @@ export async function startFakeMixer(o: FakeMixerOptions = {}) {
   const calls: FakeMixerCall[] = [];
   let fail = { status: o.failStatus ?? 200, left: o.failCount ?? 0 };
   let latency = o.latencyMs ?? 0;
+  /** the pole files' signature GET /health reports (setPoleSignature: the pole files changed on disk) */
+  let poleSignature = "sig-1";
 
   const send = (res: http.ServerResponse, code: number, obj: unknown) => {
     const b = JSON.stringify(obj);
@@ -75,7 +77,10 @@ export async function startFakeMixer(o: FakeMixerOptions = {}) {
         return reply(200, { fail, latency });
       }
       if (req.method === "GET" && url.pathname === "/health") {
-        return reply(200, { vllm: "up", agents: registry.size, loaded: [...registry.values()].filter((e) => e.model !== "base").length, fake: true });
+        return reply(200, {
+          vllm: "up", agents: registry.size, loaded: [...registry.values()].filter((e) => e.model !== "base").length, fake: true,
+          pole_sets: Object.fromEntries([...sets].map((name) => [name, { poles: [...poles], rank: 16, signature: poleSignature }])),
+        });
       }
       if (o.key && req.headers.authorization !== `Bearer ${o.key}`) return reply(401, { error: "unauthorized", transient: false });
       if (req.method === "GET" && url.pathname === "/agents") {
@@ -137,6 +142,11 @@ export async function startFakeMixer(o: FakeMixerOptions = {}) {
     },
     setLatency(ms: number) {
       latency = ms;
+    },
+    /** the pole files changed: new signature, and every registered agent becomes stale (a re-POST answers 409) */
+    setPoleSignature(sig: string) {
+      poleSignature = sig;
+      for (const e of registry.values()) if (e.model !== "base") e.stale = true;
     },
     close: () => new Promise<void>((r) => {
       server.closeAllConnections();

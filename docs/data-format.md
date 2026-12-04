@@ -239,6 +239,8 @@ life's ids:
   game: `source: "game"`; `"records"` = estimated from birth times), and the
   mean of their `g`. null for founders.
 - `params`: `{founders, founderSd, wMother, wCiv, mutationSd, noiseSd, clip, clipGenotype, adultAge, runSeed}`.
+- `fallback` (kind `no-mother` only): `mother-unknown` (no record of her) or `mother-without-genotype` (her
+  record has none). Such a row is drawn only after `TRAIT_MOTHER_WAIT_S` of holding and is announced.
 
 To recompute a life in Python:
 
@@ -274,7 +276,8 @@ One line per routing event of a life (`agents/src/agent/router.ts`),
   (`heldTurns` so far).
 - `released` / `release-failed`: the registration was deleted (at death, or by
   the reconciler for a life that ended up dead or lost).
-- `genome-without-mother`, `mixer-row-problem` (the mixer lists a living
+- `pole-set-recorded`: the run's pole-set signature on a pod (the pole set is frozen for the run).
+- `genome-without-mother` (with `reason`), `mixer-row-problem` (the mixer lists a living
   life's adapter as `stale` or with a `load_error`), `list-failed`.
 
 The life record carries the summary as `LifeRecord.adapter`

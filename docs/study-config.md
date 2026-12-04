@@ -63,6 +63,25 @@ one world's effective configuration.
 To fill in before a start: the pod ids in `mixed.env` / `control.env` (`LLM_PODS`, `LLM_BASE_URL`), and the key
 file on the machine (`~/.config/ohol/serving_api_key`).
 
+## Alerts and what they cost
+
+- **A pending adapter costs up to 15 s per turn, in the mixed arm only.** Each of the life's turns waits up to
+  `ADAPTER_WAIT_S` (15) for the adapter before it is held; with the turn clock the world waits too, so while
+  any life is pending every turn of the mixed world is up to 15 s longer. The control arm never waits.
+- **A permanent adapter failure** (400/422 from the mixer, the mixer answering the base model, or a pole set that
+  changed during the run) holds that life for good: it will starve. It is alerted at once (`ALERT: adapter for
+  ... FAILED permanently` as a system event and on stderr) and listed in `/api/state` `study.failed`.
+- **The pole set is frozen for a run.** The mixer's pole-file signature is recorded at the run's first
+  registration (`LOG_DIR/research/pole-sets-<runId>.json`, `pole-set-recorded` in adapters.jsonl) and checked
+  before every registration and 409 rebuild; a different signature fails the registration instead of building
+  from other pole files.
+- **Genomes are never drawn silently.** A child of a mother whose record has no genotype is held (no genome, so
+  in the mixed arm no adapter) for `TRAIT_MOTHER_WAIT_S`, then drawn as kind `no-mother` with `fallback` saying
+  why, announced (`GENOME: ...`). A check at the start, after each founder's birth and every 5 minutes announces
+  any such row, any playing life still without a genome, and two founders on one simplex vertex
+  (`GENOME CHECK: ...`; `/api/state` `study.genomeProblems`). Founders take the lowest vertex no founder of the
+  run has, so six founders get six distinct vertices.
+
 ## Fewer founders (5 or 4)
 
 Change `INITIAL_EVES` and `OHOL_SETTING_mtsEveScatterStartCount` together in `shared.env` (study-diff checks

@@ -343,13 +343,18 @@ export class LifeBook {
     if (l.genome) return null;
     const params = this.genomeParams;
     const names = params.traits;
-    const mother = !noMother && l.motherLifeId ? this.lives.get(l.motherLifeId) ?? null : null;
-    const motherG = mother ? genotypeOf(mother, names) : null;
+    const mother = l.motherLifeId ? this.lives.get(l.motherLifeId) ?? null : null;
+    const motherG = mother ? genotypeOf(mother, names, params.model === "legacy") : null;
+    // a child of a known mother whose genotype isn't there (yet): hold, never draw it at random here. Only a
+    // caller that has waited (LifeStore.ensureGenome via the router, after TRAIT_MOTHER_WAIT_S) draws it
+    // without her, as a distinct, announced "no-mother" row with the reason
+    if (l.motherPlayerId != null && !motherG && !noMother) return null;
     let ctx: DrawContext;
     let civ: LifeGenome["civ"] = null;
     let founder: { index: number; vertex: number | null; block: number | null } | null = null;
+    let fallback: LifeGenome["fallback"] = null;
     if (l.motherPlayerId == null) {
-      const index = this.founderIndex(l.runId, l.lifeId) ?? 0;
+      const index = this.nextFounderIndex(l.runId);
       const s = params.founders === "simplex" ? simplexFounder(params, index) : null;
       founder = { index, vertex: s?.vertex ?? null, block: s?.block ?? null };
       ctx = { kind: "founder", founderIndex: index };
@@ -358,6 +363,7 @@ export class LifeBook {
       ctx = { kind: "child", motherG, civMean: civ.mean };
     } else {
       ctx = { kind: "no-mother" };
+      fallback = !mother ? "mother-unknown" : "mother-without-genotype";
     }
     const seed = lifeSeed(params.seed, l.lifeId);
     const draw = drawGenome(params, ctx, seed);
@@ -370,12 +376,50 @@ export class LifeBook {
         noiseSd: params.noiseSd, clip: params.clip, clipGenotype: params.clipGenotype, adultAge: params.adultAge, runSeed: params.seed,
       },
       drawnAt: (this.opts.now ?? Date.now)(),
+      fallback,
     };
     l.traits = asTraits(names, draw.p);
     l.inherited = draw.kind === "child";
     this.drawnQueue.push(l);
     l.updatedAt = Math.max(l.updatedAt, t);
     return l;
+  }
+
+  /**
+   * The founding position for the run's next founder: the smallest index no founder of the run has drawn yet,
+   * so founders always get distinct simplex vertices, even two recorded in the same millisecond.
+   */
+  nextFounderIndex(runId: string): number {
+    const used = new Set<number>();
+    for (const x of this.lives.values()) if (x.runId === runId && x.genome?.kind === "founder" && x.genome.founderIndex != null) used.add(x.genome.founderIndex);
+    let i = 0;
+    while (used.has(i)) i++;
+    return i;
+  }
+
+  /**
+   * Genome problems of a run, for the startup and periodic checks (population.ts): a life drawn without its
+   * mother's genotype, a playing life still without a genome after `pendingMs`, two founders on one vertex.
+   */
+  genomeProblems(runId: string, now: number, pendingMs: number): { lifeId: string; problem: string }[] {
+    const out: { lifeId: string; problem: string }[] = [];
+    const vertices = new Map<string, string>();
+    for (const l of [...this.lives.values()].sort((a, b) => a.bornAt - b.bornAt)) {
+      if (l.runId !== runId) continue;
+      const g = l.genome;
+      if (!g) {
+        if (l.diedAt == null && l.lostAt == null && now - l.bornAt > pendingMs) out.push({ lifeId: l.lifeId, problem: "no genome yet" });
+        continue;
+      }
+      if (g.kind === "no-mother") out.push({ lifeId: l.lifeId, problem: `drawn without its mother's genotype (${g.fallback ?? "mother-unknown"})` });
+      if (g.kind === "founder" && g.founderVertex != null) {
+        const k = `${g.founderBlock ?? 0}:${g.founderVertex}`;
+        const other = vertices.get(k);
+        if (other) out.push({ lifeId: l.lifeId, problem: `founder on the same simplex vertex as ${other}` });
+        else vertices.set(k, l.lifeId);
+      }
+    }
+    return out;
   }
 
   /**
@@ -395,7 +439,7 @@ export class LifeBook {
         return age >= params.adultAge;
       });
     }
-    const withG = members.map((l) => ({ id: l.lifeId, g: genotypeOf(l, names) })).filter((x): x is { id: string; g: number[] } => !!x.g);
+    const withG = members.map((l) => ({ id: l.lifeId, g: genotypeOf(l, names, params.model === "legacy") })).filter((x): x is { id: string; g: number[] } => !!x.g);
     withG.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     return { n: withG.length, mean: meanGenome(withG.map((x) => x.g), names.length), lifeIds: withG.map((x) => x.id), source: fromGame ? "game" : "records" };
   }
@@ -784,14 +828,15 @@ function sameBody(l: LifeCore, agentId: string, t: number, age: number | null, g
  * A life's genotype in `names` order: genome.g, or for records from before genomes (legacy traits, which
  * were the clipped genotype) the traits themselves; null if a trait is missing.
  */
-export function genotypeOf(l: Pick<LifeCore, "genome" | "traits">, names: string[]): number[] | null {
+export function genotypeOf(l: Pick<LifeCore, "genome" | "traits">, names: string[], legacyTraits = true): number[] | null {
   const g = l.genome;
   if (g && names.every((n, i) => g.traits[i] === n) && g.traits.length === names.length) return g.g;
   if (g) {
     const out = names.map((n) => g.g[g.traits.indexOf(n)]);
     return out.every((x) => Number.isFinite(x)) ? out : null;
   }
-  if (!l.traits) return null;
+  // records from before genomes: their traits were the (clipped) legacy genotype; only the legacy model reads them
+  if (!l.traits || !legacyTraits) return null;
   const out = names.map((n) => l.traits![n]);
   return out.every((x) => Number.isFinite(x)) ? out : null;
 }

@@ -181,6 +181,30 @@ export class Population implements SpeechSink {
   /** per-life model routing for the study arm (agent/router.ts); null without a life store */
   readonly router: LifeRouter | null;
   private reconcileTimer: NodeJS.Timeout | null = null;
+  private genomeTimer: NodeJS.Timeout | null = null;
+  /** genome problems already announced ("lifeId|problem") */
+  private genomeAnnounced = new Set<string>();
+  /** the latest genome check's problems (in /api/state study) */
+  genomeProblems: { lifeId: string; problem: string }[] = [];
+
+  /**
+   * No genome may be drawn silently: a life drawn without its mother's genotype, a playing life with no genome
+   * long after birth, or two founders on one simplex vertex is announced (system event, stderr) once, and
+   * listed in /api/state study.genomeProblems while it lasts.
+   */
+  checkGenomes() {
+    const lives = this.extras.lives;
+    if (typeof lives?.genomeProblems !== "function") return;
+    this.genomeProblems = lives.genomeProblems(this.cfg.runId, (this.cfg.motherWaitMs ?? 30_000) + 60_000);
+    for (const p of this.genomeProblems) {
+      const k = `${p.lifeId}|${p.problem}`;
+      if (this.genomeAnnounced.has(k)) continue;
+      this.genomeAnnounced.add(k);
+      const text = `GENOME CHECK: ${p.lifeId}: ${p.problem}`;
+      console.error(text);
+      this.log.emitEvent("system", { text, data: { genomeProblem: p } });
+    }
+  }
 
   constructor(private cfg: Config, private gd: GameData, private log: EventLog, private extras: PopulationExtras = {}) {
     this.llm = new Llm(cfg, extras.spend, extras.llmHealth);
@@ -199,6 +223,7 @@ export class Population implements SpeechSink {
         },
         {
           lives,
+          poleFile: cfg.logDir ? path.join(cfg.logDir, "research", `pole-sets-${cfg.runId}.json`) : null,
           write: (rec) => log.write("adapters.jsonl", rec),
           event: (text, data) => {
             log.emitEvent("system", { text, data });
@@ -220,6 +245,8 @@ export class Population implements SpeechSink {
       if (e.kind === "system" && e.data?.reconnect === true && e.agentId) return this.logins.onBorn(e.agentId, false);
       if (e.kind === "birth" && e.agentId) {
         if (e.data?.eve === true && this.logins.phase !== "burst") this.lastEveAt = Date.now();
+        // a founder: her vertex must differ from every other founder's (after the LifeStore has drawn it)
+        if (e.data?.eve === true) queueMicrotask(() => this.checkGenomes());
         this.logins.onBorn(e.agentId, e.data?.eve === true);
       }
       if (e.kind === "death" && e.agentId) this.logins.onDied(e.agentId, e.t);
@@ -329,6 +356,10 @@ export class Population implements SpeechSink {
     };
     // the civ mean of a newborn's genome: our living adults, ages from the game
     if (this.extras.lives) this.extras.lives.livingAdults = (runId) => (runId === this.cfg.runId ? this.livingAdultLives() : null);
+    // genome checks: at the start, after each founder's birth (distinct simplex vertices) and every 5 minutes
+    this.checkGenomes();
+    this.genomeTimer = setInterval(() => this.checkGenomes(), 5 * 60_000);
+    this.genomeTimer.unref();
     if (this.router && c.studyArm === "mixed") {
       this.reconcileTimer = setInterval(() => void this.router!.reconcile().catch((e) => console.error("router reconcile", e)), 60_000);
       this.reconcileTimer.unref();
@@ -356,6 +387,8 @@ export class Population implements SpeechSink {
     // the clock stays paused at the last target (nothing new is written)
     void this.turns?.stop();
     if (this.reconcileTimer) clearInterval(this.reconcileTimer);
+    if (this.genomeTimer) clearInterval(this.genomeTimer);
+    this.genomeTimer = null;
     this.reconcileTimer = null;
     this.router?.stop();
     if (this.positionsTimer) clearInterval(this.positionsTimer);
@@ -828,7 +861,7 @@ export class Population implements SpeechSink {
       },
       traitDims: this.cfg.traitDims,
       traitSource: this.cfg.traitSource,
-      ...(this.router && this.cfg.studyArm ? { study: this.router.summary() } : {}),
+      ...(this.router && this.cfg.studyArm ? { study: { ...this.router.summary(), genomeProblems: this.genomeProblems } } : {}),
       now: Date.now(),
       agents: views,
       players: [...players.values()],

@@ -50,10 +50,12 @@ test("mixed arm: the requests differ from control only in the model name; plus o
     // the same bytes once the model name is swapped back
     assert.equal(req.body.replace(JSON.stringify(model), JSON.stringify(wantBody.model)), want.body);
   });
-  assert.deepEqual(c.mixerCalls.map((x) => `${x.method} ${x.path} ${x.status}`), ["POST /agents 200", `DELETE /agents/${encodeURIComponent("wire:1")} 200`]);
-  assert.equal(c.mixerCalls[0].body.id, "wire:1");
-  assert.equal(c.mixerCalls[0].body.set, "cleaned");
-  assert.equal(Object.keys(c.mixerCalls[0].body.coefficients).length, 5);
+  // (GET /health: the pole-set signature checks)
+  const calls = c.mixerCalls.filter((x) => x.path !== "/health");
+  assert.deepEqual(calls.map((x) => `${x.method} ${x.path} ${x.status}`), ["POST /agents 200", `DELETE /agents/${encodeURIComponent("wire:1")} 200`]);
+  assert.equal(calls[0].body.id, "wire:1");
+  assert.equal(calls[0].body.set, "cleaned");
+  assert.equal(Object.keys(calls[0].body.coefficients).length, 5);
 });
 
 test("nothing about traits reaches the model: no trait name, value or pole in any request", () => {

@@ -200,7 +200,13 @@ export interface StateResponse {
   /** "mock" = traits are recorded but do NOT affect behaviour or prompts; "adapter" = the mixed arm's personality adapters */
   traitSource?: TraitSource;
   /** STUDY_ARM routing (agent/router.ts): the arm, lives being routed, and lives still waiting for their adapter. Absent without an arm. */
-  study?: { arm: "mixed" | "control" | null; open: number; pending: { lifeId: string; attempts: number; lastError: string | null }[] };
+  study?: {
+    arm: "mixed" | "control" | null; open: number; pending: { lifeId: string; attempts: number; lastError: string | null }[];
+    /** lives whose adapter failed permanently (400 / 422 / a pole set changed in the run): held, will starve; alerted at once */
+    failed: { lifeId: string; error: string | null }[];
+    /** genome checks (population.ts checkGenomes) */
+    genomeProblems: { lifeId: string; problem: string }[];
+  };
   now: number;
   agents: AgentView[];
   players: PlayerView[];
@@ -430,6 +436,8 @@ export interface LifeGenome {
   params: { founders: string; founderSd: number; wMother: number; wCiv: number; mutationSd: number; noiseSd: number; clip: number; clipGenotype: boolean; adultAge: number; runSeed: number };
   /** ms epoch */
   drawnAt: number;
+  /** kind "no-mother" only: why ("mother-unknown": no record of her; "mother-without-genotype": her record has none). Announced as a system event */
+  fallback?: "mother-unknown" | "mother-without-genotype" | null;
 }
 
 /** A life's personality adapter (STUDY_ARM; agent/router.ts). */

@@ -20,9 +20,14 @@
 //   503 transient   vLLM unreachable or starting: retry (the mixer keeps the agent)      -> retried, turns held
 //   409             same id with another genome, or the pole files changed ("stale")     -> DELETE, POST again (logged "rebuild")
 //   400 / 422       bad request / vLLM rejected the adapter (permanent)                  -> no retry: alert, the life stays held
+// The pole set is frozen for a run: the mixer's pole-file signature (GET /health pole_sets[set].signature) is
+// recorded at the run's first registration (RouterDeps.poleFile) and checked before every registration and
+// every 409 rebuild; a different signature is a permanent failure (no adapter from other pole files). A life
+// whose adapter fails permanently is held for good and will starve: alerted at once, listed in summary().failed.
 // No answer, a timeout or a 5xx without "transient": false (a proxy error) counts as transient.
 // DELETE /agents/<id>; GET /agents (rows carry "stale" and "load_error"); GET /health. Bearer MIXER_API_KEY.
 
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import type { LifeAdapter, LifeRecord } from "../api-types.ts";
 import { poleCoefficients } from "../traits.ts";
 import type { Pod, StudyArm } from "./pods.ts";
@@ -66,6 +71,8 @@ export interface RouterDeps {
   event?(text: string, data?: Record<string, unknown>): void;
   fetch?: typeof fetch;
   now?: () => number;
+  /** where the run's pole-set signatures are kept ({pod: {set: signature}}), so a restart keeps checking against the run's start */
+  poleFile?: string | null;
 }
 
 /** A live life's routing: the route once known, and a way to wait for it. */
@@ -165,6 +172,8 @@ interface Entry {
   resolve: (r: LifeRoute | null) => void;
   /** the life ended (death) or the router stopped: background work stops */
   closed: boolean;
+  /** a permanent failure: held for good */
+  failed?: string;
 }
 
 export class LifeRouter {
@@ -174,9 +183,57 @@ export class LifeRouter {
   private readonly now: () => number;
   /** mixer row problems already reported (reconcile) */
   private reported = new Set<string>();
+  /** the run's pole-set signatures: pod -> set -> signature */
+  private poles: Record<string, Record<string, string>> = {};
+
+  private loadPoles() {
+    const f = this.deps.poleFile;
+    if (!f || !existsSync(f)) return;
+    try {
+      this.poles = JSON.parse(readFileSync(f, "utf8"));
+    } catch (err) {
+      console.error("router: unreadable pole file", f, err);
+    }
+  }
+
+  /** the mixer's current signature of a pole set, or null if it doesn't say (set not loaded yet, old mixer, down) */
+  private async poleSignature(pod: Pod, set: string): Promise<string | null> {
+    try {
+      const h = await this.client(pod).health();
+      const sig = (h as { pole_sets?: Record<string, { signature?: unknown }> })?.pole_sets?.[set]?.signature;
+      return typeof sig === "string" && sig ? sig : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** null = fine; else why the pod's pole set is not the one this run started with */
+  private async poleDrift(pod: Pod, set: string): Promise<string | null> {
+    const want = this.poles[pod.name]?.[set];
+    if (!want) return null;
+    const now = await this.poleSignature(pod, set);
+    return now && now !== want ? `pole set "${set}" on ${pod.name} changed since the run started (signature ${want} -> ${now}); not building adapters from other pole files` : null;
+  }
+
+  /** record the pole set's signature at the run's first registration on this pod */
+  private async recordPoles(pod: Pod, set: string, lifeId: string) {
+    if (this.poles[pod.name]?.[set]) return;
+    const sig = await this.poleSignature(pod, set);
+    if (!sig) return;
+    (this.poles[pod.name] ??= {})[set] = sig;
+    this.log("pole-set-recorded", lifeId, { pod: pod.name, set, signature: sig });
+    if (this.deps.poleFile) {
+      try {
+        writeFileSync(this.deps.poleFile, JSON.stringify(this.poles));
+      } catch (err) {
+        console.error("router: pole file write failed", err);
+      }
+    }
+  }
 
   constructor(readonly cfg: RouterConfig, private deps: RouterDeps) {
     this.now = deps.now ?? Date.now;
+    this.loadPoles();
     if (cfg.studyArm === "mixed" && !cfg.pods.pods.some((p) => p.mixer)) {
       throw new Error("STUDY_ARM=mixed needs a mixer: set MIXER_URL, or \"mixer\" on the pods in LLM_PODS");
     }
@@ -251,8 +308,11 @@ export class LifeRouter {
       if (this.stopped) return null;
       if (this.now() - t0 >= this.cfg.motherWaitMs) {
         const r = this.deps.lives.ensureGenome(lifeId, true);
-        this.log("genome-without-mother", lifeId, { motherPlayerId: l.motherPlayerId, waitedMs: this.now() - t0 });
-        this.deps.event?.(`${lifeId}: mother's record never arrived; genome drawn without her`, { lifeId, genomeWithoutMother: true });
+        const why = r?.genome?.fallback ?? "mother-unknown";
+        this.log("genome-without-mother", lifeId, { motherPlayerId: l.motherPlayerId, motherLifeId: l.motherLifeId, reason: why, waitedMs: this.now() - t0 });
+        const text = `GENOME: ${lifeId} drawn WITHOUT its mother's genotype (${why === "mother-unknown" ? "her record never arrived" : "her record has no genotype"}) after ${Math.round((this.now() - t0) / 1000)} s; kind "no-mother" in genomes.jsonl`;
+        console.error(text);
+        this.deps.event?.(text, { lifeId, genomeWithoutMother: true, reason: why });
         return r;
       }
       // a mother's record can arrive a moment after her baby's (LifeBook.relinkOrphans draws it then)
@@ -318,6 +378,8 @@ export class LifeRouter {
       attempt++;
       const t0 = this.now();
       try {
+        const drift = await this.poleDrift(pod, set);
+        if (drift) return this.fail(e, podName, attempt, drift);
         const r = await this.client(pod).register(e.lifeId, coefficients, set);
         const model = typeof r?.model === "string" ? r.model : "";
         if (!model || model === "base" || model === this.cfg.llmModel) {
@@ -330,6 +392,7 @@ export class LifeRouter {
         }
         const route = this.routeOn(pod, model);
         this.deps.lives.setAdapter(e.lifeId, { arm, status: "ready", model, registeredAt: this.now(), attempts: attempt, lastError: null });
+        await this.recordPoles(pod, set, e.lifeId);
         this.deps.lives.flush?.();
         this.log("registered", e.lifeId, { pod: podName, model, coefficients, set, attempts: attempt, ms: this.now() - t0, response: r });
         if (announced) this.deps.event?.(`adapter for ${e.lifeId} registered after ${attempt} attempts`, { lifeId: e.lifeId, adapterRecovered: true });
@@ -343,6 +406,8 @@ export class LifeRouter {
         this.log("register-failed", e.lifeId, { pod: podName, attempts: attempt, status: me.status, transient: me.transient, error: msg, ms: this.now() - t0 });
         console.error(`router: registering ${e.lifeId} on ${pod.name} failed (attempt ${attempt}): ${msg}`);
         if (me.status === 409 && rebuilds < MAX_REBUILDS) {
+          const drift409 = await this.poleDrift(pod, set);
+          if (drift409) return this.fail(e, podName, attempt, `409 not rebuilt: ${drift409}`);
           // the mixer holds this id with another genome, or its pole files changed since ("stale"): rebuild it
           rebuilds++;
           let deleted: unknown = null;
@@ -367,10 +432,11 @@ export class LifeRouter {
 
   /** a permanent failure (400 / 422, or coefficients the mixer would refuse): no retries; the life stays held */
   private fail(e: Entry, pod: string | null, attempts: number, msg: string) {
+    e.failed = msg;
     this.deps.lives.setAdapter(e.lifeId, { arm: "mixed", status: "failed", attempts, lastError: msg });
     this.deps.lives.flush?.();
     this.log("failed", e.lifeId, { pod, attempts, error: msg });
-    const text = `adapter for ${e.lifeId} FAILED permanently: ${msg}; the life is held (never played on the base model)`;
+    const text = `ALERT: adapter for ${e.lifeId} FAILED permanently: ${msg}; the life is held for good (never played on the base model) and will starve`;
     console.error(`router: ${text}`);
     this.deps.event?.(text, { lifeId: e.lifeId, adapterError: true, permanent: true });
     e.resolve(null);
@@ -454,19 +520,21 @@ export class LifeRouter {
     return n;
   }
 
-  /** for /api/state: lives waiting for an adapter, and the arm */
-  summary(): { arm: StudyArm | null; open: number; pending: { lifeId: string; attempts: number; lastError: string | null }[] } {
+  /** for /api/state: lives waiting for an adapter, lives whose adapter failed for good, and the arm */
+  summary(): { arm: StudyArm | null; open: number; pending: { lifeId: string; attempts: number; lastError: string | null }[]; failed: { lifeId: string; error: string | null }[] } {
     const pending: { lifeId: string; attempts: number; lastError: string | null }[] = [];
+    const failed: { lifeId: string; error: string | null }[] = [];
     let open = 0;
     for (const e of this.entries.values()) {
       if (e.closed) continue;
       open++;
-      if (!e.route) {
+      if (e.failed) failed.push({ lifeId: e.lifeId, error: e.failed });
+      else if (!e.route) {
         const a = this.deps.lives.get(e.lifeId)?.adapter;
         pending.push({ lifeId: e.lifeId, attempts: a?.attempts ?? 0, lastError: a?.lastError ?? null });
       }
     }
-    return { arm: this.cfg.studyArm, open, pending };
+    return { arm: this.cfg.studyArm, open, pending, failed };
   }
 
   stop() {

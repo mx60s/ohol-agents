@@ -374,13 +374,94 @@ test("409 stale (pole files changed): DELETE, POST again, logged as a rebuild; s
     const r2 = s.router({ pods: parsePods(undefined, "http://llm/v1", mixer.url) });
     const again = await r2.open("run1:10")!.wait(1000);
     assert.equal(again!.model, first!.model);
-    assert.deepEqual(mixer.calls.map((c) => `${c.method} ${c.status}`).slice(-4), ["GET 200", "POST 409", "DELETE 200", "POST 200"]);
+    assert.deepEqual(mixer.calls.filter((c) => c.path !== "/health").map((c) => `${c.method} ${c.status}`).slice(-4), ["GET 200", "POST 409", "DELETE 200", "POST 200"]);
     assert.ok(s.written.some((w) => w.kind === "rebuild"));
     assert.equal(mixer.registry.get("run1:10")!.stale, undefined);
     r.stop();
     r2.stop();
   } finally {
     await mixer.close();
+    s.cleanup();
+  }
+});
+
+test("the pole set is frozen for the run: a changed signature fails new registrations and refuses a 409 rebuild, with an alert", async () => {
+  const s = setup();
+  const mixer = await startFakeMixer();
+  const poleFile = path.join(s.dir, "poles.json");
+  try {
+    const mk = () => new LifeRouter(
+      { studyArm: "mixed", llmModel: "base-model", pods: parsePods(undefined, "http://llm/v1", mixer.url), mixerApiKey: "", mixerSet: "cleaned", mixerTimeoutMs: 2000, mixerRetryMaxMs: 40, motherWaitMs: 200, mixerRetryBaseMs: 5 },
+      { lives: s.lives, write: (r) => s.written.push(r), event: (t) => s.events.push(t), now: () => s.f.t, poleFile },
+    );
+    const r = mk();
+    s.lives.handle("run1", s.runDir, s.f.eve("a01", 10));
+    assert.ok(await r.open("run1:10")!.wait(1000));
+    assert.ok(s.written.some((w) => w.kind === "pole-set-recorded" && w.signature === "sig-1"));
+    mixer.setPoleSignature("sig-2");
+    // a new birth: refused, held for good, alerted
+    s.lives.handle("run1", s.runDir, s.f.eve("a02", 11));
+    assert.equal(await r.open("run1:11")!.wait(500), null);
+    assert.equal(s.lives.get("run1:11")!.adapter!.status, "failed");
+    assert.deepEqual(r.summary().failed.map((x) => x.lifeId), ["run1:11"]);
+    assert.ok(s.events.some((e) => /^ALERT: adapter for run1:11 FAILED permanently: pole set/.test(e)));
+    // a restarted service (pole file kept) re-opens run1:10: the mixer answers 409 stale, and it is not rebuilt
+    const deletes = () => mixer.calls.filter((c) => c.method === "DELETE").length;
+    const before = deletes();
+    const r2 = mk();
+    assert.equal(await r2.open("run1:10")!.wait(500), null);
+    assert.equal(deletes(), before, "no DELETE: not rebuilt from other pole files");
+    assert.match(s.lives.get("run1:10")!.adapter!.lastError!, /changed since the run started/);
+    r.stop();
+    r2.stop();
+  } finally {
+    await mixer.close();
+    s.cleanup();
+  }
+});
+
+test("founders always get distinct simplex vertices, even two recorded in the same millisecond", () => {
+  const s = setup();
+  try {
+    // the second Eve's lifeId sorts before the first's and both have the same birth time
+    const e1 = s.f.eve("a01", 20);
+    const e2 = { ...s.f.eve("a02", 3), t: e1.t };
+    s.lives.handle("run1", s.runDir, e1);
+    s.lives.handle("run1", s.runDir, e2);
+    for (let i = 0; i < 4; i++) s.lives.handle("run1", s.runDir, s.f.eve(`a1${i}`, 30 + i));
+    const v = ["run1:20", "run1:3", "run1:30", "run1:31", "run1:32", "run1:33"].map((id) => s.lives.get(id)!.genome!.founderVertex);
+    assert.deepEqual([...v].sort(), [0, 1, 2, 3, 4, 5]);
+    assert.deepEqual(s.lives.genomeProblems("run1", 60_000), []);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test("a child whose mother's record has no genotype is held, not drawn at random; after the wait it is drawn as a distinct, announced row", async () => {
+  const s = setup();
+  try {
+    s.lives.handle("run1", s.runDir, s.f.eve("a01", 10));
+    // the mother's genome is missing (e.g. a record from before genomes)
+    const mom = s.lives.book.get("run1:10")!;
+    mom.genome = null;
+    mom.traits = null;
+    s.lives.handle("run1", s.runDir, s.f.child("a02", 11, 10));
+    assert.equal(s.lives.get("run1:11")!.genome, null, "held");
+    s.f.wait(120_000);
+    assert.ok(s.lives.genomeProblems("run1", 90_000).some((p) => p.lifeId === "run1:11" && p.problem === "no genome yet"));
+    const r = s.router({ studyArm: "control" });
+    r.open("run1:11");
+    for (let i = 0; i < 100 && !s.lives.get("run1:11")!.genome; i++) {
+      s.f.wait(50);
+      await new Promise((x) => setTimeout(x, 10));
+    }
+    const g = s.lives.get("run1:11")!.genome!;
+    assert.equal(g.kind, "no-mother");
+    assert.equal(g.fallback, "mother-without-genotype");
+    assert.ok(s.events.some((e) => /^GENOME: run1:11 drawn WITHOUT its mother's genotype \(her record has no genotype\)/.test(e)));
+    assert.ok(s.lives.genomeProblems("run1", 90_000).some((p) => p.lifeId === "run1:11" && /without its mother's genotype \(mother-without-genotype\)/.test(p.problem)));
+    r.stop();
+  } finally {
     s.cleanup();
   }
 });
