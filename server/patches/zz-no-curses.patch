@@ -1,0 +1,112 @@
+MTS patch: no cursing (setting mtsNoCurses, default 0 = stock). Applies
+after the other patches (name order; hence the zz- prefix).
+
+Stock OHOL lets a player say "CURSE YOU", "CURSE <NAME>" (or the baby
+phrase, if allowed), in their own language or another family's. With
+personal curses (usePersonalCurses=1) a login cursed by someone near every
+mother's spot is born as a cursed Eve in Donkeytown; with the older score
+system (usePersonalCurses=0) a login whose curse score reaches
+curseThreshold becomes cursed and is born only to cursed mothers, as a
+Donkeytown Eve when there are none; and a login that cursed the only
+fertile woman alive becomes an Eve. A fresh login starts with a curse token,
+so settings alone can't stop the first curse.
+
+With mtsNoCurses=1 (read on every use):
+- makePlayerSay recognises no curse: no curse name, no YOU or baby
+  shortcut, no other-language curse. Nothing is recorded (cursePlayer,
+  setDBCurse, spendCurseToken are never reached) and the line is plain
+  speech.
+- processLoggedInPlayer: every login has curse level 0 (whatever the old
+  score or a curse server says), the personal-curse birth-location tests
+  are skipped (usePersonalCurses treated as 0), and mothers this login once
+  cursed are not avoided (neither in the choice among mothers nor in the
+  "only fertile mom is cursed" case). So no login is curse-blocked
+  (numBirthLocationsCurseBlocked stays 0), nobody goes to Donkeytown for
+  curses, and no Eve comes from a curse.
+
+diff --git a/server/server.cpp b/server/server.cpp
+index 3fca476..28c9741 100644
+--- a/server/server.cpp
++++ b/server/server.cpp
+@@ -6677,6 +6677,14 @@ static char isAccountUntrusted( LiveObject *inPlayerObject ) {
+ char *isCurseNamingSay( char *inSaidString );
+ 
+ 
++// MTS patch (zz-no-curses.patch): with mtsNoCurses=1 nobody can curse or
++// be cursed: curse phrases are plain speech, nothing is recorded, and the
++// mother search ignores curses. Read on every use.
++static char mtsNoCurses() {
++    return SettingsManager::getIntSetting( "mtsNoCurses", 0 ) == 1;
++    }
++
++
+ static void makePlayerSay( LiveObject *inPlayer, char *inToSay ) {    
+                         
+     if( inPlayer->lastSay != NULL ) {
+@@ -6688,15 +6696,19 @@ static void makePlayerSay( LiveObject *inPlayer, char *inToSay ) {
+ 
+     char isCurse = false;
+ 
+-    char *cursedName = isCurseNamingSay( inToSay );
++    // MTS patch: no curse is ever recognised with mtsNoCurses=1
++
++    char noCurses = mtsNoCurses();
++
++    char *cursedName = noCurses ? NULL : isCurseNamingSay( inToSay );
+ 
+     char isYouShortcut = false;
+     char isBabyShortcut = false;
+-    if( strcmp( inToSay, curseYouPhrase ) == 0 ) {
++    if( ! noCurses && strcmp( inToSay, curseYouPhrase ) == 0 ) {
+         isYouShortcut = true;
+         }
+     
+-    if( strcmp( inToSay, curseBabyPhrase ) == 0
++    if( ! noCurses && strcmp( inToSay, curseBabyPhrase ) == 0
+         &&
+         SettingsManager::getIntSetting( "allowBabyCursing", 0 ) ) {
+         
+@@ -6739,7 +6751,7 @@ static void makePlayerSay( LiveObject *inPlayer, char *inToSay ) {
+     int curseDistance = SettingsManager::getIntSetting( "curseDistance", 200 );
+     
+         
+-    if( cursedName == NULL &&
++    if( cursedName == NULL && ! noCurses &&
+         players.size() >= minActivePlayersForLanguages ) {
+         
+         // consider cursing in other languages
+@@ -9873,6 +9885,16 @@ int processLoggedInPlayer( int inAllowOrForceReconnect,
+     usePersonalCurses = SettingsManager::getIntSetting( "usePersonalCurses",
+                                                         0 );
+ 
++    // MTS patch: with mtsNoCurses=1 no login is cursed (old curse score or
++    // personal curses), and the personal-curse birth tests are skipped
++    char noCurses = mtsNoCurses();
++    if( noCurses ) {
++        inCurseStatus.curseLevel = 0;
++        inCurseStatus.excessPoints = 0;
++        usePersonalCurses = 0;
++        }
++
++
+     char special = isAccountSpecial( inEmail );
+     
+     if( usePersonalCurses ) {
+@@ -10654,7 +10676,7 @@ int processLoggedInPlayer( int inAllowOrForceReconnect,
+         for( int i=0; i<parentChoices.size(); i++ ) {
+             LiveObject *mom = parentChoices.getElementDirect( i );
+             
+-            if( isCursed( newObject.email, mom->email ) ) {
++            if( ! noCurses && isCursed( newObject.email, mom->email ) ) {
+                 parentChoices.deleteElement( i );
+                 i--;
+                 }
+@@ -10670,7 +10692,7 @@ int processLoggedInPlayer( int inAllowOrForceReconnect,
+         // make sure WE don't have THEM curse blocked
+         LiveObject *mom = parentChoices.getElementDirect( 0 );
+         
+-        if( isCursed( newObject.email, mom->email ) ) {
++        if( ! noCurses && isCursed( newObject.email, mom->email ) ) {
+             AppLog::info( 
+                 "We have only fertile mom on server curse-blocked.  "
+                 "Avoiding her, and not going to d-town, spawning new Eve" );
