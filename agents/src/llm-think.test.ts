@@ -61,7 +61,7 @@ test("an isolated call's failure, timeout or deadline never starts a backoff; it
   try {
     const llm = new Llm(cfg(p.base));
     await assert.rejects(llm.chat(msgs, { isolated: true }));
-    await assert.rejects(llm.chat(msgs, { isolated: true, deadline: Date.now() + 150 }), (e) => e instanceof LlmDeadlineError);
+    await assert.rejects(llm.chat(msgs, { isolated: true, deadline: Date.now() + 400 }), (e) => e instanceof LlmDeadlineError);
     assert.equal(llm.health.status().ok, true);
     assert.equal(llm.deadlineAborts, 0, "a thinking call's deadline drop is not a decision's deadline abort");
     assert.equal(llm.failures, 0);

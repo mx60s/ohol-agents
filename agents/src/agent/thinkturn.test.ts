@@ -333,8 +333,8 @@ test("gates: food at a quarter or less, a wound, a full cap (no cooldown charged
   const W = rig(1, [[THINK, '{"action":{"type":"jump"}}']], [[]]);
   W.games[0].world.self!.held = { id: wound, contained: [] };
   await until(W, () => W.calls.length >= 2);
-  assert.match(W.calls[0].obs, /Thinking at length \("think"\): not now: you are hurt\./);
-  assert.match(W.calls[1].obs, /think -> you are hurt; you can't settle into thought now/);
+  assert.match(W.calls[0].obs, /Thinking at length \("think"\): not now: you are wounded or sick\./);
+  assert.match(W.calls[1].obs, /think -> you are wounded or sick; you can't settle into thought now/);
   assert.equal(W.thinkCalls.length, 0);
 });
 
@@ -504,4 +504,20 @@ test("THINK_TURN=0: the decision request (messages and options) is the one witho
   };
   assert.equal(await first({ thinkTurn: false }, true), await first({}, true));
   assert.equal(await first({ thinkTurn: false }, false), await first({}, true));
+});
+
+test("a repeat of a danger known when the think started doesn't end it; the same animal closer does", async () => {
+  const R = rig(1, [[THINK, '{"action":{"type":"jump"}}']], [[{ hang: true, text: "" }]]);
+  const a = R.agents[0];
+  a.noteSalient({ reason: "a wolf is 4 tiles away to the east, at (4, 0)", urgent: true, t: Date.now(), key: "danger:wolf", d: 4 });
+  R.coord.start();
+  const end = Date.now() + 5000;
+  while (!R.thinkCalls.length && Date.now() < end) await sleep(2);
+  a.noteSalient({ reason: "a wolf is 4 tiles away to the east, at (4, 0)", urgent: true, t: Date.now(), key: "danger:wolf", d: 4 });
+  assert.ok(a.thinkingNow, "the same wolf, no closer: still thinking");
+  a.noteSalient({ reason: "a wolf is 3 tiles away to the east, at (3, 0)", urgent: true, t: Date.now(), key: "danger:wolf", d: 3 });
+  assert.equal(a.thinkingNow, false, "closer: out");
+  while (R.calls.length < 2 && Date.now() < end) await sleep(5);
+  await R.coord.stop();
+  assert.match(R.calls[1].obs, /think -> interrupted after 1 turn: a wolf is 3 tiles away/);
 });

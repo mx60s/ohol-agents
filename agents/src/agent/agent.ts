@@ -1110,10 +1110,11 @@ export class Agent implements TurnAgent<TurnPlan> {
     return w.foodCapacity > 0 && w.food <= Math.floor(w.foodCapacity * 0.25);
   }
 
-  /** wounded (a wound kills in 60 game s unless treated) or dying: no thinking turn */
+  /** wounded (a wound kills in 60 game s unless treated), sick, or dying: no thinking turn */
   private tooHurtToThink(): boolean {
     const me = this.world!.self!;
-    return me.dying || this.gd.condition(me.held.id)?.kind === "wound";
+    const c = this.gd.condition(me.held.id)?.kind;
+    return me.dying || c === "wound" || c === "sickness";
   }
 
   /** the observation's "not now" line when "think" is offered but not possible this turn (null: possible, or a child under 3) */

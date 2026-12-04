@@ -167,7 +167,7 @@ for returning thinkers' calls, each until `THINK_DEADLINE_S` (120, at most `TURN
 (then dropped), and applies them; slow thinking costs wall time only, recorded per think and per turn. Its reply sets only
 `goal`, `remember` (at most `THINK_REMEMBER_MAX`, 2) and a thought; nothing else is done. Once per
 `THINK_COOLDOWN_TURNS` (25) rounds per agent, counted in game time so it survives a restart. Not under age 3, nor with
-food at a quarter or less, nor wounded; when it is not possible the observation says so in one line. Every urgent
+food at a quarter or less, nor wounded or sick; when it is not possible the observation says so in one line. Every urgent
 event ends it at once (the call is aborted, nothing kept). `THINK_MAX_CONCURRENT` 0 = no cap: each agent either
 decides or thinks, so there are never more streams than agents. Thinking calls never touch the shared provider health
 (no backoff, no outage clock, no hold, not in the cut alarm). Others see a thinker in their PEOPLE list as "standing
