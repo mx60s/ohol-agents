@@ -2,6 +2,7 @@
 // the agents, flags the lives alive during the outage, and the run resumes by
 // itself when the provider recovers. No game, no paid calls.
 import { test } from "node:test";
+import { legacyGenome } from "./test-helpers.ts";
 import assert from "node:assert/strict";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -44,7 +45,7 @@ test("provider down (402) past LLM_OUTAGE_PAUSE_S: paused with a reason, agents 
     let now = 1_800_000_000_000;
     const health = new LlmHealth(() => now);
     const cfg: Config = { ...config, logDir: dir, runId: "o", llmBaseUrl: p.base, llmApiKey: "k", llmModel: "m", narratorIntervalMs: 0, llmOutagePauseMs: 60_000, continuous: true };
-    const lives = new LifeStore({ logDir: dir, dims: ["x"], mutationSd: 0.1, traitSource: "mock", now: () => now });
+    const lives = new LifeStore({ logDir: dir, genome: legacyGenome(["x"], 0.1, 1), traitSource: "mock", now: () => now });
     const log = new EventLog(dir, "o");
     lives.attach(log, "o");
     const pop = new Population(cfg, {} as GameData, log, { llmHealth: health, lives, onOutage: (from, to) => lives.markOutage("o", from, to) });

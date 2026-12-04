@@ -2,6 +2,7 @@
 // against the real LoginScheduler, the request to the supervisor, and the
 // "world regenerated" handoff through the new-run flag.
 import { test } from "node:test";
+import { legacyGenome } from "./test-helpers.ts";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -216,7 +217,7 @@ test("RunController: after a regeneration the fresh run says so in its events; t
     a.lives.handle(oldId, a.log.dir, ev.death("a01", 10));
     assert.deepEqual(a.lives.runPopulation(oldId), { total: 1, living: 0 });
     a.shutdown();
-    const before = new LifeStore({ logDir: dir, dims: cfg.traitDims, mutationSd: 0.15, traitSource: "mock", rng: seededRng(1) });
+    const before = new LifeStore({ logDir: dir, genome: legacyGenome(cfg.traitDims, 0.15, 1), traitSource: "mock" });
     before.load();
     const oldLife = JSON.stringify(before.get(`${oldId}:10`));
 

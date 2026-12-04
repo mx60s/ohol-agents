@@ -1,6 +1,7 @@
 // Tester mode (TESTER_GOALS, tester.ts): family task assignment by founding order,
 // the TEST TASK observation line, the reply format's "issue", issue logging.
 import { test } from "node:test";
+import { legacyGenome } from "../test-helpers.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -48,7 +49,7 @@ test("taskFor: round-robin by founding position; none without goals or a positio
 });
 
 test("founderIndex: the run's Eves in founding order, descendants inherit, other runs and orphans don't count", () => {
-  const b = new LifeBook({ dims: ["a"], mutationSd: 0.15, traitSource: "mock", rng: seededRng(1) });
+  const b = new LifeBook({ genome: legacyGenome(["a"], 0.15, 1), traitSource: "mock" });
   const f = new FakeEvents();
   b.apply("old", f.eve("a09", 5)); // another run's Eve
   for (const [i, pid] of [10, 11, 12, 13].entries()) b.apply("r", f.eve(`a0${i}`, pid));
@@ -69,7 +70,7 @@ test("founderIndex: the run's Eves in founding order, descendants inherit, other
 test("founderIndex: the same after a restart (LifeStore reload)", () => {
   const dir = mkdtempSync(path.join(tmpdir(), "tester-"));
   const f = new FakeEvents();
-  const mk = () => new LifeStore({ logDir: dir, dims: ["a"], mutationSd: 0.15, traitSource: "mock", rng: seededRng(1), now: () => f.t });
+  const mk = () => new LifeStore({ logDir: dir, genome: legacyGenome(["a"], 0.15, 1), traitSource: "mock", now: () => f.t });
   try {
     const runDir = path.join(dir, "r-2026");
     const a = mk();

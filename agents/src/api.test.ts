@@ -1,5 +1,6 @@
 // API endpoints against an in-process server with fake data.
 import { test, before, after } from "node:test";
+import { legacyGenome } from "./test-helpers.ts";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -24,7 +25,7 @@ let base: string;
 before(async () => {
   dir = mkdtempSync(path.join(tmpdir(), "api-"));
   const f = new FakeEvents();
-  const lives = new LifeStore({ logDir: dir, dims: ["openness", "neuroticism"], mutationSd: 0.15, traitSource: "mock", rng: seededRng(5), now: () => f.t });
+  const lives = new LifeStore({ logDir: dir, genome: legacyGenome(["openness", "neuroticism"], 0.15, 5), traitSource: "mock", now: () => f.t });
   lives.load();
   const runDir = path.join(dir, "run1-x");
   lives.handle("run1", runDir, f.eve("a01", 10));

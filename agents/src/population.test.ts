@@ -137,8 +137,10 @@ test("config: CONTINUOUS=1 turns spend caps off by default; explicit values stil
   };
   // .env files could override unset vars; pass explicit empties where it matters
   assert.deepEqual(read({ CONTINUOUS: "1", MAX_COST_USD: "", DAILY_COST_USD: "" }), {
-    c: true, max: 0, daily: 0, dims: ["openness", "conscientiousness", "extraversion", "agreeableness", "neuroticism"],
+    c: true, max: 0, daily: 0, dims: ["O", "C", "E", "A", "N"],
   });
+  // the older mock mechanism's names come back with TRAIT_MODEL=legacy
+  assert.deepEqual(read({ TRAIT_MODEL: "legacy" }).dims, ["openness", "conscientiousness", "extraversion", "agreeableness", "neuroticism"]);
   assert.equal(read({ CONTINUOUS: "0", MAX_COST_USD: "" }).max, 10);
   const explicit = read({ CONTINUOUS: "1", MAX_COST_USD: "25", DAILY_COST_USD: "40", TRAIT_DIMS: "x,y" });
   assert.deepEqual([explicit.max, explicit.daily, explicit.dims], [25, 40, ["x", "y"]]);

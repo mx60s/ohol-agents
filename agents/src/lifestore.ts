@@ -12,17 +12,18 @@
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import type { LifeLogResponse, LifeRecord, LineageRecord, DeathRecord, RunEvent, TraitSource } from "./api-types.ts";
+import type { LifeAdapter, LifeLogResponse, LifeRecord, LineageRecord, DeathRecord, RunEvent, TraitSource } from "./api-types.ts";
 import { LifeBook, computeLineages, possiblyAlive, toDeath, toRecord, type LifeCore } from "./lives.ts";
-import type { Rng } from "./traits.ts";
+import { genomeParamsFromEnv, type GenomeParams } from "./traits.ts";
 import { firstNameKey, surnameOf } from "./agent/naming.ts";
 
 export interface LifeStoreOptions {
   logDir: string;
-  dims: string[];
-  mutationSd: number;
+  /** genome settings (default: the study preset) */
+  genome?: GenomeParams;
   traitSource: TraitSource;
-  rng?: Rng;
+  /** the run's living adults by lifeId, ages from the game (LifeBookOptions.livingAdults); set later by the population */
+  livingAdults?: (runId: string) => string[] | null;
   now?: () => number;
   /** game clock slowdown k stamped on new lives (default config.timeScale) */
   timeScale?: number;
@@ -54,10 +55,15 @@ export class LifeStore {
     this.logDir = path.resolve(opts.logDir);
     this.dir = path.join(this.logDir, "research");
     mkdirSync(this.dir, { recursive: true });
-    this.dims = opts.dims;
+    const genome = opts.genome ?? genomeParamsFromEnv({});
+    this.dims = genome.traits;
     this.traitSource = opts.traitSource;
     this.now = opts.now ?? Date.now;
-    this.book = new LifeBook({ dims: opts.dims, mutationSd: opts.mutationSd, traitSource: opts.traitSource, rng: opts.rng ?? Math.random, timeScale: opts.timeScale, gameClockLags: opts.gameClockLags });
+    this.book = new LifeBook({
+      genome, traitSource: opts.traitSource, now: this.now, timeScale: opts.timeScale, gameClockLags: opts.gameClockLags,
+      livingAdults: (runId) => this.livingAdults?.(runId) ?? null,
+    });
+    this.livingAdults = opts.livingAdults ?? null;
   }
 
   private get snapshotFile() {
@@ -139,13 +145,66 @@ export class LifeStore {
     this.snapshot();
   }
 
+  /** the run's living adults with ages from the game (set by the population; null = estimate from records) */
+  livingAdults: ((runId: string) => string[] | null) | null = null;
+  /** run dir of each run attached in this process (for the genomes log) */
+  private runDirs = new Map<string, string>();
+
   /** Follow a run's event stream. */
   attach(log: EventSource, runId: string) {
+    this.runDirs.set(runId, log.dir);
     log.on("event", (e) => this.handle(runId, log.dir, e));
+  }
+
+  /**
+   * The life's genome, drawn now if it is still missing (a baby whose mother's record never arrived:
+   * then it is drawn as a child of an unknown mother). Null for an unknown life.
+   */
+  ensureGenome(lifeId: string, noMother = false): LifeRecord | null {
+    const l = this.book.get(lifeId);
+    if (!l) return null;
+    if (!l.genome && this.book.drawGenomeOf(l, this.now(), noMother)) {
+      this.dirty.add(l.lifeId);
+      this.logDrawn(this.runDirs.get(l.runId) ?? null);
+      this.flush();
+    }
+    return toRecord(l);
+  }
+
+  /** Update a life's adapter record (agent/router.ts) and persist it. */
+  setAdapter(lifeId: string, patch: Partial<LifeAdapter> & Pick<LifeAdapter, "arm">): LifeAdapter | null {
+    const l = this.book.get(lifeId);
+    if (!l) return null;
+    const base: LifeAdapter = {
+      arm: patch.arm, coefficients: {}, set: "", pod: null, model: null, status: "pending", registeredAt: null, releasedAt: null, attempts: 0,
+      lastError: null, heldTurns: 0,
+    };
+    l.adapter = { ...base, ...(l.adapter ?? {}), ...patch };
+    l.updatedAt = Math.max(l.updatedAt, this.now());
+    this.dirty.add(l.lifeId);
+    return l.adapter;
+  }
+
+  /** append newly drawn genomes to <run dir>/genomes.jsonl (docs/data-format.md "Genomes") */
+  private logDrawn(runDir: string | null) {
+    for (const l of this.book.takeDrawn()) {
+      const dir = this.runDirs.get(l.runId) ?? runDir;
+      if (!dir || !l.genome) continue;
+      try {
+        mkdirSync(dir, { recursive: true });
+        appendFileSync(path.join(dir, "genomes.jsonl"), JSON.stringify({
+          t: l.genome.drawnAt, lifeId: l.lifeId, runId: l.runId, agentId: l.agentId, playerId: l.playerId, generation: l.generation,
+          traitSource: l.traitSource, ...l.genome,
+        }) + "\n");
+      } catch (e) {
+        console.error("genomes log write failed", e);
+      }
+    }
   }
 
   handle(runId: string, runDir: string, ev: RunEvent) {
     const r = this.book.apply(runId, ev);
+    this.logDrawn(runDir);
     if (!r.life) return;
     if (r.created) {
       // "<runId>.<n>:<pid>" (a recycled player id) gets its own file: "<pid>-<n>.jsonl"

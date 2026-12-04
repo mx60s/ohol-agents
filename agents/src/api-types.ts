@@ -197,8 +197,10 @@ export interface StateResponse {
   control?: { open: boolean; totalCostUsd: number; maxTotalCostUsd: number };
   /** trait dimension names, in order (config TRAIT_DIMS) */
   traitDims?: string[];
-  /** "mock" = traits are assigned and inherited but do NOT affect behaviour or prompts */
+  /** "mock" = traits are recorded but do NOT affect behaviour or prompts; "adapter" = the mixed arm's personality adapters */
   traitSource?: TraitSource;
+  /** STUDY_ARM routing (agent/router.ts): the arm, lives being routed, and lives still waiting for their adapter. Absent without an arm. */
+  study?: { arm: "mixed" | "control" | null; open: number; pending: { lifeId: string; attempts: number; lastError: string | null }[] };
   now: number;
   agents: AgentView[];
   players: PlayerView[];
@@ -389,18 +391,68 @@ export interface RunEvent {
 // ---------------------------------------------------------------------------
 // Research data: lives, lineages, traits.
 //
-// TRAITS ARE MOCK DATA while traitSource is "mock": they are sampled and
-// inherited exactly as the study design says, but nothing steers the agents
-// with them. They have no effect on agent behaviour or prompts.
-//
-// Sampling: an Eve (or a child whose mother isn't one of our agents) gets each
-// dimension ~ N(0, 1), clipped to +-2.5. A child of one of our agents gets its
-// mother's vector + N(0, TRAIT_MUTATION_SD) per dimension, clipped to +-2.5.
+// Every life gets a trait genome (traits.ts; study design §6.4-6.5): a genotype g, a per-life noise term
+// e and a trait setting p = clip(g + e), drawn at birth and logged in LifeRecord.genome. LifeRecord.traits
+// is p by trait name. Whether p reaches the model is LifeRecord.traitSource:
+//   "adapter"  STUDY_ARM=mixed: the agent's model calls go to a personality adapter built from p
+//   "mock"     anything else (STUDY_ARM=control, or no arm): p is recorded only; prompts and the model
+//              are the same for every agent
+// TRAIT_MODEL=legacy restores the older mock mechanism (an Eve ~ N(0, 1) per dimension, clipped to
+// +-2.5; a child = mother + N(0, TRAIT_MUTATION_SD)).
 // ---------------------------------------------------------------------------
 
-export type TraitSource = "mock" | "steered";
-/** dimension name -> value (roughly N(0,1), clipped to +-2.5). Names come from StateResponse.traitDims. */
+export type TraitSource = "mock" | "adapter" | "steered";
+/** dimension name -> value (the trait setting p). Names come from StateResponse.traitDims. */
 export type Traits = Record<string, number>;
+
+/** One life's genome (traits.ts drawGenome). Arrays follow `traits`. */
+export interface LifeGenome {
+  /** TRAIT_MODEL preset the settings came from ("study" | "legacy") */
+  model: string;
+  traits: string[];
+  /** founder = an Eve of the run; child = born to one of our lives; no-mother = born to someone we don't know */
+  kind: "founder" | "child" | "no-mother";
+  g: number[];
+  e: number[];
+  p: number[];
+  /** numpy.random.default_rng(seed) gives this life's draws: d standard normals (mutation), then d (noise) */
+  seed: number[];
+  /** founders: position in the run's founding order, and the simplex vertex / rotation block used */
+  founderIndex: number | null;
+  founderVertex: number | null;
+  founderBlock: number | null;
+  motherLifeId: string | null;
+  /** the mother's genotype used (children) */
+  motherG: number[] | null;
+  /** the civ mean used (children): mean g of the run's living adults at the birth, who they were, and where ages came from */
+  civ: { n: number; mean: number[]; lifeIds: string[]; source: "game" | "records" } | null;
+  /** the settings of the draw */
+  params: { founders: string; founderSd: number; wMother: number; wCiv: number; mutationSd: number; noiseSd: number; clip: number; clipGenotype: boolean; adultAge: number; runSeed: number };
+  /** ms epoch */
+  drawnAt: number;
+}
+
+/** A life's personality adapter (STUDY_ARM; agent/router.ts). */
+export interface LifeAdapter {
+  arm: "mixed" | "control";
+  /** pole coefficients sent to the mixer, exactly ({} = base model: control arm or an all-zero genome) */
+  coefficients: Record<string, number>;
+  /** the mixer's pole set ("cleaned" | "raw") */
+  set: string;
+  /** serving pod the life is pinned to (LLM_PODS name), null = the single LLM_BASE_URL */
+  pod: string | null;
+  /** model name every call of this life uses; null while not registered */
+  model: string | null;
+  /** base = no adapter (control, all-zero); pending = waiting for the mixer (retrying); ready = registered; released = deregistered */
+  status: "base" | "pending" | "ready" | "released";
+  registeredAt: number | null;
+  releasedAt: number | null;
+  /** registration attempts so far, and the last error */
+  attempts: number;
+  lastError: string | null;
+  /** model calls held back because the adapter was not ready */
+  heldTurns: number;
+}
 
 /**
  * Per-life behaviour tally, counted from the life's events, for "roles by
@@ -480,11 +532,15 @@ export interface LifeRecord {
   motherPlayerId: number | null;
   /** in-game generation (1 = Eve), as counted by the game */
   generation: number;
-  /** MOCK while traitSource is "mock" */
+  /** the trait setting p by trait name (genome.p); null until the genome is drawn */
   traits: Traits | null;
-  /** true = inherited from motherLifeId with mutation; false = sampled fresh (Eve or unknown mother) */
+  /** true = inherited from motherLifeId with mutation; false = a founder, or a child whose mother is not one of our lives */
   inherited: boolean;
   traitSource: TraitSource;
+  /** the life's genome: how it was drawn, enough to recompute it (docs/data-format.md "Genomes"); null until drawn */
+  genome?: LifeGenome | null;
+  /** the personality adapter of this life (STUDY_ARM set); null/absent without an arm */
+  adapter?: LifeAdapter | null;
   /** ms epoch */
   bornAt: number;
   /**

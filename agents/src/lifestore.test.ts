@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { legacyGenome } from "./test-helpers.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, appendFileSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,7 +13,7 @@ const DIMS = ["openness", "neuroticism"];
 function setup() {
   const dir = mkdtempSync(path.join(tmpdir(), "lifestore-"));
   const f = new FakeEvents();
-  const mk = (seed = 1) => new LifeStore({ logDir: dir, dims: DIMS, mutationSd: 0.15, traitSource: "mock", rng: seededRng(seed), now: () => f.t });
+  const mk = (seed = 1) => new LifeStore({ logDir: dir, genome: legacyGenome(DIMS, 0.15, seed), traitSource: "mock", now: () => f.t });
   return { dir, f, mk, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
@@ -198,7 +199,7 @@ test("journal append failure (disk full): records stay dirty and a torn line doe
 test("a life's time scale is persisted and survives a reload", () => {
   const { dir, f, cleanup } = setup();
   try {
-    const mk = (k: number) => new LifeStore({ logDir: dir, dims: DIMS, mutationSd: 0.15, traitSource: "mock", rng: seededRng(1), now: () => f.t, timeScale: k });
+    const mk = (k: number) => new LifeStore({ logDir: dir, genome: legacyGenome(DIMS, 0.15, 1), traitSource: "mock", now: () => f.t, timeScale: k });
     const a = mk(2);
     a.load();
     a.handle("runA", path.join(dir, "runA"), f.eve("a01", 10));

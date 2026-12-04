@@ -3,13 +3,14 @@
 //
 // A life = one character, birth to death; lifeId = `${runId}:${playerId}`, or
 // `${runId}.<n>:${playerId}` when the game server restarted and recycled the id.
-// Traits attach to a life (not to an agent slot). They are MOCK: assigned and
-// inherited per the study design but never used to steer behaviour.
+// Traits attach to a life (not to an agent slot): a genome drawn at birth (traits.ts drawGenome), from
+// the mother's genotype and the civ's living adults. Whether they reach the model is decided elsewhere
+// (agent/router.ts); this file only records them.
 
-import type { DeathRecord, LifeActivity, LifeRecord, LineageRecord, RunEvent, TraitSource, Traits } from "./api-types.ts";
+import type { DeathRecord, LifeActivity, LifeGenome, LifeRecord, LineageRecord, RunEvent, TraitSource, Traits } from "./api-types.ts";
 import { config } from "./config.ts";
 import { canonicalFlower, isKnownFlower, pickFlower, type Flower } from "./flowers.ts";
-import { inheritTraits, sampleEveTraits, type Rng } from "./traits.ts";
+import { asTraits, drawGenome, genomeParamsFromEnv, lifeSeed, meanGenome, simplexFounder, type DrawContext, type GenomeParams } from "./traits.ts";
 import { cueOfSay } from "./cues.ts";
 
 /** OHOL: one in-game year per real minute, death of old age at 60. */
@@ -177,10 +178,16 @@ function addActivity(a: LifeActivity, delta: Partial<LifeActivity>) {
 // ---------------------------------------------------------------------------
 
 export interface LifeBookOptions {
-  dims: string[];
-  mutationSd: number;
+  /** genome settings (traits.ts genomeParamsFromEnv); default: the study preset with the default seed */
+  genome?: GenomeParams;
   traitSource: TraitSource;
-  rng: Rng;
+  /**
+   * The lifeIds of the run's living adults (age >= genome.adultAge) right now, with ages from the game
+   * (population.ts); null = unknown, then ages are estimated from the records (wall time since birth).
+   */
+  livingAdults?: (runId: string) => string[] | null;
+  /** clock for genome.drawnAt (default Date.now) */
+  now?: () => number;
   /** game clock slowdown k stamped on new lives (default config.timeScale) */
   timeScale?: number;
   /**
@@ -218,6 +225,16 @@ export class LifeBook {
   private restartTimes: number[] = [];
   /** `${runId}|${agentId}` -> current lifeId */
   private slotLife = new Map<string, string>();
+
+  /** lives whose genome was drawn since the last takeDrawn() (for the genomes log) */
+  private drawnQueue: LifeCore[] = [];
+
+  /** genomes drawn since the last call */
+  takeDrawn(): LifeCore[] {
+    const q = this.drawnQueue;
+    this.drawnQueue = [];
+    return q;
+  }
 
   constructor(readonly opts: LifeBookOptions) {
     // turn clock: game time runs well behind wall time (11-15 turns of 2.4 game s per wall minute ~ 0.5x)
@@ -298,6 +315,7 @@ export class LifeBook {
       if (!mother) continue;
       const oldLineage = l.lineageId;
       l.motherLifeId = mother.lifeId;
+      if (l.genome == null && l.diedAt == null) this.drawGenomeOf(l, l.bornAt);
       if (!mother.childLifeIds.includes(l.lifeId)) mother.childLifeIds.push(l.lifeId);
       changed.add(mother);
       changed.add(l);
@@ -309,6 +327,77 @@ export class LifeBook {
       }
     }
     return [...changed];
+  }
+
+  /** genome settings in force */
+  get genomeParams(): GenomeParams {
+    return (this.opts.genome ??= genomeParamsFromEnv({}));
+  }
+
+  /**
+   * Draw a life's genome if it has none: a founder (an Eve of the run) by founding order, a child from
+   * its mother's genotype and the mean genotype of the run's living adults, else (`noMother`, or a mother
+   * whose record has no genotype) like a founder of the "normal" kind. Returns the life if it changed.
+   */
+  drawGenomeOf(l: LifeCore, t: number, noMother = false): LifeCore | null {
+    if (l.genome) return null;
+    const params = this.genomeParams;
+    const names = params.traits;
+    const mother = !noMother && l.motherLifeId ? this.lives.get(l.motherLifeId) ?? null : null;
+    const motherG = mother ? genotypeOf(mother, names) : null;
+    let ctx: DrawContext;
+    let civ: LifeGenome["civ"] = null;
+    let founder: { index: number; vertex: number | null; block: number | null } | null = null;
+    if (l.motherPlayerId == null) {
+      const index = this.founderIndex(l.runId, l.lifeId) ?? 0;
+      const s = params.founders === "simplex" ? simplexFounder(params, index) : null;
+      founder = { index, vertex: s?.vertex ?? null, block: s?.block ?? null };
+      ctx = { kind: "founder", founderIndex: index };
+    } else if (motherG) {
+      civ = this.civMean(l.runId, t, names, l.lifeId);
+      ctx = { kind: "child", motherG, civMean: civ.mean };
+    } else {
+      ctx = { kind: "no-mother" };
+    }
+    const seed = lifeSeed(params.seed, l.lifeId);
+    const draw = drawGenome(params, ctx, seed);
+    l.genome = {
+      model: params.model, traits: [...names], kind: draw.kind, g: draw.g, e: draw.e, p: draw.p, seed,
+      founderIndex: founder?.index ?? null, founderVertex: founder?.vertex ?? null, founderBlock: founder?.block ?? null,
+      motherLifeId: draw.kind === "child" ? mother!.lifeId : null, motherG: draw.kind === "child" ? motherG : null, civ,
+      params: {
+        founders: params.founders, founderSd: params.founderSd, wMother: params.wMother, wCiv: params.wCiv, mutationSd: params.mutationSd,
+        noiseSd: params.noiseSd, clip: params.clip, clipGenotype: params.clipGenotype, adultAge: params.adultAge, runSeed: params.seed,
+      },
+      drawnAt: (this.opts.now ?? Date.now)(),
+    };
+    l.traits = asTraits(names, draw.p);
+    l.inherited = draw.kind === "child";
+    this.drawnQueue.push(l);
+    l.updatedAt = Math.max(l.updatedAt, t);
+    return l;
+  }
+
+  /**
+   * Mean genotype of the run's living adults (the mother included), excluding `self`. Ages from the game
+   * when the population supplies them (livingAdults), else estimated from the records.
+   */
+  civMean(runId: string, t: number, names: string[], self?: string): NonNullable<LifeGenome["civ"]> {
+    const params = this.genomeParams;
+    const fromGame = this.opts.livingAdults?.(runId) ?? null;
+    let members: LifeCore[];
+    if (fromGame) {
+      members = fromGame.map((id) => this.lives.get(id)).filter((l): l is LifeCore => !!l && l.lifeId !== self);
+    } else {
+      members = [...this.lives.values()].filter((l) => {
+        if (l.runId !== runId || l.lifeId === self || l.bornAt > t || !possiblyAlive(l, t) || (l.diedAt != null && l.diedAt <= t)) return false;
+        const age = (l.ageAtBirth ?? 0) + (t - l.bornAt) / yearMsOf(l);
+        return age >= params.adultAge;
+      });
+    }
+    const withG = members.map((l) => ({ id: l.lifeId, g: genotypeOf(l, names) })).filter((x): x is { id: string; g: number[] } => !!x.g);
+    withG.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    return { n: withG.length, mean: meanGenome(withG.map((x) => x.g), names.length), lifeIds: withG.map((x) => x.id), source: fromGame ? "game" : "records" };
   }
 
   /** The run's current life for a player id. */
@@ -488,9 +577,6 @@ export class LifeBook {
     this.noteBirth(playerId, ev.t);
     const motherPlayerId = d.motherId == null ? null : Number(d.motherId);
     const mother = motherPlayerId != null && Number.isFinite(motherPlayerId) ? this.findByPlayer(motherPlayerId, ev.t) : null;
-    const { traits, inherited } = mother?.traits
-      ? inheritTraits(mother.traits, this.opts.dims, this.opts.mutationSd, this.opts.rng)
-      : inheritTraits(null, this.opts.dims, this.opts.mutationSd, this.opts.rng);
     const gen = num(d.generation);
     const lineageId = mother ? mother.lineageId : lifeId;
     // a flower no living relative wears (lost relatives count until their presumed end)
@@ -507,7 +593,7 @@ export class LifeBook {
       motherLifeId: mother?.lifeId ?? null,
       motherPlayerId: motherPlayerId != null && Number.isFinite(motherPlayerId) ? motherPlayerId : null,
       generation: gen ?? (mother ? mother.generation + 1 : 1),
-      traits, inherited, traitSource: this.opts.traitSource,
+      traits: null, inherited: false, traitSource: this.opts.traitSource, genome: null,
       bornAt: ev.t,
       timeScale: this.opts.timeScale ?? config.timeScale,
       ageAtBirth: age != null ? clampAge(age) : null,
@@ -520,6 +606,9 @@ export class LifeBook {
       logPath: null,
     };
     this.load(life);
+    // the genome: now for a founder or a child of a known mother; an orphan's waits for its mother's
+    // record (relinkOrphans) or for drawPending (the agent's first turn waits on it)
+    if (motherPlayerId == null || mother) this.drawGenomeOf(life, ev.t);
     changed.push(life);
     if (mother) {
       mother.childLifeIds.push(lifeId);
@@ -689,6 +778,22 @@ function sameBody(l: LifeCore, agentId: string, t: number, age: number | null, g
     if (gameClockLags ? age < l.ageAtBirth - 0.5 || age > expected + 3 : Math.abs(age - expected) > 3) return false;
   }
   return true;
+}
+
+/**
+ * A life's genotype in `names` order: genome.g, or for records from before genomes (legacy traits, which
+ * were the clipped genotype) the traits themselves; null if a trait is missing.
+ */
+export function genotypeOf(l: Pick<LifeCore, "genome" | "traits">, names: string[]): number[] | null {
+  const g = l.genome;
+  if (g && names.every((n, i) => g.traits[i] === n) && g.traits.length === names.length) return g.g;
+  if (g) {
+    const out = names.map((n) => g.g[g.traits.indexOf(n)]);
+    return out.every((x) => Number.isFinite(x)) ? out : null;
+  }
+  if (!l.traits) return null;
+  const out = names.map((n) => l.traits![n]);
+  return out.every((x) => Number.isFinite(x)) ? out : null;
 }
 
 /** Lineages derived from lives. Pure; extinction depends on `now` because lost characters may still be alive. */

@@ -1,11 +1,12 @@
 import { test } from "node:test";
+import { legacyGenome } from "./test-helpers.ts";
 import assert from "node:assert/strict";
 import { LifeBook, classifyAction, computeLineages, presumedEndAt, toDeath, toRecord, yearMsOf } from "./lives.ts";
 import { seededRng } from "./traits.ts";
 import { FakeEvents } from "./test-helpers.ts";
 
 const DIMS = ["a", "b"];
-const book = () => new LifeBook({ dims: DIMS, mutationSd: 0.15, traitSource: "mock", rng: seededRng(1) });
+const book = () => new LifeBook({ genome: legacyGenome(DIMS, 0.15, 1), traitSource: "mock" });
 const R = "run1";
 
 test("Eve, child of our agent, child of an unknown mother", () => {
@@ -231,7 +232,7 @@ test("age at death is capped at 60 (live data had 82 and 84 after a server stall
 
 test("time scale: each life keeps the k it was born under; presumedEnd and reconnect ages use it; old records = 1", () => {
   const f = new FakeEvents();
-  const slow = new LifeBook({ dims: DIMS, mutationSd: 0.15, traitSource: "mock", rng: seededRng(1), timeScale: 3 });
+  const slow = new LifeBook({ genome: legacyGenome(DIMS, 0.15, 1), traitSource: "mock", timeScale: 3 });
   slow.apply("slowRun", f.eve("a01", 10));
   const eve = slow.get("slowRun:10")!;
   assert.equal(eve.timeScale, 3);
@@ -243,7 +244,7 @@ test("time scale: each life keeps the k it was born under; presumedEnd and recon
   assert.equal(toRecord(eve).presumedEndAt, eve.bornAt + 46 * 180_000);
 
   // reconnect 10 wall minutes later at k=3: 14 + 3.33 years (k=1 would expect 24)
-  const b = new LifeBook({ dims: DIMS, mutationSd: 0.15, traitSource: "mock", rng: seededRng(1), timeScale: 3 });
+  const b = new LifeBook({ genome: legacyGenome(DIMS, 0.15, 1), traitSource: "mock", timeScale: 3 });
   b.apply(R, f.eve("a01", 20));
   f.wait(10 * 60_000);
   b.apply(R, f.ev("birth", "a01", 20, { playerId: 20, motherId: null, eve: true, generation: 1, age: 17.4 }));
@@ -265,7 +266,7 @@ test("time scale: each life keeps the k it was born under; presumedEnd and recon
 test("turn clock: a resumed body's age may lag wall time (never run ahead of it)", () => {
   for (const lags of [true, false]) {
     const f = new FakeEvents();
-    const b = new LifeBook({ dims: DIMS, mutationSd: 0.15, traitSource: "mock", rng: seededRng(1), gameClockLags: lags });
+    const b = new LifeBook({ genome: legacyGenome(DIMS, 0.15, 1), traitSource: "mock", gameClockLags: lags });
     b.apply(R, f.eve("a01", 10));
     b.apply(R, f.child("a02", 20, 10));
     // 20 wall minutes later (20 years by wall time), the baby is 3 by the game clock
@@ -414,7 +415,7 @@ test("lastLifeIndex: the slot's highest lifeIndex in the run, so a restarted pro
 });
 
 test("turn clock: an open life stays findable past its wall-clock lifespan (viewer look, mother of a new baby)", () => {
-  const b = new LifeBook({ dims: DIMS, mutationSd: 0.15, traitSource: "mock", rng: seededRng(1), gameClockLags: true });
+  const b = new LifeBook({ genome: legacyGenome(DIMS, 0.15, 1), traitSource: "mock", gameClockLags: true });
   const f = new FakeEvents();
   b.apply(R, f.eve("a01", 10));
   f.wait(60 * 60_000); // an hour of wall time: past 46 wall-minutes, but under the turn clock she is ~35
@@ -423,7 +424,7 @@ test("turn clock: an open life stays findable past its wall-clock lifespan (view
   assert.equal(b.get("run1:11")!.motherLifeId, "run1:10", "the baby has its mother");
   assert.equal(b.get("run1:11")!.lineageId, "run1:10", "and her family");
   // without the turn clock the old wall-clock cut-off still applies
-  const n = new LifeBook({ dims: DIMS, mutationSd: 0.15, traitSource: "mock", rng: seededRng(1) });
+  const n = new LifeBook({ genome: legacyGenome(DIMS, 0.15, 1), traitSource: "mock" });
   const g = new FakeEvents();
   n.apply(R, g.eve("a01", 10));
   g.wait(60 * 60_000);

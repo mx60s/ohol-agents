@@ -1,3 +1,4 @@
+import { genomeParamsFromEnv, type GenomeParams } from "./traits.ts";
 // Fake RunEvents for tests (lives, lifestore, api).
 
 import type { RunEvent, RunEventKind } from "./api-types.ts";
@@ -31,4 +32,9 @@ export class FakeEvents {
   wait(ms: number) {
     this.t += ms;
   }
+}
+
+/** the older mock trait mechanism (TRAIT_MODEL=legacy) with these dimensions, mutation SD and seed */
+export function legacyGenome(dims: string[], mutationSd = 0.15, seed = 1): GenomeParams {
+  return genomeParamsFromEnv({ TRAIT_MODEL: "legacy", TRAIT_DIMS: dims.join(","), TRAIT_MUTATION_SD: String(mutationSd), TRAIT_SEED: String(seed) });
 }

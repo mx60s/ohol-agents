@@ -3,7 +3,8 @@
 import { readFileSync, existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseTraitDims } from "./traits.ts";
+import { genomeParamsFromEnv } from "./traits.ts";
+import { parsePods, parseStudyArm } from "./agent/pods.ts";
 import { parseTesterGoals } from "./agent/tester.ts";
 
 // load repo-root .env for local dev (Railway injects env directly)
@@ -39,7 +40,11 @@ const llmApiKey = env.LLM_API_KEY ?? env.OPENROUTER_API_KEY ?? "";
 const overheadBaseUrl = env.OVERHEAD_BASE_URL || (!isOpenRouter(llmBaseUrl) && env.OPENROUTER_API_KEY ? OPENROUTER : llmBaseUrl);
 const overheadApiKey = env.OVERHEAD_API_KEY || (isOpenRouter(overheadBaseUrl) ? env.OPENROUTER_API_KEY || llmApiKey : llmApiKey);
 const overheadModel = env.OVERHEAD_MODEL || (isOpenRouter(overheadBaseUrl) ? "google/gemini-3.1-flash-lite" : llmModel);
-if (env.TRAIT_SOURCE && env.TRAIT_SOURCE !== "mock") console.warn(`TRAIT_SOURCE=${env.TRAIT_SOURCE} is not supported yet (no steering); using "mock"`);
+if (env.TRAIT_SOURCE) console.warn(`TRAIT_SOURCE=${env.TRAIT_SOURCE} is no longer read; STUDY_ARM decides whether traits reach the model`);
+/** trait genomes (traits.ts): TRAIT_MODEL preset + TRAIT_* overrides */
+const genome = genomeParamsFromEnv(env);
+/** STUDY_ARM: "mixed" (personality adapters), "control" (base model), unset = no study arm (traits recorded only) */
+const studyArm = parseStudyArm(env.STUDY_ARM);
 
 const int = (k: string, d: number) => {
   const v = env[k] ? Math.floor(Number(env[k])) : d;
@@ -301,12 +306,32 @@ export const config = {
   resumeAcrossServerRestart: env.RESUME_ACROSS_SERVER_RESTART === "1",
   /** rolling-24h LLM spend cap across runs and restarts; past it LLM calls pause until the window has room. 0 = off */
   dailyCostUsd: num("DAILY_COST_USD", 0),
-  /** trait dimension names (comma-separated) */
-  traitDims: parseTraitDims(env.TRAIT_DIMS),
-  /** only "mock" exists for now: traits are recorded and inherited but don't affect behaviour */
-  traitSource: "mock" as "mock" | "steered",
-  /** SD of the per-dimension mutation added to the mother's traits */
-  traitMutationSd: num("TRAIT_MUTATION_SD", 0.15),
+  // --- trait genomes and the study arm (README "Personality adapters"; docs/data-format.md "Genomes")
+  /** genome settings: TRAIT_MODEL (study | legacy), TRAIT_DIMS, TRAIT_SEED, TRAIT_FOUNDERS, TRAIT_FOUNDER_SD, TRAIT_W_MOTHER, TRAIT_W_CIV, TRAIT_MUTATION_SD, TRAIT_NOISE_SD, TRAIT_CLIP, TRAIT_CLIP_GENOTYPE, TRAIT_ADULT_AGE */
+  genome,
+  /** trait names (genome.traits) */
+  traitDims: genome.traits,
+  /** "adapter" in the mixed arm (traits reach the model through adapters), else "mock" (recorded only) */
+  traitSource: (studyArm === "mixed" ? "adapter" : "mock") as "mock" | "adapter" | "steered",
+  /** STUDY_ARM: "mixed" | "control" | null */
+  studyArm,
+  /**
+   * LLM_PODS: serving pods as JSON, [{"name": "p1", "llm": "<vLLM base url>/v1", "mixer": "<mixer url>"}, ...]; each life
+   * is pinned to one for its whole life. Unset: one pod, LLM_BASE_URL with MIXER_URL (calls go out exactly as without pods)
+   */
+  pods: parsePods(env.LLM_PODS, llmBaseUrl, env.MIXER_URL),
+  /** bearer key for the mixer service (MIXER_API_KEY; "" = none) */
+  mixerApiKey: env.MIXER_API_KEY ?? "",
+  /** the mixer's pole set: "cleaned" (default) | "raw" */
+  mixerSet: env.MIXER_SET || "cleaned",
+  /** one mixer request's timeout (MIXER_TIMEOUT_S, default 120: building an adapter takes seconds, loading it into vLLM more) */
+  mixerTimeoutMs: Math.max(1, num("MIXER_TIMEOUT_S", 120)) * 1000,
+  /** registration retries back off from 1 s, doubling, up to MIXER_RETRY_MAX_S (default 60); they never stop while the life lasts */
+  mixerRetryMaxMs: Math.max(1, num("MIXER_RETRY_MAX_S", 60)) * 1000,
+  /** a model call waits at most ADAPTER_WAIT_S (default 15) for its life's adapter, then the turn is held (no call, nothing shown to the agent) */
+  adapterWaitMs: Math.max(0, num("ADAPTER_WAIT_S", 15)) * 1000,
+  /** a baby whose mother's record has not arrived waits this long (TRAIT_MOTHER_WAIT_S, default 30) before its genome is drawn without her */
+  motherWaitMs: Math.max(0, num("TRAIT_MOTHER_WAIT_S", 30)) * 1000,
   // --- agent-side survival aids (see README "Interventions")
   /** 1 = the `craft <item>` macro (plans over the recipe graph and runs the steps). TEMPORARY intervention. */
   craftMacro: env.CRAFT_MACRO ? env.CRAFT_MACRO !== "0" : env.PROMPT_BASELINE === "playbook",
