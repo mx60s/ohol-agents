@@ -60,6 +60,34 @@ const studyArm = parseStudyArm(env.STUDY_ARM);
 // the mixer takes coefficients in [0, 1]: a mixed arm with a wider clip would send values it refuses
 if (studyArm === "mixed" && genome.clip > 1) throw new Error(`STUDY_ARM=mixed needs TRAIT_CLIP <= 1 (adapter coefficients are in [0, 1]); got ${genome.clip}`);
 
+/**
+ * Model call deadlines, one rule: LLM_CALL_DEADLINE_S is the hard deadline of an agent's model call, retries
+ * included (an abort signal on the request, so a reply lost in a proxy can't hang a turn); with the turn clock
+ * it may not exceed TURN_DECIDE_TIMEOUT_S (default: equal to it; 120 s without the turn clock). Each attempt
+ * is aborted after LLM_ATTEMPT_TIMEOUT_S (default min(45, deadline)); a timed-out attempt is re-sent at most
+ * LLM_TIMEOUT_RETRIES times (default: as many as fit in the deadline, at most 2), and LLM_ATTEMPT_TIMEOUT_S x (1 + LLM_TIMEOUT_RETRIES) must fit in the
+ * deadline. A violation stops the start with STUDY_ARM set, else it is a warning.
+ */
+export function llmCallLimitsFrom(e: Record<string, string | undefined>) {
+  const n = (k: string) => (e[k] != null && e[k] !== "" && Number.isFinite(Number(e[k])) ? Number(e[k]) : null);
+  const turnClock = e.TURN_CLOCK === "1";
+  const decideS = Math.max(1, n("TURN_DECIDE_TIMEOUT_S") ?? 20);
+  const deadlineS = n("LLM_CALL_DEADLINE_S") ?? (turnClock ? decideS : 120);
+  const attemptS = n("LLM_ATTEMPT_TIMEOUT_S") ?? Math.min(45, deadlineS);
+  // default: as many re-sends after a timeout as fit in the deadline, at most 2
+  const retries = Math.max(0, Math.floor(n("LLM_TIMEOUT_RETRIES") ?? Math.min(2, Math.floor(deadlineS / attemptS) - 1)));
+  const problems: string[] = [];
+  if (turnClock && deadlineS > decideS) problems.push(`LLM_CALL_DEADLINE_S (${deadlineS}) exceeds TURN_DECIDE_TIMEOUT_S (${decideS})`);
+  if (attemptS * (1 + retries) > deadlineS) problems.push(`LLM_ATTEMPT_TIMEOUT_S (${attemptS}) x (1 + LLM_TIMEOUT_RETRIES ${retries}) exceeds LLM_CALL_DEADLINE_S (${deadlineS})`);
+  return { llmCallDeadlineMs: deadlineS * 1000, llmAttemptTimeoutMs: attemptS * 1000, llmTimeoutRetries: retries, llmCallLimitProblems: problems };
+}
+const llmCallLimits = llmCallLimitsFrom(env);
+if (llmCallLimits.llmCallLimitProblems.length) {
+  const msg = `model call limits don't fit together: ${llmCallLimits.llmCallLimitProblems.join("; ")}`;
+  if (env.STUDY_ARM) throw new Error(msg);
+  console.warn(msg);
+}
+
 const int = (k: string, d: number) => {
   const v = env[k] ? Math.floor(Number(env[k])) : d;
   return Number.isFinite(v) && v >= 0 ? v : d;
@@ -392,6 +420,8 @@ export const config = {
   turnGameS: num("TURN_GAME_S", 2.4) > 0 ? num("TURN_GAME_S", 2.4) : 2.4,
   /** decide phase timeout: replies later than this are dropped (TURN_DECIDE_TIMEOUT_S, default 20; healthy capped replies take 3-5 s) */
   turnDecideTimeoutMs: Math.max(1, num("TURN_DECIDE_TIMEOUT_S", 20)) * 1000,
+  // --- model call deadlines (llmCallLimits below; README "Model call deadlines")
+  ...llmCallLimits,
   /** the game server's run dir, where mtsClockTarget.txt / mtsClockNow.txt live (deploy/start.sh exports it) */
   clockDir: env.MTS_CLOCK_DIR || env.WORLD_DIR || path.join(root, ".ohol-run"),
   /** turn clock: a baby with nothing salient happening decides at most every this many turns */

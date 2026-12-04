@@ -189,6 +189,10 @@ export interface Stats {
   families: number; // distinct living eve lineages
   llmCalls: number;
   llmCostUsd: number;
+  /** agent model calls aborted by their hard deadline (LLM_CALL_DEADLINE_S: the reply never came), this run */
+  llmDeadlineAborts?: number;
+  /** model call attempts that timed out (LLM_ATTEMPT_TIMEOUT_S), retried or not, this run */
+  llmAttemptTimeouts?: number;
 }
 
 export interface StateResponse {

@@ -39,9 +39,9 @@ one world's effective configuration.
 
 ## What the shared file sets (and why)
 
-- **Model**: Qwen3-32B FP8 served by vLLM as `base`; thinking on with a 600-token budget inside 4,000 tokens per
-  reply (`LLM_REASONING_STYLE=vllm`, `LLM_REASONING_MAX_TOKENS=600`, `LLM_DECISION_MAX_TOKENS=4000`; the out-of-tokens
-  retry keeps the 600 budget with `LLM_MAX_TOKENS=4000`, and study-diff checks the two totals agree). With
+- **Model**: Qwen3-32B FP8 served by vLLM as `base`; thinking on with a 400-token budget (the working value; one line in `shared.env`) inside 4,000 tokens per
+  reply (`LLM_REASONING_STYLE=vllm`, `LLM_REASONING_MAX_TOKENS=400`, `LLM_DECISION_MAX_TOKENS=4000`; the out-of-tokens
+  retry keeps the same budget with `LLM_MAX_TOKENS=4000`, and study-diff checks the two totals agree). With
   `PROMPT_THINKING_LIMIT=1` the system prompt ends with one line stating the budget (off; identical in both arms). The mixer
   builds its adapters against the same FP8 model.
 - **Genomes**: the study preset (`TRAIT_MODEL=study`, every parameter spelled out) with one `TRAIT_SEED` for both
@@ -55,6 +55,17 @@ one world's effective configuration.
   `server/patches/zz-eve-cooldown.patch`). Both are needed: on the stock server an Eve has no cooldown, so the
   starting burst would interleave babies (Eve, baby, Eve, ...). `npm run eve-cooldown-probe -- <build> <scratch>`
   checks it on a real server.
+- **Model call deadlines**: `LLM_CALL_DEADLINE_S=120` (hard deadline of a model call, retries included, as an
+  abort signal on the request: a reply lost in the RunPod proxy can't hang a turn), `LLM_ATTEMPT_TIMEOUT_S=120`,
+  `LLM_TIMEOUT_RETRIES=0`. The rule, checked at startup (with `STUDY_ARM` set a misfit stops the start) and by
+  study-diff: deadline <= `TURN_DECIDE_TIMEOUT_S`, attempt x (1 + timeout retries) <= deadline. A timed-out
+  request is never re-sent (its GPU work would be lost); 5xx and network errors are still retried within the
+  deadline. In llm.jsonl a retried call has `retries: [{outcome: "timeout"|"error", status, ms, error}]`; a call
+  that hit its deadline is `{error, deadline: true}`. When the deadline passes the decide phase ends at the same
+  moment and the turn is a missed one ("too slow" in the agent's history, as for any late reply); counted in
+  `/api/state` `stats.llmDeadlineAborts` and `stats.llmAttemptTimeouts`. The failure also starts the provider's
+  usual 2 s backoff. The year-line call has the same deadline; mixer requests have their own abort
+  (`MIXER_TIMEOUT_S`) and are retried while turns are held.
 - **Clock**: the turn clock, 2.4 game seconds a turn, `TURN_DECIDE_TIMEOUT_S=120` (kept from the 2,000-token budget until the deploy agent's round times support less; replies with a 2,000-token
   thinking budget take 40-60 s at 40-50 tokens/s; a later reply is dropped). **To review** against the measured
   latency on the pods.

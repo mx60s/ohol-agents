@@ -47,6 +47,8 @@ export interface LlmResult {
   servedModel?: string | null;
   /** the life's route the call used (STUDY_ARM; agent/router.ts): the model name sent and the pod */
   route?: { model: string; pod: string | null };
+  /** earlier attempts of this call that failed and were retried: a timeout (the attempt timed out) or an error */
+  retries?: { outcome: "timeout" | "error"; status: number; ms: number; error: string }[];
 }
 
 /**
@@ -62,6 +64,7 @@ export function llmLogFields(r: LlmResult, runDir: string | null = null) {
     cachedTokens: r.cachedTokens ?? 0, cacheWriteTokens: r.cacheWriteTokens ?? 0, reasoningTokens: r.reasoningTokens ?? 0,
     costUsd: r.costUsd, model: r.model, provider: r.provider ?? null, ttftMs: r.ttftMs ?? null,
     ...(r.route ? { requestedModel: r.route.model, pod: r.route.pod } : {}),
+    ...(r.retries?.length ? { retries: r.retries } : {}),
     ...(r.reasoningText ? { reasoning: r.reasoningText } : {}),
     ...replayFields(r, runDir),
   };
@@ -115,6 +118,14 @@ export interface SpendGate {
   onCost(usd: number): void;
   /** non-null = LLM calls are paused, with the reason */
   pausedReason(): string | null;
+}
+
+/** The call's hard deadline (ChatOptions.deadline) passed: aborted, no more attempts. */
+export class LlmDeadlineError extends Error {
+  constructor(readonly elapsedMs: number, readonly attempts: number) {
+    super(`call deadline passed after ${elapsedMs} ms (${attempts} attempt${attempts === 1 ? "" : "s"}); aborted`);
+    this.name = "LlmDeadlineError";
+  }
 }
 
 /** HTTP failure from the provider (status kept for backoff decisions). */
@@ -245,10 +256,19 @@ export class Llm {
   totalCost = 0;
   calls = 0;
   failures = 0;
+  /** calls aborted by their hard deadline (ChatOptions.deadline) */
+  deadlineAborts = 0;
+  /** attempts that timed out (LLM_ATTEMPT_TIMEOUT_S), retried or not */
+  attemptTimeouts = 0;
   readonly health: LlmHealth;
+  private timeoutMs: number;
+  /** retries after an attempt timed out (LLM_TIMEOUT_RETRIES); errors (5xx, network) keep up to 2 */
+  private timeoutRetries: number;
 
-  constructor(private cfg: Config, private gate?: SpendGate, health?: LlmHealth, private timeoutMs = 45000) {
+  constructor(private cfg: Config, private gate?: SpendGate, health?: LlmHealth, timeoutMs?: number) {
     this.health = health ?? new LlmHealth();
+    this.timeoutMs = timeoutMs ?? cfg.llmAttemptTimeoutMs ?? 45000;
+    this.timeoutRetries = cfg.llmTimeoutRetries ?? 2;
   }
 
   /** per-run cap (MAX_COST_USD) reached; 0 = no cap */
@@ -301,10 +321,19 @@ export class Llm {
       ...(opts.extra ?? {}),
     };
     let lastErr: unknown;
-    for (let attempt = 0; attempt < 3; attempt++) {
+    const deadline = opts.deadline ?? Infinity;
+    const retries: NonNullable<LlmResult["retries"]> = [];
+    let timeouts = 0;
+    let attempt = 0;
+    for (; attempt < 3; attempt++) {
+      const left = deadline - Date.now();
+      if (left <= 0) break;
       const ctl = new AbortController();
-      // covers the whole exchange, body included (a stalled body used to hang the caller forever)
-      const timer = setTimeout(() => ctl.abort(), this.timeoutMs);
+      // covers the whole exchange, body included (a stalled body used to hang the caller forever); never past the deadline
+      const attemptMs = Math.min(this.timeoutMs, left);
+      const byDeadline = attemptMs === left;
+      const ta = Date.now();
+      const timer = setTimeout(() => ctl.abort(), attemptMs);
       try {
         const res = await fetch(`${baseUrl}/chat/completions`, {
           method: "POST",
@@ -355,16 +384,30 @@ export class Llm {
           sentMessages: body.messages as unknown[],
           request: requestForLog(body),
           servedModel: typeof j.model === "string" ? j.model : null,
+          ...(retries.length ? { retries } : {}),
           ...(route ? { route: { model: route.model, pod: route.pod ?? null } } : {}),
         };
       } catch (e) {
         lastErr = e;
+        const timedOut = ctl.signal.aborted;
+        if (timedOut) this.attemptTimeouts++;
+        // the deadline aborted it: no retry
+        if (timedOut && byDeadline) break;
         // only transient errors are worth retrying right away; 4xx (bad key, no credits, rate limit) are not
         if (e instanceof LlmHttpError && e.status < 500) break;
-        if (attempt < 2) await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+        // a timed-out attempt is re-sent only LLM_TIMEOUT_RETRIES times (its GPU work is lost)
+        if (timedOut && ++timeouts > this.timeoutRetries) break;
+        if (attempt < 2) {
+          retries.push({ outcome: timedOut ? "timeout" : "error", status: e instanceof LlmHttpError ? e.status : 0, ms: Date.now() - ta, error: describeLlmError(e) });
+          await new Promise((r) => setTimeout(r, Math.max(0, Math.min(1000 * (attempt + 1), deadline - Date.now()))));
+        }
       } finally {
         clearTimeout(timer);
       }
+    }
+    if (Date.now() >= deadline) {
+      this.deadlineAborts++;
+      lastErr = new LlmDeadlineError(Date.now() - t0, Math.min(attempt + 1, 3));
     }
     this.failures++;
     this.health.failure(lastErr);
@@ -442,6 +485,8 @@ export interface ChatOptions {
    * The call counts as the agents' model (request options, reported name). Absent = as before.
    */
   route?: { model: string; baseUrl: string | null; pod?: string | null } | null;
+  /** hard deadline (ms epoch) for the whole call, retries included: aborted then (LlmDeadlineError); never sent */
+  deadline?: number;
 }
 
 /**

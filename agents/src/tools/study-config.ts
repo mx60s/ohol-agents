@@ -120,6 +120,7 @@ export function consistency(e: any): string[] {
   eq("EARLY_MAX_GENERATIONS vs server mtsEarlyMaxGenerations", c.earlyMaxGenerations, sv.mtsEarlyMaxGenerations ?? 5);
   eq("FOUNDER_GRACE_YEARS x 60 vs server mtsEveBirthCooldownSeconds", Math.round((c.founderGraceYears ?? 0) * 60), sv.mtsEveBirthCooldownSeconds ?? 0);
   eq("TURN_CLOCK vs server mtsTurnClock", c.turnClock ? 1 : 0, sv.mtsTurnClock ?? 0);
+  for (const p of c.llmCallLimitProblems ?? []) out.push(`model call limits: ${p}`);
   // every reply path gets the same total: the decision (LLM_DECISION_MAX_TOKENS) and its out-of-tokens retry (LLM_MAX_TOKENS)
   if (c.llmReasoningCap) eq("LLM_MAX_TOKENS (the retry's total) vs LLM_DECISION_MAX_TOKENS", c.llmMaxTokens, c.llmDecisionMaxTokens);
   eq("TIME_SCALE vs server timeScale", c.timeScale, sv.timeScale ?? 1);

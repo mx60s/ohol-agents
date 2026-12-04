@@ -23,10 +23,10 @@ test("the study's settings files: mixed and control differ only in the arm switc
   assert.ok(d.compared > 150);
 });
 
-test("the shared settings are the study's: 600-token thinking in 4,000, six founders together, no new Eves, no regeneration, study genome", () => {
+test("the shared settings are the study's: 400-token thinking in 4,000, six founders together, no new Eves, no regeneration, study genome", () => {
   const e = effective([files.shared, files.mixed]) as any;
   const c = e.config;
-  assert.deepEqual([c.llmReasoningStyle, c.llmReasoningCap, c.llmReasoningMaxTokens, c.llmDecisionMaxTokens, c.llmMaxTokens], ["vllm", true, 600, 4000, 4000]);
+  assert.deepEqual([c.llmReasoningStyle, c.llmReasoningCap, c.llmReasoningMaxTokens, c.llmDecisionMaxTokens, c.llmMaxTokens], ["vllm", true, 400, 4000, 4000]);
   assert.equal(c.promptThinkingLimit, false);
   assert.deepEqual([c.initialEves, c.noNewEves, c.turnClock, c.promptBaseline, c.personalities], [6, true, true, "new", []]);
   assert.equal(c.studyArm, "mixed");
@@ -148,9 +148,9 @@ test("the thinking-limit line: off by default; on, one factual line from the bud
     writeFileSync(shared, readFileSync(files.shared, "utf8").replace("PROMPT_THINKING_LIMIT=0", "PROMPT_THINKING_LIMIT=1"));
     const on = [effective([shared, files.mixed]), effective([shared, files.control])].map((e: any) => systemPromptFor(e.config));
     assert.equal(on[0], on[1], "both arms get identical text");
-    assert.equal(thinkingLimitLine(600), "Your thinking before each reply is limited to 600 tokens.");
-    assert.ok(on[0].endsWith("\n\nYour thinking before each reply is limited to 600 tokens."));
-    assert.equal(on[0], `${off[0]}\n\n${thinkingLimitLine(600)}`, "only the line is added");
+    assert.equal(thinkingLimitLine(400), "Your thinking before each reply is limited to 400 tokens.");
+    assert.ok(on[0].endsWith("\n\nYour thinking before each reply is limited to 400 tokens."));
+    assert.equal(on[0], `${off[0]}\n\n${thinkingLimitLine(400)}`, "only the line is added");
     assert.deepEqual(diffArms(shared, files.mixed, files.control).unexpected, []);
     writeFileSync(shared, readFileSync(files.shared, "utf8").replace("LLM_MAX_TOKENS=4000", "LLM_MAX_TOKENS=2000"));
     assert.ok(diffArms(shared, files.mixed, files.control).inconsistent.some((x) => /LLM_MAX_TOKENS/.test(x)));
@@ -173,6 +173,20 @@ test("the founders' tiles: spot + server offsets = STUDY_FOUNDER_TILES = the til
     const shared = path.join(dir, "shared.env");
     writeFileSync(shared, readFileSync(files.shared, "utf8").replace("OHOL_SETTING_mtsFounderOffsets=0,0;5,0;", "OHOL_SETTING_mtsFounderOffsets=0,0;6,0;"));
     assert.ok(diffArms(shared, files.mixed, files.control).inconsistent.some((x) => /mtsFounderOffsets/.test(x)));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("model call limits: the study's fit (one 120 s attempt, no re-send after a timeout); a misfit is caught", () => {
+  const c = (effective([files.shared, files.mixed]) as any).config;
+  assert.deepEqual([c.llmCallDeadlineMs, c.llmAttemptTimeoutMs, c.llmTimeoutRetries, c.turnDecideTimeoutMs, c.llmCallLimitProblems], [120_000, 120_000, 0, 120_000, []]);
+  const dir = mkdtempSync(path.join(tmpdir(), "study-"));
+  try {
+    const shared = path.join(dir, "shared.env");
+    writeFileSync(shared, readFileSync(files.shared, "utf8").replace("LLM_TIMEOUT_RETRIES=0", "LLM_TIMEOUT_RETRIES=2"));
+    // the child process refuses to start with STUDY_ARM set: the dump fails
+    assert.throws(() => diffArms(shared, files.mixed, files.control), /model call limits don't fit together/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -9,7 +9,7 @@ import type { GameData } from "../game/gameData.ts";
 import type { Config } from "../config.ts";
 import type { EventLog } from "../events.ts";
 import type { AgentView } from "../api-types.ts";
-import { Llm, llmLogFields, type ChatMessage, type ChatOptions, type LlmResult } from "./llm.ts";
+import { Llm, LlmDeadlineError, llmLogFields, type ChatMessage, type ChatOptions, type LlmResult } from "./llm.ts";
 import type { LifeRoute, LifeRouteHandle } from "./router.ts";
 import { YearMemory, summaryMaxTokens, yearLinesPath, YEAR_LINE_REPLY_TOKENS, type YearLine } from "./memory.ts";
 import { KEPT_MAX, KeptMemory, keptMemoryPath } from "./kept.ts";
@@ -253,10 +253,18 @@ export class Agent implements TurnAgent<TurnPlan> {
   }
   /** this life's model routing (STUDY_ARM, router.ts); null = none */
   private route: LifeRouteHandle | null = null;
-  /** the agents' LLM for this life: every call carries the life's route (its adapter's model name and pod) */
-  private lifeLlm(route: LifeRoute | null): Pick<Llm, "chat"> {
-    if (!route) return this.llm;
-    return { chat: (m: ChatMessage[], o: ChatOptions = {}) => this.llm.chat(m, { ...o, route }) };
+  /**
+   * The agents' LLM for this life: every call carries the life's route (its adapter's model name and pod) and
+   * the hard deadline (ms epoch) of the decision it belongs to, retries included (LLM_CALL_DEADLINE_S).
+   */
+  private lifeLlm(route: LifeRoute | null, deadline?: number): Pick<Llm, "chat"> {
+    if (!route && deadline == null) return this.llm;
+    return { chat: (m: ChatMessage[], o: ChatOptions = {}) => this.llm.chat(m, { ...o, ...(route ? { route } : {}), ...(deadline != null ? { deadline } : {}) }) };
+  }
+  /** the hard deadline of a decision starting now (LLM_CALL_DEADLINE_S; at most the decide phase with the turn clock) */
+  private callDeadline(): number | undefined {
+    const ms = this.cfg.llmCallDeadlineMs;
+    return ms && ms > 0 ? Date.now() + ms : undefined;
   }
 
   constructor(
@@ -286,7 +294,7 @@ export class Agent implements TurnAgent<TurnPlan> {
         // the life's own model (its adapter in the mixed arm); never another model while it isn't ready
         const route = this.route ? this.route.route() : null;
         if (this.route && !route) return Promise.reject(new Error("adapter not ready"));
-        return this.lifeLlm(route).chat(messages, { ...(cap ? { ...cap, maxTokens: summaryMaxTokens(this.cfg.llmDecisionMaxTokens, this.cfg.llmReasoningMaxTokens, reply) } : {}), json: false });
+        return this.lifeLlm(route, this.callDeadline()).chat(messages, { ...(cap ? { ...cap, maxTokens: summaryMaxTokens(this.cfg.llmDecisionMaxTokens, this.cfg.llmReasoningMaxTokens, reply) } : {}), json: false });
       },
       onDone: (r) =>
         this.log.write("llm.jsonl", {
@@ -693,6 +701,8 @@ export class Agent implements TurnAgent<TurnPlan> {
 
   /** Observe and call the model. null = the call failed or was held (logged only). */
   private async think(): Promise<Decision | null> {
+    // the decision's hard deadline counts from here, the start of the decide phase (adapter wait included)
+    const deadline = this.callDeadline();
     // the life's model (STUDY_ARM): wait a little for its adapter; if it isn't ready, hold this turn: no
     // call, nothing consumed or shown to the agent (never the base model in its place)
     let route: LifeRoute | null = null;
@@ -746,9 +756,11 @@ export class Agent implements TurnAgent<TurnPlan> {
     ];
     let llmRes: LlmResult | undefined;
     try {
-      llmRes = await this.decide(messages, route);
+      llmRes = await this.decide(messages, route, deadline);
     } catch (e) {
-      this.log.write("llm.jsonl", { t: Date.now(), agentId: this.id, playerId: world.selfId, error: String(e) });
+      // a passed deadline (the reply never came) is a missed turn like any other: nothing reaches the agent;
+      // with the turn clock the decide phase ends at the same time and the agent is told it was too slow
+      this.log.write("llm.jsonl", { t: Date.now(), agentId: this.id, playerId: world.selfId, error: String(e), ...(e instanceof LlmDeadlineError ? { deadline: true } : {}) });
       return null;
     }
     this.log.write("llm.jsonl", {
@@ -895,8 +907,8 @@ export class Agent implements TurnAgent<TurnPlan> {
   }
 
   /** One decision call, under the mild reasoning cap (see cappedDecision). */
-  private decide(messages: ChatMessage[], route: LifeRoute | null = null): Promise<LlmResult> {
-    return cappedDecision(this.lifeLlm(route), messages, this.cfg, capState, (model) =>
+  private decide(messages: ChatMessage[], route: LifeRoute | null = null, deadline?: number): Promise<LlmResult> {
+    return cappedDecision(this.lifeLlm(route, deadline), messages, this.cfg, capState, (model) =>
       this.log.emitEvent("system", { agentId: this.id, text: `model ${model} keeps running out of tokens under the reasoning cap; using the full budget for it from now on` }),
     );
   }

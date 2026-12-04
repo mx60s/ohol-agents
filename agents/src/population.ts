@@ -873,6 +873,8 @@ export class Population implements SpeechSink {
         families: new Set(alive.map((v) => v.eveId).filter((x) => x != null)).size,
         llmCalls: this.llm.calls,
         llmCostUsd: Math.round(this.llm.totalCost * 10000) / 10000,
+        llmDeadlineAborts: this.llm.deadlineAborts,
+        llmAttemptTimeouts: this.llm.attemptTimeouts,
       },
     };
   }
