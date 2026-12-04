@@ -179,12 +179,27 @@ digest: 6.5 digest items per agent-day. No situation distress; year scores
 0–3.
 
 **r9** (`pilot1-r9-mwmrwf9l`, Qwen3.8-27B with thinking, 310 lives, 63,177
-turns, 15.9 agent-days; famine, many deaths): see below.
+turns, 15.9 agent-days; famine, many deaths; the closest to the study's
+model). Free checks: 18 one-turn phrase loops, 5 cross-turn repetitions, 1
+thrashing, 100 helplessness. With the phrase question (final code,
+`--confirm-only` run) all 18 phrase loops and 4 of 5 cross-turn repetitions
+were confirmed: **22 emails, 1.38 per agent-day**. About 8 of them are plain
+breakdowns of the reasoning ("Mint Thorn..." 211 times, "cold no cold no"
+116, "Lily Duskmorn?" 148, all with 39+ repeats); the rest are verbose but
+working reasoning that names one item 20–27 times ("small trash pit with
+stakes"), or a child repeating "SAFE". By that reading about 0.9 false alarms
+per agent-day. `MONITOR_REPEAT_PHRASE_COUNT=40` would keep only the clear
+breakdowns in this run; the default stays at the sourced 20. The previous
+wording of the confirming question dismissed 12 of the 18 ("one bad turn
+after nine normal ones"). The one thrashing trip (10 reversals) was judged a
+deliberation over a real puzzle. Yearly calls (full judged run, 1,607 calls):
+scores 0–5, no distress about the situation, no sustained-distress or spread
+flags.
 
 ## Cost
 
 Measured tokens per yearly call: r13 5,729 prompt + 156 completion
-($0.00065); r10 3,891 + 134 ($0.00046). About 60% of the prompt is the
+($0.00065); r10 3,891 + 134 ($0.00046); r9 4,172 + 249 ($0.00054). About 60% of the prompt is the
 note-taker's world transcript (`MONITOR_WORLD_CHARS`, 6,000 chars); the
 year's thoughts and speech are the rest. The judge reads thoughts and speech,
 not the agents' reasoning, so the 2,000-token thinking budget does not change
