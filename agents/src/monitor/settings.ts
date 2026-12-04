@@ -98,7 +98,7 @@ export interface MonitorSettings {
 }
 
 const DEFAULT_PAUSE =
-  `fly ssh console -a artificial-selection -C "sh -c 'echo monitor-alert > /data/logs/research/pause.flag'"`;
+  `fly ssh console -a artificial-selection -C "touch /data/logs/research/pause.flag"`;
 const DEFAULT_RESUME = `fly ssh console -a artificial-selection -C "rm /data/logs/research/pause.flag"`;
 
 export function monitorSettings(env: NodeJS.ProcessEnv = process.env): MonitorSettings {
