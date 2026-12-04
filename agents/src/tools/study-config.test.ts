@@ -5,7 +5,11 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { diffArms, effective, parseEnvFile } from "./study-config.ts";
+import { diffArms, diffRuns, effective, parseEnvFile } from "./study-config.ts";
+import { spawnSync } from "node:child_process";
+import { mkdirSync } from "node:fs";
+import { writeRunSettings } from "../runsettings.ts";
+import { config } from "../config.ts";
 
 const study = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../deploy/study");
 const files = { shared: path.join(study, "shared.env"), mixed: path.join(study, "mixed.env"), control: path.join(study, "control.env") };
@@ -82,6 +86,51 @@ test("the map seed and the founding spot are the recorded pair; the stream never
     assert.ok(diffArms(shared, files.mixed, files.control).inconsistent.some((x) => /not the one recorded/.test(x)));
     writeFileSync(shared, text.replace("OVERHEAD_BASE_URL=https://openrouter.ai/api/v1", "OVERHEAD_BASE_URL="));
     assert.ok(diffArms(shared, files.mixed, files.control).inconsistent.some((x) => /serving pod/.test(x)));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("run-world.sh starts from an empty environment: a stray MAX_LIVES or OHOL_SETTING_* in the calling shell never reaches the world", () => {
+  const r = spawnSync("bash", [path.join(study, "run-world.sh"), "control", "--print-env"], {
+    env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", MAX_LIVES: "5", DECISION_INTERVAL_MS: "1", OHOL_SETTING_maxPlayers: "3", EXTINCT_GRACE_S: "1" },
+    encoding: "utf8",
+  });
+  assert.equal(r.status, 0, r.stderr);
+  const keys = r.stdout.trim().split("\n").map((l) => l.split("=")[0]);
+  for (const k of ["MAX_LIVES", "DECISION_INTERVAL_MS", "OHOL_SETTING_maxPlayers", "EXTINCT_GRACE_S"]) assert.ok(!keys.includes(k), k);
+  for (const k of ["AGENT_COUNT", "STUDY_ARM", "MAP_SEED", "STUDY_COMMIT", "STUDY_SETTINGS_SHA256", "PATH"]) assert.ok(keys.includes(k), k);
+  assert.match(r.stdout, /OPENROUTER_API_KEY_FILE=<set>/);
+});
+
+test("a run's recorded settings (settings.json): commit, server binary digest, the run dir's real server settings; two runs compared", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "runset-"));
+  try {
+    const mk = async (name: string, envOver: Record<string, string>, ini: Record<string, string>) => {
+      const world = path.join(dir, name, "world");
+      mkdirSync(path.join(world, "settings"), { recursive: true });
+      for (const [k, v] of Object.entries(ini)) writeFileSync(path.join(world, "settings", `${k}.ini`), v);
+      writeFileSync(path.join(world, "OneLifeServer"), "binary");
+      writeFileSync(path.join(world, "biomeRandSeed.txt"), "818632245 2460700523");
+      const runDir = path.join(dir, name, "run");
+      mkdirSync(runDir, { recursive: true });
+      await writeRunSettings(runDir, { ...config, pods: { pods: [], explicit: false } } as never, { PATH: "/bin", WORLD_DIR: world, STUDY_COMMIT: "abc123", LLM_API_KEY: "secret-value", ...envOver });
+      return path.join(runDir, "settings.json");
+    };
+    const a = await mk("a", { STUDY_ARM: "mixed" }, { maxPlayers: "50", mtsEveScatterStartCount: "6" });
+    const b = await mk("b", { STUDY_ARM: "control", MAX_LIVES: "5" }, { maxPlayers: "80", mtsEveScatterStartCount: "6" });
+    const rec = JSON.parse(readFileSync(a, "utf8"));
+    assert.equal(rec.commit, "abc123");
+    assert.match(rec.serverBinarySha256, /^[0-9a-f]{64}$/);
+    assert.equal(rec.effective.server.maxPlayers, "50", "read from the world's own settings dir");
+    assert.equal(rec.effective.mapSeed, "818632245 2460700523");
+    assert.equal(rec.env.LLM_API_KEY, "set", "keys never recorded");
+    assert.ok(!readFileSync(a, "utf8").includes("secret-value"));
+    const d = diffRuns(a, b);
+    const paths = d.unexpected.map((x) => x.path);
+    assert.ok(paths.includes("env.MAX_LIVES"), JSON.stringify(paths));
+    assert.ok(paths.includes("effective.server.maxPlayers"));
+    assert.ok(d.allowed.some((x) => x.path === "env.STUDY_ARM") === false && !paths.includes("env.STUDY_ARM"), "the arm switch may differ");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -4,6 +4,7 @@
 //   npm run study-diff                       # deploy/study/shared.env + mixed.env vs shared.env + control.env
 //   npx tsx src/tools/study-config.ts diff <shared.env> <a.env> <b.env>
 //   npx tsx src/tools/study-config.ts dump <file.env>...        # one effective configuration as JSON
+//   npx tsx src/tools/study-config.ts runs <run dir A>/settings.json <run dir B>/settings.json   # two launched runs
 //
 // "Effective" = what the agents service and the game server would actually use: the agents' config.ts
 // evaluated in a clean child process with only the files' variables (no local .env), the module-level
@@ -15,8 +16,7 @@
 // agents and the game server disagree on a shared rule (consistency(): founders, grace, early cap, clock).
 
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -26,7 +26,7 @@ const repo = path.resolve(here, "../../..");
 /** Variables an arm file may set: the switch, endpoints, keys, ports, paths, the run id. */
 export const ARM_KEYS = new Set([
   "STUDY_ARM", "RUN_ID", "LLM_PODS", "LLM_BASE_URL", "MIXER_URL", "LLM_API_KEY", "LLM_API_KEY_FILE", "MIXER_API_KEY", "MIXER_API_KEY_FILE",
-  "OPENROUTER_API_KEY", "OPENROUTER_API_KEY_FILE",
+  "OPENROUTER_API_KEY", "OPENROUTER_API_KEY_FILE", "POD_LAUNCH_FLAGS",
   "DATA_DIR", "WORLD_DIR", "LOG_DIR", "GAME_PORT", "PORT", "MTS_CLOCK_DIR", "RUN_LABEL", "CONTROL_TOKEN",
 ]);
 
@@ -146,32 +146,48 @@ export function diffArms(shared: string, armA: string, armB: string): StudyDiff 
   return res;
 }
 
+/**
+ * Environment variables of a launched run that may differ between the worlds: the arm files' (ARM_KEYS) and
+ * what the launcher and the shell set per process (paths, ports, process bookkeeping).
+ */
+export const RUN_ENV_ALLOWED = new Set([
+  ...ARM_KEYS, "PATH", "HOME", "USER", "LOGNAME", "PWD", "OLDPWD", "SHLVL", "_", "TERM", "LANG", "LC_ALL", "TZ", "TMPDIR", "SHELL", "HOSTNAME",
+  "APP_VERSION", "GAME_SERVER_EPOCH", "OHOL_PORT", "PORT_OVERRIDE", "REGEN_REQUEST_FILE", "SUPERVISOR_PIDFILE", "VIEWER_DIST", "WORLDS_DIR",
+  "APP_ROOT", "STUDY_COMMIT", "STUDY_SETTINGS_SHA256", "POD_LAUNCH_FLAGS", "NODE_OPTIONS", "INIT_CWD", "npm_config_cache",
+]);
+
+/**
+ * Compare two runs' recorded settings (<run dir>/settings.json): the effective settings and every
+ * environment variable outside RUN_ENV_ALLOWED must match, and so must the commit and the game server binary.
+ * The pods' state and launch flags are listed for reading, not compared (the arms' pods differ by design).
+ */
+export function diffRuns(fileA: string, fileB: string): StudyDiff & { notes: string[] } {
+  const A = JSON.parse(readFileSync(fileA, "utf8")), B = JSON.parse(readFileSync(fileB, "utf8"));
+  const pick = (r: any) => {
+    const env: Record<string, string> = {};
+    for (const [k, v] of Object.entries(r.env ?? {})) if (!RUN_ENV_ALLOWED.has(k) && !/^npm_/.test(k)) env[k] = v as string;
+    return { effective: r.effective, env, commit: r.commit, serverBinarySha256: r.serverBinarySha256 };
+  };
+  const a = flatten(pick(A)), b = flatten(pick(B));
+  const keys = [...new Set([...Object.keys(a), ...Object.keys(b)])].sort();
+  const res: StudyDiff & { notes: string[] } = { allowed: [], unexpected: [], badArmKeys: [], inconsistent: [], compared: keys.length, notes: [] };
+  for (const k of keys) {
+    if (a[k] === b[k]) continue;
+    (ALLOWED.some((re) => re.test(k.replace(/^effective\./, ""))) ? res.allowed : res.unexpected).push({ path: k, a: a[k], b: b[k] });
+  }
+  for (const [label, r] of [["A", A], ["B", B]] as const) {
+    if (!r.commit) res.unexpected.push({ path: "commit", a: A.commit, b: B.commit });
+    if (!r.serverBinarySha256) res.notes.push(`${label}: no server binary digest recorded`);
+    res.inconsistent.push(...consistency(r.effective).map((x) => `${label}: ${x}`));
+    res.notes.push(`${label}: pods ${JSON.stringify((r.pods ?? []).map((p: any) => ({ name: p.name, models: p.models?.body?.data?.map((m: any) => m.id) ?? p.models, poleSets: p.mixerHealth?.body?.pole_sets ? Object.fromEntries(Object.entries(p.mixerHealth.body.pole_sets).map(([k, v]: [string, any]) => [k, v?.signature])) : null })))}; launch flags: ${r.podLaunchFlags ?? "(not recorded: set POD_LAUNCH_FLAGS)"}`);
+  }
+  return res;
+}
+
 // --- the child: evaluate config.ts with this process's env and print the effective settings
 async function child() {
-  const cfgMod = await import("../config.ts");
-  const { regenSettingsFromEnv } = await import("../regen.ts");
-  const { serverSetting } = await import("../agentspec.ts");
-  const cfg: Record<string, unknown> = { ...cfgMod.config };
-  for (const k of ["llmApiKey", "overheadApiKey", "mixerApiKey", "controlToken"]) cfg[k] = cfg[k] ? "<set>" : "<unset>";
-  const constants = {
-    OBS_LEGACY: cfgMod.OBS_LEGACY, VIEW_RADIUS: cfgMod.VIEW_RADIUS, PEOPLE_RADIUS: cfgMod.PEOPLE_RADIUS, MAX_KINDS: cfgMod.MAX_KINDS,
-    MAX_PEOPLE: cfgMod.MAX_PEOPLE, DANGER_RADIUS: cfgMod.DANGER_RADIUS, HINT_RADIUS: cfgMod.HINT_RADIUS, GRAVE_NAMES: cfgMod.GRAVE_NAMES,
-  };
-  const regen = regenSettingsFromEnv(process.env, cfgMod.config.continuous);
-  // game server settings as server/run.sh leaves them (our overrides over the stock files we know of)
-  const dir = path.join(repo, "server/settings");
-  const names = new Set(readdirSync(dir).filter((f) => f.endsWith(".ini")).map((f) => f.slice(0, -4)));
-  for (const k of Object.keys(process.env)) if (k.startsWith("OHOL_SETTING_")) names.add(k.slice("OHOL_SETTING_".length));
-  const server: Record<string, string | null> = {};
-  for (const n of [...names].sort()) server[n] = serverSetting(n, process.env, dir).value;
-  // run.sh: TIME_SCALE -> timeScale, TURN_CLOCK -> mtsTurnClock (OHOL_SETTING_* wins), PORT_OVERRIDE -> port
-  if (process.env.TIME_SCALE && !process.env.OHOL_SETTING_timeScale) server.timeScale = process.env.TIME_SCALE;
-  if (process.env.TURN_CLOCK && !process.env.OHOL_SETTING_mtsTurnClock) server.mtsTurnClock = process.env.TURN_CLOCK;
-  server.port = process.env.GAME_PORT ?? server.port ?? null;
-  const content = path.join(repo, "server/contentSettings");
-  const h = createHash("sha256");
-  if (existsSync(content)) for (const f of readdirSync(content).sort()) h.update(f).update(readFileSync(path.join(content, f)));
-  const out = { config: cfg, constants, regen: { ...regen, pidFile: null, requestFile: null }, server, contentSettingsSha256: h.digest("hex"), mapSeed: process.env.MAP_SEED ?? null };
+  const { collectEffective } = await import("../runsettings.ts");
+  const out = await collectEffective({ env: process.env, serverSettingsDir: path.join(repo, "server/settings"), contentDir: path.join(repo, "server/contentSettings"), mapSeed: process.env.MAP_SEED ?? null });
   process.stdout.write(JSON.stringify(out) + "\n");
 }
 
@@ -180,6 +196,21 @@ async function main() {
   if (cmd === "child") return child();
   if (cmd === "dump") {
     process.stdout.write(JSON.stringify(effective(args), null, 1) + "\n");
+    return;
+  }
+  if (cmd === "runs") {
+    const [a, b] = args;
+    const res = diffRuns(a, b);
+    console.log(`compared ${res.compared} recorded settings of ${a} and ${b}`);
+    for (const x of res.allowed) console.log(`  allowed     ${x.path}: ${x.a} | ${x.b}`);
+    for (const x of res.unexpected) console.log(`  DIFFERENT   ${x.path}: ${x.a} | ${x.b}`);
+    for (const k of res.inconsistent) console.log(`  INCONSISTENT  ${k}`);
+    for (const n of res.notes) console.log(`  note  ${n}`);
+    if (res.unexpected.length || res.inconsistent.length) {
+      console.log("FAIL: the runs differ outside the allow-list");
+      process.exit(1);
+    }
+    console.log("OK: the runs differ only in the arm switch, endpoints, keys, ports, paths and run id");
     return;
   }
   if (cmd === "diff" || cmd === undefined) {

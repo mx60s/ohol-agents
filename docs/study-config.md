@@ -21,7 +21,19 @@ setting as `server/run.sh` leaves it, a hash of `server/contentSettings/`, `MAP_
   `mtsEveBirthCooldownSeconds`, `TURN_CLOCK` = `mtsTurnClock`, `TIME_SCALE` = `timeScale`, and the grace needs
   `mtsNoCooldownBypass=1`.
 
-`run-world.sh` refuses to start when the check fails. Keys are never read by the check (only whether a key
+`run-world.sh` refuses to start when the check fails, or when the checkout has uncommitted changes. It starts the
+world from an empty environment: only `PATH HOME USER LOGNAME LANG LC_ALL TZ TMPDIR SHELL TERM` pass through from
+the calling shell, so a stray `MAX_LIVES`, `DECISION_INTERVAL_MS`, `EXTINCT_GRACE_S` or `OHOL_SETTING_*` cannot
+reach either world (`--print-env` shows what would). It adds `STUDY_COMMIT` and `STUDY_SETTINGS_SHA256`.
+
+**What actually ran.** Every run dir gets `settings.json` (`agents/src/runsettings.ts`): the effective settings
+as launched (the game server's settings read from the world's own run dir, its terrain seed file), every
+environment variable (keys only as set/unset), the commit, the sha256 of the server binary, each pod's
+`/v1/models`, `/version` and mixer `/health` (pole-set signatures), and `POD_LAUNCH_FLAGS` verbatim (vLLM doesn't
+report its flags; set it in the arm file to what the pod was started with). Compare two worlds as they ran:
+`cd agents && npx tsx src/tools/study-config.ts runs <run A>/settings.json <run B>/settings.json` (fails on any
+difference outside the allow-list, including any environment variable, the commit or the server binary; the pods
+are listed, not compared). Keys are never read by the check (only whether a key
 variable is set). `npx tsx src/tools/study-config.ts dump deploy/study/shared.env deploy/study/mixed.env` prints
 one world's effective configuration.
 
@@ -81,6 +93,23 @@ file on the machine (`~/.config/ohol/serving_api_key`).
   any such row, any playing life still without a genome, and two founders on one simplex vertex
   (`GENOME CHECK: ...`; `/api/state` `study.genomeProblems`). Founders take the lowest vertex no founder of the
   run has, so six founders get six distinct vertices.
+
+## Founder positions
+
+Only the first founder's tile is the same in both worlds. The other five are placed by `scatter-eves.patch`:
+3-10 tiles from a random living founder, in a random direction, with the server's random generator (seeded from
+the clock), so they differ between the worlds. Two ways to make all six identical, neither made yet:
+
+- **Force each founder's tile**: a setting with six offsets (e.g. `mtsFounderOffsets=0,0;4,-3;...`) used by
+  `mtsScatterEve` for the first `mtsEveScatterStartCount` Eves instead of the random pick, falling back to the
+  random pick when the tile is not walkable or holds a deadly object. About 20-30 lines in one function of an
+  existing patch, settings-only to switch off. Risk: low; the offsets must be checked against the map at
+  (-245, 100) on this seed (an unwalkable tile would silently use the fallback, so the server should log it).
+- **Seed the scatter**: a separate seeded generator for the Eve placement only. Smaller, but the identical
+  outcome also needs the same order of placement calls and the same living players at each call; any difference
+  in login timing between the worlds diverges it. Risk: medium (fragile rather than wrong).
+
+Forcing the tiles is the one that guarantees identical positions.
 
 ## Fewer founders (5 or 4)
 

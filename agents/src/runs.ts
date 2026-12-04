@@ -5,6 +5,7 @@
 // restarted service logs back into its still-living characters.
 
 import { EventEmitter } from "node:events";
+import { writeRunSettings } from "./runsettings.ts";
 import type { Config } from "./config.ts";
 import type { GameData } from "./game/gameData.ts";
 import { EventLog } from "./events.ts";
@@ -182,6 +183,8 @@ export class RunController extends EventEmitter {
     this.log.on("event", (e: RunEvent) => this.emit("event", e));
     // what serves the agents' model (host, model ids, /v1/models), for replaying llm.jsonl; fire and forget
     void writeServing(this.log.dir, cfg);
+    // the run's effective settings as launched (runsettings.ts; compared across worlds by study-config.ts runs)
+    void writeRunSettings(this.log.dir, cfg);
     this.lives.attach(this.log, runId);
     const resumeSlots = resume ? this.lives.book.resumeRun(runId) : [];
     if (resume) console.log(`run ${runId}: resumed; reconnecting ${resumeSlots.length ? resumeSlots.join(", ") : "nobody (no open lives)"}; event seq from ${startSeq}`);
