@@ -114,7 +114,7 @@ export class RunController extends EventEmitter {
       {
         llm: () => (this.cfg.overheadApiKey ? this.pop.overheadLlm : null),
         canSpend: () =>
-          this.pop.started && !this.pop.halted && !this.pop.outage && !(this.cfg.maxTotalCostUsd > 0 && this.totalCost >= this.cfg.maxTotalCostUsd) &&
+          this.pop.started && !this.pop.halted && !this.pop.outage && !this.pop.ownerPause && !(this.cfg.maxTotalCostUsd > 0 && this.totalCost >= this.cfg.maxTotalCostUsd) &&
           !this.spend.blocked(this.cfg.dailyCostUsd),
         runId: () => this.runId,
         agents: () => this.pop.state().agents,
@@ -139,7 +139,7 @@ export class RunController extends EventEmitter {
       {
         llm: () => (this.cfg.overheadApiKey ? this.pop.overheadLlm : null),
         canSpend: () =>
-          this.pop.started && !this.pop.halted && !this.pop.outage && !(this.cfg.maxTotalCostUsd > 0 && this.totalCost >= this.cfg.maxTotalCostUsd) &&
+          this.pop.started && !this.pop.halted && !this.pop.outage && !this.pop.ownerPause && !(this.cfg.maxTotalCostUsd > 0 && this.totalCost >= this.cfg.maxTotalCostUsd) &&
           !this.spend.blocked(this.cfg.dailyCostUsd),
         runId: () => this.runId,
         runStartedAt: () => (this.pop.started ? this.pop.startedAt : null),
