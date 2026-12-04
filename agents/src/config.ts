@@ -441,6 +441,8 @@ export const config = {
   llmThinkCutAlarmWindowMs: num("LLM_THINK_CUT_ALARM_WINDOW_S", 120) * 1000,
   llmThinkCutAlarmMinCalls: num("LLM_THINK_CUT_ALARM_MIN_CALLS", 10),
   llmThinkCutAlarmFailShare: num("LLM_THINK_CUT_ALARM_FAIL_SHARE", 0.3),
+  /** recovery probes during a cut pause before probing stops and the run stays paused (POST /api/resume re-arms) */
+  llmThinkCutProbeMax: num("LLM_THINK_CUT_PROBE_MAX", 8),
   llmThinkCutIdleMs: num("LLM_THINK_CUT_IDLE_S", 60) * 1000,
   /** a baby with nothing new happening is re-asked at most this often (ms); salient events wake it sooner */
   babyIdleMaxMs: num("BABY_IDLE_MAX_MS", 60000),

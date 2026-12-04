@@ -293,7 +293,31 @@ Narrator outputs `{t, input, text, costUsd, latencyMs}`; `{t, dropped: true, fin
 ### outages.jsonl
 
 `{t, event: "paused", since, reason}` / `{t, event: "resumed", since, pausedAt}`
-when an LLM provider outage paused the run.
+when an LLM provider outage paused the run. Lives alive from `since` (the first
+outage-class failure) to the resume are flagged `outage` (`validForStudy: false`).
+
+Thinking-cut pauses (`LLM_THINK_CUT` sentence/paragraph; `kind: "cut"`): the cut's
+own steps kept failing (second requests, broken streams) while the provider as a
+whole answered. Records:
+- `{t, event: "paused", kind: "cut", since, failingSince, pausedAt, stretchMs, flagged, reason, calls, failures}`:
+  `failingSince` is the first failed cut call in the alarm window, `since` when the
+  alarm fired, `stretchMs` = `pausedAt - failingSince`;
+- `{t, event: "probe", kind: "cut", n, ok, detail}` per recovery probe (one real
+  decision: the latest prompt an agent sent, the run's limit, a registered adapter
+  in the mixed arm); `{t, event: "probe-gave-up", kind: "cut", probes, detail}` after
+  `LLM_THINK_CUT_PROBE_MAX` failed probes (the run stays paused); `{t, event:
+  "probe-rearmed", kind: "cut"}` when `POST /api/resume` starts probing again;
+- `{t, event: "resumed", kind: "cut", since, failingSince, pausedAt, resumedAt, probes, flagged}`.
+
+The rule for lives: during a cut pause the turn clock holds and nobody plays, so
+the pause itself loses no turns; turns were lost only in the failing stretch
+before it (each failed cut call is a missed turn). Lives alive in
+`[failingSince, pausedAt]` are flagged `outage` only when that stretch lasted at
+least `LLM_OUTAGE_PAUSE_S` (the allowance a provider outage gets before it pauses
+and flags), and then over exactly that stretch (`flagged: true`). A shorter
+stretch (a quick alarm, or a false one) flags no life; the pause is still
+recorded. Analyses that want stricter filtering can use `failingSince`,
+`pausedAt` and the lives' turn records.
 
 ### fieldnotes.jsonl
 

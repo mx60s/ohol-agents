@@ -446,6 +446,20 @@ export class LifeRouter {
    * The life ended. died: release its adapter now (retried in the background). A dropped connection keeps
    * it (the same body may be played again); the reconciler releases lives that end up lost.
    */
+  /**
+   * A route that is registered now: a living (not closed) life's, an adapter model in the mixed arm when one is
+   * ready (else any ready route), or null. The thinking cut's recovery probe calls through it.
+   */
+  registeredRoute(): LifeRoute | null {
+    let any: LifeRoute | null = null;
+    for (const e of this.entries.values()) {
+      if (e.closed || !e.route) continue;
+      if (e.route.model !== "base") return e.route;
+      any ??= e.route;
+    }
+    return any;
+  }
+
   close(lifeId: string, died: boolean) {
     const e = this.entries.get(lifeId);
     if (!died) return;

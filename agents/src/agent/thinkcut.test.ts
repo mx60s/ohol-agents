@@ -458,7 +458,7 @@ test("tools/cut-probe.ts: passes against an endpoint that streams; fails against
   };
   const ok = await probe(false);
   assert.equal(ok.code, 0, ok.out);
-  assert.match(ok.out, /decision 1: boundary at \d+ thinking tokens, step 1 \d+ ms, step 2 \d+ ms/);
+  assert.match(ok.out, /decision 1 \(base\): boundary at \d+ thinking tokens, step 1 \d+ ms, step 2 \d+ ms/);
   assert.match(ok.out, /PROBE OK/);
   const bad = await probe(true);
   assert.equal(bad.code, 1, bad.out);
@@ -571,4 +571,14 @@ test("CutHealth: the failure share over the window sets `failing`; below the min
   for (let i = 0; i < 10; i++) h.record("2", i < 6);
   assert.ok(h.failing, "4 of 10 in the window");
   assert.deepEqual([h.status().step2Calls, h.status().step2Failures], [40, 17]);
+});
+
+test("thinkWrapTokens: 4 after punctuation (the last token takes the line break), 5 after a letter or digit (a list item)", async () => {
+  const { thinkWrapTokens } = await import("./thinkcut.ts");
+  assert.equal(thinkWrapTokens("I need food first."), 4);
+  assert.equal(thinkWrapTokens("Then I wait?"), 4);
+  assert.equal(thinkWrapTokens("Use (-168,45)"), 4);
+  assert.equal(thinkWrapTokens('say "MA"'), 4);
+  assert.equal(thinkWrapTokens("1. Drop Luna"), 5);
+  assert.equal(thinkWrapTokens("go to 3"), 5);
 });

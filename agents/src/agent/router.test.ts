@@ -465,3 +465,18 @@ test("a child whose mother's record has no genotype is held, not drawn at random
     s.cleanup();
   }
 });
+
+test("registeredRoute (the thinking cut's recovery probe): a living life's adapter route first, else any ready route, never a dead life's", () => {
+  const r = Object.create(LifeRouter.prototype) as LifeRouter;
+  const entries = new Map<string, any>();
+  (r as any).entries = entries;
+  assert.equal(r.registeredRoute(), null);
+  entries.set("a", { lifeId: "a", route: { model: "base", baseUrl: null, pod: null }, closed: false });
+  assert.equal(r.registeredRoute()?.model, "base");
+  entries.set("b", { lifeId: "b", route: { model: "agent-b", baseUrl: "u", pod: "p" }, closed: true });
+  assert.equal(r.registeredRoute()?.model, "base", "a dead life's adapter is not used");
+  entries.set("c", { lifeId: "c", route: { model: "agent-c", baseUrl: "u", pod: "p" }, closed: false });
+  assert.equal(r.registeredRoute()?.model, "agent-c");
+  entries.set("d", { lifeId: "d", route: null, closed: false });
+  assert.equal(r.registeredRoute()?.model, "agent-c");
+});

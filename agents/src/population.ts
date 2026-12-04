@@ -6,6 +6,11 @@ import { Agent, type SpeechSink } from "./agent/agent.ts";
 import { Llm, type LlmHealth, type SpendGate } from "./agent/llm.ts";
 import { decisionCall } from "./agent/agent.ts";
 import { FileMailer } from "./monitor/mailer.ts";
+import { parseReply, checkActions } from "./agent/reply.ts";
+
+/** the cut's recovery probes: the first 15 s after the pause, then doubling to at most 5 min apart */
+const CUT_PROBE_FIRST_MS = 15_000;
+const CUT_PROBE_MAX_GAP_MS = 300_000;
 import type { GameData } from "./game/gameData.ts";
 import type { Config } from "./config.ts";
 import type { EventLog } from "./events.ts";
@@ -84,6 +89,14 @@ export interface OutagePause {
   reason: string;
   /** "cut": the thinking cut's own steps kept failing (thinkcut.ts CutHealth), not the provider as a whole */
   kind?: "provider" | "cut";
+  /** cut: the first failed cut call of the alarm window (turns were lost from there until the pause) */
+  failingSince?: number;
+  /** cut: lives alive in [failingSince, pausedAt] were flagged invalid (the stretch lasted >= LLM_OUTAGE_PAUSE_S) */
+  flagged?: boolean;
+  /** cut: recovery probes so far, the next one's time, and whether probing gave up (then only POST /api/resume re-arms it) */
+  probes?: number;
+  nextProbeAt?: number;
+  gaveUp?: boolean;
 }
 
 /** An owner pause (see checkOwnerPause): set by the flag file LOG_DIR/research/pause.flag. */
@@ -544,22 +557,27 @@ export class Population implements SpeechSink {
     const health = this.llm.health;
     const cut = this.llm.cutHealth;
     if (this.outage?.kind === "cut") {
-      // ends only when a probe decision has run both steps of the cut (cutHealth.recover)
+      // ends only when a probe decision has worked (cutHealth.recover); probes back off and give up after a cap
       if (!cut.failing) return this.endOutage(now);
-      this.extras.onOutage?.(this.outage.since, now);
-      if (!this.probing && now - this.lastCutProbeAt >= 15_000) void this.probeCut();
+      const o = this.outage;
+      if (!o.gaveUp && !this.probing && now >= (o.nextProbeAt ?? 0)) void this.probeCut();
       return;
     }
     if (!this.outage && cut.failing && this.cfg.llmOutagePauseMs > 0) {
-      const since = cut.failing.since;
-      const reason = `thinking cut failing: ${cut.failing.reason}; agents disconnected until a probe decision runs both steps`;
-      this.outage = { since, pausedAt: now, reason, kind: "cut" };
-      this.log.emitEvent("system", { text: `paused: ${reason}`, data: { pauseKind: "llm-outage", cut: true, outageSince: since } });
+      const f = cut.failing;
+      // the rule (docs/data-format.md "outages.jsonl"): while paused the turn clock holds and nobody plays, so no
+      // turns are lost; they were lost only in the failing stretch before the pause. Lives alive in that stretch are
+      // flagged invalid only if it lasted at least LLM_OUTAGE_PAUSE_S, the allowance a provider outage gets too
+      const stretch = now - f.firstFailureAt;
+      const flagged = stretch >= this.cfg.llmOutagePauseMs;
+      const reason = `thinking cut failing: ${f.reason}; agents disconnected until a probe decision works`;
+      this.outage = { since: f.since, pausedAt: now, reason, kind: "cut", failingSince: f.firstFailureAt, flagged, probes: 0, nextProbeAt: now + CUT_PROBE_FIRST_MS };
+      this.log.emitEvent("system", { text: `paused: ${reason}`, data: { pauseKind: "cut", failingSince: f.firstFailureAt, flagged } });
       console.error(`run paused: ${reason}`);
       for (const a of this.agents) a.conn?.close();
-      this.extras.onOutage?.(since, now);
-      this.log.write("outages.jsonl", { t: now, event: "paused", since, reason, kind: "cut", cut: cut.status() });
-      this.cutAlert(reason, cut.status());
+      if (flagged) this.extras.onOutage?.(f.firstFailureAt, now);
+      this.log.write("outages.jsonl", { t: now, event: "paused", kind: "cut", since: f.since, failingSince: f.firstFailureAt, pausedAt: now, stretchMs: stretch, flagged, reason, calls: f.calls, failures: f.failures });
+      this.cutAlert(`paused: the thinking cut is failing`, `${reason}\n\nFailing stretch ${Math.round(stretch / 1000)} s; lives alive in it ${flagged ? "were" : "were not"} flagged invalid (threshold LLM_OUTAGE_PAUSE_S = ${Math.round(this.cfg.llmOutagePauseMs / 1000)} s). The run resumes when a probe decision works.`, cut.status());
       return;
     }
     if (this.outage) {
@@ -623,7 +641,10 @@ export class Population implements SpeechSink {
     if (on) {
       mkdirSync(path.dirname(file), { recursive: true });
       writeFileSync(file, (reason || "paused from the API").slice(0, 300) + "\n");
-    } else rmSync(file, { force: true });
+    } else {
+      rmSync(file, { force: true });
+      this.rearmCutProbe();
+    }
     this.checkOwnerPause();
     return this.ownerPause ? "paused" : "running";
   }
@@ -642,38 +663,75 @@ export class Population implements SpeechSink {
   private endOutage(now: number) {
     const o = this.outage!;
     this.outage = null;
+    if (o.kind === "cut") {
+      // no flags here: the pause itself lost no turns (see checkOutage)
+      this.log.emitEvent("system", { text: `resumed: the thinking cut works again (probe ${o.probes ?? 0}) after a ${Math.round((now - o.pausedAt) / 1000)}s pause; agents logging back in`, data: { pauseKind: "cut" } });
+      this.log.write("outages.jsonl", { t: now, event: "resumed", kind: "cut", since: o.since, failingSince: o.failingSince, pausedAt: o.pausedAt, resumedAt: now, probes: o.probes ?? 0, flagged: o.flagged ?? false });
+      return;
+    }
     this.extras.onOutage?.(o.since, now);
     this.log.emitEvent("system", { text: `resumed: LLM provider recovered after ${Math.round((now - o.since) / 1000)}s; agents logging back in` });
     this.log.write("outages.jsonl", { t: now, event: "resumed", since: o.since, pausedAt: o.pausedAt });
   }
 
-  private lastCutProbeAt = 0;
-  /** while paused for the cut: one decision with a tiny limit, so both steps run; both work = recovered */
+  /**
+   * While paused for the cut: one decision as the agents make them: the latest real decision prompt (cutHealth.sample),
+   * the run's own limit, and in the mixed arm a currently registered adapter route (LifeRouter.registeredRoute), so an
+   * adapter-only failure keeps the run paused instead of flapping. Works = the thought ended (by itself or at a
+   * sentence end) and the answer is a valid action. Failed probes back off (15 s doubling to 5 min); after
+   * LLM_THINK_CUT_PROBE_MAX of them probing stops, the run stays paused and an alert says so (POST /api/resume re-arms).
+   */
   private async probeCut() {
+    const o = this.outage!;
     this.probing = true;
-    this.lastCutProbeAt = Date.now();
+    let ok = false, detail = "";
     try {
-      const messages = [
+      const sample = this.llm.cutHealth.sample;
+      const messages = sample ?? [
         { role: "system" as const, content: "You are a person in a game. Reply with JSON only, like {\"thought\":\"...\",\"action\":{\"type\":\"wait\"}}." },
         { role: "user" as const, content: "You are hungry and a berry bush is two tiles away. Think it through, then reply with JSON only." },
       ];
+      const route = this.router?.registeredRoute() ?? null;
+      if (this.cfg.studyArm === "mixed" && !route) throw new Error("no registered adapter to probe with");
       const deadline = Date.now() + (this.cfg.llmCallDeadlineMs || 120_000);
-      const r = await decisionCall({ chat: (m, o = {}) => this.llm.chat(m, { ...o, deadline }) }, messages, { ...this.cfg, llmReasoningMaxTokens: 100 }, undefined, undefined, this.llm.cutHealth);
-      if (r.thinkCut?.end === "boundary" && r.text.trim()) this.llm.cutHealth.recover();
-    } catch {
-      // still failing; the next probe in 15 s
+      const r = await decisionCall({ chat: (m, x = {}) => this.llm.chat(m, { ...x, deadline, ...(route ? { route } : {}) }) }, messages, this.cfg, undefined, undefined, this.llm.cutHealth);
+      const p = parseReply(r.text);
+      const valid = p.ok && !("error" in checkActions(p.value as Record<string, unknown>, this.cfg.craftMacro, this.cfg.actionListMax ?? 4));
+      const end = r.thinkCut?.end ?? null;
+      ok = valid && (end === "boundary" || end === "natural");
+      detail = `${route?.model ?? "base"}: thought ended ${end}, ${valid ? "valid action" : "no valid action"}`;
+    } catch (e) {
+      detail = String((e as Error)?.message ?? e).slice(0, 200);
     } finally {
       this.probing = false;
     }
+    if (this.outage !== o) return;
+    o.probes = (o.probes ?? 0) + 1;
+    this.log.write("outages.jsonl", { t: Date.now(), event: "probe", kind: "cut", n: o.probes, ok, detail });
+    if (ok) return this.llm.cutHealth.recover();
+    const max = this.cfg.llmThinkCutProbeMax ?? 8;
+    if (o.probes >= max) {
+      o.gaveUp = true;
+      this.log.write("outages.jsonl", { t: Date.now(), event: "probe-gave-up", kind: "cut", probes: o.probes, detail });
+      this.log.emitEvent("system", { text: `the thinking cut still fails after ${o.probes} probes (${detail}); the run stays paused until POST /api/resume`, data: { pauseKind: "cut" } });
+      this.cutAlert("still paused: the thinking cut's probes gave up", `${o.probes} probe decisions failed (last: ${detail}). The run stays paused. Fix the pod (or switch LLM_THINK_CUT=hard and restart), then POST /api/resume to probe again.`, this.llm.cutHealth.status());
+    } else o.nextProbeAt = Date.now() + Math.min(CUT_PROBE_MAX_GAP_MS, CUT_PROBE_FIRST_MS * 2 ** o.probes);
   }
 
-  /** the cut's failure alarm, written like the distress monitor's alerts (an .eml in LOG_DIR/research/monitor-outbox) */
-  private cutAlert(reason: string, status: unknown) {
+  /** POST /api/resume during a cut pause whose probes gave up: probe again now */
+  private rearmCutProbe() {
+    if (this.outage?.kind !== "cut") return;
+    this.outage.gaveUp = false;
+    this.outage.probes = 0;
+    this.outage.nextProbeAt = 0;
+    this.log.write("outages.jsonl", { t: Date.now(), event: "probe-rearmed", kind: "cut" });
+  }
+
+  /** the cut's alerts, written like the distress monitor's (an .eml in LOG_DIR/research/monitor-outbox) */
+  private cutAlert(subject: string, text: string, status: unknown) {
     const dir = path.join(this.cfg.logDir, "research", "monitor-outbox");
-    void new FileMailer(dir).send({
-      subject: `[${this.cfg.runId}] paused: the thinking cut is failing`,
-      text: `${reason}\n\nThe run is paused like an LLM outage. It resumes when a probe decision runs both steps.\n\n${JSON.stringify(status, null, 1)}\n`,
-    }).catch((e) => console.error("cut alert write failed", e));
+    void new FileMailer(dir).send({ subject: `[${this.cfg.runId}] ${subject}`, text: `${text}\n\n${JSON.stringify(status, null, 1)}\n` })
+      .catch((e) => console.error("cut alert write failed", e));
   }
 
   /** one minimal call to see whether the provider is back (the outcome updates the shared health) */

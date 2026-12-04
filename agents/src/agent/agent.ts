@@ -928,6 +928,7 @@ export class Agent implements TurnAgent<TurnPlan> {
 
   /** One decision call, under the mild reasoning cap (see decisionCall). */
   private decide(messages: ChatMessage[], route: LifeRoute | null = null, deadline?: number): Promise<LlmResult> {
+    if ((this.cfg.llmThinkCut ?? "hard") !== "hard") this.llm.cutHealth.sample = messages;
     return decisionCall(
       this.lifeLlm(route, deadline), messages, this.cfg, capState,
       (model) => this.log.emitEvent("system", { agentId: this.id, text: `model ${model} keeps running out of tokens under the reasoning cap; using the full budget for it from now on` }),

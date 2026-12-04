@@ -3,6 +3,9 @@
 //   npx tsx src/tools/cut-probe.ts --base https://<POD>-8000.proxy.runpod.net/v1 --key-file ~/.config/ohol/serving_api_key
 //        [--pods '<LLM_PODS json>'] [--model base] [--n 6] [--soft 80] [--stop 400] [--idle-s 60] [--deadline-s 120]
 // --pods: every pod's "llm" URL is probed too (deploy/study/launch-checks.sh passes LLM_BASE_URL and LLM_PODS).
+// --arm mixed [--mixer-key-file f] [--mixer-set cleaned]: on each pod with a mixer (LLM_PODS "mixer"), a probe agent is
+//   registered (one pole at 0.5), half the decisions use its adapter model, and it is released afterwards; a
+//   mixed-arm endpoint without a mixer fails. In the mixed arm every agent runs on an adapter, so the cut must work there.
 //
 // 1. One raw streamed request: do reasoning chunks arrive spread out as they are generated (streaming passes
 //    through), or all at the end (the proxy buffers: the cut could only happen after the whole thought)? Prints the
@@ -25,19 +28,27 @@ const arg = (k: string, d?: string) => {
   return i > 0 ? process.argv[i + 1] : d;
 };
 const keyFile = arg("key-file");
-const bases = [...new Set([arg("base"), ...((): string[] => {
+const trim = (u: string) => u.replace(/\/+$/, "");
+const podList = ((): { llm?: string; mixer?: string }[] => {
   try {
-    return (JSON.parse(arg("pods") ?? "[]") as { llm?: string }[]).map((p) => p.llm ?? "").filter(Boolean);
+    return JSON.parse(arg("pods") ?? "[]");
   } catch {
     console.log("FAIL --pods is not JSON");
     process.exit(1);
   }
-})()].filter((b): b is string => !!b).map((b) => b.replace(/\/+$/, "")))];
+})();
+const bases = [...new Set([arg("base"), ...podList.map((p) => p.llm ?? "")].filter((b): b is string => !!b).map(trim))];
+const mixerOf = (base: string) => podList.find((p) => p.llm && trim(p.llm) === base)?.mixer ?? null;
+const arm = arg("arm", "");
+const mixerKeyFile = arg("mixer-key-file");
+const mixerSet = arg("mixer-set", "cleaned")!;
 if (!bases.length) {
   console.error("usage: cut-probe.ts --base <url>/v1 --key-file <file> [--model base] [--n 6] [--soft 80] [--stop 400]");
   process.exit(2);
 }
-const key = keyFile ? readFileSync(keyFile.replace(/^~(?=\/)/, process.env.HOME ?? "~"), "utf8").trim() : "";
+const readKey = (f: string | undefined) => (f ? readFileSync(f.replace(/^~(?=\/)/, process.env.HOME ?? "~"), "utf8").trim() : "");
+const key = readKey(keyFile);
+const mixerKey = mixerKeyFile ? readKey(mixerKeyFile) : key;
 const model = arg("model", "base")!;
 const n = Number(arg("n", "6"));
 const soft = Number(arg("soft", "80"));
@@ -120,7 +131,27 @@ async function probe(base: string) {
     }
   }
 
-  // 2. both steps, n decisions at once, through the harness's decision call
+  // the mixed arm: a probe agent's adapter on this pod's mixer
+  let adapter: string | null = null;
+  let release: (() => Promise<void>) | null = null;
+  if (arm === "mixed") {
+    const mixer = mixerOf(base);
+    if (!mixer) {
+      fail(`mixed arm: no mixer for ${base} in --pods: an adapter model can't be checked`);
+    } else {
+      const { MixerClient } = await import("../agent/router.ts");
+      const mc = new MixerClient(trim(mixer), mixerKey, 300_000);
+      const id = `cut-probe-${Date.now()}`;
+      try {
+        adapter = (await mc.register(id, { O_high: 0.5 }, mixerSet)).model;
+        release = async () => void (await mc.release(id).catch((e) => fail(`releasing the probe agent ${id}: ${String(e).slice(0, 120)}`)));
+        console.log(`adapter: probe agent registered on ${mixer} as ${adapter}`);
+      } catch (e) {
+        fail(`mixed arm: registering a probe agent on ${mixer} failed: ${String(e).slice(0, 200)}`);
+      }
+    }
+  }
+  // 2. both steps, n decisions at once, through the harness's decision call (odd ones on the adapter, if any)
   const cfg = {
     llmBaseUrl: base, llmApiKey: key, llmModel: model, llmModelName: "Qwen/Qwen3-32B-FP8", llmReasoningStyle: "vllm", llmReasoningCap: true,
     llmReasoningMaxTokens: soft, llmDecisionMaxTokens: 4000, llmMaxTokens: 4000, llmReasoningEffort: "", llmProviderOrder: [], llmProviderAllowFallbacks: true,
@@ -129,24 +160,28 @@ async function probe(base: string) {
   } as unknown as Config;
   const results = await Promise.all(
     Array.from({ length: n }, async (_, k) => {
-      const llm = new Llm(cfg);
+      const m = adapter && k % 2 === 1 ? adapter : model;
+      const llm = new Llm({ ...cfg, llmModel: m } as Config);
       const deadline = Date.now() + deadlineS * 1000;
       const t0 = Date.now();
       try {
-        const r = await decisionCall({ chat: (m, o = {}) => llm.chat(m, { ...o, deadline }) }, messages, cfg, { uncapped: new Set(), strikes: new Map() });
+        const r = await decisionCall({ chat: (ms, o = {}) => llm.chat(ms, { ...o, deadline }) }, messages, { ...cfg, llmModel: m } as Config, { uncapped: new Set(), strikes: new Map() });
         const p = parseReply(r.text);
         const valid = p.ok && !("error" in checkActions(p.value as Record<string, unknown>, false, 4));
         const tc = r.thinkCut;
-        console.log(`decision ${k + 1}: ${tc?.end ?? "?"} at ${tc?.thinkTokens ?? "?"} thinking tokens, step 1 ${tc?.step1Ms ?? "?"} ms, step 2 ${tc?.step2Ms ?? "-"} ms, total ${Date.now() - t0} ms, ${valid ? "valid" : `INVALID: ${p.ok ? "action" : p.reason}`}; thought ends ${JSON.stringify((r.reasoningText ?? "").slice(-60))}`);
+        console.log(`decision ${k + 1} (${m}): ${tc?.end ?? "?"} at ${tc?.thinkTokens ?? "?"} thinking tokens, step 1 ${tc?.step1Ms ?? "?"} ms, step 2 ${tc?.step2Ms ?? "-"} ms, total ${Date.now() - t0} ms, ${valid ? "valid" : `INVALID: ${p.ok ? "action" : p.reason}`}; thought ends ${JSON.stringify((r.reasoningText ?? "").slice(-60))}`);
         if (!valid) fail(`decision ${k + 1}: reply not a valid action: ${r.text.slice(0, 120)}`);
-        return tc?.end ?? null;
+        return { m, end: tc?.end ?? null };
       } catch (e) {
-        fail(`decision ${k + 1}: ${String(e).slice(0, 200)}`);
-        return null;
+        fail(`decision ${k + 1} (${m}): ${String(e).slice(0, 200)}`);
+        return { m, end: null };
       }
     }),
   );
-  if (!results.includes("boundary")) fail("no thought was cut at a sentence end: the second step never ran");
+  await release?.();
+  for (const m of new Set(results.map((r) => r.m))) {
+    if (!results.some((r) => r.m === m && r.end === "boundary")) fail(`${m}: no thought was cut at a sentence end: the second step never ran`);
+  }
 }
 for (const b of bases) await probe(b);
 console.log(failed ? `PROBE FAILED (${failed})` : `PROBE OK (${bases.length} endpoint${bases.length > 1 ? "s" : ""}): streaming passes through; both steps work; replies valid`);

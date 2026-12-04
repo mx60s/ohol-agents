@@ -27,7 +27,7 @@ export interface ThinkCutInfo {
   end: ThinkEnd;
   /**
    * the thought's own tokens: natural / hard, vLLM's reasoning_tokens; boundary, the closed thought's tokens in
-   * step 2's prompt (its prompt minus step 1's, minus THINK_WRAP_TOKENS)
+   * step 2's prompt (its prompt minus step 1's, minus thinkWrapTokens)
    */
   thinkTokens: number;
   /** boundary: the completion tokens reported when the cut was seen (a few past the boundary); else null */
@@ -197,8 +197,11 @@ export class CutHealth {
   step2Calls = 0;
   step2Failures = 0;
   streamFailures = 0;
-  failing: { since: number; reason: string } | null = null;
+  /** since: when the alarm fired; firstFailureAt: the first failure in the window then (turns were lost from there) */
+  failing: { since: number; firstFailureAt: number; reason: string; calls: number; failures: number } | null = null;
   lastError: string | null = null;
+  /** the latest decision prompt sent under the cut (Agent.decide), for the recovery probe: a real one, not a toy */
+  sample: ChatMessage[] | null = null;
   private recent: { t: number; ok: boolean }[] = [];
   constructor(readonly o: { windowMs: number; minCalls: number; maxFailShare: number } = { windowMs: 120_000, minCalls: 10, maxFailShare: 0.3 }, private now: () => number = Date.now) {}
 
@@ -214,7 +217,8 @@ export class CutHealth {
     this.recent = this.recent.filter((r) => t - r.t <= this.o.windowMs);
     const n = this.recent.length, fails = this.recent.filter((r) => !r.ok).length;
     if (!this.failing && n >= this.o.minCalls && fails / n >= this.o.maxFailShare) {
-      this.failing = { since: t, reason: `the thinking cut's steps failed ${fails} of ${n} times in the last ${Math.round(this.o.windowMs / 1000)} s (last: ${this.lastError})` };
+      const firstFailureAt = this.recent.find((r) => !r.ok)!.t;
+      this.failing = { since: t, firstFailureAt, calls: n, failures: fails, reason: `the thinking cut's steps failed ${fails} of ${n} times in the last ${Math.round(this.o.windowMs / 1000)} s (last: ${this.lastError})` };
     }
   }
 
@@ -231,9 +235,15 @@ export class CutHealth {
   }
 }
 
-/** "<think>\n" before and "\n</think>\n\n" after the thought in step 2's prompt: 4 tokens with Qwen3's tokenizer
- * (measured with vLLM 0.34's /tokenize for thoughts ending in ".", "?", "!" and ")"; ~/ohol-traits/cut/scripts/check_vllm.py) */
-export const THINK_WRAP_TOKENS = 4;
+/**
+ * Tokens of "<think>\n" before and "\n</think>\n\n" after the thought in step 2's prompt (Qwen3's tokenizer): 4 when
+ * the thought ends in punctuation (its last token takes the line break, ".\n"), 5 when it ends in a letter or digit
+ * (a list item). Measured with vLLM 0.34's /tokenize on the pod and with the model's tokenizer.json on the
+ * shakedown run's 1,176 recorded cut thoughts: this rule is exact for 1,170, one token low for 6.
+ */
+export function thinkWrapTokens(thought: string): number {
+  return /[\p{L}\p{N}]$/u.test(thought) ? 5 : 4;
+}
 
 /**
  * One decision under the sentence / paragraph cut. `llm` carries the life's route and the decision's
@@ -315,7 +325,7 @@ export async function cutDecision(
   health?.record("2", true);
   const step2Ms = Date.now() - t2;
   // the thought's own tokens: step 2's prompt is step 1's plus the closed thought
-  const own = r1.promptTokens > 0 && r2.promptTokens > r1.promptTokens ? r2.promptTokens - r1.promptTokens - THINK_WRAP_TOKENS : null;
+  const own = r1.promptTokens > 0 && r2.promptTokens > r1.promptTokens ? r2.promptTokens - r1.promptTokens - thinkWrapTokens(thought) : null;
   const thinkTokens = own != null && own > 0 ? own : tokensAtCut;
   return {
     ...r2,

@@ -61,11 +61,17 @@ one world's effective configuration.
   are counted (`/api/state` `stats.thinkCut`, `stats.llmStreamStalls`, `stats.llmStreamEndedEarly`); when the share of
   failures in `LLM_THINK_CUT_ALARM_WINDOW_S` reaches `LLM_THINK_CUT_ALARM_FAIL_SHARE` (at least
   `LLM_THINK_CUT_ALARM_MIN_CALLS` calls), the run pauses like an LLM outage, an alert goes to
-  `LOG_DIR/research/monitor-outbox`, and a probe decision every 15 s resumes it once both steps work. The start
+  `LOG_DIR/research/monitor-outbox`, and a probe decision resumes it once the cut works: the latest real decision
+  prompt, the run's own limit and, in the mixed arm, a registered adapter; success = the thought ended (by itself or
+  at a sentence end) and the answer is a valid action. Probes back off from 15 s to 5 min; after
+  `LLM_THINK_CUT_PROBE_MAX` (8) the run stays paused with an alert until `POST /api/resume`. A cut pause is its own
+  record (`kind: "cut"` in outages.jsonl) and flags lives invalid only when the failing stretch before it lasted at
+  least `LLM_OUTAGE_PAUSE_S` (docs/data-format.md). The start
   refuses a mistyped mode or settings that don't fit together (limit >= 100, allowance 50-1000, answer 150-1000, their
   sum within `LLM_DECISION_MAX_TOKENS`, vLLM style, cap and reasoning capture on); study-diff runs the same checks;
   with the cut on, `launch-checks.sh` runs `agents/src/tools/cut-probe.ts` against `LLM_BASE_URL` and every pod in
-  `LLM_PODS` (streaming passes through, both steps return valid actions) and refuses the start if it fails. Year
+  `LLM_PODS` (streaming passes through, both steps return valid actions; in the mixed arm also on a probe agent's
+  adapter registered through each pod's mixer) and refuses the start if it fails. Year
   summaries keep the hard cut.
 - **Genomes**: the study preset (`TRAIT_MODEL=study`, every parameter spelled out) with one `TRAIT_SEED` for both
   worlds. The control world draws genomes too and never applies them (a placebo genome per life).
