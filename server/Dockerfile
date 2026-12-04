@@ -59,6 +59,10 @@ COPY --from=builder /opt/ohol /opt/ohol
 # OHOL_SETTING_<name>=<value> env vars on top.
 COPY server/run.sh   /app/server/run.sh
 COPY server/settings /app/server/settings
+# overlays for the game data's contentSettings; run.sh copies contentSettings
+# into the run dir and applies these on top (periodicPlacements.ini: only the
+# rocket launch site)
+COPY server/contentSettings /app/server/contentSettings
 COPY server/patches  /app/server/patches
 RUN chmod +x /app/server/run.sh \
  && mkdir -p /data
