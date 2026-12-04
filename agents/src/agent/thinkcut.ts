@@ -149,7 +149,7 @@ export interface ThinkCutConfig {
   /** thinking tokens past the soft limit before the hard stop (the server's thinking_token_budget) */
   llmThinkCutAllowanceTokens?: number;
   llmThinkCutAnswerTokens?: number;
-  /** ms without a chunk (after the first) that aborts the streamed first step; 0 = default 20 s */
+  /** ms without a chunk (after the first) that aborts the streamed first step; 0 = default 60 s */
   llmThinkCutIdleMs?: number;
 }
 
@@ -280,7 +280,7 @@ export async function cutDecision(
     onReasoning,
     onAttempt,
     noFallback: true,
-    streamIdleMs: cfg.llmThinkCutIdleMs && cfg.llmThinkCutIdleMs > 0 ? cfg.llmThinkCutIdleMs : 20_000,
+    streamIdleMs: cfg.llmThinkCutIdleMs && cfg.llmThinkCutIdleMs > 0 ? cfg.llmThinkCutIdleMs : 60_000,
   };
   let r1: LlmResult;
   try {

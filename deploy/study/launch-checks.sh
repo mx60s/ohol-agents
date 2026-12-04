@@ -61,7 +61,7 @@ fi
 if [ -n "${THINK_CUT:-}" ] && [ "$THINK_CUT" != hard ]; then
   probe_dir="${CUT_PROBE_DIR:-$repo/agents}"
   if ! out="$(cd "$probe_dir" && OHOL_NO_DOTENV=1 npx tsx src/tools/cut-probe.ts --base "${CUT_BASE:-}" ${CUT_PODS:+--pods "$CUT_PODS"} \
-      --key-file "${CUT_KEY_FILE:-}" --idle-s "${CUT_IDLE_S:-20}" 2>&1)"; then
+      --key-file "${CUT_KEY_FILE:-}" --idle-s "${CUT_IDLE_S:-60}" 2>&1)"; then
     printf '%s\n' "$out" | sed 's/^/[cut-probe] /' >&2
     echo "LLM_THINK_CUT=$THINK_CUT, but the thinking cut's two steps don't work against the configured pods (cut-probe above): refusing to start" >&2
     exit 1

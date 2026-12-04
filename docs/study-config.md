@@ -53,7 +53,7 @@ one world's effective configuration.
   itself, or reaches the stop, gets its answer in the first request. A reply is at most limit + allowance + answer
   tokens (no out-of-tokens retry in these modes); both steps share the decision's deadline (`LLM_CALL_DEADLINE_S`);
   a failed second step is a missed turn. The streamed first step is aborted when no data comes for
-  `LLM_THINK_CUT_IDLE_S` after its first chunk, and a stream that ends without a finish reason is an error; both are a
+  `LLM_THINK_CUT_IDLE_S` (60) after its first chunk, and a stream that ends without a finish reason is an error; both are a
   missed turn, never re-sent. The second step's thought comes from the stream itself, whatever `LLM_CAPTURE_REASONING`
   says (the cut still requires it on, so the logs hold the thought). llm.jsonl logs `thinkCut: {mode, end:
   natural|boundary|hard, thinkTokens (the thought's own), tokensAtCut, soft, stop, step1Ms, step1PromptTokens,

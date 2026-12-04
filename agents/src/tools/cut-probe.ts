@@ -1,7 +1,7 @@
 // Before a launch: does the sentence cut work through this endpoint (the RunPod proxy in front of a study pod)?
 //
 //   npx tsx src/tools/cut-probe.ts --base https://<POD>-8000.proxy.runpod.net/v1 --key-file ~/.config/ohol/serving_api_key
-//        [--pods '<LLM_PODS json>'] [--model base] [--n 6] [--soft 80] [--stop 400] [--idle-s 20] [--deadline-s 120]
+//        [--pods '<LLM_PODS json>'] [--model base] [--n 6] [--soft 80] [--stop 400] [--idle-s 60] [--deadline-s 120]
 // --pods: every pod's "llm" URL is probed too (deploy/study/launch-checks.sh passes LLM_BASE_URL and LLM_PODS).
 //
 // 1. One raw streamed request: do reasoning chunks arrive spread out as they are generated (streaming passes
@@ -42,7 +42,7 @@ const model = arg("model", "base")!;
 const n = Number(arg("n", "6"));
 const soft = Number(arg("soft", "80"));
 const stop = Number(arg("stop", "400"));
-const idleS = Number(arg("idle-s", "20"));
+const idleS = Number(arg("idle-s", "60"));
 const deadlineS = Number(arg("deadline-s", "120"));
 
 const system = systemPromptFor({ actionListMax: 4, foodBonusS: 18 });
