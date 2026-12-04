@@ -56,3 +56,37 @@ export function parseStudyArm(raw: string | undefined): StudyArm | null {
   if (v === "mixed" || v === "control") return v;
   throw new Error(`STUDY_ARM=${v}: expected "mixed" or "control"`);
 }
+
+/**
+ * The control arm's one fixed adapter (CONTROL_ADAPTER, CONTROL_ADAPTER_SOURCE in shared.env): every control life
+ * requests the served model `name` instead of LLM_MODEL. The pod serves it as a stock vLLM LoRA (`--lora-modules
+ * <name>=<dir>`) built by ~/ohol-traits/serving/scripts/bake_adapter.py from the manifest entry `source` (e.g.
+ * "concise/<entry>") with B times the entry's calibration_multiplier (vLLM has no per-request scale). The B hash and
+ * the scale are not settings: deploy/study/launch-checks.sh reads them from what the pods serve (the adapter directory
+ * is named "<entry>_x<scale>_<B sha256>"), checks them against the setting, and run-world.sh passes them to the world
+ * as CONTROL_ADAPTER_B_SHA256 / CONTROL_ADAPTER_SCALE (null here until then). Unset name = none.
+ */
+export interface ControlAdapter {
+  name: string;
+  source: string;
+  /** sha256 of the published B.safetensors (before scaling), as served; null = not resolved by the launch */
+  bSha256: string | null;
+  /** the multiplier baked into the served B; null = not resolved by the launch */
+  scale: number | null;
+}
+
+/** CONTROL_ADAPTER, CONTROL_ADAPTER_SOURCE (+ CONTROL_ADAPTER_B_SHA256, CONTROL_ADAPTER_SCALE from the launch); null when CONTROL_ADAPTER is empty */
+export function parseControlAdapter(env: Record<string, string | undefined>): ControlAdapter | null {
+  const name = env.CONTROL_ADAPTER?.trim() ?? "";
+  if (!name) return null;
+  const source = env.CONTROL_ADAPTER_SOURCE?.trim() ?? "";
+  const shaRaw = env.CONTROL_ADAPTER_B_SHA256?.trim().toLowerCase() ?? "";
+  const scaleRaw = env.CONTROL_ADAPTER_SCALE?.trim() ?? "";
+  if (!/^[A-Za-z0-9_.-]{1,64}$/.test(name)) throw new Error(`CONTROL_ADAPTER=${name}: expected a served model name ([A-Za-z0-9_.-])`);
+  if (name === "base") throw new Error("CONTROL_ADAPTER=base is the base model's name, not an adapter");
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(source)) throw new Error(`CONTROL_ADAPTER needs CONTROL_ADAPTER_SOURCE, the adapter's manifest key (<kind>/<entry>); got "${source}"`);
+  if (shaRaw && !/^[0-9a-f]{64}$/.test(shaRaw)) throw new Error("CONTROL_ADAPTER_B_SHA256 must be 64 hex (set by run-world.sh from the served adapter)");
+  const scale = scaleRaw ? Number(scaleRaw) : null;
+  if (scale != null && !(Number.isFinite(scale) && scale > 0)) throw new Error(`CONTROL_ADAPTER_SCALE must be > 0; got ${scaleRaw}`);
+  return { name, source, bSha256: shaRaw || null, scale };
+}

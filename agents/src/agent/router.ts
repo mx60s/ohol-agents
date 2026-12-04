@@ -30,7 +30,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import type { LifeAdapter, LifeRecord } from "../api-types.ts";
 import { poleCoefficients } from "../traits.ts";
-import type { Pod, StudyArm } from "./pods.ts";
+import type { ControlAdapter, Pod, StudyArm } from "./pods.ts";
 
 /** Where one life's model calls go. */
 export interface LifeRoute {
@@ -40,11 +40,15 @@ export interface LifeRoute {
   baseUrl: string | null;
   /** pod name, for logs */
   pod: string | null;
+  /** the control arm's fixed adapter (CONTROL_ADAPTER*) when `model` is its name: logged with every call */
+  adapter?: ControlAdapter;
 }
 
 export interface RouterConfig {
   studyArm: StudyArm | null;
   llmModel: string;
+  /** control arm: every life requests this adapter's model name instead of llmModel (null/absent = llmModel) */
+  controlAdapter?: ControlAdapter | null;
   pods: { pods: Pod[]; explicit: boolean };
   mixerApiKey: string;
   mixerSet: string;
@@ -342,11 +346,13 @@ export class LifeRouter {
   private async prepare(e: Entry) {
     const arm = this.cfg.studyArm!;
     if (arm === "control") {
-      // the base model; the genome is still drawn (recorded, never applied)
+      // the base model, or the control arm's one fixed adapter (CONTROL_ADAPTER) on it: the same for every life, no
+      // mixer; the genome is still drawn (recorded, never applied)
       const pod = this.pick(e.lifeId, false);
-      const route = this.routeOn(pod, this.cfg.llmModel);
-      this.deps.lives.setAdapter(e.lifeId, { arm, coefficients: {}, set: "", pod: route.pod, model: route.model, status: "base" });
-      this.log("base", e.lifeId, { pod: route.pod, model: route.model, reason: "control arm" });
+      const fixed = this.cfg.controlAdapter ?? null;
+      const route: LifeRoute = fixed ? { ...this.routeOn(pod, fixed.name), adapter: fixed } : this.routeOn(pod, this.cfg.llmModel);
+      this.deps.lives.setAdapter(e.lifeId, { arm, coefficients: {}, set: "", pod: route.pod, model: route.model, status: "base", ...(fixed ? { controlAdapter: fixed } : {}) });
+      this.log("base", e.lifeId, { pod: route.pod, model: route.model, reason: "control arm", ...(fixed ? { controlAdapter: fixed } : {}) });
       e.route = route;
       e.resolve(route);
       void this.genomeOf(e.lifeId);

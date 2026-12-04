@@ -11,8 +11,8 @@ import { LifeStore } from "../lifestore.ts";
 import { FakeEvents } from "../test-helpers.ts";
 import { drawGenome, genomeParamsFromEnv, lifeSeed, poleCoefficients, simplexFounder, type GenomeParams } from "../traits.ts";
 import { LifeRouter, coefficientProblem, type RouterConfig } from "./router.ts";
-import { parsePods } from "./pods.ts";
-import { Llm } from "./llm.ts";
+import { parseControlAdapter, parsePods } from "./pods.ts";
+import { Llm, llmLogFields } from "./llm.ts";
 import type { Config } from "../config.ts";
 import { startFakeMixer } from "../tools/fake-mixer.ts";
 
@@ -183,6 +183,53 @@ test("control arm: base model at once, no mixer calls, genome still drawn and re
     await mixer.close();
     s.cleanup();
   }
+});
+
+test("control arm with CONTROL_ADAPTER: every life requests the adapter's name, no mixer; the life, the router log and every call record the adapter", async () => {
+  const s = setup();
+  const mixer = await startFakeMixer();
+  const prov = await fakeProvider();
+  const sha = "ab".repeat(32);
+  const fixed = parseControlAdapter({ CONTROL_ADAPTER: "concise", CONTROL_ADAPTER_SOURCE: "concise/entry_a", CONTROL_ADAPTER_B_SHA256: sha, CONTROL_ADAPTER_SCALE: "2.2" })!;
+  try {
+    s.lives.handle("run1", s.runDir, s.f.eve("a01", 10));
+    const r = s.router({ studyArm: "control", controlAdapter: fixed, pods: parsePods(undefined, "http://llm/v1", mixer.url) });
+    const route = r.open("run1:10")!.route()!;
+    assert.deepEqual(route, { model: "concise", baseUrl: null, pod: null, adapter: { name: "concise", source: "concise/entry_a", bSha256: sha, scale: 2.2 } });
+    assert.equal(r.registeredRoute()?.model, "concise", "the cut's recovery probe uses it too");
+    const l = s.lives.get("run1:10")!;
+    assert.equal(l.adapter!.model, "concise");
+    assert.deepEqual(l.adapter!.controlAdapter, fixed);
+    assert.deepEqual(s.written.find((w) => w.kind === "base")?.controlAdapter, fixed);
+    const llm = new Llm({ llmBaseUrl: `${prov.base}/v1`, llmApiKey: "k", llmModel: "base-model", llmMaxTokens: 100, llmReasoningCap: false } as unknown as Config);
+    const res = await llm.chat([{ role: "user", content: "hi" }], { route });
+    assert.equal(prov.calls[0].body.model, "concise");
+    const rec = llmLogFields(res);
+    assert.equal(rec.requestedModel, "concise");
+    assert.deepEqual(rec.controlAdapter, fixed);
+    await new Promise((x) => setTimeout(x, 30));
+    assert.equal(mixer.calls.length, 0);
+    r.stop();
+  } finally {
+    prov.close();
+    await mixer.close();
+    s.cleanup();
+  }
+});
+
+test("CONTROL_ADAPTER settings: a name and a manifest key; the B hash and scale come from the launch (null until then)", () => {
+  const sha = "a".repeat(64);
+  const ok = { CONTROL_ADAPTER: "concise", CONTROL_ADAPTER_SOURCE: "concise/entry_a" };
+  assert.equal(parseControlAdapter({}), null);
+  assert.equal(parseControlAdapter({ ...ok, CONTROL_ADAPTER: "" }), null);
+  assert.deepEqual(parseControlAdapter(ok), { name: "concise", source: "concise/entry_a", bSha256: null, scale: null });
+  assert.deepEqual(parseControlAdapter({ ...ok, CONTROL_ADAPTER_B_SHA256: sha.toUpperCase(), CONTROL_ADAPTER_SCALE: "2.2" }), { name: "concise", source: "concise/entry_a", bSha256: sha, scale: 2.2 });
+  assert.throws(() => parseControlAdapter({ ...ok, CONTROL_ADAPTER_SOURCE: "" }), /CONTROL_ADAPTER_SOURCE/);
+  assert.throws(() => parseControlAdapter({ ...ok, CONTROL_ADAPTER_SOURCE: "entry_a" }), /<kind>\/<entry>/);
+  assert.throws(() => parseControlAdapter({ ...ok, CONTROL_ADAPTER_B_SHA256: "aec120" }), /CONTROL_ADAPTER_B_SHA256/);
+  assert.throws(() => parseControlAdapter({ ...ok, CONTROL_ADAPTER_SCALE: "0" }), /CONTROL_ADAPTER_SCALE/);
+  assert.throws(() => parseControlAdapter({ ...ok, CONTROL_ADAPTER: "base" }), /base model's name/);
+  assert.throws(() => parseControlAdapter({ ...ok, CONTROL_ADAPTER: "con cise" }), /served model name/);
 });
 
 test("no arm: no routing at all", () => {

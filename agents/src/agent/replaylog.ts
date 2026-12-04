@@ -136,6 +136,8 @@ export async function writeServing(dir: string, cfg: Config, env: NodeJS.Process
       llmModelName: env.LLM_MODEL_NAME ?? null,
       modelName: cfg.llmModelName,
       reasoningStyle: cfg.llmReasoningStyle ?? null,
+      // the control arm's fixed adapter (served name, manifest key, source B sha256, baked scale); null otherwise
+      controlAdapter: cfg.studyArm === "control" ? cfg.controlAdapter ?? null : null,
       quantization,
       models,
     };

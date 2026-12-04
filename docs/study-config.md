@@ -39,8 +39,9 @@ one world's effective configuration.
 
 ## What the shared file sets (and why)
 
-- **Model**: Qwen3-32B FP8 served by vLLM as `base`; thinking on with a 400-token budget (the working value; one line in `shared.env`) inside 4,000 tokens per
-  reply (`LLM_REASONING_STYLE=vllm`, `LLM_REASONING_MAX_TOKENS=400`, `LLM_DECISION_MAX_TOKENS=4000`; the out-of-tokens
+- **Model**: Qwen3-32B FP8 served by vLLM as `base`; thinking on with a 600-token limit (one line in `shared.env`), ended by
+  the sentence cut below, inside 4,000 tokens per
+  reply (`LLM_REASONING_STYLE=vllm`, `LLM_REASONING_MAX_TOKENS=600`, `LLM_DECISION_MAX_TOKENS=4000`; the out-of-tokens
   retry keeps the same budget with `LLM_MAX_TOKENS=4000`, and study-diff checks the two totals agree). With
   `PROMPT_THINKING_LIMIT=1` the system prompt ends with one line stating the budget (off; identical in both arms). The mixer
   builds its adapters against the same FP8 model.
@@ -49,7 +50,7 @@ one world's effective configuration.
   ends the thought there, mid-sentence. `sentence` / `paragraph`: the decision is streamed with the server budget set
   to the limit + `LLM_THINK_CUT_ALLOWANCE_TOKENS`; after the limit the client closes the stream at the next sentence
   end (paragraph: blank line) and a second request continues the same assistant turn after the closed thought
-  (`continue_final_message`) with the JSON constraint and `LLM_THINK_CUT_ANSWER_TOKENS`. A thought that ends by
+  (`continue_final_message`) with the JSON constraint and `LLM_THINK_CUT_ANSWER_TOKENS`. The study runs `sentence` at 600 (`shared.env`). A thought that ends by
   itself, or reaches the stop, gets its answer in the first request. A reply is at most limit + allowance + answer
   tokens (no out-of-tokens retry in these modes); both steps share the decision's deadline (`LLM_CALL_DEADLINE_S`);
   a failed second step is a missed turn. The streamed first step is aborted when no data comes for
@@ -73,6 +74,24 @@ one world's effective configuration.
   `LLM_PODS` (streaming passes through, both steps return valid actions; in the mixed arm also on a probe agent's
   adapter registered through each pod's mixer) and refuses the start if it fails. Year
   summaries keep the hard cut.
+- **Control adapter** (`CONTROL_ADAPTER`, `CONTROL_ADAPTER_SOURCE`; `agent/pods.ts` parseControlAdapter): every control
+  life requests the served model `CONTROL_ADAPTER` (`concise`) instead of `base`. `CONTROL_ADAPTER_SOURCE` is the
+  concision adapter's key in `~/ohol-traits/adapters/manifest.json` and the only setting that names it. Stock vLLM has
+  no per-request scale, so the control pod serves a copy with B times the entry's `calibration_multiplier`, built at pod
+  start by `~/ohol-traits/serving/scripts/bake_adapter.py` after checking A0 and B against the manifest's hashes
+  (`launch/serve.sh MODE=control CONTROL_ADAPTER=<key>`; vLLM flags `--enable-lora --max-lora-rank 64 --max-loras 1
+  --lora-modules concise=<dir>`), in a directory named `<entry>_x<scale>_<B sha256>`. At launch `launch-checks.sh` runs
+  `agents/src/tools/adapter-probe.ts`: every pod must list `concise` in `/v1/models`, loaded from a directory built for
+  this key, all pods with the same B hash and scale, equal to the local manifest's entry when the launch machine has
+  one (and the entry not superseded); the name must change a greedy completion against `base`; and one free-text call
+  through it (thinking on, no JSON constraint, like the life summaries) must not begin with `{`. Otherwise the start is
+  refused, so the control never starts on plain base or on an adapter that breaks the json-false calls. The B hash and
+  scale it read go to the world as `CONTROL_ADAPTER_B_SHA256` / `CONTROL_ADAPTER_SCALE` (run-world.sh; the agents
+  service refuses a control start with the adapter but without them), and are recorded in every control life
+  (`adapter.controlAdapter`), every control call in llm.jsonl (`controlAdapter`), `serving.json`, the run-start event
+  and settings.json (study-diff allows those two values to differ between the worlds; the mixed world has none). The
+  cut probe then runs its decisions on `concise`. The mixed arm gets the concision adapter from the mixer's base
+  adapters (serving side; see "Mixed arm and the concision adapter" below).
 - **Genomes**: the study preset (`TRAIT_MODEL=study`, every parameter spelled out) with one `TRAIT_SEED` for both
   worlds. The control world draws genomes too and never applies them (a placebo genome per life).
 - **Run shape**: `AGENT_COUNT=36` slots (the population target, about 30-40 alive), `INITIAL_EVES=6` founders placed
@@ -116,6 +135,13 @@ one world's effective configuration.
 
 To fill in before a start: the pod ids in `mixed.env` / `control.env` (`LLM_PODS`, `LLM_BASE_URL`), and the key
 file on the machine (`~/.config/ohol/serving_api_key`).
+
+Mixed arm and the concision adapter (not yet wired): the harness routes an all-zero genome to `LLM_MODEL` (`base`)
+without asking the mixer, so such a life would play without the concision adapter; the mixer gives zero genomes a
+shared `shared-...` model only when it is asked. The mixer and the dense config look a base adapter up in the pole set
+(`<set>/<name>`), while the concision adapter is published under its own kind (`concise/<entry>`), so the pod needs it
+under the set's directory and a manifest entry there with `calibration_multiplier` and `B_sha256` (or a mixer change). Until then the
+two arms differ in more than the personality adapters for zero-genome lives.
 
 ## Distress monitor and the owner pause
 

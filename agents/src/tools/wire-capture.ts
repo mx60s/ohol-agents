@@ -1,6 +1,6 @@
 // The model requests one agent's life sends, byte for byte, for the arm test (agent/wire.test.ts):
 //
-//   npx tsx src/tools/wire-capture.ts none|control|mixed > out.json
+//   npx tsx src/tools/wire-capture.ts none|control|control-adapter|mixed > out.json
 //
 // One character on a fake world (game/fakeGame.ts, a fixed clock) plays four decisions against a local
 // capture server, then writes one year line: a normal reply, a reply cut off with nothing visible (the
@@ -11,7 +11,8 @@
 // "none" uses only what existed before the study arms (Agent, Llm, FakeGame), so this same file run in a
 // checkout of human-parity produces fixtures/wire-human-parity.json (see wire.test.ts). Output:
 // {"requests": [{path, headers, body}], "mixerCalls": [...]} (mixer calls only in "mixed"). "control" and "mixed" route the life
-// through agent/router.ts (a LifeStore with the birth recorded; mixed: the fake mixer).
+// through agent/router.ts (a LifeStore with the birth recorded; mixed: the fake mixer). "control-adapter" is the control
+// arm with CONTROL_ADAPTER=concise (the study's control: every call names the served adapter).
 
 import http from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -19,8 +20,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { AddressInfo } from "node:net";
 
-const arm = process.argv[2] ?? "none";
-if (!["none", "control", "mixed"].includes(arm)) throw new Error("arm: none | control | mixed");
+const variant = process.argv[2] ?? "none";
+if (!["none", "control", "control-adapter", "mixed"].includes(variant)) throw new Error("arm: none | control | control-adapter | mixed");
+const arm = variant === "control-adapter" ? "control" : variant;
 
 const captured: { path: string; headers: Record<string, string>; body: string }[] = [];
 const replies = [
@@ -56,6 +58,8 @@ Object.assign(process.env, {
   PERSONALITIES: "", TESTER_GOALS: "", OBS_LEGACY: "0", RUN_ID: "wire", LOG_DIR: logDir,
   // the study arm's own settings (ignored by code without arms)
   STUDY_ARM: arm === "none" ? "" : arm, TRAIT_MODEL: "study", TRAIT_SEED: "20261204", LLM_PODS: "", MIXER_URL: "",
+  CONTROL_ADAPTER: variant === "control-adapter" ? "concise" : "", CONTROL_ADAPTER_SOURCE: "concise/entry_a",
+  CONTROL_ADAPTER_B_SHA256: "ab".repeat(32), CONTROL_ADAPTER_SCALE: "2.2",
 });
 
 const { config } = await import("../config.ts");

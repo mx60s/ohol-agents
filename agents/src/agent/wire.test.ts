@@ -34,6 +34,19 @@ test("control arm: every model request is byte-identical to human-parity's, and 
   assert.equal(capture("none").raw, golden);
 });
 
+test("control arm with CONTROL_ADAPTER: the requests differ from human-parity's only in the model name (the served adapter); no mixer", () => {
+  const g = JSON.parse(golden) as Capture;
+  const { c } = capture("control-adapter");
+  assert.equal(c.requests.length, g.requests.length);
+  assert.deepEqual(c.mixerCalls, []);
+  c.requests.forEach((req, i) => {
+    const want = g.requests[i];
+    assert.equal(JSON.parse(req.body).model, "concise");
+    assert.deepEqual(req.headers, want.headers);
+    assert.equal(req.body.replace('"concise"', JSON.stringify(JSON.parse(want.body).model)), want.body);
+  });
+});
+
 test("mixed arm: the requests differ from control only in the model name; plus one registration and one release", () => {
   const g = JSON.parse(golden) as Capture;
   const { c } = capture("mixed");

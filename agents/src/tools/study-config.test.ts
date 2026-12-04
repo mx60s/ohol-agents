@@ -24,10 +24,15 @@ test("the study's settings files: mixed and control differ only in the arm switc
   assert.ok(d.compared > 150);
 });
 
-test("the shared settings are the study's: 400-token thinking in 4,000, six founders together, no new Eves, no regeneration, study genome", () => {
+test("the shared settings are the study's: the sentence cut at 600 thinking tokens in 4,000, the control's concision adapter by its manifest key, six founders together, no new Eves, no regeneration, study genome", () => {
   const e = effective([files.shared, files.mixed]) as any;
   const c = e.config;
-  assert.deepEqual([c.llmReasoningStyle, c.llmReasoningCap, c.llmReasoningMaxTokens, c.llmDecisionMaxTokens, c.llmMaxTokens], ["vllm", true, 400, 4000, 4000]);
+  assert.deepEqual([c.llmReasoningStyle, c.llmReasoningCap, c.llmReasoningMaxTokens, c.llmDecisionMaxTokens, c.llmMaxTokens], ["vllm", true, 600, 4000, 4000]);
+  assert.deepEqual([c.llmThinkCut, c.llmThinkCutAllowanceTokens, c.llmThinkCutAnswerTokens], ["sentence", 150, 400]);
+  assert.equal(c.controlAdapter.name, "concise");
+  assert.match(c.controlAdapter.source, /^concise\/[\w.-]+$/, "a manifest key; its B hash and scale come from the pods at launch");
+  assert.deepEqual([c.controlAdapter.bSha256, c.controlAdapter.scale], [null, null]);
+  assert.deepEqual((effective([files.shared, files.control]) as any).config.controlAdapter, c.controlAdapter, "one setting for both arms (study-diff compares it)");
   assert.equal(c.promptThinkingLimit, false);
   assert.deepEqual([c.initialEves, c.noNewEves, c.turnClock, c.promptBaseline, c.personalities], [6, true, true, "new", []]);
   assert.equal(c.studyArm, "mixed");
@@ -154,9 +159,9 @@ test("the thinking-limit line: off by default; on, one factual line from the bud
     writeFileSync(shared, readFileSync(files.shared, "utf8").replace("PROMPT_THINKING_LIMIT=0", "PROMPT_THINKING_LIMIT=1"));
     const on = [effective([shared, files.mixed]), effective([shared, files.control])].map((e: any) => systemPromptFor(e.config));
     assert.equal(on[0], on[1], "both arms get identical text");
-    assert.equal(thinkingLimitLine(400), "Your thinking before each reply is limited to 400 tokens.");
-    assert.ok(on[0].endsWith("\n\nYour thinking before each reply is limited to 400 tokens."));
-    assert.equal(on[0], `${off[0]}\n\n${thinkingLimitLine(400)}`, "only the line is added");
+    assert.equal(thinkingLimitLine(600), "Your thinking before each reply is limited to 600 tokens.");
+    assert.ok(on[0].endsWith("\n\nYour thinking before each reply is limited to 600 tokens."));
+    assert.equal(on[0], `${off[0]}\n\n${thinkingLimitLine(600)}`, "only the line is added");
     assert.deepEqual(diffArms(shared, files.mixed, files.control).unexpected, []);
     writeFileSync(shared, readFileSync(files.shared, "utf8").replace("LLM_MAX_TOKENS=4000", "LLM_MAX_TOKENS=2000"));
     assert.ok(diffArms(shared, files.mixed, files.control).inconsistent.some((x) => /LLM_MAX_TOKENS/.test(x)));

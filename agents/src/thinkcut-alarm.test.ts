@@ -23,12 +23,21 @@ const REPLY = '{"thought":"eat","action":{"type":"wait"}}';
  */
 async function fakeVllm() {
   let step2Status = 400, natural = false;
+  // the control arm's adapter probe: what /v1/models lists, and whether the adapter's name changes the completion
+  let served: { id: string; root?: string; parent?: string }[] = [{ id: "base", root: "/root/qwen3-32b-fp8" }];
+  let adapterChanges = true, freeTextJson = false;
   const bodies: any[] = [];
   const mixer: string[] = [];
   const s = http.createServer((req, res) => {
     let b = "";
     req.on("data", (c) => (b += c));
     req.on("end", () => {
+      if (req.url?.endsWith("/models")) return res.end(JSON.stringify({ object: "list", data: served }));
+      if (req.url?.endsWith("/completions") && !req.url.endsWith("/chat/completions")) {
+        const m = JSON.parse(b).model;
+        const on = m !== "base" && adapterChanges;
+        return res.end(JSON.stringify({ choices: [{ text: on ? "Berries. Go." : "Okay, the user", logprobs: { token_logprobs: on ? [-0.5, -0.2] : [-0.1, -0.3] } }] }));
+      }
       if (req.url?.startsWith("/agents")) {
         mixer.push(`${req.method} ${req.url}`);
         if (req.method === "POST") return res.end(JSON.stringify({ model: `agent-${JSON.parse(b).id}` }));
@@ -36,6 +45,10 @@ async function fakeVllm() {
       }
       const body = JSON.parse(b);
       bodies.push(body);
+      if (!body.stream && !body.response_format) {
+        // a free-text call (the adapter probe's json-false check)
+        return res.end(JSON.stringify({ choices: [{ message: { content: freeTextJson ? '{"say": "I ate."}' : "I ate berries." }, finish_reason: "stop" }], usage: { prompt_tokens: 10, completion_tokens: 5 } }));
+      }
       if (!body.stream) {
         if (step2Status !== 200) return res.writeHead(step2Status).end(JSON.stringify({ error: { message: "continue_final_message rejected" } }));
         return res.end(JSON.stringify({ choices: [{ message: { content: REPLY }, finish_reason: "stop" }], usage: { prompt_tokens: 10, completion_tokens: 5 } }));
@@ -59,7 +72,8 @@ async function fakeVllm() {
   await new Promise((r) => s.once("listening", r));
   return {
     base: `http://127.0.0.1:${(s.address() as AddressInfo).port}`, bodies, mixer,
-    set: (x: number) => (step2Status = x), setNatural: (x: boolean) => (natural = x), close: () => (s.closeAllConnections(), s.close()),
+    set: (x: number) => (step2Status = x), setNatural: (x: boolean) => (natural = x),
+    serve: (m: typeof served) => (served = m), setAdapterChanges: (x: boolean) => (adapterChanges = x), setFreeTextJson: (x: boolean) => (freeTextJson = x), close: () => (s.closeAllConnections(), s.close()),
   };
 }
 
@@ -195,6 +209,18 @@ test("the recovery probe: the latest real prompt, the run's own limit, a registe
   }
 });
 
+test("control arm with CONTROL_ADAPTER but without the served B hash and scale (not launched through run-world.sh): the start is refused", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "ctladapter-"));
+  try {
+    const fixed = { name: "concise", source: "concise/entry_a", bSha256: null, scale: null };
+    assert.throws(() => cutRun(dir, "http://127.0.0.1:9", { studyArm: "control", controlAdapter: fixed }), /without the served adapter's B hash and scale/);
+    assert.doesNotThrow(() => cutRun(dir, "http://127.0.0.1:9", { studyArm: "control", controlAdapter: { ...fixed, bSha256: "ab".repeat(32), scale: 2.2 } }));
+    assert.doesNotThrow(() => cutRun(dir, "http://127.0.0.1:9", { studyArm: "mixed", controlAdapter: fixed }), "the mixed arm never reads it");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 const agents = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 function startWith(vars: Record<string, string>) {
   return spawnSync(process.execPath, ["--import", "tsx", "-e", "await import('./src/config.ts'); console.log('started')"], {
@@ -214,7 +240,7 @@ test("startup: a mistyped LLM_THINK_CUT, or cut settings that don't fit together
   assert.equal(startWith({ LLM_THINK_CUT: "hard", LLM_CAPTURE_REASONING: "0" }).stdout.trim(), "started", "mode hard checks nothing");
 });
 
-test("launch-checks.sh with LLM_THINK_CUT=sentence: refuses when the cut's second step fails against the pod; passes when both steps work", async () => {
+test("launch-checks.sh: with LLM_THINK_CUT=sentence refuses when the cut's second step fails against the pod, passes when both steps work; in the control arm refuses unless the pods serve CONTROL_ADAPTER as configured", async () => {
   const { spawn } = await import("node:child_process");
   const { mkdirSync, writeFileSync } = await import("node:fs");
   const { createHash } = await import("node:crypto");
@@ -261,6 +287,54 @@ test("launch-checks.sh with LLM_THINK_CUT=sentence: refuses when the cut's secon
     const noMixer = await run("sentence", { CUT_ARM: "mixed" });
     assert.equal(noMixer.code, 1);
     assert.match(noMixer.err, /mixed arm: no mixer/);
+    // the control arm's fixed adapter: refused unless the pods serve the configured manifest entry under the name, it
+    // changes the output and answers free text as text; what is served (B hash, scale) is printed for run-world.sh
+    const bSha = "ab".repeat(32);
+    const manifest = path.join(dir, "manifest.json");
+    writeFileSync(manifest, JSON.stringify({ adapters: { "concise/entry_a": { B_sha256: bSha, calibration_multiplier: 2.2, status: "candidate" } } }));
+    const ctl = { CUT_ARM: "control", ADAPTER_NAME: "concise", ADAPTER_SOURCE: "concise/entry_a", ADAPTER_MANIFEST: path.join(dir, "none.json") };
+    const runOut = (cut: string, extra: Record<string, string>) =>
+      new Promise<{ code: number; out: string; err: string }>((resolve) => {
+        const c = spawn("bash", [path.join(study, "launch-checks.sh"), repo, path.join(dir, "build"), path.join(dir, "app")], {
+          env: { ...process.env, THINK_CUT: cut, CUT_BASE: `${p.base}/v1`, CUT_PODS: JSON.stringify([{ name: "x", llm: `${p.base}/v1` }]), CUT_IDLE_S: "20", CUT_PROBE_DIR: agents, ...extra },
+        });
+        let out = "", err = "";
+        c.stdout.on("data", (d) => (out += d));
+        c.stderr.on("data", (d) => (err += d));
+        c.on("close", (code) => resolve({ code: code ?? -1, out, err }));
+      });
+    const notServed = await run("hard", ctl);
+    assert.equal(notServed.code, 1, notServed.err);
+    assert.match(notServed.err, /does not list concise/);
+    assert.match(notServed.err, /refusing to start the control/);
+    const baseModel = { id: "base", root: "/root/qwen3-32b-fp8" };
+    p.serve([baseModel, { id: "concise", root: `/root/agents/served/entry_b_x2.2_${bSha}`, parent: "base" }]);
+    assert.match((await run("hard", ctl)).err, /not from a directory bake_adapter.py wrote for CONTROL_ADAPTER_SOURCE concise\/entry_a/, "another manifest entry");
+    p.serve([baseModel, { id: "concise", root: `/root/agents/served/entry_a_x1.5_${bSha}`, parent: "base" }]);
+    assert.match((await run("hard", { ...ctl, ADAPTER_MANIFEST: manifest })).err, /built at scale 1.5, but the manifest's concise\/entry_a has calibration_multiplier 2.2/);
+    p.serve([baseModel, { id: "concise", root: `/root/agents/served/entry_a_x2.2_${bSha}`, parent: "base" }]);
+    p.setAdapterChanges(false);
+    const alias = await run("hard", ctl);
+    assert.equal(alias.code, 1, alias.err);
+    assert.match(alias.err, /behaves like the base model/);
+    p.setAdapterChanges(true);
+    p.setFreeTextJson(true);
+    const jsonText = await run("hard", ctl);
+    assert.equal(jsonText.code, 1, jsonText.err);
+    assert.match(jsonText.err, /free-text reply begins with "\{"/);
+    p.setFreeTextJson(false);
+    const okHard = await runOut("hard", { ...ctl, ADAPTER_MANIFEST: manifest });
+    assert.equal(okHard.code, 0, okHard.err);
+    assert.match(okHard.err, /ADAPTER PROBE OK: concise \(concise\/entry_a, B abababababab\.\.\., scale 2.2\)/);
+    assert.match(okHard.out, new RegExp(`^control-adapter ${bSha} 2.2$`, "m"), "what is served, for run-world.sh");
+    // with the sentence cut, the cut probe's decisions run on the adapter's name
+    const n1 = p.bodies.length;
+    const okCut = await run("sentence", ctl);
+    assert.equal(okCut.code, 0, okCut.err);
+    const chats = p.bodies.slice(n1).filter((b) => b.messages);
+    assert.ok(chats.length && chats.every((b) => b.model === "concise"), "every probe decision on the control adapter");
+    // no adapter configured: no adapter probe (the control on LLM_MODEL as before)
+    assert.doesNotMatch((await run("hard", { CUT_ARM: "control" })).err, /adapter-probe/);
   } finally {
     p.close();
     rmSync(dir, { recursive: true, force: true });

@@ -111,7 +111,10 @@ One line per agent model call. Decisions:
 call made on a life's route also has `requestedModel` (the model name sent:
 the life's adapter in the mixed arm, the base model otherwise) and `pod` (the
 `LLM_PODS` name, null with a single pod); `request.model` is the same name
-and `servedModel` what vLLM answered. A turn held because the life's adapter
+and `servedModel` what vLLM answered. A control-arm call with `CONTROL_ADAPTER` also has
+`controlAdapter: {name, source, bSha256, scale}` (the served adapter's name, its
+manifest key, the sha256 of its published B before scaling, and the multiplier
+baked into the served B). A turn held because the life's adapter
 was not ready: `{t, agentId, playerId, lifeIndex, held: "adapter not ready"}`
 (no call was made). Memory summaries have
 `kind: "summary"` with `input`, `reply`, `memory`; year lines
@@ -165,7 +168,10 @@ a config change such as recipe hints).
 
 Written once per run dir when it starts: `{writtenAt, pid, baseUrlHost (host
 only), model (LLM_MODEL as sent), llmModelName (the LLM_MODEL_NAME env, or
-null), modelName, reasoningStyle, quantization, models}`. `quantization` is
+null), modelName, reasoningStyle, controlAdapter, quantization, models}`.
+`controlAdapter` is the control arm's fixed adapter `{name, source, bSha256,
+scale}` (null otherwise); `models[]` then lists it with `root` = the served
+directory (`.../<entry>_x<scale>_<bSha256>`). `quantization` is
 `LLM_QUANTIZATION` if set, else `"fp8"` when a model name/root says FP8, else
 null. `models` is the self-hosted endpoint's `/v1/models` as
 `[{id, root, max_model_len}]` (null on OpenRouter; `{error}` if the fetch failed).
@@ -261,7 +267,9 @@ One line per routing event of a life (`agents/src/agent/router.ts`),
 `{t, kind, lifeId, arm, ...}`:
 
 - `base`: the life uses the base model (`reason`: `control arm` or
-  `all-zero genome`), with `pod`, `model`. No mixer call.
+  `all-zero genome`), with `pod`, `model`. No mixer call. In the control arm
+  with `CONTROL_ADAPTER`, `model` is the adapter's served name (`concise`) and
+  `controlAdapter` is `{name, source, bSha256, scale}`.
 - `registered`: the mixer built the life's adapter: `pod`, `model` (the name
   every call of this life uses), `coefficients` (exactly as sent), `set`,
   `attempts`, `ms`, `response` (the mixer's answer).
@@ -282,7 +290,8 @@ One line per routing event of a life (`agents/src/agent/router.ts`),
 
 The life record carries the summary as `LifeRecord.adapter`
 (`LifeAdapter`: `arm, coefficients, set, pod, model, status, registeredAt,
-releasedAt, attempts, lastError, heldTurns`). For analysis, a life's model is
+releasedAt, attempts, lastError, heldTurns`, and `controlAdapter` in the
+control arm with a fixed adapter). For analysis, a life's model is
 `adapter.model`; its trait effect is `genome.e`; `adapter.heldTurns > 0` or a
 late `registeredAt` means it played fewer turns early in life.
 

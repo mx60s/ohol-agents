@@ -11,7 +11,9 @@
 //     continue_final_message: true, response_format json_object, max_tokens = LLM_THINK_CUT_ANSWER_TOKENS.
 //     vLLM 0.34 starts the reply in content when the prompt already closes the thought
 //     (parser_engine.set_prompt_token_ids) and constrains it to JSON from the first token
-//     (v1/structured_output: is_reasoning_end(prompt_token_ids)).
+//     (v1/structured_output: is_reasoning_end(prompt_token_ids)). The "\n\n" after "</think>" is the Qwen3 chat
+//     template's own form of a closed thought; the control arm's concision adapter is trained on that template form
+//     too, so its replies after the prefill follow the same text as in its training rows.
 // Not used: continuing a partial thought (the Qwen3 template always closes an assistant message's thought);
 // stop strings (literal only, checked over the whole output including the JSON reply; no regex, so
 // abbreviations can't be told apart); a logits processor in the server (a change to the pods' launch).

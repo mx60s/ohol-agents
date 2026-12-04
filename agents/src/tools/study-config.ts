@@ -50,6 +50,8 @@ export const ALLOWED: RegExp[] = [
   /^config\.studyArm$/, /^config\.traitSource$/, /^config\.runId$/, /^config\.runLabel$/, /^config\.pods\./, /^config\.llmBaseUrl$/,
   /^config\.overheadBaseUrl$/, /^config\.logDir$/, /^config\.port$/, /^config\.oholPort$/, /^config\.clockDir$/, /^secrets\./, /^deploy\./,
   /^server\.port$/,
+  // the control adapter's B hash and scale: read from the control pods at launch (run-world.sh), unset in the mixed world
+  /^config\.controlAdapter\.(bSha256|scale)$/,
   // the monitor's own pause/resume commands, log links, outbox and mail recipients/credentials follow each world's paths
   /^monitor\.(pauseCommand|resumeCommand|logLink|outboxDir|emailTo|emailFrom|smtpHost|smtpPort|smtpSecurity|smtpUser|smtpPass|githubRepo|githubIssue|githubToken)$/,
 ];
@@ -196,7 +198,7 @@ export const RUN_ENV_ALLOWED = new Set([
   ...ARM_KEYS, "PATH", "HOME", "USER", "LOGNAME", "PWD", "OLDPWD", "SHLVL", "_", "TERM", "LANG", "LC_ALL", "TZ", "TMPDIR", "SHELL", "HOSTNAME",
   "APP_VERSION", "GAME_SERVER_EPOCH", "OHOL_PORT", "PORT_OVERRIDE", "REGEN_REQUEST_FILE", "SUPERVISOR_PIDFILE", "VIEWER_DIST", "WORLDS_DIR",
   "APP_ROOT", "STUDY_COMMIT", "STUDY_SETTINGS_SHA256", "POD_LAUNCH_FLAGS", "NODE_OPTIONS", "INIT_CWD", "npm_config_cache",
-  "IMAGE_APP_DIR", "SERVER_DIR", "AGENTS_DIR", "OHOL_BUILD", "STUDY_OHOL_BUILD",
+  "IMAGE_APP_DIR", "SERVER_DIR", "AGENTS_DIR", "OHOL_BUILD", "STUDY_OHOL_BUILD", "CONTROL_ADAPTER_B_SHA256", "CONTROL_ADAPTER_SCALE",
 ]);
 
 /**

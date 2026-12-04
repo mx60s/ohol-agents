@@ -244,10 +244,14 @@ export class Population implements SpeechSink {
         ? this.llm
         : new Llm({ ...cfg, llmBaseUrl: cfg.overheadBaseUrl, llmApiKey: cfg.overheadApiKey }, extras.spend);
     const lives = extras.lives;
+    const fixed = cfg.studyArm === "control" ? cfg.controlAdapter ?? null : null;
+    if (fixed && (fixed.bSha256 == null || fixed.scale == null)) {
+      throw new Error(`CONTROL_ADAPTER=${fixed.name} without the served adapter's B hash and scale (CONTROL_ADAPTER_B_SHA256, CONTROL_ADAPTER_SCALE): start the control through deploy/study/run-world.sh, whose launch probe reads and checks them`);
+    }
     this.router = lives
       ? new LifeRouter(
         {
-          studyArm: cfg.studyArm ?? null, llmModel: cfg.llmModel, pods: cfg.pods ?? { pods: [{ name: "default", llm: cfg.llmBaseUrl, mixer: null }], explicit: false },
+          studyArm: cfg.studyArm ?? null, llmModel: cfg.llmModel, controlAdapter: fixed, pods: cfg.pods ?? { pods: [{ name: "default", llm: cfg.llmBaseUrl, mixer: null }], explicit: false },
           mixerApiKey: cfg.mixerApiKey ?? "", mixerSet: cfg.mixerSet ?? "cleaned", mixerTimeoutMs: cfg.mixerTimeoutMs ?? 120_000,
           mixerRetryMaxMs: cfg.mixerRetryMaxMs ?? 60_000, motherWaitMs: cfg.motherWaitMs ?? 30_000,
         },
@@ -319,6 +323,7 @@ export class Population implements SpeechSink {
         memorySummary: c.memorySummary ? "notes" : c.memoryYears ? "years" : null, noNewEves: this.noNewEves(),
         studyArm: c.studyArm ?? null, genome: c.genome ?? null, traitSource: c.traitSource,
         pods: c.pods ? c.pods.pods.map((p) => ({ name: p.name, mixer: !!p.mixer })) : null, mixerSet: c.studyArm === "mixed" ? c.mixerSet : null,
+        controlAdapter: c.studyArm === "control" ? c.controlAdapter ?? null : null,
       },
     });
     // a pause.flag left in place across a restart holds the first logins too

@@ -4,7 +4,7 @@ import { readFileSync, existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { genomeParamsFromEnv } from "./traits.ts";
-import { parsePods, parseStudyArm } from "./agent/pods.ts";
+import { parseControlAdapter, parsePods, parseStudyArm } from "./agent/pods.ts";
 import { parseTesterGoals } from "./agent/tester.ts";
 import { thinkCutProblems } from "./agent/thinkcut.ts";
 
@@ -378,6 +378,13 @@ export const config = {
   traitSource: (studyArm === "mixed" ? "adapter" : "mock") as "mock" | "adapter" | "steered",
   /** STUDY_ARM: "mixed" | "control" | null */
   studyArm,
+  /**
+   * The control arm's fixed adapter (agent/pods.ts parseControlAdapter): CONTROL_ADAPTER and CONTROL_ADAPTER_SOURCE from
+   * shared.env (the same in both arms' settings), its B hash and scale from the launch (run-world.sh, read from what the
+   * pods serve). Control lives request this model name instead of LLM_MODEL. Read only with STUDY_ARM=control (the
+   * mixed arm gets its concision adapter from the mixer's base adapters)
+   */
+  controlAdapter: parseControlAdapter(env),
   /**
    * LLM_PODS: serving pods as JSON, [{"name": "p1", "llm": "<vLLM base url>/v1", "mixer": "<mixer url>"}, ...]; each life
    * is pinned to one for its whole life. Unset: one pod, LLM_BASE_URL with MIXER_URL (calls go out exactly as without pods)
