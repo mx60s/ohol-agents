@@ -4,6 +4,7 @@ import type { Config } from "../config.ts";
 import type { LlmStatus } from "../api-types.ts";
 import { cleanPhrase } from "../safety.ts";
 import { replayFields, requestForLog } from "./replaylog.ts";
+import { CutHealth } from "./thinkcut.ts";
 
 export interface ChatMessage {
   role: "system" | "user" | "assistant";
@@ -51,6 +52,11 @@ export interface LlmResult {
   retries?: { outcome: "timeout" | "error"; status: number; ms: number; error: string }[];
   /** ChatOptions.onReasoning closed the stream (the thinking cut, thinkcut.ts): text and finishReason are partial */
   stoppedByClient?: boolean;
+  /**
+   * The reasoning text of a call made with ChatOptions.onReasoning, whatever LLM_CAPTURE_REASONING says: the
+   * thinking cut needs it for its second step. Not logged (llmLogFields logs reasoningText only).
+   */
+  cutReasoning?: string;
   /** the thinking cut (thinkcut.ts): how the thought ended, its tokens, the second step's time */
   thinkCut?: import("./thinkcut.ts").ThinkCutInfo;
 }
@@ -274,9 +280,15 @@ export class Llm {
   failures = 0;
   /** calls aborted by their hard deadline (ChatOptions.deadline) */
   deadlineAborts = 0;
-  /** attempts that timed out (LLM_ATTEMPT_TIMEOUT_S), retried or not */
+  /** attempts that timed out (LLM_ATTEMPT_TIMEOUT_S), retried or not; not the stream breaks below */
   attemptTimeouts = 0;
+  /** streamed calls aborted because no data came for ChatOptions.streamIdleMs (LlmStreamError "stalled") */
+  streamStalls = 0;
+  /** streamed calls whose stream ended without a finish reason (LlmStreamError "ended") */
+  streamEndedEarly = 0;
   readonly health: LlmHealth;
+  /** the thinking cut's own steps (second requests, broken streams), for the cut's failure alarm (thinkcut.ts) */
+  readonly cutHealth: CutHealth;
   private timeoutMs: number;
   /** retries after an attempt timed out (LLM_TIMEOUT_RETRIES); errors (5xx, network) keep up to 2 */
   private timeoutRetries: number;
@@ -285,6 +297,7 @@ export class Llm {
     this.health = health ?? new LlmHealth();
     this.timeoutMs = timeoutMs ?? cfg.llmAttemptTimeoutMs ?? 45000;
     this.timeoutRetries = cfg.llmTimeoutRetries ?? 2;
+    this.cutHealth = new CutHealth({ windowMs: cfg.llmThinkCutAlarmWindowMs ?? 120_000, minCalls: cfg.llmThinkCutAlarmMinCalls ?? 10, maxFailShare: cfg.llmThinkCutAlarmFailShare ?? 0.3 });
   }
 
   /** per-run cap (MAX_COST_USD) reached; 0 = no cap */
@@ -345,6 +358,7 @@ export class Llm {
       const left = deadline - Date.now();
       if (left <= 0) break;
       const ctl = new AbortController();
+      opts.onAttempt?.();
       // covers the whole exchange, body included (a stalled body used to hang the caller forever); never past the deadline
       const attemptMs = Math.min(this.timeoutMs, left);
       const byDeadline = attemptMs === left;
@@ -395,6 +409,7 @@ export class Llm {
           cacheWriteTokens: Number(u.prompt_tokens_details?.cache_write_tokens) || 0,
           reasoningTokens: Number(u.completion_tokens_details?.reasoning_tokens) || 0,
           reasoningText: this.cfg.llmCaptureReasoning === false ? null : reasoningOf(message),
+          ...(opts.onReasoning ? { cutReasoning: reasoningOf(message) ?? "" } : {}),
           ttftMs,
           provider: typeof j.provider === "string" ? j.provider : null,
           sentMessages: body.messages as unknown[],
@@ -406,8 +421,10 @@ export class Llm {
         };
       } catch (e) {
         lastErr = e;
-        const timedOut = ctl.signal.aborted;
+        const streamBreak = e instanceof LlmStreamError;
+        const timedOut = ctl.signal.aborted && !streamBreak;
         if (timedOut) this.attemptTimeouts++;
+        if (streamBreak) e.kind === "stalled" ? this.streamStalls++ : this.streamEndedEarly++;
         // the deadline aborted it: no retry
         if (timedOut && byDeadline) break;
         // a broken stream (streamIdleMs): a missed turn, never re-sent
@@ -557,6 +574,8 @@ export interface ChatOptions {
   onReasoning?: (reasoning: string, completionTokens: number) => boolean;
   /** a 400 is a failure: response_format and the extra fields are never dropped for a retry */
   noFallback?: boolean;
+  /** called at the start of each attempt (retries included): state kept by onReasoning must start over */
+  onAttempt?: () => void;
   /**
    * Streamed calls: abort when no data arrives for this long after the first chunk (LlmStreamError, not
    * retried), and treat a stream that ends without a finish reason as an error. Unset = neither.

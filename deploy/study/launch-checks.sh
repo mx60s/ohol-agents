@@ -10,7 +10,9 @@
 # - a hot-update override exists at <app root>/current (start.sh would run it instead of <repo>);
 # - no game server at <build>/OneLife/server/OneLifeServer, or it was not built from <repo>/server/patches
 #   (server/build.sh writes the list it applied to <build>/OneLife/server/mtsPatches.txt), or the binary's sha256
-#   is not the "binary" line of that list (the list is written only after a successful build).
+#   is not the "binary" line of that list (the list is written only after a successful build);
+# - LLM_THINK_CUT is sentence or paragraph (THINK_CUT=...) and the cut's two steps fail against the configured pods
+#   (agents/src/tools/cut-probe.ts).
 set -euo pipefail
 repo="$1"; build="$2"; app_root="$3"
 sha() { (sha256sum 2>/dev/null || shasum -a 256) | cut -d' ' -f1; }
@@ -51,6 +53,20 @@ listed="$(sed -n 's/^binary //p' "$have")"
 if [ -z "$listed" ] || [ "$listed" != "$(sha < "$build/OneLife/server/OneLifeServer")" ]; then
   echo "the game server binary at $build/OneLife/server/OneLifeServer is not the one $have was written for (${listed:+digest differs}${listed:-no binary digest: built before this check}): rebuild with server/build.sh $build" >&2
   exit 1
+fi
+# the sentence / paragraph thinking cut: both of its steps must work against the configured pods (through whatever
+# proxy the world uses) before a world starts. run-world.sh passes the arm's settings: THINK_CUT (LLM_THINK_CUT),
+# CUT_BASE (LLM_BASE_URL), CUT_PODS (LLM_PODS), CUT_KEY_FILE (LLM_API_KEY_FILE), CUT_IDLE_S (LLM_THINK_CUT_IDLE_S).
+# CUT_PROBE_DIR: the agents dir to run the probe from (default <repo>/agents).
+if [ -n "${THINK_CUT:-}" ] && [ "$THINK_CUT" != hard ]; then
+  probe_dir="${CUT_PROBE_DIR:-$repo/agents}"
+  if ! out="$(cd "$probe_dir" && OHOL_NO_DOTENV=1 npx tsx src/tools/cut-probe.ts --base "${CUT_BASE:-}" ${CUT_PODS:+--pods "$CUT_PODS"} \
+      --key-file "${CUT_KEY_FILE:-}" --idle-s "${CUT_IDLE_S:-20}" 2>&1)"; then
+    printf '%s\n' "$out" | sed 's/^/[cut-probe] /' >&2
+    echo "LLM_THINK_CUT=$THINK_CUT, but the thinking cut's two steps don't work against the configured pods (cut-probe above): refusing to start" >&2
+    exit 1
+  fi
+  printf '%s\n' "$out" | tail -1 | sed 's/^/[cut-probe] /' >&2
 fi
 echo "commit $commit"
 echo "patches $(printf '%s\n' "$want" | sha)"

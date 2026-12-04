@@ -19,7 +19,7 @@ import { foodBonusOf, systemPromptFor } from "./prompt.ts";
 import { firstNameKey, mergeSurnames, namingMissNote, namingSayAfterStep, reviewSpeech, surnameOf, type NamingContext } from "./naming.ts";
 import { parseReply, parseRemember, parseForget, checkActions, sanitizeAction, type Action } from "./reply.ts";
 import { parseIssue } from "./tester.ts";
-import { cutDecision } from "./thinkcut.ts";
+import { cutDecision, type CutHealth } from "./thinkcut.ts";
 import { stepFailed, stepLabel, seenSnapshot, staleness, type Seen } from "./steps.ts";
 import { snapshot, bodyEvents, speechEvent, deathEvent, birthEvent, type Salient, type BodySnapshot } from "./salience.ts";
 import { turnClock, realMs } from "./turns.ts";
@@ -206,13 +206,14 @@ export async function cappedDecision(
 export function decisionCall(
   llm: Pick<Llm, "chat">,
   messages: ChatMessage[],
-  cfg: Parameters<typeof cappedDecision>[2] & Partial<Pick<Config, "llmThinkCut" | "llmThinkCutStopTokens" | "llmThinkCutAnswerTokens" | "llmThinkCutIdleMs">>,
+  cfg: Parameters<typeof cappedDecision>[2] & Partial<Pick<Config, "llmThinkCut" | "llmThinkCutAllowanceTokens" | "llmThinkCutAnswerTokens" | "llmThinkCutIdleMs">>,
   state: CapState = capState,
   onUncapped?: (model: string) => void,
+  cutHealth?: CutHealth,
 ): Promise<LlmResult> {
   const mode = cfg.llmThinkCut ?? "hard";
   if (mode !== "hard" && cfg.llmReasoningStyle === "vllm" && capOptions(cfg, state) && cfg.llmReasoningMaxTokens > 0) {
-    return cutDecision(llm, messages, { ...cfg, llmThinkCut: mode });
+    return cutDecision(llm, messages, { ...cfg, llmThinkCut: mode }, cutHealth);
   }
   return cappedDecision(llm, messages, cfg, state, onUncapped);
 }
@@ -927,8 +928,10 @@ export class Agent implements TurnAgent<TurnPlan> {
 
   /** One decision call, under the mild reasoning cap (see decisionCall). */
   private decide(messages: ChatMessage[], route: LifeRoute | null = null, deadline?: number): Promise<LlmResult> {
-    return decisionCall(this.lifeLlm(route, deadline), messages, this.cfg, capState, (model) =>
-      this.log.emitEvent("system", { agentId: this.id, text: `model ${model} keeps running out of tokens under the reasoning cap; using the full budget for it from now on` }),
+    return decisionCall(
+      this.lifeLlm(route, deadline), messages, this.cfg, capState,
+      (model) => this.log.emitEvent("system", { agentId: this.id, text: `model ${model} keeps running out of tokens under the reasoning cap; using the full budget for it from now on` }),
+      this.llm.cutHealth,
     );
   }
 

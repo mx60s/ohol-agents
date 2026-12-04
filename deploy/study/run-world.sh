@@ -56,7 +56,9 @@ if [ "$mode" = --print-env ]; then
   commit="$(git -C "$REPO" rev-parse HEAD 2>/dev/null || tr -d '[:space:]' < "$REPO/STUDY_COMMIT" 2>/dev/null || echo unknown)"
   patches="(not checked with --print-env)"
 else
-  checks="$("$HERE/launch-checks.sh" "$REPO" "$build" "$app_root")" || exit 1
+  checks="$(THINK_CUT="$(envval LLM_THINK_CUT)" CUT_BASE="$(envval LLM_BASE_URL)" CUT_PODS="$(envval LLM_PODS)" \
+    CUT_KEY_FILE="$(envval LLM_API_KEY_FILE)" CUT_IDLE_S="$(envval LLM_THINK_CUT_IDLE_S)" \
+    "$HERE/launch-checks.sh" "$REPO" "$build" "$app_root")" || exit 1
   commit="$(printf '%s\n' "$checks" | sed -n 's/^commit //p')"
   patches="$(printf '%s\n' "$checks" | sed -n 's/^patches //p')"
 fi

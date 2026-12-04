@@ -1,7 +1,8 @@
 // Before a launch: does the sentence cut work through this endpoint (the RunPod proxy in front of a study pod)?
 //
 //   npx tsx src/tools/cut-probe.ts --base https://<POD>-8000.proxy.runpod.net/v1 --key-file ~/.config/ohol/serving_api_key
-//        [--model base] [--n 6] [--soft 80] [--stop 400] [--idle-s 20] [--deadline-s 120]
+//        [--pods '<LLM_PODS json>'] [--model base] [--n 6] [--soft 80] [--stop 400] [--idle-s 20] [--deadline-s 120]
+// --pods: every pod's "llm" URL is probed too (deploy/study/launch-checks.sh passes LLM_BASE_URL and LLM_PODS).
 //
 // 1. One raw streamed request: do reasoning chunks arrive spread out as they are generated (streaming passes
 //    through), or all at the end (the proxy buffers: the cut could only happen after the whole thought)? Prints the
@@ -23,9 +24,16 @@ const arg = (k: string, d?: string) => {
   const i = process.argv.indexOf(`--${k}`);
   return i > 0 ? process.argv[i + 1] : d;
 };
-const base = arg("base");
 const keyFile = arg("key-file");
-if (!base) {
+const bases = [...new Set([arg("base"), ...((): string[] => {
+  try {
+    return (JSON.parse(arg("pods") ?? "[]") as { llm?: string }[]).map((p) => p.llm ?? "").filter(Boolean);
+  } catch {
+    console.log("FAIL --pods is not JSON");
+    process.exit(1);
+  }
+})()].filter((b): b is string => !!b).map((b) => b.replace(/\/+$/, "")))];
+if (!bases.length) {
   console.error("usage: cut-probe.ts --base <url>/v1 --key-file <file> [--model base] [--n 6] [--soft 80] [--stop 400]");
   process.exit(2);
 }
@@ -56,86 +64,90 @@ const fail = (m: string) => {
   console.log(`FAIL ${m}`);
 };
 
-// 1. streaming through the endpoint
-{
-  const t0 = Date.now();
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), deadlineS * 1000);
-  try {
-    const res = await fetch(`${base}/chat/completions`, {
-      method: "POST", signal: ctl.signal,
-      headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
-      body: JSON.stringify({
-        model, messages, max_tokens: 700, temperature: 0.8, response_format: { type: "json_object" },
-        chat_template_kwargs: { enable_thinking: true }, thinking_token_budget: 300,
-        stream: true, stream_options: { include_usage: true, continuous_usage_stats: true },
-      }),
-    });
-    const tHead = Date.now() - t0;
-    if (!res.ok) fail(`streamed request: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
-    else {
-      const times: number[] = [];
-      let finish: string | null = null;
-      let buf = "";
-      const dec = new TextDecoder();
-      for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
-        buf += dec.decode(chunk, { stream: true });
-        let i;
-        while ((i = buf.indexOf("\n")) >= 0) {
-          const line = buf.slice(0, i).trim();
-          buf = buf.slice(i + 1);
-          if (!line.startsWith("data:") || line.endsWith("[DONE]")) continue;
-          try {
-            const c = JSON.parse(line.slice(5));
-            const d = c.choices?.[0]?.delta ?? {};
-            if (d.reasoning || d.reasoning_content || d.content) times.push(Date.now() - t0);
-            finish = c.choices?.[0]?.finish_reason ?? finish;
-          } catch {
-            // not JSON
+async function probe(base: string) {
+  console.log(`== ${base}`);
+  // 1. streaming through the endpoint
+  {
+    const t0 = Date.now();
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), deadlineS * 1000);
+    try {
+      const res = await fetch(`${base}/chat/completions`, {
+        method: "POST", signal: ctl.signal,
+        headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
+        body: JSON.stringify({
+          model, messages, max_tokens: 700, temperature: 0.8, response_format: { type: "json_object" },
+          chat_template_kwargs: { enable_thinking: true }, thinking_token_budget: 300,
+          stream: true, stream_options: { include_usage: true, continuous_usage_stats: true },
+        }),
+      });
+      const tHead = Date.now() - t0;
+      if (!res.ok) fail(`streamed request: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
+      else {
+        const times: number[] = [];
+        let finish: string | null = null;
+        let buf = "";
+        const dec = new TextDecoder();
+        for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+          buf += dec.decode(chunk, { stream: true });
+          let i;
+          while ((i = buf.indexOf("\n")) >= 0) {
+            const line = buf.slice(0, i).trim();
+            buf = buf.slice(i + 1);
+            if (!line.startsWith("data:") || line.endsWith("[DONE]")) continue;
+            try {
+              const c = JSON.parse(line.slice(5));
+              const d = c.choices?.[0]?.delta ?? {};
+              if (d.reasoning || d.reasoning_content || d.content) times.push(Date.now() - t0);
+              finish = c.choices?.[0]?.finish_reason ?? finish;
+            } catch {
+              // not JSON
+            }
           }
         }
+        const gaps = times.slice(1).map((t, i) => t - times[i]);
+        const first = times[0] ?? NaN, last = times.at(-1) ?? NaN;
+        console.log(`stream: headers ${tHead} ms, first chunk ${first} ms, last ${last} ms, ${times.length} chunks, longest gap ${gaps.length ? Math.max(...gaps) : 0} ms, finish ${finish}`);
+        if (!finish) fail("the stream ended without a finish reason");
+        if (times.length < 10) fail(`only ${times.length} chunks: the endpoint does not pass the stream through`);
+        else if (last - first < Math.max(200, 0.2 * last)) fail("chunks arrived together at the end: the endpoint buffers the stream (the cut could not end a thought early)");
+        if (gaps.length && Math.max(...gaps) > idleS * 1000) fail(`a gap of ${Math.max(...gaps)} ms exceeds LLM_THINK_CUT_IDLE_S=${idleS}`);
       }
-      const gaps = times.slice(1).map((t, i) => t - times[i]);
-      const first = times[0] ?? NaN, last = times.at(-1) ?? NaN;
-      console.log(`stream: headers ${tHead} ms, first chunk ${first} ms, last ${last} ms, ${times.length} chunks, longest gap ${gaps.length ? Math.max(...gaps) : 0} ms, finish ${finish}`);
-      if (!finish) fail("the stream ended without a finish reason");
-      if (times.length < 10) fail(`only ${times.length} chunks: the endpoint does not pass the stream through`);
-      else if (last - first < Math.max(200, 0.2 * last)) fail("chunks arrived together at the end: the endpoint buffers the stream (the cut could not end a thought early)");
-      if (gaps.length && Math.max(...gaps) > idleS * 1000) fail(`a gap of ${Math.max(...gaps)} ms exceeds LLM_THINK_CUT_IDLE_S=${idleS}`);
-    }
-  } catch (e) {
-    fail(`streamed request: ${String(e).slice(0, 200)}`);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-// 2. both steps, n decisions at once, through the harness's decision call
-const cfg = {
-  llmBaseUrl: base, llmApiKey: key, llmModel: model, llmModelName: "Qwen/Qwen3-32B-FP8", llmReasoningStyle: "vllm", llmReasoningCap: true,
-  llmReasoningMaxTokens: soft, llmDecisionMaxTokens: 4000, llmMaxTokens: 4000, llmReasoningEffort: "", llmProviderOrder: [], llmProviderAllowFallbacks: true,
-  llmPromptCache: true, llmStream: false, llmCaptureReasoning: true, maxCostUsd: 0, llmAttemptTimeoutMs: deadlineS * 1000, llmTimeoutRetries: 0,
-  llmThinkCut: "sentence", llmThinkCutStopTokens: stop, llmThinkCutAnswerTokens: 400, llmThinkCutIdleMs: idleS * 1000,
-} as unknown as Config;
-const results = await Promise.all(
-  Array.from({ length: n }, async (_, k) => {
-    const llm = new Llm(cfg);
-    const deadline = Date.now() + deadlineS * 1000;
-    const t0 = Date.now();
-    try {
-      const r = await decisionCall({ chat: (m, o = {}) => llm.chat(m, { ...o, deadline }) }, messages, cfg, { uncapped: new Set(), strikes: new Map() });
-      const p = parseReply(r.text);
-      const valid = p.ok && !("error" in checkActions(p.value as Record<string, unknown>, false, 4));
-      const tc = r.thinkCut;
-      console.log(`decision ${k + 1}: ${tc?.end ?? "?"} at ${tc?.thinkTokens ?? "?"} thinking tokens, step 1 ${tc?.step1Ms ?? "?"} ms, step 2 ${tc?.step2Ms ?? "-"} ms, total ${Date.now() - t0} ms, ${valid ? "valid" : `INVALID: ${p.ok ? "action" : p.reason}`}; thought ends ${JSON.stringify((r.reasoningText ?? "").slice(-60))}`);
-      if (!valid) fail(`decision ${k + 1}: reply not a valid action: ${r.text.slice(0, 120)}`);
-      return tc?.end ?? null;
     } catch (e) {
-      fail(`decision ${k + 1}: ${String(e).slice(0, 200)}`);
-      return null;
+      fail(`streamed request: ${String(e).slice(0, 200)}`);
+    } finally {
+      clearTimeout(timer);
     }
-  }),
-);
-if (!results.includes("boundary")) fail("no thought was cut at a sentence end: the second step never ran");
-console.log(failed ? `PROBE FAILED (${failed})` : "PROBE OK: streaming passes through; both steps work; replies valid");
+  }
+
+  // 2. both steps, n decisions at once, through the harness's decision call
+  const cfg = {
+    llmBaseUrl: base, llmApiKey: key, llmModel: model, llmModelName: "Qwen/Qwen3-32B-FP8", llmReasoningStyle: "vllm", llmReasoningCap: true,
+    llmReasoningMaxTokens: soft, llmDecisionMaxTokens: 4000, llmMaxTokens: 4000, llmReasoningEffort: "", llmProviderOrder: [], llmProviderAllowFallbacks: true,
+    llmPromptCache: true, llmStream: false, llmCaptureReasoning: true, maxCostUsd: 0, llmAttemptTimeoutMs: deadlineS * 1000, llmTimeoutRetries: 0,
+    llmThinkCut: "sentence", llmThinkCutAllowanceTokens: Math.max(50, stop - soft), llmThinkCutAnswerTokens: 400, llmThinkCutIdleMs: idleS * 1000,
+  } as unknown as Config;
+  const results = await Promise.all(
+    Array.from({ length: n }, async (_, k) => {
+      const llm = new Llm(cfg);
+      const deadline = Date.now() + deadlineS * 1000;
+      const t0 = Date.now();
+      try {
+        const r = await decisionCall({ chat: (m, o = {}) => llm.chat(m, { ...o, deadline }) }, messages, cfg, { uncapped: new Set(), strikes: new Map() });
+        const p = parseReply(r.text);
+        const valid = p.ok && !("error" in checkActions(p.value as Record<string, unknown>, false, 4));
+        const tc = r.thinkCut;
+        console.log(`decision ${k + 1}: ${tc?.end ?? "?"} at ${tc?.thinkTokens ?? "?"} thinking tokens, step 1 ${tc?.step1Ms ?? "?"} ms, step 2 ${tc?.step2Ms ?? "-"} ms, total ${Date.now() - t0} ms, ${valid ? "valid" : `INVALID: ${p.ok ? "action" : p.reason}`}; thought ends ${JSON.stringify((r.reasoningText ?? "").slice(-60))}`);
+        if (!valid) fail(`decision ${k + 1}: reply not a valid action: ${r.text.slice(0, 120)}`);
+        return tc?.end ?? null;
+      } catch (e) {
+        fail(`decision ${k + 1}: ${String(e).slice(0, 200)}`);
+        return null;
+      }
+    }),
+  );
+  if (!results.includes("boundary")) fail("no thought was cut at a sentence end: the second step never ran");
+}
+for (const b of bases) await probe(b);
+console.log(failed ? `PROBE FAILED (${failed})` : `PROBE OK (${bases.length} endpoint${bases.length > 1 ? "s" : ""}): streaming passes through; both steps work; replies valid`);
 process.exit(failed ? 1 : 0);

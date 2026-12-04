@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { genomeParamsFromEnv } from "./traits.ts";
 import { parsePods, parseStudyArm } from "./agent/pods.ts";
 import { parseTesterGoals } from "./agent/tester.ts";
+import { thinkCutProblems } from "./agent/thinkcut.ts";
 
 // load repo-root .env for local dev (Railway injects env directly)
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -94,6 +95,9 @@ function controlToken(): string {
   if (!t && env.CONTROL_TOKEN_FILE) console.warn(`CONTROL_TOKEN_FILE=${env.CONTROL_TOKEN_FILE} is missing or empty: /api/start, /api/halt, /api/pause and /api/resume refuse everyone`);
   return t;
 }
+
+/** LLM_THINK_CUT as given (unset = hard); an unknown value stops the start (checked with the rest below) */
+const thinkCutMode = (env.LLM_THINK_CUT === "sentence" || env.LLM_THINK_CUT === "paragraph" ? env.LLM_THINK_CUT : "hard") as "hard" | "sentence" | "paragraph";
 
 const int = (k: string, d: number) => {
   const v = env[k] ? Math.floor(Number(env[k])) : d;
@@ -420,19 +424,23 @@ export const config = {
    * LLM_THINK_CUT: what happens when a decision's thinking reaches LLM_REASONING_MAX_TOKENS (vLLM style, with
    * LLM_REASONING_CAP=1; agent/thinkcut.ts). "hard" (default): vLLM's thinking_token_budget stops it there
    * (requests as before). "sentence" / "paragraph": the model finishes the sentence / paragraph it is in, then
-   * answers; thinking never goes past LLM_THINK_CUT_STOP_TOKENS, and the reply after it gets
-   * LLM_THINK_CUT_ANSWER_TOKENS (no retry with more), so a reply is at most their sum. Memory summaries keep the hard cut.
+   * answers; thinking never goes past the limit + LLM_THINK_CUT_ALLOWANCE_TOKENS, and the reply after it gets
+   * LLM_THINK_CUT_ANSWER_TOKENS (no retry with more), so a reply is at most their sum. Any other value stops the
+   * start, and so do settings that don't fit together (thinkCutProblems). Memory summaries keep the hard cut.
    */
-  llmThinkCut: (env.LLM_THINK_CUT === "sentence" || env.LLM_THINK_CUT === "paragraph" ? env.LLM_THINK_CUT : "hard") as "hard" | "sentence" | "paragraph",
-  /** thinking tokens at which a sentence/paragraph cut stops the thought anyway (no boundary came); default soft + 200 */
-  llmThinkCutStopTokens: num("LLM_THINK_CUT_STOP_TOKENS", 0),
+  llmThinkCut: thinkCutMode,
+  /** thinking tokens past the limit at which a sentence/paragraph cut stops the thought anyway (no boundary came) */
+  llmThinkCutAllowanceTokens: num("LLM_THINK_CUT_ALLOWANCE_TOKENS", 150),
   /** max_tokens of the visible reply after a cut thought (sentence/paragraph modes) */
   llmThinkCutAnswerTokens: num("LLM_THINK_CUT_ANSWER_TOKENS", 400),
   /**
-   * sentence/paragraph modes: the streamed first step is aborted when no data arrives for this many seconds after
-   * the first chunk (a stalled proxy), and a stream that ends without a finish reason is an error; either is a
-   * missed turn, like the call deadline (LLM_CALL_DEADLINE_S), which still bounds the whole decision
+   * the cut's failure alarm (thinkcut.ts CutHealth): when at least LLM_THINK_CUT_ALARM_MIN_CALLS second steps and
+   * broken streams in LLM_THINK_CUT_ALARM_WINDOW_S include a share >= LLM_THINK_CUT_ALARM_FAIL_SHARE of failures,
+   * the run pauses like an LLM outage and an alert is written (population.ts checkOutage)
    */
+  llmThinkCutAlarmWindowMs: num("LLM_THINK_CUT_ALARM_WINDOW_S", 120) * 1000,
+  llmThinkCutAlarmMinCalls: num("LLM_THINK_CUT_ALARM_MIN_CALLS", 10),
+  llmThinkCutAlarmFailShare: num("LLM_THINK_CUT_ALARM_FAIL_SHARE", 0.3),
   llmThinkCutIdleMs: num("LLM_THINK_CUT_IDLE_S", 20) * 1000,
   /** a baby with nothing new happening is re-asked at most this often (ms); salient events wake it sooner */
   babyIdleMaxMs: num("BABY_IDLE_MAX_MS", 60000),
@@ -476,3 +484,9 @@ export const config = {
 };
 
 export type Config = typeof config;
+
+// the thinking cut's settings must fit together; a mistyped LLM_THINK_CUT must not silently become "hard"
+{
+  const problems = thinkCutProblems({ ...config, llmThinkCutRaw: env.LLM_THINK_CUT });
+  if (problems.length) throw new Error(`thinking cut settings: ${problems.join("; ")}`);
+}

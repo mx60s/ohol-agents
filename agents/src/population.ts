@@ -4,6 +4,8 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync
 import path from "node:path";
 import { Agent, type SpeechSink } from "./agent/agent.ts";
 import { Llm, type LlmHealth, type SpendGate } from "./agent/llm.ts";
+import { decisionCall } from "./agent/agent.ts";
+import { FileMailer } from "./monitor/mailer.ts";
 import type { GameData } from "./game/gameData.ts";
 import type { Config } from "./config.ts";
 import type { EventLog } from "./events.ts";
@@ -80,6 +82,8 @@ export interface OutagePause {
   /** when the run was paused */
   pausedAt: number;
   reason: string;
+  /** "cut": the thinking cut's own steps kept failing (thinkcut.ts CutHealth), not the provider as a whole */
+  kind?: "provider" | "cut";
 }
 
 /** An owner pause (see checkOwnerPause): set by the flag file LOG_DIR/research/pause.flag. */
@@ -538,6 +542,26 @@ export class Population implements SpeechSink {
   checkOutage(now = Date.now()) {
     if (this.halted || !this.started) return;
     const health = this.llm.health;
+    const cut = this.llm.cutHealth;
+    if (this.outage?.kind === "cut") {
+      // ends only when a probe decision has run both steps of the cut (cutHealth.recover)
+      if (!cut.failing) return this.endOutage(now);
+      this.extras.onOutage?.(this.outage.since, now);
+      if (!this.probing && now - this.lastCutProbeAt >= 15_000) void this.probeCut();
+      return;
+    }
+    if (!this.outage && cut.failing && this.cfg.llmOutagePauseMs > 0) {
+      const since = cut.failing.since;
+      const reason = `thinking cut failing: ${cut.failing.reason}; agents disconnected until a probe decision runs both steps`;
+      this.outage = { since, pausedAt: now, reason, kind: "cut" };
+      this.log.emitEvent("system", { text: `paused: ${reason}`, data: { pauseKind: "llm-outage", cut: true, outageSince: since } });
+      console.error(`run paused: ${reason}`);
+      for (const a of this.agents) a.conn?.close();
+      this.extras.onOutage?.(since, now);
+      this.log.write("outages.jsonl", { t: now, event: "paused", since, reason, kind: "cut", cut: cut.status() });
+      this.cutAlert(reason, cut.status());
+      return;
+    }
     if (this.outage) {
       if (health.status().ok) return this.endOutage(now);
       // flag anyone who became alive since (e.g. a reconnect that raced the pause)
@@ -621,6 +645,35 @@ export class Population implements SpeechSink {
     this.extras.onOutage?.(o.since, now);
     this.log.emitEvent("system", { text: `resumed: LLM provider recovered after ${Math.round((now - o.since) / 1000)}s; agents logging back in` });
     this.log.write("outages.jsonl", { t: now, event: "resumed", since: o.since, pausedAt: o.pausedAt });
+  }
+
+  private lastCutProbeAt = 0;
+  /** while paused for the cut: one decision with a tiny limit, so both steps run; both work = recovered */
+  private async probeCut() {
+    this.probing = true;
+    this.lastCutProbeAt = Date.now();
+    try {
+      const messages = [
+        { role: "system" as const, content: "You are a person in a game. Reply with JSON only, like {\"thought\":\"...\",\"action\":{\"type\":\"wait\"}}." },
+        { role: "user" as const, content: "You are hungry and a berry bush is two tiles away. Think it through, then reply with JSON only." },
+      ];
+      const deadline = Date.now() + (this.cfg.llmCallDeadlineMs || 120_000);
+      const r = await decisionCall({ chat: (m, o = {}) => this.llm.chat(m, { ...o, deadline }) }, messages, { ...this.cfg, llmReasoningMaxTokens: 100 }, undefined, undefined, this.llm.cutHealth);
+      if (r.thinkCut?.end === "boundary" && r.text.trim()) this.llm.cutHealth.recover();
+    } catch {
+      // still failing; the next probe in 15 s
+    } finally {
+      this.probing = false;
+    }
+  }
+
+  /** the cut's failure alarm, written like the distress monitor's alerts (an .eml in LOG_DIR/research/monitor-outbox) */
+  private cutAlert(reason: string, status: unknown) {
+    const dir = path.join(this.cfg.logDir, "research", "monitor-outbox");
+    void new FileMailer(dir).send({
+      subject: `[${this.cfg.runId}] paused: the thinking cut is failing`,
+      text: `${reason}\n\nThe run is paused like an LLM outage. It resumes when a probe decision runs both steps.\n\n${JSON.stringify(status, null, 1)}\n`,
+    }).catch((e) => console.error("cut alert write failed", e));
   }
 
   /** one minimal call to see whether the provider is back (the outcome updates the shared health) */
@@ -950,6 +1003,9 @@ export class Population implements SpeechSink {
         llmCostUsd: Math.round(this.llm.totalCost * 10000) / 10000,
         llmDeadlineAborts: this.llm.deadlineAborts,
         llmAttemptTimeouts: this.llm.attemptTimeouts,
+        llmStreamStalls: this.llm.streamStalls,
+        llmStreamEndedEarly: this.llm.streamEndedEarly,
+        thinkCut: this.cfg.llmThinkCut !== "hard" ? this.llm.cutHealth.status() : null,
       },
     };
   }

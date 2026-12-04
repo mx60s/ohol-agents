@@ -197,6 +197,15 @@ export interface Stats {
   llmDeadlineAborts?: number;
   /** model call attempts that timed out (LLM_ATTEMPT_TIMEOUT_S), retried or not, this run */
   llmAttemptTimeouts?: number;
+  /** streamed calls aborted because no data came (the thinking cut's LLM_THINK_CUT_IDLE_S) */
+  llmStreamStalls?: number;
+  /** streamed calls whose stream ended without a finish reason */
+  llmStreamEndedEarly?: number;
+  /** the thinking cut's own steps (sentence/paragraph modes; null in mode hard): totals, the recent window, failing */
+  thinkCut?: {
+    step2Calls: number; step2Failures: number; streamFailures: number; recentCalls: number; recentFailures: number;
+    failing: { since: number; reason: string } | null; lastError: string | null;
+  } | null;
 }
 
 export interface StateResponse {

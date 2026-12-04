@@ -158,7 +158,7 @@ const msgs = [{ role: "system" as const, content: "sys" }, { role: "user" as con
 const cfg = (base: string, over: Record<string, unknown> = {}) =>
   ({
     llmBaseUrl: base, llmApiKey: "k", llmModel: "base", llmMaxTokens: 4000, maxCostUsd: 0, llmReasoningStyle: "vllm", llmReasoningCap: true,
-    llmReasoningMaxTokens: 40, llmDecisionMaxTokens: 4000, llmThinkCut: "sentence", llmThinkCutStopTokens: 100, llmThinkCutAnswerTokens: 400,
+    llmReasoningMaxTokens: 40, llmDecisionMaxTokens: 4000, llmThinkCut: "sentence", llmThinkCutAllowanceTokens: 60, llmThinkCutAnswerTokens: 400,
     llmAttemptTimeoutMs: 10_000, llmTimeoutRetries: 0, ...over,
   }) as unknown as Config;
 const withDeadline = (llm: Llm, ms = 5_000) => {
@@ -325,9 +325,8 @@ test("paragraph mode cuts at a blank line", async () => {
 });
 
 test("limits: hard stop defaults to soft + 200, the total is hard stop + answer tokens", () => {
-  assert.deepEqual(cutLimits({ llmReasoningMaxTokens: 400 }), { soft: 400, stop: 600, answer: 400, total: 1000 });
-  assert.deepEqual(cutLimits({ llmReasoningMaxTokens: 600, llmThinkCutStopTokens: 800, llmThinkCutAnswerTokens: 300 }), { soft: 600, stop: 800, answer: 300, total: 1100 });
-  assert.equal(cutLimits({ llmReasoningMaxTokens: 600, llmThinkCutStopTokens: 500 }).stop, 800, "a stop at or below the soft limit is ignored");
+  assert.deepEqual(cutLimits({ llmReasoningMaxTokens: 400 }), { soft: 400, allowance: 150, stop: 550, answer: 400, total: 950 });
+  assert.deepEqual(cutLimits({ llmReasoningMaxTokens: 600, llmThinkCutAllowanceTokens: 100, llmThinkCutAnswerTokens: 300 }), { soft: 600, allowance: 100, stop: 700, answer: 300, total: 1000 });
 });
 
 test("cutDecision is only used for the vLLM style with a cap; otherwise the decision is as before", async () => {
@@ -464,4 +463,112 @@ test("tools/cut-probe.ts: passes against an endpoint that streams; fails against
   const bad = await probe(true);
   assert.equal(bad.code, 1, bad.out);
   assert.match(bad.out, /buffers the stream/);
+});
+
+test("LLM_CAPTURE_REASONING=0: the second step still gets the whole thought; only the log goes without it", async () => {
+  const p = await server((n, _b, res) => (n === 1 ? stream(res, LONG, REPLY) : json(res, REPLY)));
+  try {
+    const c = cfg(p.base, { llmCaptureReasoning: false });
+    const r = await decisionCall(withDeadline(new Llm(c)), msgs, c);
+    assert.equal(r.thinkCut!.end, "boundary");
+    assert.equal(p.bodies[1].messages.at(-1).content, "<think>\nOkay, let me see. I am hungry and the bush is near so I go there and pick berries.\n</think>\n\n");
+    assert.equal(r.reasoningText, null);
+    assert.equal(llmLogFields(r).reasoning, undefined, "nothing of the thought is logged");
+  } finally {
+    p.close();
+  }
+});
+
+test("a retry after a network error mid-stream starts the cut afresh: the soft point is the new stream's, not the broken one's offset", async () => {
+  const first = Array.from({ length: 6 }, () => "and on and on and on and on xx ");
+  const second = ["Hi there ", "ok so ", "we go ", "now x ", "Done here. ", "Then more. ", "End. "];
+  const p = await server((n, _b, res) => {
+    if (n === 1) {
+      stream(res, first, null, { hangAfter: true });
+      setTimeout(() => res.destroy(), 60); // the connection drops past the soft point
+      return;
+    }
+    if (n === 2) return stream(res, second, REPLY);
+    json(res, REPLY);
+  });
+  try {
+    const c = cfg(p.base);
+    const r = await decisionCall(withDeadline(new Llm(c), 10_000), msgs, c);
+    assert.equal(p.hits(), 3, "step 1 twice (one retry), then step 2");
+    assert.equal(r.thinkCut!.end, "boundary");
+    assert.equal(r.reasoningText, "Hi there ok so we go now x Done here.");
+  } finally {
+    p.close();
+  }
+});
+
+test("logging: a boundary cut records the thought's own tokens (from step 2's prompt), the tokens seen at the cut, and both steps' prompt tokens apart", async () => {
+  const p = await server((n, _b, res) => {
+    if (n === 1) return stream(res, LONG, REPLY);
+    res.end(JSON.stringify({ choices: [{ message: { content: REPLY }, finish_reason: "stop" }], usage: { prompt_tokens: 100 + 5 + 37, completion_tokens: 15, prompt_tokens_details: { cached_tokens: 100 } } }));
+  });
+  const stream0 = stream;
+  try {
+    const c = cfg(p.base);
+    const r = await decisionCall(withDeadline(new Llm(c)), msgs, c);
+    const tc = r.thinkCut!;
+    assert.equal(tc.tokensAtCut, 50);
+    assert.equal(tc.step1PromptTokens, 0, "the fake stream reports no prompt tokens until the end");
+    assert.equal(tc.step2PromptTokens, 142);
+    assert.equal(tc.step2CachedTokens, 100);
+    assert.equal(tc.thinkTokens, 50, "without step 1's prompt count the count seen at the cut is used");
+  } finally {
+    p.close();
+  }
+  void stream0;
+  const q = await server((n, _b, res) => {
+    if (n === 1) {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      let toks = 0;
+      for (const piece of LONG) res.write(`data: ${JSON.stringify({ choices: [{ delta: { reasoning: piece } }], usage: { prompt_tokens: 100, completion_tokens: (toks += 10) } })}\n\n`);
+      return;
+    }
+    res.end(JSON.stringify({ choices: [{ message: { content: REPLY }, finish_reason: "stop" }], usage: { prompt_tokens: 100 + 5 + 37, completion_tokens: 15 } }));
+  });
+  try {
+    const c = cfg(q.base);
+    const r = await decisionCall(withDeadline(new Llm(c)), msgs, c);
+    assert.equal(r.thinkCut!.thinkTokens, 37, "step 2's prompt minus step 1's minus the 5 wrapper tokens");
+    assert.equal(r.promptTokens, 100, "the decision's prompt tokens are step 1's");
+    assert.equal(r.reasoningTokens, 37);
+  } finally {
+    q.close();
+  }
+});
+
+test("stream breaks are counted apart from attempt timeouts", async () => {
+  const p = await server((_n, _b, res) => stream(res, ["Okay, ", "let me "], null, { hangAfter: true }));
+  try {
+    const c = cfg(p.base, { llmThinkCutIdleMs: 200 });
+    const llm = new Llm(c);
+    await assert.rejects(decisionCall(withDeadline(llm, 10_000), msgs, c, undefined, undefined, llm.cutHealth));
+    assert.equal(llm.streamStalls, 1);
+    assert.equal(llm.attemptTimeouts, 0);
+    assert.equal(llm.cutHealth.status().streamFailures, 1);
+  } finally {
+    p.close();
+  }
+});
+
+test("CutHealth: the failure share over the window sets `failing`; below the minimum count or share it doesn't; recover() clears it", async () => {
+  const { CutHealth } = await import("./thinkcut.ts");
+  let now = 0;
+  const h = new CutHealth({ windowMs: 60_000, minCalls: 10, maxFailShare: 0.3 }, () => now);
+  for (let i = 0; i < 9; i++) h.record("2", false, new Error("HTTP 400"));
+  assert.equal(h.failing, null, "9 calls: under the minimum");
+  h.record("2", true);
+  assert.match(h.failing!.reason, /failed 9 of 10 times in the last 60 s \(last: HTTP 400\)/);
+  h.recover();
+  assert.equal(h.failing, null);
+  for (let i = 0; i < 20; i++) h.record("2", i % 5 !== 0, new Error("x")); // 20% failures
+  assert.equal(h.failing, null);
+  now = 120_000; // old outcomes leave the window
+  for (let i = 0; i < 10; i++) h.record("2", i < 6);
+  assert.ok(h.failing, "4 of 10 in the window");
+  assert.deepEqual([h.status().step2Calls, h.status().step2Failures], [40, 17]);
 });

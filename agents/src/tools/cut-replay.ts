@@ -4,7 +4,7 @@
 // local vLLM; every call has the harness's hard deadline.
 //
 //   npx tsx src/tools/cut-replay.ts --data turns.jsonl --out out.jsonl --mode sentence --soft 400 --stop 700
-//        [--answer 400] [--rounds 20] [--conc 36] [--base http://127.0.0.1:8000/v1] [--deadline-s 120] [--key-file f]
+//        [--answer 400] (--stop: the hard stop, or --allowance past the limit) [--rounds 20] [--conc 36] [--base http://127.0.0.1:8000/v1] [--deadline-s 120] [--key-file f]
 // turns.jsonl: {id, system, user} per line. Round r uses rows r*conc .. r*conc+conc-1 (wrapping).
 // Output: one line per call, and a last line {rounds: [seconds...]}.
 
@@ -35,7 +35,7 @@ const cfg = {
   llmReasoningStyle: "vllm", llmReasoningCap: true, llmReasoningMaxTokens: soft, llmDecisionMaxTokens: 4000, llmMaxTokens: 4000,
   llmReasoningEffort: "", llmProviderOrder: [], llmProviderAllowFallbacks: true, llmPromptCache: true, llmStream: false, llmCaptureReasoning: true,
   maxCostUsd: 0, llmAttemptTimeoutMs: deadlineS * 1000, llmTimeoutRetries: 0,
-  llmThinkCut: mode, llmThinkCutStopTokens: stop, llmThinkCutAnswerTokens: answer,
+  llmThinkCut: mode, llmThinkCutAllowanceTokens: stop > soft ? stop - soft : Number(arg("allowance", "150")), llmThinkCutAnswerTokens: answer,
 } as unknown as Config;
 
 writeFileSync(out, "");
@@ -64,7 +64,8 @@ for (let r = 0; r < rounds; r++) {
           reasoning: res.reasoningText ?? "", content: res.text, finish: res.finishReason, latency: (Date.now() - ta) / 1000,
           reasoning_tokens: res.thinkCut?.thinkTokens ?? rt, completion_tokens: res.completionTokens, prompt_tokens: res.promptTokens, cached_tokens: res.cachedTokens,
           end: res.thinkCut?.end ?? (rt >= soft ? "hard" : "natural"), step1_ms: res.thinkCut?.step1Ms ?? null, step2_ms: res.thinkCut?.step2Ms ?? null,
-          parsed: p.ok, valid, error, retries: res.retries?.length ?? 0,
+          parsed: p.ok, valid, error, retries: res.retries?.length ?? 0, tokens_at_cut: res.thinkCut?.tokensAtCut ?? null,
+          step1_prompt_tokens: res.thinkCut?.step1PromptTokens ?? null, step2_prompt_tokens: res.thinkCut?.step2PromptTokens ?? null,
         };
       } catch (e) {
         rec = { error: String(e).slice(0, 300), deadline: e instanceof LlmDeadlineError, latency: (Date.now() - ta) / 1000 };

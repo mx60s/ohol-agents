@@ -3,7 +3,7 @@
 //
 // Mechanism (vLLM 0.34, Qwen3, reasoning parser qwen3), two steps:
 //  1. the decision request as in mode `hard`, but streamed, with thinking_token_budget = the hard stop
-//     (LLM_THINK_CUT_STOP_TOKENS) and max_tokens = hard stop + LLM_THINK_CUT_ANSWER_TOKENS. The client
+//     (the limit + LLM_THINK_CUT_ALLOWANCE_TOKENS) and max_tokens = hard stop + LLM_THINK_CUT_ANSWER_TOKENS. The client
 //     watches the reasoning; once LLM_REASONING_MAX_TOKENS (the soft limit) are reached it closes the
 //     connection at the first boundary (findBoundary). A thought that ends by itself, or that the server
 //     ends at the hard stop, goes on to its answer in this same request: one call, nothing extra.
@@ -16,7 +16,7 @@
 // stop strings (literal only, checked over the whole output including the JSON reply; no regex, so
 // abbreviations can't be told apart); a logits processor in the server (a change to the pods' launch).
 
-import type { ChatMessage, ChatOptions, Llm, LlmResult } from "./llm.ts";
+import { LlmStreamError, type ChatMessage, type ChatOptions, type Llm, type LlmResult } from "./llm.ts";
 
 export type ThinkCutMode = "hard" | "sentence" | "paragraph";
 /** how a thought ended: by itself, at a boundary after the soft limit (the client cut), or at the hard stop (server) */
@@ -25,14 +25,23 @@ export type ThinkEnd = "natural" | "boundary" | "hard";
 export interface ThinkCutInfo {
   mode: ThinkCutMode;
   end: ThinkEnd;
-  /** thinking tokens of the thought as used (boundary: reported count when the cut was seen, a few past the boundary at most) */
+  /**
+   * the thought's own tokens: natural / hard, vLLM's reasoning_tokens; boundary, the closed thought's tokens in
+   * step 2's prompt (its prompt minus step 1's, minus THINK_WRAP_TOKENS; within 1 token)
+   */
   thinkTokens: number;
+  /** boundary: the completion tokens reported when the cut was seen (a few past the boundary); else null */
+  tokensAtCut: number | null;
   soft: number;
   stop: number;
-  /** ms of step 2 (boundary cuts only), null otherwise */
-  step2Ms: number | null;
   /** ms of step 1 */
   step1Ms: number;
+  step1PromptTokens: number;
+  step1CachedTokens: number;
+  /** ms of step 2 (boundary cuts only), null otherwise */
+  step2Ms: number | null;
+  step2PromptTokens: number | null;
+  step2CachedTokens: number | null;
 }
 
 /** words that end in a full stop without ending the sentence (lower case, without the final ".") */
@@ -137,33 +146,122 @@ export interface ThinkCutConfig {
   llmThinkCut?: ThinkCutMode;
   /** soft limit: the thinking budget */
   llmReasoningMaxTokens: number;
-  llmThinkCutStopTokens?: number;
+  /** thinking tokens past the soft limit before the hard stop (the server's thinking_token_budget) */
+  llmThinkCutAllowanceTokens?: number;
   llmThinkCutAnswerTokens?: number;
   /** ms without a chunk (after the first) that aborts the streamed first step; 0 = default 20 s */
   llmThinkCutIdleMs?: number;
 }
 
+export const THINK_CUT_MODES = ["hard", "sentence", "paragraph"] as const;
+
 export function cutLimits(cfg: ThinkCutConfig) {
   const soft = cfg.llmReasoningMaxTokens;
-  const stop = cfg.llmThinkCutStopTokens && cfg.llmThinkCutStopTokens > soft ? cfg.llmThinkCutStopTokens : soft + 200;
+  const allowance = cfg.llmThinkCutAllowanceTokens && cfg.llmThinkCutAllowanceTokens > 0 ? cfg.llmThinkCutAllowanceTokens : 150;
   const answer = cfg.llmThinkCutAnswerTokens && cfg.llmThinkCutAnswerTokens > 0 ? cfg.llmThinkCutAnswerTokens : 400;
-  return { soft, stop, answer, total: stop + answer };
+  const stop = soft + allowance;
+  return { soft, allowance, stop, answer, total: stop + answer };
 }
+
+/**
+ * Why these settings can't run the sentence / paragraph cut (empty = they can; mode hard = nothing checked).
+ * Checked at startup (config.ts stops the start) and by study-diff. The limit, the allowance and the answer cap
+ * are one set: the total per reply (limit + allowance + answer) must fit LLM_DECISION_MAX_TOKENS.
+ */
+export function thinkCutProblems(c: ThinkCutConfig & { llmThinkCutRaw?: string; llmReasoningStyle?: string; llmReasoningCap?: boolean; llmCaptureReasoning?: boolean; llmDecisionMaxTokens?: number }): string[] {
+  const out: string[] = [];
+  const raw = c.llmThinkCutRaw;
+  if (raw != null && raw !== "" && !(THINK_CUT_MODES as readonly string[]).includes(raw)) return [`LLM_THINK_CUT=${raw} is not one of ${THINK_CUT_MODES.join(", ")}`];
+  if (!c.llmThinkCut || c.llmThinkCut === "hard") return out;
+  const m = `LLM_THINK_CUT=${c.llmThinkCut}`;
+  if (c.llmReasoningStyle !== "vllm") out.push(`${m} needs LLM_REASONING_STYLE=vllm`);
+  if (c.llmReasoningCap === false) out.push(`${m} needs LLM_REASONING_CAP=1`);
+  if (!(c.llmReasoningMaxTokens >= 100)) out.push(`${m} needs LLM_REASONING_MAX_TOKENS (the limit) >= 100; got ${c.llmReasoningMaxTokens}`);
+  if (c.llmCaptureReasoning === false) out.push(`${m} needs LLM_CAPTURE_REASONING=1 (the logs must hold the thought the cut ended)`);
+  const a = c.llmThinkCutAllowanceTokens ?? 150, ans = c.llmThinkCutAnswerTokens ?? 400;
+  if (!(a >= 50 && a <= 1000)) out.push(`LLM_THINK_CUT_ALLOWANCE_TOKENS must be 50-1000 (the measured next sentence end past the limit: p99 38, max 119); got ${a}`);
+  if (!(ans >= 150 && ans <= 1000)) out.push(`LLM_THINK_CUT_ANSWER_TOKENS must be 150-1000 (measured replies: max 189); got ${ans}`);
+  const total = c.llmReasoningMaxTokens + a + ans;
+  if (c.llmDecisionMaxTokens != null && total > c.llmDecisionMaxTokens) out.push(`limit + allowance + answer (${total}) exceeds LLM_DECISION_MAX_TOKENS (${c.llmDecisionMaxTokens})`);
+  return out;
+}
+
+/**
+ * How the cut's own steps are doing, over a sliding window (one per Llm, shared by the run's agents). A second
+ * step that keeps failing (e.g. a 400 on every continuation) or a stream that keeps breaking would otherwise be
+ * almost silent: each is a missed turn, and every first step that succeeds resets the provider's health. When
+ * at least `minCalls` cut calls in `windowMs` include a share >= `maxFailShare` of failures, `failing` is set;
+ * the population then pauses the run like an LLM outage and raises an alert (population.ts checkOutage).
+ */
+export class CutHealth {
+  step2Calls = 0;
+  step2Failures = 0;
+  streamFailures = 0;
+  failing: { since: number; reason: string } | null = null;
+  lastError: string | null = null;
+  private recent: { t: number; ok: boolean }[] = [];
+  constructor(readonly o: { windowMs: number; minCalls: number; maxFailShare: number } = { windowMs: 120_000, minCalls: 10, maxFailShare: 0.3 }, private now: () => number = Date.now) {}
+
+  /** a cut decision's outcome: step "2" = the second request; "stream" = the first step's stream broke (stall / early end) */
+  record(step: "2" | "stream", ok: boolean, err?: unknown) {
+    const t = this.now();
+    if (step === "2") {
+      this.step2Calls++;
+      if (!ok) this.step2Failures++;
+    } else if (!ok) this.streamFailures++;
+    if (!ok) this.lastError = String((err as Error)?.message ?? err ?? "error").slice(0, 200);
+    this.recent.push({ t, ok });
+    this.recent = this.recent.filter((r) => t - r.t <= this.o.windowMs);
+    const n = this.recent.length, fails = this.recent.filter((r) => !r.ok).length;
+    if (!this.failing && n >= this.o.minCalls && fails / n >= this.o.maxFailShare) {
+      this.failing = { since: t, reason: `the thinking cut's steps failed ${fails} of ${n} times in the last ${Math.round(this.o.windowMs / 1000)} s (last: ${this.lastError})` };
+    }
+  }
+
+  /** a probe decision ran both steps: start counting afresh */
+  recover() {
+    this.failing = null;
+    this.recent = [];
+  }
+
+  status() {
+    const t = this.now();
+    const recent = this.recent.filter((r) => t - r.t <= this.o.windowMs);
+    return { step2Calls: this.step2Calls, step2Failures: this.step2Failures, streamFailures: this.streamFailures, recentCalls: recent.length, recentFailures: recent.filter((r) => !r.ok).length, failing: this.failing, lastError: this.lastError };
+  }
+}
+
+/** "<think>\n" before and "\n</think>\n\n" after the thought in step 2's prompt: 5 tokens (Qwen3), or 4 when the
+ * thought's last character and the line break are one token (".\n"); checked on the pod (check_vllm.py) */
+export const THINK_WRAP_TOKENS = 5;
 
 /**
  * One decision under the sentence / paragraph cut. `llm` carries the life's route and the decision's
  * deadline (both steps share it). Never retried with a larger total: a reply that runs out of tokens comes
  * back as it is (finish_reason "length") and is a wasted turn, so no reply holds a round past
  * hard stop + answer tokens. A failure of either step throws, which the caller treats as a missed turn;
- * step 1's partial output is never used after a boundary cut, so nothing can act twice.
+ * step 1's partial output is never used after a boundary cut, so nothing can act twice. `health` (optional)
+ * is told each second step's outcome and each broken stream.
  */
-export async function cutDecision(llm: Pick<Llm, "chat">, messages: ChatMessage[], cfg: ThinkCutConfig & { llmThinkCut: "sentence" | "paragraph" }): Promise<LlmResult & { thinkCut: ThinkCutInfo }> {
+export async function cutDecision(
+  llm: Pick<Llm, "chat">,
+  messages: ChatMessage[],
+  cfg: ThinkCutConfig & { llmThinkCut: "sentence" | "paragraph" },
+  health?: CutHealth,
+): Promise<LlmResult & { thinkCut: ThinkCutInfo }> {
   const mode = cfg.llmThinkCut;
   const { soft, stop, answer, total } = cutLimits(cfg);
+  // per attempt (a retry after a network error starts a new stream: nothing carries over)
   let from: number | null = null;
   let cutAt: number | null = null;
   let tokensAtCut = 0;
   let prevLen = 0;
+  const onAttempt = () => {
+    from = null;
+    cutAt = null;
+    tokensAtCut = 0;
+    prevLen = 0;
+  };
   const onReasoning = (reasoning: string, tokens: number): boolean => {
     if (from == null && tokens >= soft) from = prevLen;
     prevLen = reasoning.length;
@@ -180,39 +278,59 @@ export async function cutDecision(llm: Pick<Llm, "chat">, messages: ChatMessage[
     extra: { chat_template_kwargs: { enable_thinking: true }, thinking_token_budget: stop },
     stream: true,
     onReasoning,
+    onAttempt,
     noFallback: true,
     streamIdleMs: cfg.llmThinkCutIdleMs && cfg.llmThinkCutIdleMs > 0 ? cfg.llmThinkCutIdleMs : 20_000,
   };
-  const r1 = await llm.chat(messages, step1Opts);
+  let r1: LlmResult;
+  try {
+    r1 = await llm.chat(messages, step1Opts);
+  } catch (e) {
+    if (e instanceof LlmStreamError) health?.record("stream", false, e);
+    throw e;
+  }
   const step1Ms = Date.now() - t1;
+  const base = { mode, soft, stop, step1Ms, step1PromptTokens: r1.promptTokens, step1CachedTokens: r1.cachedTokens ?? 0 };
   if (!r1.stoppedByClient || cutAt == null) {
     // ended by itself or at the hard stop; the answer came in the same request
     const rt = r1.reasoningTokens ?? 0;
     const end: ThinkEnd = rt >= stop ? "hard" : "natural";
-    return { ...r1, thinkCut: { mode, end, thinkTokens: rt, soft, stop, step2Ms: null, step1Ms } };
+    return { ...r1, thinkCut: { ...base, end, thinkTokens: rt, tokensAtCut: null, step2Ms: null, step2PromptTokens: null, step2CachedTokens: null } };
   }
-  const thought = (r1.reasoningText ?? "").slice(0, cutAt).replace(/^\n+/, "").trimEnd();
+  // the thought from the stream itself (independent of LLM_CAPTURE_REASONING, which only decides what is logged)
+  const thought = (r1.cutReasoning ?? "").slice(0, cutAt).replace(/^\n+/, "").trimEnd();
   const t2 = Date.now();
-  const r2 = await llm.chat([...messages, { role: "assistant", content: `<think>\n${thought}\n</think>\n\n` }], {
-    maxTokens: answer,
-    extra: { chat_template_kwargs: { enable_thinking: true }, continue_final_message: true, add_generation_prompt: false },
-    stream: false,
-    noFallback: true,
-  });
+  let r2: LlmResult;
+  try {
+    r2 = await llm.chat([...messages, { role: "assistant", content: `<think>\n${thought}\n</think>\n\n` }], {
+      maxTokens: answer,
+      extra: { chat_template_kwargs: { enable_thinking: true }, continue_final_message: true, add_generation_prompt: false },
+      stream: false,
+      noFallback: true,
+    });
+  } catch (e) {
+    health?.record("2", false, e);
+    throw e;
+  }
+  health?.record("2", true);
   const step2Ms = Date.now() - t2;
+  // the thought's own tokens: step 2's prompt is step 1's plus the closed thought
+  const own = r1.promptTokens > 0 && r2.promptTokens > r1.promptTokens ? r2.promptTokens - r1.promptTokens - THINK_WRAP_TOKENS : null;
+  const thinkTokens = own != null && own > 0 ? own : tokensAtCut;
   return {
     ...r2,
-    promptTokens: r1.promptTokens + r2.promptTokens,
-    cachedTokens: (r1.cachedTokens ?? 0) + (r2.cachedTokens ?? 0),
+    promptTokens: r1.promptTokens,
+    cachedTokens: r1.cachedTokens ?? 0,
     completionTokens: tokensAtCut + r2.completionTokens,
-    reasoningTokens: tokensAtCut,
-    reasoningText: thought,
+    reasoningTokens: thinkTokens,
+    // logged only when LLM_CAPTURE_REASONING allows (step 1's reasoningText is null otherwise)
+    reasoningText: r1.reasoningText == null ? null : thought,
     costUsd: r1.costUsd + r2.costUsd,
     latencyMs: r1.latencyMs + r2.latencyMs,
     ttftMs: r1.ttftMs ?? null,
-    // the replay fields describe step 1 (what the thought was generated from); step 2's request is in thinkCut
+    // the replay fields describe step 1 (what the thought was generated from); step 2's request is in request.step2
     sentMessages: r1.sentMessages,
     request: { ...r1.request, step2: r2.request },
-    thinkCut: { mode, end: "boundary", thinkTokens: tokensAtCut, soft, stop, step2Ms, step1Ms },
+    thinkCut: { ...base, end: "boundary", thinkTokens, tokensAtCut, step2Ms, step2PromptTokens: r2.promptTokens, step2CachedTokens: r2.cachedTokens ?? 0 },
   };
 }
