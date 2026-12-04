@@ -44,6 +44,17 @@ one world's effective configuration.
   retry keeps the same budget with `LLM_MAX_TOKENS=4000`, and study-diff checks the two totals agree). With
   `PROMPT_THINKING_LIMIT=1` the system prompt ends with one line stating the budget (off; identical in both arms). The mixer
   builds its adapters against the same FP8 model.
+- **Thinking cut** (`LLM_THINK_CUT`, `agent/thinkcut.ts`): what happens when a decision's thinking reaches
+  `LLM_REASONING_MAX_TOKENS`. `hard` (default; requests byte-identical to 0ee3dbd): vLLM's `thinking_token_budget`
+  ends the thought there, mid-sentence. `sentence` / `paragraph`: the decision is streamed with the server budget set
+  to `LLM_THINK_CUT_STOP_TOKENS` (0 = limit + 200); after the limit the client closes the stream at the next sentence
+  end (paragraph: blank line) and a second request continues the same assistant turn after the closed thought
+  (`continue_final_message`) with the JSON constraint and `LLM_THINK_CUT_ANSWER_TOKENS`. A thought that ends by
+  itself, or reaches the stop, gets its answer in the first request. A reply is at most stop + answer tokens (no
+  out-of-tokens retry in these modes); both steps share the decision's deadline (`LLM_CALL_DEADLINE_S`); a failed
+  second step is a missed turn. llm.jsonl logs `thinkCut: {mode, end: natural|boundary|hard, thinkTokens, soft,
+  stop, step1Ms, step2Ms}`. Year summaries keep the hard cut. study-diff checks the cut applies (vLLM style, capped)
+  and stop > limit.
 - **Genomes**: the study preset (`TRAIT_MODEL=study`, every parameter spelled out) with one `TRAIT_SEED` for both
   worlds. The control world draws genomes too and never applies them (a placebo genome per life).
 - **Run shape**: `AGENT_COUNT=36` slots (the population target, about 30-40 alive), `INITIAL_EVES=6` founders placed
