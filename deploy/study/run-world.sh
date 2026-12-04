@@ -11,7 +11,8 @@
 # --check: only the arm check (npm run study-diff). --print-env: print the environment the world would get
 # (key variables as set/unset) and exit. The arm check always runs first; a failure stops the start. A
 # checkout with uncommitted changes is refused (the recorded commit must be what runs) unless
-# STUDY_ALLOW_DIRTY=1.
+# STUDY_ALLOW_DIRTY=1. With STUDY_MONITOR=1 the distress monitor runs next to the world as its own supervised
+# process (see below).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
@@ -58,5 +59,21 @@ if [ "$mode" = --print-env ]; then
     else echo "$kv"; fi
   done
   exit 0
+fi
+# the distress monitor (STUDY_MONITOR=1): a separate, low-priority process from the same clean environment,
+# restarted 30 s after it exits, stopped when the world (this pid, after exec) is gone. It only reads logs; if it
+# fails, the game goes on. Output: <LOG_DIR>/monitor.out
+envval() { local k="$1" kv v=""; for kv in "${vars[@]}"; do [ "${kv%%=*}" = "$k" ] && v="${kv#*=}"; done; printf '%s' "$v"; }
+if [ "$(envval STUDY_MONITOR)" = 1 ]; then
+  logdir="$(envval LOG_DIR)"
+  mkdir -p "$logdir"
+  world_pid=$$
+  (
+    while kill -0 "$world_pid" 2>/dev/null; do
+      env -i "${vars[@]}" nice -n 10 bash -c "cd '$REPO/agents' && exec npx tsx src/tools/monitor.ts watch --log-dir '$logdir'" || true
+      echo "[run-world] monitor exited; restarting in 30 s" >&2
+      sleep 30
+    done
+  ) >> "$logdir/monitor.out" 2>&1 &
 fi
 exec env -i "${vars[@]}" "$REPO/deploy/start.sh"

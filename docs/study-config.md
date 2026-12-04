@@ -88,6 +88,21 @@ one world's effective configuration.
 To fill in before a start: the pod ids in `mixed.env` / `control.env` (`LLM_PODS`, `LLM_BASE_URL`), and the key
 file on the machine (`~/.config/ohol/serving_api_key`).
 
+## Distress monitor and the owner pause
+
+- `STUDY_MONITOR=1`: `run-world.sh` starts `npm run monitor -- watch` (docs/monitor.md) next to the world, from the
+  same clean environment, at low priority (`nice 10`), restarted 30 s after it exits and stopped when the world
+  is gone; output in `<LOG_DIR>/monitor.out`. It only reads the run's logs and writes its own files under
+  `LOG_DIR/research` (`interventions.jsonl`, `monitor-state.json`, `monitor-tail.json`, `monitor-outbox/`);
+  nothing the agents read. It never creates the pause flag: its alerts print the command. Its judge calls go to
+  OpenRouter (study-diff fails if `MONITOR_BASE_URL` is a study pod). `MONITOR_EMAIL=file`: alerts are files,
+  so a run starts without mail credentials. `MONITOR_REPEAT_PHRASE_COUNT=40`.
+- **Owner pause**: `LOG_DIR/research/pause.flag` (or `POST /api/pause`, `/api/resume`). Like the LLM outage
+  pause: every agent is disconnected, the login scheduler holds every login, and the turn clock holds (the world's
+  game clock stops, so the founders' grace and every game timer stop too). Lives are not marked invalid; the
+  pause and resume go to `interventions.jsonl`. Identical in both arms (no arm-specific code; a mixed-arm life's
+  adapter stays registered across the pause, as for a dropped connection).
+
 ## Alerts and what they cost
 
 - **A pending adapter costs up to 15 s per turn, in the mixed arm only.** Each of the life's turns waits up to

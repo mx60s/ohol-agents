@@ -26,7 +26,9 @@ const repo = path.resolve(here, "../../..");
 /** Variables an arm file may set: the switch, endpoints, keys, ports, paths, the run id. */
 export const ARM_KEYS = new Set([
   "STUDY_ARM", "RUN_ID", "LLM_PODS", "LLM_BASE_URL", "MIXER_URL", "LLM_API_KEY", "LLM_API_KEY_FILE", "MIXER_API_KEY", "MIXER_API_KEY_FILE",
-  "OPENROUTER_API_KEY", "OPENROUTER_API_KEY_FILE", "POD_LAUNCH_FLAGS",
+  "OPENROUTER_API_KEY", "OPENROUTER_API_KEY_FILE", "POD_LAUNCH_FLAGS", "MONITOR_PAUSE_COMMAND", "MONITOR_RESUME_COMMAND", "MONITOR_LOG_LINK",
+  "MONITOR_OUTBOX", "ALERT_EMAIL_TO", "ALERT_EMAIL_FROM", "SMTP_USER", "SMTP_PASS", "SMTP_HOST", "SMTP_PORT", "SMTP_SECURITY", "MONITOR_GITHUB_REPO",
+  "MONITOR_GITHUB_ISSUE", "MONITOR_GITHUB_TOKEN",
   "DATA_DIR", "WORLD_DIR", "LOG_DIR", "GAME_PORT", "PORT", "MTS_CLOCK_DIR", "RUN_LABEL", "CONTROL_TOKEN",
 ]);
 
@@ -47,6 +49,8 @@ export const ALLOWED: RegExp[] = [
   /^config\.studyArm$/, /^config\.traitSource$/, /^config\.runId$/, /^config\.runLabel$/, /^config\.pods\./, /^config\.llmBaseUrl$/,
   /^config\.overheadBaseUrl$/, /^config\.logDir$/, /^config\.port$/, /^config\.oholPort$/, /^config\.clockDir$/, /^secrets\./, /^deploy\./,
   /^server\.port$/,
+  // the monitor's own pause/resume commands, log links, outbox and mail recipients/credentials follow each world's paths
+  /^monitor\.(pauseCommand|resumeCommand|logLink|outboxDir|emailTo|emailFrom|smtpHost|smtpPort|smtpSecurity|smtpUser|smtpPass|githubRepo|githubIssue|githubToken)$/,
 ];
 
 /** KEY=value lines; # comments and blank lines skipped; values literal (one pair of surrounding quotes removed). */
@@ -62,7 +66,7 @@ export function parseEnvFile(file: string): Record<string, string> {
   return out;
 }
 
-const isSecretKey = (k: string) => /(_API_KEY|_TOKEN|_SECRET)(_FILE)?$/.test(k) || k === "OPENROUTER_API_KEY";
+const isSecretKey = (k: string) => /(_API_KEY|_TOKEN|_SECRET|_PASS)(_FILE)?$/.test(k) || k === "OPENROUTER_API_KEY";
 
 /** The effective configuration of a world whose environment is these files, in order. */
 export function effective(files: string[]): Record<string, unknown> {
@@ -140,6 +144,12 @@ export function consistency(e: any): string[] {
     eq("forceEveLocation + mtsFounderOffsets vs STUDY_FOUNDER_TILES", fromServer, e.founderTiles);
     eq("STUDY_FOUNDER_TILES vs the tiles checked on this map seed (RECORDED_FOUNDER_TILES)", e.founderTiles, RECORDED_FOUNDER_TILES[String(e.mapSeed)] ?? "(none recorded)");
     eq("number of founder offsets vs INITIAL_EVES", offs.length, c.initialEves);
+  }
+  // the monitor's judge calls must not go to a study pod either; it must start without mail credentials
+  if (e.monitor) {
+    const mon = e.monitor;
+    const pods = new Set([c.llmBaseUrl, ...(c.pods?.pods ?? []).map((p: { llm: string }) => p.llm)].map((u: string) => String(u).replace(/\/+$/, "")));
+    if (pods.has(String(mon.baseUrl).replace(/\/+$/, ""))) out.push("the distress monitor's judge would call the agents' serving pod: set MONITOR_BASE_URL elsewhere");
   }
   // the stream's overhead calls must not go to the agents' serving pods (load, shared backoff)
   const streamOn = [c.narratorIntervalMs, c.directorIntervalMs, c.storyIntervalMs, c.fieldNotesIntervalMs].some((x: number) => x > 0);

@@ -24,7 +24,7 @@ import type { Config } from "./config.ts";
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
 /** variables whose values are never recorded */
-export const isSecretKey = (k: string) => /(_API_KEY|_TOKEN|_SECRET|PASSWORD)(_FILE)?$/i.test(k) || k === "OPENROUTER_API_KEY";
+export const isSecretKey = (k: string) => /(_API_KEY|_TOKEN|_SECRET|PASSWORD|_PASS)(_FILE)?$/i.test(k) || k === "OPENROUTER_API_KEY";
 
 /**
  * The effective settings of this process: config.ts (keys masked), the observation constants, world
@@ -68,7 +68,17 @@ export async function collectEffective(o: { env: NodeJS.ProcessEnv; serverSettin
     config: cfg, constants, regen: { ...regen, pidFile: null, requestFile: null }, server, contentSettingsSha256: h.digest("hex"), mapSeed: o.mapSeed,
     // the founders' tiles as recorded in the study settings (deploy/study/shared.env), checked against the server's offsets
     founderTiles: o.env.STUDY_FOUNDER_TILES ?? null,
+    // the distress monitor (a separate process, deploy/study/run-world.sh; it only reads logs): its settings, keys masked
+    monitor: await monitorEffective(o.env),
+    studyMonitor: o.env.STUDY_MONITOR ?? null,
   };
+}
+
+async function monitorEffective(env: NodeJS.ProcessEnv) {
+  const { monitorSettings } = await import("./monitor/settings.ts");
+  const m: Record<string, unknown> = { ...monitorSettings(env) };
+  for (const k of ["smtpPass", "githubToken"]) m[k] = m[k] ? "<set>" : "<unset>";
+  return m;
 }
 
 function sha256File(f: string): string | null {

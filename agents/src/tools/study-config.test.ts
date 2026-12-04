@@ -191,3 +191,15 @@ test("model call limits: the study's fit (one 120 s attempt, no re-send after a 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("the distress monitor's settings are shared: files only (no credentials needed), phrase threshold 40, judge off the study pods", () => {
+  const d = diffArms(files.shared, files.mixed, files.control);
+  assert.deepEqual(d.unexpected, []);
+  const m = (effective([files.shared, files.mixed]) as any).monitor;
+  assert.deepEqual(m.transports, ["file"]);
+  assert.equal(m.repeatPhraseCount, 40);
+  assert.equal(m.baseUrl, "https://openrouter.ai/api/v1");
+  assert.equal(m.smtpPass, "<unset>");
+  assert.match(m.pauseCommand, /\/data\/mixed\/logs\/research\/pause.flag/);
+  assert.ok(d.allowed.some((x) => x.path === "monitor.pauseCommand"));
+});
