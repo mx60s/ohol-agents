@@ -206,7 +206,7 @@ export async function cappedDecision(
 export function decisionCall(
   llm: Pick<Llm, "chat">,
   messages: ChatMessage[],
-  cfg: Parameters<typeof cappedDecision>[2] & Partial<Pick<Config, "llmThinkCut" | "llmThinkCutStopTokens" | "llmThinkCutAnswerTokens">>,
+  cfg: Parameters<typeof cappedDecision>[2] & Partial<Pick<Config, "llmThinkCut" | "llmThinkCutStopTokens" | "llmThinkCutAnswerTokens" | "llmThinkCutIdleMs">>,
   state: CapState = capState,
   onUncapped?: (model: string) => void,
 ): Promise<LlmResult> {

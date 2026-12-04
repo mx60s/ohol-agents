@@ -428,6 +428,12 @@ export const config = {
   llmThinkCutStopTokens: num("LLM_THINK_CUT_STOP_TOKENS", 0),
   /** max_tokens of the visible reply after a cut thought (sentence/paragraph modes) */
   llmThinkCutAnswerTokens: num("LLM_THINK_CUT_ANSWER_TOKENS", 400),
+  /**
+   * sentence/paragraph modes: the streamed first step is aborted when no data arrives for this many seconds after
+   * the first chunk (a stalled proxy), and a stream that ends without a finish reason is an error; either is a
+   * missed turn, like the call deadline (LLM_CALL_DEADLINE_S), which still bounds the whole decision
+   */
+  llmThinkCutIdleMs: num("LLM_THINK_CUT_IDLE_S", 20) * 1000,
   /** a baby with nothing new happening is re-asked at most this often (ms); salient events wake it sooner */
   babyIdleMaxMs: num("BABY_IDLE_MAX_MS", 60000),
   /**

@@ -133,6 +133,17 @@ export class LlmDeadlineError extends Error {
   }
 }
 
+/**
+ * A streamed reply that broke (ChatOptions.streamIdleMs): no chunk for that long after the first one ("stalled",
+ * aborted), or the stream ended without a finish reason ("ended"). Not retried: the decision is a missed turn.
+ */
+export class LlmStreamError extends Error {
+  constructor(readonly kind: "stalled" | "ended", detail: string) {
+    super(kind === "stalled" ? `stream stalled: ${detail}; aborted` : `stream ended early: ${detail}`);
+    this.name = "LlmStreamError";
+  }
+}
+
 /** HTTP failure from the provider (status kept for backoff decisions). */
 export class LlmHttpError extends Error {
   constructor(readonly status: number, message: string, readonly retryAfterMs: number | null = null) {
@@ -362,7 +373,7 @@ export class Llm {
           }
           throw new LlmHttpError(res.status, errorMessage(errText), retryAfterMs(res.headers.get("retry-after")));
         }
-        const { j, ttftMs, stopped } = stream ? await readStream(res, t0, opts.onReasoning, () => ctl.abort()) : { j: (await res.json()) as any, ttftMs: null, stopped: false };
+        const { j, ttftMs, stopped } = stream ? await readStream(res, t0, opts.onReasoning, () => ctl.abort(), opts.streamIdleMs) : { j: (await res.json()) as any, ttftMs: null, stopped: false };
         const message = j.choices?.[0]?.message;
         const text: string = message?.content ?? "";
         const u = j.usage ?? {};
@@ -399,6 +410,8 @@ export class Llm {
         if (timedOut) this.attemptTimeouts++;
         // the deadline aborted it: no retry
         if (timedOut && byDeadline) break;
+        // a broken stream (streamIdleMs): a missed turn, never re-sent
+        if (e instanceof LlmStreamError) break;
         // only transient errors are worth retrying right away; 4xx (bad key, no credits, rate limit) are not
         if (e instanceof LlmHttpError && e.status < 500) break;
         // a timed-out attempt is re-sent only LLM_TIMEOUT_RETRIES times (its GPU work is lost)
@@ -431,8 +444,22 @@ export async function readStream(
   t0: number,
   onReasoning?: (reasoning: string, completionTokens: number) => boolean,
   abort?: () => void,
+  idleMs?: number,
 ): Promise<{ j: any; ttftMs: number | null; stopped: boolean }> {
   let stopped = false;
+  // idleMs: after the first chunk, a gap longer than this aborts the read (a stalled proxy); the wait for the
+  // first chunk (prompt read under load) is left to the call's deadline. Also: a stream that ends without a
+  // finish reason is an error, not a reply.
+  let idled = false;
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  const touch = () => {
+    if (!idleMs || !abort) return;
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      idled = true;
+      abort();
+    }, idleMs);
+  };
   /** content has started: the thought is over (by itself or at the server's budget); never cut after that */
   let contentSeen = false;
   let content = "";
@@ -475,19 +502,29 @@ export async function readStream(
       if (onReasoning(reasoning, toks)) stopped = true;
     }
   };
-  read: for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
-    buf += decoder.decode(chunk, { stream: true });
-    let i;
-    while ((i = buf.indexOf("\n")) >= 0) {
-      handle(buf.slice(0, i).replace(/\r$/, ""));
-      buf = buf.slice(i + 1);
-      if (stopped) break read;
+  try {
+    read: for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+      touch();
+      buf += decoder.decode(chunk, { stream: true });
+      let i;
+      while ((i = buf.indexOf("\n")) >= 0) {
+        handle(buf.slice(0, i).replace(/\r$/, ""));
+        buf = buf.slice(i + 1);
+        if (stopped) break read;
+      }
     }
+  } catch (e) {
+    if (idled) throw new LlmStreamError("stalled", `no data for ${idleMs} ms`);
+    throw e;
+  } finally {
+    if (idleTimer) clearTimeout(idleTimer);
   }
+  if (idled) throw new LlmStreamError("stalled", `no data for ${idleMs} ms`);
   if (stopped) {
     // close the connection so the server stops generating (vLLM aborts a request whose client went away)
     abort?.();
   } else if (buf) handle(buf);
+  if (idleMs && !stopped && !j.choices[0].finish_reason) throw new LlmStreamError("ended", "no finish reason");
   j.choices[0].message = { role: "assistant", content, ...(reasoning ? { reasoning } : {}), ...(details.length ? { reasoning_details: details } : {}) };
   return { j, ttftMs, stopped };
 }
@@ -520,6 +557,11 @@ export interface ChatOptions {
   onReasoning?: (reasoning: string, completionTokens: number) => boolean;
   /** a 400 is a failure: response_format and the extra fields are never dropped for a retry */
   noFallback?: boolean;
+  /**
+   * Streamed calls: abort when no data arrives for this long after the first chunk (LlmStreamError, not
+   * retried), and treat a stream that ends without a finish reason as an error. Unset = neither.
+   */
+  streamIdleMs?: number;
 }
 
 /**

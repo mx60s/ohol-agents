@@ -53,7 +53,10 @@ one world's effective configuration.
   itself, or reaches the stop, gets its answer in the first request. A reply is at most stop + answer tokens (no
   out-of-tokens retry in these modes); both steps share the decision's deadline (`LLM_CALL_DEADLINE_S`); a failed
   second step is a missed turn. llm.jsonl logs `thinkCut: {mode, end: natural|boundary|hard, thinkTokens, soft,
-  stop, step1Ms, step2Ms}`. Year summaries keep the hard cut. study-diff checks the cut applies (vLLM style, capped)
+  stop, step1Ms, step2Ms}`. The streamed first step is aborted when no data comes for `LLM_THINK_CUT_IDLE_S` (20)
+  after its first chunk, and a stream that ends without a finish reason is an error; both are a missed turn, never
+  re-sent. Before a launch, `npx tsx src/tools/cut-probe.ts --base <pod proxy>/v1 --key-file <serving key>` (in
+  `agents/`) checks that the endpoint passes the stream through and that both steps return valid actions. Year summaries keep the hard cut. study-diff checks the cut applies (vLLM style, capped)
   and stop > limit.
 - **Genomes**: the study preset (`TRAIT_MODEL=study`, every parameter spelled out) with one `TRAIT_SEED` for both
   worlds. The control world draws genomes too and never applies them (a placebo genome per life).

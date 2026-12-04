@@ -8,7 +8,7 @@ import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { findBoundary, cutDecision, cutLimits } from "./thinkcut.ts";
-import { Llm, LlmDeadlineError, llmLogFields } from "./llm.ts";
+import { Llm, LlmDeadlineError, LlmStreamError, llmLogFields } from "./llm.ts";
 import { decisionCall } from "./agent.ts";
 import { goldenRequests } from "./hard-golden.ts";
 import type { Config } from "../config.ts";
@@ -111,8 +111,8 @@ async function server(h: Handler) {
 }
 
 /** streams reasoning pieces (each `tokPer` tokens), then content (or not), like vLLM with continuous usage stats */
-function stream(res: http.ServerResponse, reasoning: string[], content: string | null, o: { tokPer?: number; finish?: string; reasoningTokens?: number; delayMs?: number; hangAfter?: boolean } = {}) {
-  res.writeHead(200, { "content-type": "text/event-stream" });
+function stream(res: http.ServerResponse, reasoning: string[], content: string | null, o: { tokPer?: number; finish?: string; reasoningTokens?: number; delayMs?: number; hangAfter?: boolean; headSent?: boolean } = {}) {
+  if (!o.headSent) res.writeHead(200, { "content-type": "text/event-stream" });
   const tokPer = o.tokPer ?? 10;
   let toks = 0;
   const ev: string[] = [];
@@ -373,4 +373,80 @@ test("in an agent: a failed second step is a missed turn (nothing acted, nothing
   } finally {
     p.close();
   }
+});
+
+test("a stream that stalls after it started (a proxy that stops passing data): aborted after LLM_THINK_CUT_IDLE_S, long before the deadline; not re-sent", async () => {
+  const p = await server((_n, _b, res) => stream(res, ["Okay, ", "let me "], null, { hangAfter: true }));
+  try {
+    const c = cfg(p.base, { llmThinkCutIdleMs: 300 });
+    const t0 = Date.now();
+    await assert.rejects(decisionCall(withDeadline(new Llm(c), 10_000), msgs, c), (e) => e instanceof LlmStreamError && e.kind === "stalled");
+    const took = Date.now() - t0;
+    assert.ok(took >= 280 && took < 2000, `aborted after ${took} ms`);
+    assert.equal(p.hits(), 1);
+  } finally {
+    p.close();
+  }
+});
+
+test("the wait for the first chunk is not an idle gap (prompt reading under load): only the deadline bounds it", async () => {
+  const p = await server((_n, _b, res) => {
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.flushHeaders(); // vLLM answers with headers at once, the first data after the prompt is read
+    setTimeout(() => stream(res, ["Short. ", "Done."], REPLY, { headSent: true }), 600);
+  });
+  try {
+    const c = cfg(p.base, { llmThinkCutIdleMs: 300 });
+    const r = await decisionCall(withDeadline(new Llm(c), 10_000), msgs, c);
+    assert.equal(r.text, REPLY);
+  } finally {
+    p.close();
+  }
+});
+
+test("a stream that ends without a finish reason (a proxy that closes early) is an error, not a reply; not re-sent", async () => {
+  const p = await server((_n, _b, res) => {
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.end(`data: ${JSON.stringify({ choices: [{ delta: { reasoning: "Okay. " } }], usage: { completion_tokens: 5 } })}\n\n`);
+  });
+  try {
+    const c = cfg(p.base);
+    await assert.rejects(decisionCall(withDeadline(new Llm(c)), msgs, c), (e) => e instanceof LlmStreamError && e.kind === "ended");
+    assert.equal(p.hits(), 1);
+  } finally {
+    p.close();
+  }
+});
+
+test("tools/cut-probe.ts: passes against an endpoint that streams; fails against one that buffers the stream", async () => {
+  const { spawn } = await import("node:child_process");
+  const pieces = Array.from({ length: 14 }, (_, i) => (i % 3 === 2 ? "So that is it. " : "Thinking on "));
+  const probe = async (buffered: boolean) => {
+    const p = await server((_n, b, res) => {
+      if (!b.stream) return json(res, REPLY);
+      if (!buffered) return stream(res, pieces, REPLY, { delayMs: 15 });
+      // a proxy that holds everything back and sends it at once at the end
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      let toks = 0;
+      const ev = pieces.map((r) => `data: ${JSON.stringify({ choices: [{ delta: { reasoning: r } }], usage: { completion_tokens: (toks += 10) } })}\n\n`);
+      setTimeout(() => res.end(ev.join("") + `data: ${JSON.stringify({ choices: [{ delta: { content: REPLY }, finish_reason: "stop" }], usage: { completion_tokens: toks + 20 } })}\n\ndata: [DONE]\n\n`), 400);
+    });
+    try {
+      const child = spawn(process.execPath, ["--import", "tsx", path.join(here, "../tools/cut-probe.ts"), "--base", p.base, "--n", "2", "--soft", "40", "--stop", "300"], { env: { ...process.env, OHOL_NO_DOTENV: "1" } });
+      let out = "";
+      child.stdout.on("data", (d) => (out += d));
+      child.stderr.on("data", (d) => (out += d));
+      const code = await new Promise<number>((r) => child.on("close", (c) => r(c ?? -1)));
+      return { code, out };
+    } finally {
+      p.close();
+    }
+  };
+  const ok = await probe(false);
+  assert.equal(ok.code, 0, ok.out);
+  assert.match(ok.out, /decision 1: boundary at \d+ thinking tokens, step 1 \d+ ms, step 2 \d+ ms/);
+  assert.match(ok.out, /PROBE OK/);
+  const bad = await probe(true);
+  assert.equal(bad.code, 1, bad.out);
+  assert.match(bad.out, /buffers the stream/);
 });

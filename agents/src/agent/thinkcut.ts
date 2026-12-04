@@ -108,6 +108,8 @@ export interface ThinkCutConfig {
   llmReasoningMaxTokens: number;
   llmThinkCutStopTokens?: number;
   llmThinkCutAnswerTokens?: number;
+  /** ms without a chunk (after the first) that aborts the streamed first step; 0 = default 20 s */
+  llmThinkCutIdleMs?: number;
 }
 
 export function cutLimits(cfg: ThinkCutConfig) {
@@ -148,6 +150,7 @@ export async function cutDecision(llm: Pick<Llm, "chat">, messages: ChatMessage[
     stream: true,
     onReasoning,
     noFallback: true,
+    streamIdleMs: cfg.llmThinkCutIdleMs && cfg.llmThinkCutIdleMs > 0 ? cfg.llmThinkCutIdleMs : 20_000,
   };
   const r1 = await llm.chat(messages, step1Opts);
   const step1Ms = Date.now() - t1;
