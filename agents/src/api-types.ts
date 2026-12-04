@@ -52,8 +52,12 @@ export interface RunInfo {
    *   alive during the outage get outage: true / validForStudy: false. The run
    *   resumes by itself once a probe call succeeds (resumesAt = next probe);
    *   agents log back in with the same emails, so living characters are resumed.
+   * - "owner": the owner paused the run (LOG_DIR/research/pause.flag, or POST
+   *   /api/pause). Same as an outage pause (agents disconnected, logins held,
+   *   turn clock held) until the file is removed (POST /api/resume); lives stay
+   *   valid; the pause is in research/interventions.jsonl. resumesAt is null.
    */
-  pauseKind?: "daily-cap" | "llm-outage" | null;
+  pauseKind?: "daily-cap" | "llm-outage" | "owner" | null;
   haltReason: string | null;
   /** maxCostUsd 0 = no per-run cap. In continuous mode the generation/lives/runtime limits are ignored. */
   limits: { maxGeneration: number; maxLives: number; maxRuntimeMin: number; maxCostUsd: number };

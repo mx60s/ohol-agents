@@ -18,7 +18,8 @@
     "fake-mixer": "tsx src/tools/fake-mixer.ts",
     "fake-pod": "tsx src/tools/fake-pod.ts",
     "eve-cooldown-probe": "tsx src/tools/eve-cooldown-probe.ts",
-    "founder-tiles-probe": "tsx src/tools/founder-tiles-probe.ts"
+    "founder-tiles-probe": "tsx src/tools/founder-tiles-probe.ts",
+    "monitor": "tsx src/tools/monitor.ts"
   },
   "engines": {
     "node": ">=22"

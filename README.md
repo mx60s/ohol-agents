@@ -206,6 +206,10 @@ This applies when the provider fails with outage-class errors (401/402/403, 5xx,
 - **Recovery.** One tiny probe call goes out whenever the backoff allows (for a 402: 1 min, doubling to 30 min). When a call succeeds, the run resumes with a `resumed: ...` event. Agents log back in with the same emails, so characters still alive are resumed, and the reconnect isn't counted as a new birth.
 - **Timing.** All timing is wall-clock; nothing assumes a game-year length.
 
+## Owner pause and the distress monitor
+
+While `LOG_DIR/research/pause.flag` exists (or after `POST /api/pause` with the control token), the run is paused the same way as an LLM outage: agents disconnect, logins are held, the turn clock holds, and `/api/state` shows `pauseKind: "owner"`. Removing the file (or `POST /api/resume`) resumes. Lives stay valid; the pause and resume go to `research/interventions.jsonl`. The distress monitor (`npm run monitor -- watch`, a separate process) emails the owner when an agent loops, thrashes or shows distress about its situation; see [docs/monitor.md](docs/monitor.md).
+
 ## Calibration and benchmarks (fast inference)
 
 `agents/src/tools/calibrate.ts` plays one short session per model and setting against a game server and writes a scorecard JSON (`calibration.ts`).

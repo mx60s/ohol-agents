@@ -314,6 +314,37 @@ server reused a player id.
   per line, last line per `lifeId` wins (compacted at startup). Together they
   are the life/lineage database (`agents/src/lifestore.ts`).
 - `research/spend.jsonl`: `{t, usd}` per LLM cost, the rolling 24 h ledger.
+- `research/interventions.jsonl`: every human intervention and every alert,
+  append-only, for reporting where a human stepped in (study design §6.9;
+  [monitor.md](monitor.md)). Written by the distress monitor
+  (`agents/src/monitor/`) and by the agents service (owner pause). One object
+  per line, `t` in ms; `kind` is one of:
+  - `alert`: an email sent at once. `{alertId, flag, runId, agentId, lifeId,
+    playerId, recipient: "owner", via: "smtp"|"github"|"file", confirmed,
+    detail, evidence[], errors?}`. `flag` is `repetition`, `situation` or
+    `thrashing`; `confirmed` is the judge model's confirmation (`null` = not
+    checked: judge down or over budget). The address itself is never logged.
+  - `digest-item`: a flag kept for the daily digest, same fields (no `via`),
+    plus `suppressed: "agent-cooldown"|"hourly-cap"|"daily-cap"` when an
+    immediate flag was held back by a rate limit.
+  - `digest`: the daily digest was sent `{items, alertIds[], recipient, via}`.
+  - `suppressed-notice`: the one-a-day notice that the email cap was reached.
+  - `alert-failed`: every transport failed `{alertId?, reason?, error}`.
+  - `pause` / `resume`: the owner paused or resumed the run (pause.flag;
+    written by the agents service) `{runId, by: "owner", reason, alive?,
+    pausedAt?}`.
+  - `owner-action`: what the owner did about an alert, recorded by hand
+    (`npm run monitor -- note --alert <id> --action "..."`) `{alertId, action,
+    by: "owner"}`.
+  - `monitor-start`, `monitor-fault` `{error}`, `judge-error` `{call: "year"|
+    "confirm", lifeId, error}`: the monitor's own health.
+- `research/pause.flag`: while this file exists the run is paused by the owner
+  (its text is the reason). See [monitor.md](monitor.md).
+- `research/monitor-state.json` (rate-limit state and pending digest items),
+  `research/monitor-tail.json` (the monitor's read positions in `llm.jsonl`,
+  by inode), `research/monitor-outbox/*.eml` (a copy of every email the
+  monitor sent or would have sent): the monitor's working files, rewritten in
+  place.
 - `research/current-run.json`: the run a continuous restart resumes.
 - `research/explored-<runId>.json`: every map cell any agent has seen (the minimap).
 - `inventions.jsonl`: first time each technology item was made, per run.
