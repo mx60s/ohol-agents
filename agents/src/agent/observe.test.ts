@@ -1006,3 +1006,9 @@ test("endgame: the launch site's arrow (MN, labelled as the client labels it), a
   assert.equal(gd.name(2231), "Newcomen Tower Foundation (#3)");
   assert.equal(gd.name(814), "Half Bell Tower Base", "no number, no suffix");
 });
+
+test("no cursing: the prompt mentions neither cursing nor forgiving (zz-no-curses.patch makes curse phrases plain speech)", () => {
+  const p = buildSystemPrompt(clock, { craft: false });
+  assert.doesNotMatch(p, /CURSE|FORGIVE/);
+  assert.match(p, /"I TRUST YOU", "I DISTRUST YOU": recorded against the nearest person\./);
+});

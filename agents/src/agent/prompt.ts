@@ -143,7 +143,7 @@ You can say whatever you want; people within ${SPEECH_RADIUS_TILES} tiles of you
 - "I EXILE YOU": casts the nearest person out of your group. "I REDEEM YOU": takes them back.
 - "THIS IS YOURS": gives the nearest person ownership of property you own.
 - Holding a weapon, "YOU'RE DEAD": attacks the nearest person. "I JOIN YOU": joins the nearest person in chasing an attacker.
-- "I TRUST YOU", "I DISTRUST YOU", "I FORGIVE YOU", "CURSE YOU": recorded against the nearest person.
+${PARITY ? `- "I TRUST YOU", "I DISTRUST YOU": recorded against the nearest person.` : `- "I TRUST YOU", "I DISTRUST YOU", "I FORGIVE YOU", "CURSE YOU": recorded against the nearest person.`}
 - "PEACE" or "WAR", said by someone over 55 to someone over 55 of another family: sets peace or war between the two families.
 Phrases with YOU act on the nearest person; a name instead acts on that person (I FOLLOW LUNA EMBER).
 Name yourself as soon as you appear as an Eve, and name each baby you have while you hold it or stand next to it.

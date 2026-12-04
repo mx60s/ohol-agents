@@ -53,6 +53,7 @@ are to the pinned upstream code in `.ohol-build/OneLife` (server `server/server.
 | Add to a non-empty container on the ground (plain click) | Yes: `drop` there sends USE (DROP would swap) | `body.test.ts` "drop into a container that already holds something ..."; probe "basket" |
 | The 19 player emotes (/happy ... /upyours) | Yes: `emote` | `reply.test.ts` "emote and command actions ..."; `body.test.ts` "emotes and commands ..."; probe "emote" |
 | /MOTHER, /LEADER, /PROPERTY, /ORDER, /UNFOLLOW | Yes: `command` | same tests; probe "command" (ORDER and UNFOLLOW: unit tests only) |
+| Cursing ("CURSE YOU", "CURSE <NAME>") and forgiving | **No, deliberately**: curse phrases are plain speech and record nothing (`zz-no-curses.patch`, `mtsNoCurses=1`); the prompt no longer mentions them. A cursed login can be turned into an Eve, and the study must never create one | `curse-probe.ts` (stock: recorded, the cursed login comes back as a Donkeytown Eve; ours: nothing recorded, born normally) |
 | /DIE as a baby under 2 | **No, deliberately**: the server puts a lineage ban on the login (server.cpp DIE), and the harness reuses one login per slot | README "Deliberately less than a human player" |
 | Attack a chosen person (KILL x y id) | No: only the spoken "YOU'RE DEAD" (nearest person) | none (not changed) |
 | /FAM, /FOLLOWER, /ALLY (client-side lists) | No | none |
