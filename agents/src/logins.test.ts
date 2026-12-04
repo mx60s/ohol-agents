@@ -264,7 +264,7 @@ test("family-room hold: while the server says a mother is only on cooldown, the 
 
 /**
  * The study's server: mtsNoCooldownBypass=1 (a mother on cooldown never gets the baby; no pass ignoring
- * cooldowns), the birth cooldown of birth-spacing.patch (300-480 game s), the cap of 4 living children, the
+ * cooldowns), the birth cooldown of birth-spacing.patch (the study's 240-300 game s), the cap of 4 living children, the
  * early cap of 3 births in generations 1-5, and optionally zz-eve-cooldown.patch (a new Eve starts on cooldown).
  */
 class StudyServer extends FakeServer {
@@ -279,7 +279,7 @@ class StudyServer extends FakeServer {
     const mom = moms.length ? moms[Math.floor(this.rand() * moms.length)] : null;
     if (mom) {
       mom.kids++;
-      mom.cooldownUntil = now + (300 + 180 * this.rand()) * 1000;
+      mom.cooldownUntil = now + (240 + 60 * this.rand()) * 1000;
     }
     this.players.push({ agentId, female: mom ? this.rand() < 0.5 : true, bornAt: now, age0: mom ? 0 : 14, cooldownUntil: mom ? 0 : now + this.eveCooldownMs, kids: 0 });
     this.gen.set(agentId, mom ? (this.gen.get(mom.agentId) ?? 1) + 1 : 1);

@@ -30,6 +30,7 @@ test("the shared settings are the study's: 2,000-token thinking in 4,000, six fo
   assert.equal(e.server.mtsEveScatterStartCount, "6");
   assert.equal(e.server.mtsForceEveSpread, "0");
   assert.equal(e.server.mtsTurnClock, "1");
+  assert.deepEqual([e.server.mtsBirthCooldownMinSeconds, e.server.mtsBirthCooldownMaxSeconds], ["240", "300"]);
   // the endgame settings of human-parity are in force
   assert.deepEqual([e.server.allowPeriodicPlacements, e.server.rocketEnabled, e.server.mtsNoHomelandBirthRule, e.server.mtsNoCurses, e.server.lineageLimitOtherLineHours], ["1", "1", "1", "1", "0"]);
   assert.match(e.mapSeed, /^\d+ \d+$/);

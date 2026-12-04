@@ -34,7 +34,8 @@ one world's effective configuration.
   worlds. The control world draws genomes too and never applies them (a placebo genome per life).
 - **Run shape**: `AGENT_COUNT=36` slots (the population target, about 30-40 alive), `INITIAL_EVES=6` founders placed
   together (`mtsEveScatterStartCount=6`), `NO_NEW_EVES=1`, no world regeneration (`REGEN_ON_EXTINCTION=0`: a civ's
-  run ends when it dies out), no spend halts, the early birth cap 3 in generations 1-5.
+  run ends when it dies out), no spend halts, the early birth cap 3 in generations 1-5, a mother's birth
+  cooldown 240-300 game seconds (4-5 game years; `mtsBirthCooldownMin/MaxSeconds`, the repo default is 300-480).
 - **Founders' grace**: `FOUNDER_GRACE_YEARS=3` (agents: no login for 3 game years after the founders appear,
   `agents/src/logins.ts`) with `mtsEveBirthCooldownSeconds=180` (server: a new Eve starts on birth cooldown,
   `server/patches/zz-eve-cooldown.patch`). Both are needed: on the stock server an Eve has no cooldown, so the
