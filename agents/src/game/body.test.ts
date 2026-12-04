@@ -650,3 +650,21 @@ test("drop onto a container: USE when it holds something (full: refused with why
   await body.drop(-1, 0);
   assert.equal(g.sent.at(-1), "DROP -1 0 -1");
 });
+
+test("an urgent event stops a single-leg walk mid-way: a new MOVE from the tile reached to the next one replaces the rest", async () => {
+  const g = setup(0, [99, 99]);
+  g.start();
+  g.walkMsPerTile = g.world.walkMs(1);
+  const body = new Body(g.conn, g.world, gd);
+  const t0 = Date.now();
+  body.interrupt = () => (Date.now() - t0 > 3.5 * g.walkMsPerTile ? "a wolf is 4 tiles away to the north, at (3, 4)" : null);
+  const r = await body.walkTo([[10, 0]]);
+  assert.match(r, /^stopped walking at \((\d+),0\): a wolf is 4 tiles away to the north, at \(3, 4\)$/);
+  const x = Number(/\((\d+),0\)/.exec(r)![1]);
+  assert.ok(x >= 3 && x <= 6, `stopped near where it was (${x}), not at the goal`);
+  assert.equal(g.moves.length, 2, g.moves.join(" | "));
+  assert.match(g.moves[0], /^MOVE 0 0 @\d+ 1 0 2 0 3 0 .* 10 0$/, "one leg to the goal");
+  const m = /^MOVE (\d+) 0 @\d+ 1 0$/.exec(g.moves[1]);
+  assert.ok(m, `the stop: one step from the tile reached (${g.moves[1]})`);
+  assert.equal(Number(m![1]) + 1, x);
+});

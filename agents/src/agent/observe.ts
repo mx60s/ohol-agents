@@ -22,7 +22,7 @@ export const BIOMES: Record<number, string> = {
 
 const RESOURCE_RADIUS = 20;
 // radii and listing caps (env settings) and the legacy switch: config.ts
-import { DANGER_RADIUS, HINT_RADIUS, MAX_KINDS, MAX_PEOPLE, OBS_LEGACY, PEOPLE_RADIUS, VIEW_RADIUS } from "../config.ts";
+import { DANGER_RADIUS, DEATH_STAGGER_S, HINT_RADIUS, MAX_KINDS, MAX_PEOPLE, OBS_LEGACY, PEOPLE_RADIUS, VIEW_RADIUS } from "../config.ts";
 /** lines and marks added by the human-parity work; off with OBS_LEGACY=1 (config.ts) */
 const PARITY = !OBS_LEGACY;
 const MAX_HINTS = 8;
@@ -657,7 +657,7 @@ export function dangerLine(w: World, gd: GameData, pos: [number, number]): strin
   if (!found.length) return null;
   found.sort((a, b) => a.d - b.d);
   const list = found.slice(0, 4).map((f) => `${gd.name(f.id)} at (${f.p[0]}, ${f.p[1]}), ${direction(pos, f.p)}`);
-  return `DANGER: ${list.join("; ")}${found.length > 4 ? ` (and ${found.length - 4} more)` : ""} (they move up to 4 tiles at a jump; a bite wounds).`;
+  return `DANGER: ${list.join("; ")}${found.length > 4 ? ` (and ${found.length - 4} more)` : ""} ${OBS_LEGACY ? "(they move up to 4 tiles at a jump; a bite wounds)" : "(they usually jump up to 4 tiles, sometimes farther; a bite wounds)"}.`;
 }
 
 function heldText(w: World, gd: GameData, p: Player, pv: PeopleView): string {
@@ -671,8 +671,8 @@ function heldText(w: World, gd: GameData, p: Player, pv: PeopleView): string {
   return gd.describeStack(p.held);
 }
 
-/** Server: deathStaggerTime (20 game s) from a wound to death unless healed. */
-const WOUND_DEATH_SECONDS = 20;
+/** Server: deathStaggerTime (config.ts DEATH_STAGGER_S, 60 game s stock) from a wound to death unless healed. */
+const WOUND_DEATH_SECONDS = DEATH_STAGGER_S;
 
 /**
  * Your own wound, sickness or dying state, as the client shows it on your
@@ -687,7 +687,7 @@ export function conditionLine(w: World, gd: GameData, me: Player, clock: TurnClo
   if (c?.kind === "wound") {
     const h = gd.healers(me.held.id);
     const heal = h.length ? ` heals you (only ${h.slice(0, 3).map(withArticle).join(" or ")} used on you treats ${withArticle(name)})` : " heals you";
-    const dying = me.dying ? ` You are bleeding: you die within ~${turnsText(WOUND_DEATH_SECONDS, clock).replace("about ", "")} unless someone${heal}.` : "";
+    const dying = me.dying ? ` You are bleeding: you die within ~${turnsText(WOUND_DEATH_SECONDS, clock).replace("about ", "")} unless someone${heal}; another wound halves the time left.` : "";
     return `You are WOUNDED: ${name}${from}. A wound fills your hands; it can't be dropped or eaten.${dying}`;
   }
   if (me.dying) return `You are DYING unless someone heals you (within ~${turnsText(WOUND_DEATH_SECONDS, clock).replace("about ", "")}).`;

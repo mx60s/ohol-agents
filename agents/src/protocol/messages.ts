@@ -350,6 +350,12 @@ function parseInner(raw: RawMessage): ServerMessage {
       if (!text) throw new Error("empty MS");
       return { type: "MS", text };
     }
+    case "PJ": {
+      // "killer target" (server.cpp: when someone with a weapon starts an attack; target 0 = they stopped)
+      const f = tokens(lines);
+      if (f.length < 2) throw new Error(`PJ has ${f.length} fields, need 2`);
+      return { type: "PJ", killerId: int(f[0]), targetId: int(f[1]) };
+    }
     case "PONG": {
       const id = (lines[0] ?? "").trim();
       if (id.length === 0) throw new Error("PONG missing id");

@@ -189,7 +189,7 @@ test("reasoning cap: a mild reasoning budget (300) inside 800 tokens, effort low
   assert.deepEqual(calls2[0].extra, { reasoning: { effort: "low" } });
 });
 
-test("dangerous animals: one urgent event per kind within the radius, saying what and where; repeated only after the cooldown or when it comes 2 tiles closer", async () => {
+test("dangerous animals: one urgent event per kind within the radius, saying what and where; repeated after the cooldown in rounds, when it comes 2 tiles closer, or every round for a chaser within its jump", async () => {
   const { dangerEvents } = await import("./salience.ts");
   const WOLF = gd.idByName("Wolf")!, BOAR = gd.idByName("Wild Boar")!, STONE = gd.idByName("Stone")!;
   const at = (tiles: [number, number, number][]) => {
@@ -199,7 +199,7 @@ test("dangerous animals: one urgent event per kind within the radius, saying wha
     g.start();
     return g.world;
   };
-  const o = { radius: 5, cooldownTurns: 5 };
+  const o = { radius: 5, cooldownRounds: 5 };
   const alerts = new Map();
   assert.deepEqual(dangerEvents(at([[6, 0, WOLF], [1, 0, STONE]]), gd, alerts, 0, o), [], "6 tiles out: beyond the radius; a stone is no animal");
   const e = dangerEvents(at([[4, 0, WOLF], [5, 1, WOLF], [-2, -3, BOAR]]), gd, alerts, 1, o, 1000);
@@ -209,12 +209,80 @@ test("dangerous animals: one urgent event per kind within the radius, saying wha
   assert.deepEqual(dangerEvents(at([[3, 0, WOLF]]), gd, alerts, 2, o), []);
   // 2 tiles closer than when the agent was warned: warned again
   assert.deepEqual(dangerEvents(at([[0, 2, WOLF]]), gd, alerts, 3, o).map((x) => x.reason), ["a wolf is 2 tiles away to the north, at (0, 2)"]);
-  // staying there: nothing until the cooldown (5 of the agent's turns) has passed
+  // staying there: nothing until the cooldown (5 rounds of the run) has passed
   assert.deepEqual(dangerEvents(at([[0, 2, WOLF]]), gd, alerts, 7, o), []);
   assert.equal(dangerEvents(at([[0, 2, WOLF]]), gd, alerts, 8, o).length, 1);
   assert.deepEqual(dangerEvents(at([[0, 0, WOLF]]), gd, new Map(), 0, o).map((x) => x.reason), ["a wolf is right here, at (0, 0)"]);
   assert.deepEqual(dangerEvents(at([[1, 0, WOLF]]), gd, new Map(), 0, { ...o, radius: 0 }), [], "radius 0 = off");
   assert.match(dangerEvents(at([[0, -1, gd.idByName("Mosquito Swarm")!]]), gd, new Map(), 0, o)[0].reason, /^a mosquito swarm is 1 tile away to the south/);
+  // an animal that chases people (Hungry Grizzly Bear: move type chase), within its jump: every round, never twice in one
+  const BEAR = gd.idByName("Hungry Grizzly Bear")!;
+  assert.equal(gd.animalMove(BEAR), "chase");
+  assert.equal(gd.animalMove(WOLF), "flee");
+  assert.equal(gd.animalMove(gd.idByName("Mosquito Swarm")!), "random");
+  const bear = new Map();
+  assert.equal(dangerEvents(at([[3, 3, BEAR]]), gd, bear, 10, o).length, 1);
+  assert.equal(dangerEvents(at([[3, 3, BEAR]]), gd, bear, 10, o).length, 0, "the same round");
+  assert.equal(dangerEvents(at([[3, 3, BEAR]]), gd, bear, 11, o).length, 1, "the next round");
+  assert.equal(dangerEvents(at([[5, 0, BEAR]]), gd, bear, 12, o).length, 0, "beyond its jump: the cooldown applies");
+  // a fleeing wolf staying 3 tiles away: not every round
+  const wolf = new Map();
+  assert.equal(dangerEvents(at([[3, 0, WOLF]]), gd, wolf, 10, o).length, 1);
+  assert.equal(dangerEvents(at([[3, 0, WOLF]]), gd, wolf, 11, o).length, 0);
+});
+
+test("your own wound or sickness appearing is urgent: who wounded you and with what, or what you caught; once", async () => {
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
+  g.start();
+  const w = g.world;
+  const s0 = { food: 10, cap: 20, carrierId: null, held: 0 };
+  const knife = { ...s0, held: gd.idByName("Gushing Knife Wound")! };
+  assert.deepEqual(bodyEvents(s0, knife, w, 5, undefined, gd).map((e) => [e.reason, e.urgent]), [["you were wounded: Gushing Knife Wound", true]]);
+  assert.deepEqual(bodyEvents(knife, knife, w, 5, undefined, gd), [], "once");
+  const fever = { ...s0, held: gd.idByName("Yellow Fever")! };
+  assert.deepEqual(bodyEvents(s0, fever, w, 5, undefined, gd).map((e) => [e.reason, e.urgent]), [["you caught Yellow Fever", true]]);
+  assert.deepEqual(bodyEvents(s0, { ...s0, held: gd.idByName("Stone")! }, w, 5, undefined, gd), [], "picking something up is no event");
+  // with an attacker seen next to us
+  const g2 = new FakeGame(gd);
+  g2.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: gd.idByName("Bite Wound")!, female: true });
+  g2.setTile(1, 0, gd.idByName("Wolf")!);
+  g2.start();
+  assert.match(bodyEvents(s0, { ...s0, held: gd.idByName("Bite Wound")! }, g2.world, 5, undefined, gd)[0].reason, /^a Wolf wounded you \(Bite Wound\)$/);
+});
+
+test("someone starting an attack on you (PJ, sent only to the target) is urgent; giving up is noted; no repeat in a round", async () => {
+  const { posseEvent } = await import("./salience.ts");
+  const g = family();
+  g.players.get(4)!.held = gd.idByName("Knife")!;
+  const w = g.world;
+  w.handle({ type: "PU", updates: [(g as any).pu(g.players.get(4)!)] });
+  const seen = new Map<number, number>();
+  assert.deepEqual(posseEvent(w, gd, 4, 1, seen, 3, 9), { reason: "#4 is coming to kill you (holding a Knife)", urgent: true, t: 9 });
+  assert.equal(posseEvent(w, gd, 4, 1, seen, 3, 9), null, "the same round");
+  assert.deepEqual(posseEvent(w, gd, 4, 0, seen, 4, 9), { reason: "#4 is no longer coming at you", urgent: false, t: 9 });
+  assert.equal(posseEvent(w, gd, 4, 0, seen, 5, 9), null, "nothing to end");
+  assert.equal(posseEvent(w, gd, 4, 2, seen, 5, 9), null, "someone else's target (never sent to us anyway)");
+  // the message reaches the world and the event
+  const { parseMessage } = await import("../protocol/messages.ts");
+  assert.deepEqual(parseMessage({ type: "PJ", lines: ["4 1"] } as any), { type: "PJ", killerId: 4, targetId: 1 });
+});
+
+test("a fight nearby: the server's wound notice and a wound appearing in someone's hands are urgent within 5 tiles, noted farther out", async () => {
+  const { fightNoticeEvent, othersWoundEvents } = await import("./salience.ts");
+  const g = family();
+  const w = g.world;
+  w.handle({ type: "NM", names: [{ id: 4, name: "TOM SMITH" }] } as any);
+  w.players.get(4)!.name = "TOM SMITH";
+  const notice = (text: string) => fightNoticeEvent(w, { t: 0, speakerId: null, x: 0, y: 0, text, notice: true }, 7);
+  assert.deepEqual(notice("ANA LEE HAS JUST WOUNDED TOM SMITH / WITH THE KNIFE."), { reason: "ANA LEE HAS JUST WOUNDED TOM SMITH WITH THE KNIFE (2 tiles away)", urgent: true, t: 7 });
+  assert.deepEqual(notice("ANA LEE HAS JUST WOUNDED BOB ROE / WITH THE KNIFE."), { reason: "ANA LEE HAS JUST WOUNDED BOB ROE WITH THE KNIFE", urgent: false, t: 7 }, "victim not in view");
+  assert.equal(notice("YOUR FOLLOWERS: 3"), null);
+  const seen = new Map<number, number>();
+  assert.deepEqual(othersWoundEvents(w, gd, seen, 12, 7), [], "first look: nothing appeared");
+  w.players.get(4)!.held = { id: gd.idByName("Gushing Knife Wound")!, contained: [] } as any;
+  assert.deepEqual(othersWoundEvents(w, gd, seen, 12, 7), [{ reason: "#4 was wounded (Gushing Knife Wound), 2 tiles away", urgent: true, t: 7 }]);
+  assert.deepEqual(othersWoundEvents(w, gd, seen, 12, 7), [], "once per wound");
 });
 
 test("a dangerous animal coming close ends the rest of an action list, and the next turn says what was not done and why", async () => {

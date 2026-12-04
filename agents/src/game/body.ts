@@ -42,9 +42,13 @@ const DANGER_DETOUR = 24;
 /** how far around us dangerous animals are taken into account when pathing */
 const DANGER_SCAN = 24;
 /**
- * Tiles a dangerous animal can cover in one move: wolf, boar, bear and snake
- * transitions have desiredMoveDist 4 in OneLifeData7 (not in our data dump),
- * every 3 s (snake 10 s). Paths keep this far away, or attack distance + 1 if larger.
+ * Tiles a dangerous animal usually covers in one move: wolf, boar, bear and snake transitions have desiredMoveDist 4
+ * in OneLifeData7 (not in our data dump; Domestic Boar 2, Mosquito Swarm 1), every 3 s (snake 10 s). Over ground with
+ * things it can pass through, the server looks up to 4 tiles further for a free tile (map.cpp), so one jump can reach
+ * 8 (a mosquito swarm 5). A bite needs the animal to land on or jump through your tile. Paths keep 4 tiles away (or
+ * attack distance + 1 if larger), not 8: most of these animals flee people or move at random, a chaser within 10
+ * tiles comes at you whatever the margin, and an 8-tile margin around every animal would block most routes near
+ * them. The danger events (agent/salience.ts) cover what the margin doesn't.
  */
 export const ANIMAL_JUMP_TILES = 4;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -257,6 +261,10 @@ export class Body {
       const ok = await this.move(p, legPath);
       const wound = this.newWound(heldBefore);
       if (wound) return wound;
+      if (typeof ok === "string") {
+        const q = this.pos ?? p;
+        return `stopped walking at (${q[0]},${q[1]}): ${ok}`;
+      }
       if (!ok) return "movement interrupted";
     }
     const p = this.pos!;
@@ -274,16 +282,24 @@ export class Body {
     return `stopped: ${this.world.woundSource() ?? "something"} wounded you at (${s.x},${s.y}) (${this.gd.name(s.held.id)})`;
   }
 
-  private async move(start: Pos, path: Pos[]): Promise<boolean> {
+  /**
+   * One MOVE along `path` (deltas from `start`). true = arrived; false = cut off (died, forced, timed out); a string =
+   * stopped mid-way for an urgent event (the reason): a new MOVE from the tile we are at by now to the next tile on the
+   * path replaces the rest, as a client's new click does (the server treats a MOVE from another start as an interrupt
+   * of the old path, server.cpp "a new move interrupting a non-stationary object").
+   */
+  private async move(start: Pos, path: Pos[]): Promise<boolean | string> {
     this.syncForce();
     this.moveSeq = Math.max(this.moveSeq + 1, 2);
-    const seq = this.moveSeq;
+    let seq = this.moveSeq;
     const deltas = path.map(([x, y]) => `${x - start[0]} ${y - start[1]}`).join(" ");
     this.send(`MOVE ${start[0]} ${start[1]} @${seq} ${deltas}`);
     if (path.length) this.world.noteMoveSent(start, path[path.length - 1]);
     // server-reported walking speed (follows TIME_SCALE); generous margin for babies, elders, loads
     // on the world's clock: with the turn clock a walk only progresses in act windows
-    const deadline = this.world.now() + this.world.walkMs(path.length) * 3 + 3000;
+    const t0 = this.world.now();
+    let deadline = t0 + this.world.walkMs(path.length) * 3 + 3000;
+    let stopped: string | null = null;
     while (this.world.now() < deadline) {
       await sleep(100);
       if (this.world.dead) return false;
@@ -291,9 +307,23 @@ export class Body {
         this.syncForce();
         return false;
       }
-      if (this.world.doneMovingSeq >= seq) return true;
+      if (this.world.doneMovingSeq >= seq) return stopped ?? true;
+      if (stopped || path.length < 2) continue;
+      const why = this.interruptReason();
+      if (!why) continue;
+      // tiles covered so far, from the walking speed; stop on the next one
+      const k = Math.min(path.length - 1, Math.floor((this.world.now() - t0) / Math.max(1, this.world.walkMs(1))));
+      if (k >= path.length - 1) continue; // about to arrive anyway
+      const cur = k === 0 ? start : path[k - 1];
+      const next = path[k];
+      this.moveSeq += 1;
+      seq = this.moveSeq;
+      stopped = why;
+      this.send(`MOVE ${cur[0]} ${cur[1]} @${seq} ${next[0] - cur[0]} ${next[1] - cur[1]}`);
+      this.world.noteMoveSent(cur, next);
+      deadline = this.world.now() + this.world.walkMs(2) * 3 + 3000;
     }
-    return false;
+    return stopped ?? false;
   }
 
   /** Get orthogonally adjacent to (or onto, if walkable) a target tile. */

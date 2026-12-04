@@ -41,6 +41,11 @@ export class FakeGame {
   /** dropping onto a loose item swaps them, as the real server does (off by default: older tests expect a refusal) */
   dropSwaps = false;
 
+  /** > 0: a MOVE takes this many ms per tile and can be replaced by a new MOVE before it ends (default: instant) */
+  walkMsPerTile = 0;
+  /** MOVE commands sent while walkMsPerTile > 0 */
+  readonly moves: string[] = [];
+  private walking: ReturnType<typeof setTimeout> | undefined;
   constructor(private gd: GameData, readonly selfId = 1, private delayMs = 5, now?: () => number) {
     this.world = new World(gd, {}, now);
   }
@@ -123,6 +128,18 @@ export class FakeGame {
       case "MOVE": {
         const seq = Number(a[2].slice(1));
         const d = n.slice(3);
+        if (this.walkMsPerTile > 0) {
+          // a walk that takes time: a new MOVE before the end replaces it (where it ends is the new MOVE's end)
+          clearTimeout(this.walking);
+          this.moves.push(cmd);
+          this.walking = setTimeout(() => {
+            me.x = n[0] + d[d.length - 2];
+            me.y = n[1] + d[d.length - 1];
+            this.moveSeqDone = seq;
+            this.world.handle({ type: "PU", updates: [this.pu(me, { doneMovingSeq: seq })] });
+          }, (d.length / 2) * this.walkMsPerTile);
+          break;
+        }
         me.x = n[0] + d[d.length - 2];
         me.y = n[1] + d[d.length - 1];
         this.moveSeqDone = seq;

@@ -129,6 +129,24 @@ export const MAX_KINDS = OBS_LEGACY ? 20 : int("OBS_MAX_KINDS", 60);
 export const MAX_PEOPLE = OBS_LEGACY ? 10 : int("OBS_MAX_PEOPLE", 30);
 /** the DANGER line's radius (DANGER_RADIUS; default VIEW_RADIUS) */
 export const DANGER_RADIUS = OBS_LEGACY ? 12 : int("DANGER_RADIUS", VIEW_RADIUS);
+/**
+ * Game seconds from a wound to death unless healed: the server's deathStaggerTime (OHOL_SETTING_deathStaggerTime, else
+ * server/settings/deathStaggerTime.ini of this repo, else the stock settings file's 60; the code default is 20 but the
+ * stock .ini sets 60). Another wound while dying halves the time left (server.cpp); the agent can't tell when that
+ * happened, so the observation only says it.
+ */
+export const DEATH_STAGGER_S = (() => {
+  const fromEnv = Number(env.OHOL_SETTING_deathStaggerTime);
+  if (fromEnv > 0) return fromEnv;
+  try {
+    const f = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../server/settings/deathStaggerTime.ini");
+    const v = existsSync(f) ? Number(readFileSync(f, "utf8").trim()) : NaN;
+    if (v > 0) return v;
+  } catch {
+    // unreadable: the stock value
+  }
+  return 60;
+})();
 /** the radius of things the recipe hints (YOU COULD) look at (HINT_RADIUS; default VIEW_RADIUS) */
 export const HINT_RADIUS = OBS_LEGACY ? 12 : int("HINT_RADIUS", VIEW_RADIUS);
 /**
@@ -461,11 +479,12 @@ export const config = {
   /**
    * A dangerous animal (agent/salience.ts dangerEvents: wolf, bear, boar, snake, mosquito swarm, ...) within
    * DANGER_ALERT_TILES (default 5; 0 = off) is an urgent event: it cuts a walk short and ends the rest of an action
-   * list. Per kind it is repeated only after DANGER_ALERT_COOLDOWN_TURNS of the agent's turns (default 5), or when that
-   * kind comes 2 tiles closer than when the agent was last warned
+   * list. Per kind it is repeated after DANGER_ALERT_COOLDOWN_ROUNDS rounds of the run (default 5; turn-clock rounds, or
+   * decision cycles), at once when that kind comes 2 tiles closer than when the agent was last warned, and every round
+   * for an animal that chases people within its jump
    */
   dangerAlertTiles: Math.max(0, Math.floor(num("DANGER_ALERT_TILES", 5))),
-  dangerAlertCooldownTurns: Math.max(0, Math.floor(num("DANGER_ALERT_COOLDOWN_TURNS", 5))),
+  dangerAlertCooldownRounds: Math.max(0, Math.floor(num("DANGER_ALERT_COOLDOWN_ROUNDS", 5))),
   // --- turn-based clock (lockstep; docs/turn-clock.md). Needs the game server's mtsTurnClock=1.
   /** 1 = the game clock runs only in act windows the agents service opens (TurnCoordinator, turnclock.ts) */
   turnClock: env.TURN_CLOCK === "1",

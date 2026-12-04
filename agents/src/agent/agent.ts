@@ -6,7 +6,7 @@ import { parseMessage } from "../protocol/messages.ts";
 import { World, GraveBook, homesickNotice, type Heard, type SeenEvent, type TriedNothing } from "../game/world.ts";
 import { Body } from "../game/body.ts";
 import type { GameData } from "../game/gameData.ts";
-import type { Config } from "../config.ts";
+import { PEOPLE_RADIUS, type Config } from "../config.ts";
 import type { EventLog } from "../events.ts";
 import type { AgentView } from "../api-types.ts";
 import { Llm, LlmDeadlineError, llmLogFields, type ChatMessage, type ChatOptions, type LlmResult } from "./llm.ts";
@@ -21,7 +21,7 @@ import { parseReply, parseRemember, parseForget, checkActions, sanitizeAction, t
 import { parseIssue } from "./tester.ts";
 import { cutDecision, type CutHealth } from "./thinkcut.ts";
 import { stepFailed, stepLabel, seenSnapshot, staleness, type Seen } from "./steps.ts";
-import { snapshot, bodyEvents, speechEvent, deathEvent, birthEvent, dangerEvents, type DangerAlerts, type Salient, type BodySnapshot } from "./salience.ts";
+import { snapshot, bodyEvents, speechEvent, deathEvent, birthEvent, dangerEvents, posseEvent, fightNoticeEvent, othersWoundEvents, type DangerAlerts, type Salient, type BodySnapshot } from "./salience.ts";
 import { turnClock, realMs } from "./turns.ts";
 import { CraftPlanner, craftBudgetMs, runCraft } from "../game/craft.ts";
 import { search, searchSection, searchSummary, type SearchResult } from "../game/search.ts";
@@ -258,9 +258,11 @@ export class Agent implements TurnAgent<TurnPlan> {
   private pending: Salient[] = [];
   private lastSnap: BodySnapshot | null = null;
   private knownKids = new Set<number>();
-  /** dangerous animals the agent was warned about this life (salience.ts dangerEvents), and its decisions this life */
+  /** dangerous animals the agent was warned about this life (salience.ts dangerEvents) */
   private dangerAlerts: DangerAlerts = new Map();
-  private decisionsThisLife = 0;
+  /** attackers who told us (PJ) and the round, and the wound last seen on each person nearby (salience.ts) */
+  private posseSeen = new Map<number, number>();
+  private woundsSeen = new Map<number, number>();
   /** when the current action started; urgent events after this interrupt walks/crafts */
   private actionStartedAt = Infinity;
   /** tiles and people as the model last saw them (built with the observation) */
@@ -431,6 +433,7 @@ export class Agent implements TurnAgent<TurnPlan> {
         this.mem.heard(`${who}${h.speakerId != null ? (h.read ? " read aloud" : " said") : ""}: "${pv.tags(h.text)}"`);
       }
       this.noteSalient(speechEvent(world, h, Date.now(), this.refIn(world)));
+      this.noteSalient(fightNoticeEvent(world, h));
     }
   }
 
@@ -447,6 +450,7 @@ export class Agent implements TurnAgent<TurnPlan> {
       onHeard: (h) => this.heardLine(world, h),
       onPlayerDied: (p) => this.noteSalient(deathEvent(world, p, Date.now(), this.refIn(world))),
       onCue: (word, wasHomesick) => this.felt(world, word, wasHomesick),
+      onPosse: (killer, target) => this.noteSalient(posseEvent(world, gd, killer, target, this.posseSeen, this.round(), Date.now(), this.refIn(world))),
       // what was seen nearby goes to the note-taker's transcript (an animal's every step does not)
       onSeen: (e) => {
         const line = seenForNotes(world, gd, e, this.people(world));
@@ -459,7 +463,8 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.lastSnap = null;
     this.knownKids = new Set();
     this.dangerAlerts = new Map();
-    this.decisionsThisLife = 0;
+    this.posseSeen = new Map();
+    this.woundsSeen = new Map();
     const conn = new Connection({ host: this.cfg.oholHost, port: this.cfg.oholPort, email: this.email });
     conn.on("message", (raw) => {
       try {
@@ -634,18 +639,24 @@ export class Agent implements TurnAgent<TurnPlan> {
     if (!me) return;
     if (this.acqLive) this.acq.sync(w);
     const snap = snapshot(w);
-    for (const e of bodyEvents(this.lastSnap, snap, w, Date.now(), this.refIn(w))) this.noteSalient(e);
+    for (const e of bodyEvents(this.lastSnap, snap, w, Date.now(), this.refIn(w), this.gd)) this.noteSalient(e);
     this.lastSnap = snap;
     for (const p of w.players.values()) {
       if (p.ancestors[0] !== me.id || this.knownKids.has(p.id)) continue;
       this.knownKids.add(p.id);
       this.noteSalient(birthEvent(w, p));
     }
+    if (w.dead) return this.poke();
     const radius = this.cfg.dangerAlertTiles ?? 5;
-    if (radius > 0 && !w.dead) {
-      for (const e of dangerEvents(w, this.gd, this.dangerAlerts, this.decisionsThisLife, { radius, cooldownTurns: this.cfg.dangerAlertCooldownTurns ?? 5 })) this.noteSalient(e);
+    if (radius > 0) {
+      for (const e of dangerEvents(w, this.gd, this.dangerAlerts, this.round(), { radius, cooldownRounds: this.cfg.dangerAlertCooldownRounds ?? 5 })) this.noteSalient(e);
     }
-    if (w.dead) this.poke();
+    for (const e of othersWoundEvents(w, this.gd, this.woundsSeen, PEOPLE_RADIUS, Date.now(), this.refIn(w))) this.noteSalient(e);
+  }
+
+  /** the run's round: the turn clock's turns started so far, else decision cycles of wall time (event cooldowns) */
+  private round(): number {
+    return this.hooks.turns?.n?.() ?? Math.floor(Date.now() / Math.max(1, this.cfg.decisionCycleMs || 8000));
   }
 
   private urgentSinceActionStart(): string | null {
@@ -798,7 +809,6 @@ export class Agent implements TurnAgent<TurnPlan> {
       { role: "user", content: obs + "\n\nWhat do you do next? Reply with JSON only." },
     ];
     let llmRes: LlmResult | undefined;
-    this.decisionsThisLife++;
     try {
       llmRes = await this.decide(messages, route, deadline);
     } catch (e) {

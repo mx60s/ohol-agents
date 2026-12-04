@@ -279,6 +279,8 @@ export interface WorldEvents {
    * a feeling the client shows with an emote, not words we said. `wasHomesick`: before this cue.
    */
   onCue?(word: string, wasHomesick: boolean): void;
+  /** PJ: someone started an attack on us (targetId = our id), or gave one up (targetId 0); only the target is told */
+  onPosse?(killerId: number, targetId: number): void;
 }
 
 /**
@@ -860,6 +862,9 @@ export class World {
         break;
       case "LR":
         for (const id of m.toolIds) this.learnedTools.add(id);
+        break;
+      case "PJ":
+        this.ev.onPosse?.(m.killerId, m.targetId);
         break;
       case "MS":
         // shown to the player as an on-screen notice by the client

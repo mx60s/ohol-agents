@@ -36,7 +36,8 @@ are to the pinned upstream code in `.ohol-build/OneLife` (server `server/server.
 | Speech relayed to a place (LS) | Yes: "speech from the <thing> at (x, y)" | `observe.test.ts` "HEARD: reading aloud ..." |
 | Strangers' names on hover | **No, deliberately** (agentspec `names`, category less-than-human) | `agentspec.test.ts` "response shape ..." |
 | Relation words (aunt, cousin, niece...) | Partly: 7 coarse labels (mother, child, grandmother, grandchild, sibling, same family, other family) | none (not changed) |
-| Leader titles, exile/posse/curse status of others (FW colours, EX, PJ, CU) | No: only own leader and followers | none (not changed) |
+| Leader titles, exile/posse/curse status of others (FW colours, EX, CU) | No: only own leader and followers | none (not changed) |
+| Someone starting an attack on you (PJ, sent only to the target; the client marks the attacker as chasing you) | Yes: an urgent event "<who> is coming to kill you (holding a Knife)"; "<who> is no longer coming at you" when they give up | `agents/src/agent/salience.test.ts` |
 | War/peace between families (WR) | Yes: "[other family, at war]" / "at peace" on the people line (the client's hover on someone of another family); a change for our family is seen ("your family and another family are now at war"). The elders' PEACE/WAR words are heard as speech | `messages.test.ts` "WR and OW"; `people.test.ts` "war and ownership"; probe "war report" (WR at login only: a real declaration needs two elders over 55) |
 | Ownership hover (OWNER/OW) | Yes: OWNER x y asked once per owned thing in view; "(owned by you)", the nearest owner in view by the name rules (a stranger described), else "an unknown person" | `people.test.ts` "war and ownership"; probe "ownership" |
 | Homeland labels (HL) | No (homesick cues only) | none (not changed) |
@@ -106,17 +107,19 @@ Check these perception limits first when agents play badly. Settings are env var
 - **HEARD** keeps the last 10 lines of about 90 s (12 turns with the turn clock). **WHAT YOU SAW
   NEARBY** keeps about 5 turns, at most 20 lines, and at most 4 lines per person per turn (the rest are
   counted on the last line). Emotes keep one line per person per turn (the latest).
-- **Danger events.** A dangerous animal within `DANGER_ALERT_TILES` (5) stops a walk and the rest of an action
-  list ("a wolf is 4 tiles away to the east, at (4, 0)"), at most once per kind every
-  `DANGER_ALERT_COOLDOWN_TURNS` (5) turns unless it comes 2 tiles closer. Farther animals are only on the
-  DANGER line. If agents keep resending the same action near a stationary animal, raise the cooldown; if
+- **Danger events.** A dangerous animal within `DANGER_ALERT_TILES` (5) stops a walk mid-way and the rest of an
+  action list ("a wolf is 4 tiles away to the east, at (4, 0)"), at most once per kind every
+  `DANGER_ALERT_COOLDOWN_ROUNDS` (5) rounds unless it comes 2 tiles closer, and every round for an animal that
+  chases people within its jump. Farther animals are only on the DANGER line. Urgent too: your own wound or
+  sickness appearing, someone starting an attack on you (PJ), and a fight or a wound within 5 tiles (non-urgent
+  farther out). If agents keep resending the same action near a stationary animal, raise the cooldown; if
   they walk into animals, check the radius.
 - **A stopped action list** is reported on the next turn as one line in the recent actions: what was not
   done, why (the event, or the failed step and its result) and how many steps ran.
 - **Other summaries:** the DANGER line lists 4 animals ("and N more"); hand-pickable food shows the 4
   largest totals and the 3 nearest spots; followers are listed up to 8; children out of sight up to 6.
-- **Dropped server messages** (no line for the agent): EX/PJ/CU
-  (exile, posse, curse status of others), HL (homeland labels), FD (flights), PH (photos), GM (a grave
+- **Dropped server messages** (no line for the agent): EX/CU
+  (exile, curse status of others), HL (homeland labels), FD (flights), PH (photos), GM (a grave
   carried elsewhere: its label is asked again where it lands), ST (statues), and unknown types.
   Parsed but unused: TS, LR.
 - **Living strangers' names** are hidden by design (agentspec `names`).

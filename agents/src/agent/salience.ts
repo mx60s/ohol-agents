@@ -4,7 +4,8 @@
 // Everything else waits for the agent's normal turn.
 
 import type { World, Player, Heard } from "../game/world.ts";
-import type { GameData } from "../game/gameData.ts";
+import { withArticle, type GameData } from "../game/gameData.ts";
+import { ANIMAL_JUMP_TILES } from "../game/body.ts";
 
 export interface Salient {
   reason: string;
@@ -17,6 +18,8 @@ export interface BodySnapshot {
   food: number;
   cap: number;
   carrierId: number | null;
+  /** what fills our hands (a wound or sickness shows there) */
+  held?: number;
 }
 
 /** how a person is mentioned (Agent passes its name rules, people.ts PeopleView.ref); default "#id" */
@@ -29,7 +32,7 @@ const HEAR_RADIUS = 10;
 export function snapshot(w: World): BodySnapshot | null {
   const me = w.self;
   if (!me) return null;
-  return { food: w.food, cap: w.foodCapacity, carrierId: w.carrierOf(me)?.id ?? null };
+  return { food: w.food, cap: w.foodCapacity, carrierId: w.carrierOf(me)?.id ?? null, held: me.held.id };
 }
 
 /** Thresholds a falling food bar can cross: half, quarter, starving (<=3; <=2 for babies). */
@@ -41,8 +44,12 @@ function bands(cap: number, baby: boolean): { at: number; label: string; urgent:
   ];
 }
 
-/** Body changes since the last snapshot: food thresholds crossed, being picked up or put down. */
-export function bodyEvents(prev: BodySnapshot | null, cur: BodySnapshot | null, w: World, now = Date.now(), ref: PersonRef = byId): Salient[] {
+/**
+ * Body changes since the last snapshot: food thresholds crossed, being picked up or put down, and (with `gd`) a wound
+ * or sickness appearing in our hands, urgent: "a Wolf wounded you (Bite Wound)", "you were wounded: Knife Wound" (no
+ * attacker known), "you caught Yellow Fever". They fire once, when the condition appears.
+ */
+export function bodyEvents(prev: BodySnapshot | null, cur: BodySnapshot | null, w: World, now = Date.now(), ref: PersonRef = byId, gd?: GameData): Salient[] {
   if (!prev || !cur) return [];
   const out: Salient[] = [];
   const me = w.self;
@@ -56,6 +63,84 @@ export function bodyEvents(prev: BodySnapshot | null, cur: BodySnapshot | null, 
   if (prev.carrierId !== cur.carrierId) {
     if (cur.carrierId != null) out.push({ reason: `${ref(cur.carrierId)} picked you up`, urgent: baby, t: now });
     else out.push({ reason: `${ref(prev.carrierId!)} put you down`, urgent: baby, t: now });
+  }
+  if (gd && cur.held != null && cur.held !== prev.held && cur.held > 0) {
+    const c = gd.condition(cur.held);
+    const name = gd.name(cur.held);
+    if (c?.kind === "wound") {
+      const src = w.woundSource();
+      out.push({ reason: src ? `${src} wounded you (${name})` : `you were wounded: ${name}`, urgent: true, t: now });
+    } else if (c?.kind === "sickness") out.push({ reason: `you caught ${name}`, urgent: true, t: now });
+  }
+  return out;
+}
+
+/** within this many tiles a fight or a wound is urgent for a bystander */
+export const FIGHT_NEAR_TILES = 5;
+
+/**
+ * The server's PJ (server.cpp: sent only to the target when someone with a weapon starts an attack on them, the same
+ * moment it makes the target gasp; "killer 0" when the attacker gives up). Urgent for the target:
+ * "<who> is coming to kill you (holding a Knife)"; "<who> is no longer coming at you" when it ends (not urgent).
+ * `last`: per attacker, the round of the last event (no repeat within the same round).
+ */
+export function posseEvent(w: World, gd: GameData, killerId: number, targetId: number, last: Map<number, number>, round: number, now = Date.now(), ref: PersonRef = byId): Salient | null {
+  const me = w.self;
+  if (!me || killerId <= 0) return null;
+  if (targetId === me.id) {
+    if (last.get(killerId) === round) return null;
+    last.set(killerId, round);
+    const k = w.players.get(killerId);
+    const weapon = k && k.held.id > 0 ? ` (holding ${withArticle(gd.name(k.held.id))})` : "";
+    return { reason: `${ref(killerId)} is coming to kill you${weapon}`, urgent: true, t: now };
+  }
+  if (targetId === 0 && last.has(killerId)) {
+    last.delete(killerId);
+    return { reason: `${ref(killerId)} is no longer coming at you`, urgent: false, t: now };
+  }
+  return null;
+}
+
+/**
+ * The server's notice to bystanders (within 100 tiles), "X HAS JUST WOUNDED Y**WITH THE Z.": urgent when the victim
+ * is within FIGHT_NEAR_TILES of us, else not: "X HAS JUST WOUNDED Y WITH THE Z (3 tiles away)".
+ */
+export function fightNoticeEvent(w: World, h: Heard, now = Date.now()): Salient | null {
+  const me = w.self;
+  if (!me || !h.notice) return null;
+  const m = /^(.+?) HAS JUST WOUNDED (.+?)\s*(?:\/|:)?\s*WITH THE (.+?)\.?$/.exec(h.text.trim());
+  if (!m) return null;
+  const text = `${m[1]} HAS JUST WOUNDED ${m[2]} WITH THE ${m[3]}`;
+  const victim = [...w.players.values()].find((p) => p.name === m[2].trim() && p.id !== me.id);
+  if (!victim) return { reason: text, urgent: false, t: now };
+  const [vx, vy] = w.posOf(victim), [mx, my] = w.posOf(me);
+  const d = Math.max(Math.abs(vx - mx), Math.abs(vy - my));
+  return { reason: `${text} (${d} tile${d === 1 ? "" : "s"} away)`, urgent: d <= FIGHT_NEAR_TILES, t: now };
+}
+
+/**
+ * Someone else's wound appearing in their hands (the client draws it) within `radius` tiles: urgent within
+ * FIGHT_NEAR_TILES, e.g. "#7 was wounded (Knife Wound), 2 tiles away". `seen`: per person, the wound last seen in their
+ * hands (an event fires once per wound; someone who comes into view already wounded is noted silently).
+ */
+export function othersWoundEvents(w: World, gd: GameData, seen: Map<number, number>, radius: number, now = Date.now(), ref: PersonRef = byId): Salient[] {
+  const me = w.self;
+  if (!me) return [];
+  const [mx, my] = w.posOf(me);
+  const out: Salient[] = [];
+  for (const p of w.players.values()) {
+    if (p.id === me.id) continue;
+    const [px, py] = w.posOf(p);
+    const d = Math.max(Math.abs(px - mx), Math.abs(py - my));
+    const wound = gd.condition(p.held.id)?.kind === "wound" ? p.held.id : 0;
+    const before = seen.get(p.id);
+    if (d > radius) {
+      seen.delete(p.id);
+      continue;
+    }
+    seen.set(p.id, wound);
+    if (before === undefined || !wound || before === wound) continue;
+    out.push({ reason: `${ref(p.id)} was wounded (${gd.name(wound)}), ${d} tile${d === 1 ? "" : "s"} away`, urgent: d <= FIGHT_NEAR_TILES, t: now });
   }
   return out;
 }
@@ -113,8 +198,8 @@ function babyRef(ref: PersonRef, id: number): string {
   return r.startsWith("#") ? `baby ${r}` : r;
 }
 
-/** per kind of dangerous animal: the agent's turn and the distance when it was last warned */
-export type DangerAlerts = Map<string, { turn: number; d: number }>;
+/** per kind of dangerous animal: the round and the distance when the agent was last warned */
+export type DangerAlerts = Map<string, { round: number; d: number }>;
 
 const COMPASS: Record<string, string> = { N: "north", S: "south", E: "east", W: "west", NE: "north-east", NW: "north-west", SE: "south-east", SW: "south-west" };
 
@@ -122,15 +207,17 @@ const COMPASS: Record<string, string> = { N: "north", S: "south", E: "east", W: 
  * A dangerous animal (one that can wound: GameData.dangerRadius, from the game's deadlyDistance on animals that move:
  * wolf, bear, boar, snake, mosquito swarm, ...) within `radius` tiles: one urgent event per kind, the nearest, e.g.
  * "a wolf is 4 tiles away to the east, at (12, -3)". It cuts a walk short and ends the rest of an action list. Per kind,
- * once warned it is repeated only after `cooldownTurns` of the agent's own turns, or when that kind comes at least 2
- * tiles closer than when it was last warned (a stationary or circling animal does not interrupt every turn).
- * `alerts` is updated in place; `turn` counts the agent's decisions this life. radius 0 = off.
+ * once warned it is repeated after `cooldownRounds` rounds, or at once when that kind comes at least 2 tiles closer
+ * than when it was last warned; an animal that chases people (GameData.animalMove) within its jump
+ * (ANIMAL_JUMP_TILES) is repeated every round it stays there. `round` counts the run's turns (the turn clock's rounds,
+ * or decision cycles of wall time), so it advances while the agent walks, waits or thinks. `alerts` is updated in
+ * place. radius 0 = off.
  */
-export function dangerEvents(w: World, gd: GameData, alerts: DangerAlerts, turn: number, o: { radius: number; cooldownTurns: number }, now = Date.now()): Salient[] {
+export function dangerEvents(w: World, gd: GameData, alerts: DangerAlerts, round: number, o: { radius: number; cooldownRounds: number }, now = Date.now()): Salient[] {
   const me = w.self;
   if (!me || o.radius <= 0) return [];
   const [mx, my] = w.posOf(me).map(Math.round) as [number, number];
-  const nearest = new Map<string, { d: number; x: number; y: number }>();
+  const nearest = new Map<string, { d: number; x: number; y: number; chase: boolean }>();
   for (let dy = -o.radius; dy <= o.radius; dy++)
     for (let dx = -o.radius; dx <= o.radius; dx++) {
       const id = w.objAt(mx + dx, my + dy).id;
@@ -138,13 +225,14 @@ export function dangerEvents(w: World, gd: GameData, alerts: DangerAlerts, turn:
       const kind = gd.name(id).toLowerCase();
       const d = Math.max(Math.abs(dx), Math.abs(dy));
       const cur = nearest.get(kind);
-      if (!cur || d < cur.d) nearest.set(kind, { d, x: mx + dx, y: my + dy });
+      if (!cur || d < cur.d) nearest.set(kind, { d, x: mx + dx, y: my + dy, chase: gd.animalMove(id) === "chase" });
     }
   const out: Salient[] = [];
   for (const [kind, n] of nearest) {
     const prev = alerts.get(kind);
-    if (prev && turn - prev.turn < o.cooldownTurns && n.d > prev.d - 2) continue;
-    alerts.set(kind, { turn, d: n.d });
+    const due = !prev || round - prev.round >= o.cooldownRounds || n.d <= prev.d - 2 || (n.chase && n.d <= ANIMAL_JUMP_TILES && round !== prev.round);
+    if (!due) continue;
+    alerts.set(kind, { round, d: n.d });
     const where = n.d === 0 ? "right here" : `${n.d} tile${n.d === 1 ? "" : "s"} away to the ${COMPASS[compass(n.x - mx, n.y - my)]}`;
     out.push({ reason: `${/^[aeiou]/.test(kind) ? "an" : "a"} ${kind} is ${where}, at (${n.x}, ${n.y})`, urgent: true, t: now });
   }

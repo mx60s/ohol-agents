@@ -144,7 +144,7 @@ test("your own wound is a condition, not a held thing; others' wounds are shown 
   g.world.handle({ type: "DY", ids: [1] });
   const obs = buildObservation(g.world, gd, { recipeHints: true, history: [], pastLifeNotes: [], goal: null, clock });
   // no boar was seen next to us: every animal that gives a Hog Cut, not one guess
-  assert.match(obs, /You are WOUNDED: Hog Cut from a Wild Boar or a Wild Boar with Piglet or a Domestic Boar or a Domestic Boar with Piglet\. A wound fills your hands; it can't be dropped or eaten\. You are bleeding: you die within ~3 turns unless someone heals you \(only a Sterile Wool Pad used on you treats a Hog Cut\)\./);
+  assert.match(obs, /You are WOUNDED: Hog Cut from a Wild Boar or a Wild Boar with Piglet or a Domestic Boar or a Domestic Boar with Piglet\. A wound fills your hands; it can't be dropped or eaten\. You are bleeding: you die within ~8 turns unless someone heals you \(only a Sterile Wool Pad used on you treats a Hog Cut\); another wound halves the time left\./);
   assert.match(obs, /Holding: nothing \(hands taken by a wound: Hog Cut\)/);
   assert.doesNotMatch(obs, /eat the Hog Cut/);
   assert.match(obs, /#2 .*, SICK \(Yellow Fever; hands taken\)/);
@@ -415,7 +415,7 @@ test("danger line: dangerous animals in view with distance and direction; none, 
   g.setTile(0, 30, id("Wolf")); // out of view (VIEW_RADIUS 8)
   g.start();
   const obs = obsAt(g, Date.now());
-  assert.match(obs, /^DANGER: Wild Boar at \(5, 0\), 5 tiles E; Wolf at \(-2, -8\), 8 tiles S \(they move up to 4 tiles at a jump; a bite wounds\)\.$/m);
+  assert.match(obs, /^DANGER: Wild Boar at \(5, 0\), 5 tiles E; Wolf at \(-2, -8\), 8 tiles S \(they usually jump up to 4 tiles, sometimes farther; a bite wounds\)\.$/m);
   assert.doesNotMatch(obs, /Wild Boar: \(5, 0\) \(/, "no timer on a moving animal");
   const calm = new FakeGame(gd);
   calm.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });

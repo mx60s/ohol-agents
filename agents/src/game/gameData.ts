@@ -457,6 +457,16 @@ export class GameData {
   }
   private dangerCache: Map<number, number> | null = null;
 
+  /**
+   * How an animal moves on its own (its timed transition's move type, OneLifeData7 transitions/-1_<id>.txt): "chase"
+   * (1: toward the nearest player within 10 tiles, landing on them when the jump reaches), "flee" (2: away from them),
+   * "random" (3); null for anything else or a still variant. The jump length (desiredMoveDist) is not in our data dump.
+   */
+  animalMove(id: number): "chase" | "flee" | "random" | null {
+    const t = this.usesAsTarget(this.base(id)).find((x) => x.actor === -1 && x.move >= 1 && x.move <= 3);
+    return t ? (["chase", "flee", "random"] as const)[t.move - 1] : null;
+  }
+
   /** Uses left on a multi-use object (a bush with 4 of 6 berries -> 4); 1 for ordinary objects. */
   usesLeft(id: number): number {
     const o = this.objects.get(id);

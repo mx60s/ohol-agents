@@ -185,6 +185,8 @@ export type ServerMessage =
   | { type: "LR"; toolIds: number[] }
   /** a server notice to this player (tool slots, inheritance, property...); "_" = space, "**" = line break */
   | { type: "MS"; text: string }
+  /** POSSE_JOIN, sent only to the target: `killerId` started an attack on `targetId` (us), or gave up (targetId 0) */
+  | { type: "PJ"; killerId: number; targetId: number }
   | { type: "TS"; used: number; total: number }
   | { type: "FM" }
   | { type: "PONG"; id: string }
