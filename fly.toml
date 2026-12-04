@@ -69,7 +69,8 @@ kill_timeout = "60s"
   # TURN_GAME_S of game time per turn (2.4 s: a year is 25 turns). Server and agents read TURN_CLOCK.
   TURN_CLOCK = "1"
   TURN_GAME_S = "2.4"
-  TURN_DECIDE_TIMEOUT_S = "40"
+  # 120 s: at 36 agents on one H200 a reply can take 50 s or more (shakedown p90 51 s); later replies are dropped
+  TURN_DECIDE_TIMEOUT_S = "120"
   # no slowdown needed with turns: act windows run at normal game speed
   TIME_SCALE = "1"
   # the craft macro (recipe planner) is off with the new-player prompt
