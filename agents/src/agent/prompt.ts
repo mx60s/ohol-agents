@@ -21,6 +21,8 @@ const PARITY = !OBS_LEGACY;
 export interface PromptOptions {
   /** the `craft` macro is available (CRAFT_MACRO=1) */
   craft: boolean;
+  /** PROMPT_THINKING_LIMIT=1: the thinking budget in tokens, told in one line at the end (thinkingLimitLine); absent = no line */
+  thinkingLimit?: number;
   /** prompted personality (PERSONALITIES): "You are <this>." as the second sentence; empty/absent = none */
   personality?: string;
   /** max steps in an "actions" list (ACTION_LIST_MAX); 1 = single actions only */
@@ -155,7 +157,17 @@ These are only the basics. Everything else about this world is yours to discover
 ${replyFormat(o, false)}`;
 }
 
+/** The one factual line about the thinking budget (PROMPT_THINKING_LIMIT=1), built from LLM_REASONING_MAX_TOKENS. */
+export function thinkingLimitLine(tokens: number): string {
+  return `Your thinking before each reply is limited to ${tokens} tokens.`;
+}
+
 export function buildSystemPrompt(clock: TurnClock, o: PromptOptions): string {
+  const p = buildBaseSystemPrompt(clock, o);
+  return o.thinkingLimit && o.thinkingLimit > 0 ? `${p}\n\n${thinkingLimitLine(o.thinkingLimit)}` : p;
+}
+
+function buildBaseSystemPrompt(clock: TurnClock, o: PromptOptions): string {
   if ((o.baseline ?? "new") === "new") return newPlayerPrompt(clock, o);
   // "8 turns", "1 turn", "<1 turn"
   const T = (s: number) => turnsText(s, clock).replace(/^about /, "").replace(/^less than 1 turn$/, "<1 turn");
@@ -205,14 +217,16 @@ If an action fails, read why and try something different.`;
 const cache = new Map<string, string>();
 
 /** The system prompt for this config (cached: identical on every call). */
-export function systemPromptFor(cfg: object & { craftMacro?: boolean; actionListMax?: number; foodBonusS?: number; promptBaseline?: "new" | "playbook"; testerGoals?: readonly string[] }, personality?: string | null): string {
+export function systemPromptFor(cfg: object & { craftMacro?: boolean; actionListMax?: number; foodBonusS?: number; promptBaseline?: "new" | "playbook"; testerGoals?: readonly string[]; promptThinkingLimit?: boolean; llmReasoningCap?: boolean; llmReasoningMaxTokens?: number }, personality?: string | null): string {
   const clock = turnClock(cfg);
   const baseline = cfg.promptBaseline ?? "new";
   // the craft macro is on by default only with the playbook (config.ts does the same)
   const o: PromptOptions = { craft: cfg.craftMacro ?? baseline === "playbook", actionListMax: cfg.actionListMax ?? 4, foodBonusS: foodBonusOf(cfg), baseline };
   if (cfg.testerGoals?.length) o.tester = true;
   if (personality) o.personality = personality;
-  const key = `${clock.cycleMs}|${clock.timeScale}|${o.craft}|${o.actionListMax}|${o.foodBonusS}|${o.baseline}|${o.tester === true}|${o.personality ?? ""}`;
+  // the thinking budget line: only when switched on and a token budget is in force
+  if (cfg.promptThinkingLimit && cfg.llmReasoningCap !== false && (cfg.llmReasoningMaxTokens ?? 0) > 0) o.thinkingLimit = cfg.llmReasoningMaxTokens;
+  const key = `${clock.cycleMs}|${clock.timeScale}|${o.craft}|${o.actionListMax}|${o.foodBonusS}|${o.baseline}|${o.tester === true}|${o.personality ?? ""}|${o.thinkingLimit ?? ""}`;
   let p = cache.get(key);
   if (!p) cache.set(key, (p = buildSystemPrompt(clock, o)));
   return p;

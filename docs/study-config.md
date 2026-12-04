@@ -39,8 +39,10 @@ one world's effective configuration.
 
 ## What the shared file sets (and why)
 
-- **Model**: Qwen3-32B FP8 served by vLLM as `base`; thinking on with a 2,000-token budget inside 4,000 tokens per
-  reply (`LLM_REASONING_STYLE=vllm`, `LLM_REASONING_MAX_TOKENS=2000`, `LLM_DECISION_MAX_TOKENS=4000`). The mixer
+- **Model**: Qwen3-32B FP8 served by vLLM as `base`; thinking on with a 600-token budget inside 4,000 tokens per
+  reply (`LLM_REASONING_STYLE=vllm`, `LLM_REASONING_MAX_TOKENS=600`, `LLM_DECISION_MAX_TOKENS=4000`; the out-of-tokens
+  retry keeps the 600 budget with `LLM_MAX_TOKENS=4000`, and study-diff checks the two totals agree). With
+  `PROMPT_THINKING_LIMIT=1` the system prompt ends with one line stating the budget (off; identical in both arms). The mixer
   builds its adapters against the same FP8 model.
 - **Genomes**: the study preset (`TRAIT_MODEL=study`, every parameter spelled out) with one `TRAIT_SEED` for both
   worlds. The control world draws genomes too and never applies them (a placebo genome per life).
@@ -53,7 +55,7 @@ one world's effective configuration.
   `server/patches/zz-eve-cooldown.patch`). Both are needed: on the stock server an Eve has no cooldown, so the
   starting burst would interleave babies (Eve, baby, Eve, ...). `npm run eve-cooldown-probe -- <build> <scratch>`
   checks it on a real server.
-- **Clock**: the turn clock, 2.4 game seconds a turn, `TURN_DECIDE_TIMEOUT_S=120` (replies with a 2,000-token
+- **Clock**: the turn clock, 2.4 game seconds a turn, `TURN_DECIDE_TIMEOUT_S=120` (kept from the 2,000-token budget until the deploy agent's round times support less; replies with a 2,000-token
   thinking budget take 40-60 s at 40-50 tokens/s; a later reply is dropped). **To review** against the measured
   latency on the pods.
 - **What agents see**: the human-parity prompt and observation (`PROMPT_BASELINE=new`, no prompted personalities,

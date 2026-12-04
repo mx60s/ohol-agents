@@ -23,10 +23,11 @@ test("the study's settings files: mixed and control differ only in the arm switc
   assert.ok(d.compared > 150);
 });
 
-test("the shared settings are the study's: 2,000-token thinking in 4,000, six founders together, no new Eves, no regeneration, study genome", () => {
+test("the shared settings are the study's: 600-token thinking in 4,000, six founders together, no new Eves, no regeneration, study genome", () => {
   const e = effective([files.shared, files.mixed]) as any;
   const c = e.config;
-  assert.deepEqual([c.llmReasoningStyle, c.llmReasoningCap, c.llmReasoningMaxTokens, c.llmDecisionMaxTokens], ["vllm", true, 2000, 4000]);
+  assert.deepEqual([c.llmReasoningStyle, c.llmReasoningCap, c.llmReasoningMaxTokens, c.llmDecisionMaxTokens, c.llmMaxTokens], ["vllm", true, 600, 4000, 4000]);
+  assert.equal(c.promptThinkingLimit, false);
   assert.deepEqual([c.initialEves, c.noNewEves, c.turnClock, c.promptBaseline, c.personalities], [6, true, true, "new", []]);
   assert.equal(c.studyArm, "mixed");
   assert.equal(c.genome.model, "study");
@@ -131,6 +132,28 @@ test("a run's recorded settings (settings.json): commit, server binary digest, t
     assert.ok(paths.includes("env.MAX_LIVES"), JSON.stringify(paths));
     assert.ok(paths.includes("effective.server.maxPlayers"));
     assert.ok(d.allowed.some((x) => x.path === "env.STUDY_ARM") === false && !paths.includes("env.STUDY_ARM"), "the arm switch may differ");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the thinking-limit line: off by default; on, one factual line from the budget, identical in both arms", async () => {
+  const { systemPromptFor, thinkingLimitLine } = await import("../agent/prompt.ts");
+  const dir = mkdtempSync(path.join(tmpdir(), "study-"));
+  try {
+    const off = [effective([files.shared, files.mixed]), effective([files.shared, files.control])].map((e: any) => systemPromptFor(e.config));
+    assert.equal(off[0], off[1]);
+    assert.doesNotMatch(off[0], /thinking before each reply/);
+    const shared = path.join(dir, "shared.env");
+    writeFileSync(shared, readFileSync(files.shared, "utf8").replace("PROMPT_THINKING_LIMIT=0", "PROMPT_THINKING_LIMIT=1"));
+    const on = [effective([shared, files.mixed]), effective([shared, files.control])].map((e: any) => systemPromptFor(e.config));
+    assert.equal(on[0], on[1], "both arms get identical text");
+    assert.equal(thinkingLimitLine(600), "Your thinking before each reply is limited to 600 tokens.");
+    assert.ok(on[0].endsWith("\n\nYour thinking before each reply is limited to 600 tokens."));
+    assert.equal(on[0], `${off[0]}\n\n${thinkingLimitLine(600)}`, "only the line is added");
+    assert.deepEqual(diffArms(shared, files.mixed, files.control).unexpected, []);
+    writeFileSync(shared, readFileSync(files.shared, "utf8").replace("LLM_MAX_TOKENS=4000", "LLM_MAX_TOKENS=2000"));
+    assert.ok(diffArms(shared, files.mixed, files.control).inconsistent.some((x) => /LLM_MAX_TOKENS/.test(x)));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

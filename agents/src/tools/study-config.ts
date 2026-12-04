@@ -113,6 +113,8 @@ export function consistency(e: any): string[] {
   eq("EARLY_MAX_GENERATIONS vs server mtsEarlyMaxGenerations", c.earlyMaxGenerations, sv.mtsEarlyMaxGenerations ?? 5);
   eq("FOUNDER_GRACE_YEARS x 60 vs server mtsEveBirthCooldownSeconds", Math.round((c.founderGraceYears ?? 0) * 60), sv.mtsEveBirthCooldownSeconds ?? 0);
   eq("TURN_CLOCK vs server mtsTurnClock", c.turnClock ? 1 : 0, sv.mtsTurnClock ?? 0);
+  // every reply path gets the same total: the decision (LLM_DECISION_MAX_TOKENS) and its out-of-tokens retry (LLM_MAX_TOKENS)
+  if (c.llmReasoningCap) eq("LLM_MAX_TOKENS (the retry's total) vs LLM_DECISION_MAX_TOKENS", c.llmMaxTokens, c.llmDecisionMaxTokens);
   eq("TIME_SCALE vs server timeScale", c.timeScale, sv.timeScale ?? 1);
   if (sv.mtsNewPlayerFoodBonus === "1") eq("FOOD_BONUS_S vs server newPlayerFoodDecrementSecondsBonus", c.foodBonusS, sv.newPlayerFoodDecrementSecondsBonus);
   if ((c.founderGraceYears ?? 0) > 0 && sv.mtsNoCooldownBypass !== "1") out.push("FOUNDER_GRACE_YEARS needs server mtsNoCooldownBypass=1 (else a mother on cooldown still gets the baby)");

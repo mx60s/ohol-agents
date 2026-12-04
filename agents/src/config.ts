@@ -368,6 +368,11 @@ export const config = {
    * LLM_DECISION_MAX_TOKENS in total so the visible JSON isn't truncated
    */
   llmReasoningCap: env.LLM_REASONING_CAP !== "0",
+  /**
+   * PROMPT_THINKING_LIMIT=1: the system prompt ends with one line telling the agent its thinking budget
+   * (agent/prompt.ts thinkingLimitLine, built from LLM_REASONING_MAX_TOKENS). Default 0: no line.
+   */
+  promptThinkingLimit: env.PROMPT_THINKING_LIMIT === "1",
   /** reasoning-token budget per decision (OpenRouter reasoning.max_tokens); 0 = use effort "low" */
   llmReasoningMaxTokens: num("LLM_REASONING_MAX_TOKENS", 300),
   /** total max_tokens for an agent decision when LLM_REASONING_CAP=1 (reasoning + visible reply) */
