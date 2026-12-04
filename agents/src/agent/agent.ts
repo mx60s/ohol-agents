@@ -787,8 +787,9 @@ export class Agent implements TurnAgent<TurnPlan> {
     if (this.cfg.testerGoals?.length) this.logIssue(parseIssue(reply));
     // "forget" first (so a full list can take a new entry without losing the oldest), then "remember"
     const madeAt = d.obsWorldT ?? this.world?.now() ?? Date.now();
-    const forget = parseForget(reply);
-    if (forget != null) {
+    // several numbers: the highest first, so each still names the memory as it was listed
+    const forgets = parseForget(reply).sort((x, y) => (typeof x === "number" && typeof y === "number" ? y - x : typeof x === "number" ? -1 : typeof y === "number" ? 1 : 0));
+    for (const forget of forgets) {
       const label = typeof forget === "number" ? `forget ${forget}` : `forget "${forget}"`;
       const r = this.kept.forget(forget);
       const result = r.ok ? `you let go of "${r.text}"` : r.error;

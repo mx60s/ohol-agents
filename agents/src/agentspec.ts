@@ -330,7 +330,7 @@ function cleanReply(v: Record<string, unknown>, steps: Action[]): AgentSpecExamp
   const remember = cleanText(v.remember, REMEMBER_CHARS);
   if (remember) out.remember = remember;
   const forget = parseForget(v);
-  if (forget != null) out.forget = String(forget);
+  if (forget.length) out.forget = forget.join(", ");
   const plain = steps.map((a) => Object.fromEntries(Object.entries(a).filter(([, x]) => x !== undefined)) as Record<string, unknown>);
   if (plain.length === 1 && !Array.isArray(v.actions)) out.action = plain[0];
   else out.actions = plain;

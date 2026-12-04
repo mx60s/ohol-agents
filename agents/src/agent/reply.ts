@@ -99,17 +99,26 @@ export function parseRemember(reply: Record<string, unknown>): string {
   return cleanText(reply.remember, REMEMBER_CHARS);
 }
 
+/** "forget" values that mean "nothing to forget" (the shakedown's Qwen3-32B sent 0 in 154 of 692 replies) */
+const FORGET_NONE = /^(none|nothing|no|n\/?a|null|-+|no memory|nothing to forget)$/i;
+
 /**
- * The reply's optional "forget": the number of a memory as listed (3, "3", "#3", "3.")
- * or its exact text; null when absent or empty.
+ * The reply's optional "forget": the memories to let go, each the number of a memory as listed
+ * (3, "3", "#3", "3.") or its exact text; a list of those for several. [] = nothing to forget: absent,
+ * null, false, "", [], 0 or any number below 1, "0", "none" and the like.
  */
-export function parseForget(reply: Record<string, unknown>): number | string | null {
+export function parseForget(reply: Record<string, unknown>): (number | string)[] {
+  const one = (v: unknown): (number | string)[] => {
+    if (typeof v === "number") return Number.isFinite(v) && v >= 1 ? [v] : [];
+    if (typeof v !== "string") return [];
+    const m = /^\s*#?\s*(\d{1,4})\s*\.?\s*$/.exec(v);
+    if (m) return Number(m[1]) >= 1 ? [Number(m[1])] : [];
+    const t = cleanText(v, REMEMBER_CHARS);
+    return t && !FORGET_NONE.test(t) ? [t] : [];
+  };
   const v = reply.forget;
-  if (typeof v === "number") return Number.isFinite(v) ? v : null;
-  if (typeof v !== "string") return null;
-  const m = /^\s*#?\s*(\d{1,4})\s*\.?\s*$/.exec(v);
-  if (m) return Number(m[1]);
-  return cleanText(v, REMEMBER_CHARS) || null;
+  const out = Array.isArray(v) ? v.flatMap(one) : one(v);
+  return [...new Set(out)];
 }
 
 const FORMAT = `Reply with one JSON object like {"thought":"...","action":{"type":"go","x":3,"y":4}}`;
