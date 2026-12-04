@@ -186,7 +186,7 @@ export class AlertRouter {
 
   /** one notice per day that immediate alerts are being held back */
   private async suppressedNotice(why: string, now: number) {
-    if (now - this.st.lastSuppressedAt < DAY) return;
+    if (this.st.lastSuppressedAt && now - this.st.lastSuppressedAt < DAY) return;
     this.st.lastSuppressedAt = now;
     this.save();
     const m = {
@@ -205,7 +205,7 @@ export class AlertRouter {
   async fault(err: string) {
     const now = this.now();
     this.log.write({ kind: "monitor-fault", error: err.slice(0, 500) });
-    if (now - this.st.lastFaultAt < DAY) return;
+    if (this.st.lastFaultAt && now - this.st.lastFaultAt < DAY) return;
     this.st.lastFaultAt = now;
     this.save();
     await this.mail
