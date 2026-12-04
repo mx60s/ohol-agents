@@ -842,8 +842,11 @@ export class Director {
       const starving = a.food != null && a.age != null && a.age >= 3 && a.food <= 2;
       if (starving) flags.push({ text: `starving (food ${a.food}/${a.foodCapacity})`, score: 3 });
       const p = a.playerId != null ? st.players.find((x) => x.id === a.playerId) : undefined;
-      const wounded = !!p?.dying || /\bwound/i.test(a.held ?? "");
-      if (wounded) flags.push({ text: p?.dying ? "wounded and bleeding out" : "wounded", score: 4 });
+      // dying of a sickness (DY isSick) is not a wound
+      const bleeding = !!p?.dying && !p.dyingSick;
+      const wounded = bleeding || /\bwound/i.test(a.held ?? "");
+      if (wounded) flags.push({ text: bleeding ? "wounded and bleeding out" : "wounded", score: 4 });
+      else if (p?.dying) flags.push({ text: "very sick", score: 4 });
       // elders, founders and the oldest of a family: their danger or death changes the world
       const surname = familyOf(a, st.agents);
       const fam = /^line of #|^unknown$/.test(surname) ? "their family" : `the ${cleanPhrase(surname, 30)} family`;

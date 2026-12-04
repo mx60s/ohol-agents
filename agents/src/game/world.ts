@@ -61,6 +61,8 @@ export interface Player {
   name: string | null;
   female: boolean | null;
   dying: boolean;
+  /** dying of a sickness (DY isSick), not bleeding from a wound */
+  dyingSick?: boolean;
   lastSeen: number;
   ancestors: number[]; // mother first
   eveId: number | null;
@@ -778,13 +780,19 @@ export class World {
       case "DY":
         for (const id of m.ids) {
           const p = this.players.get(id);
-          if (p) p.dying = true;
+          if (p) {
+            p.dying = true;
+            p.dyingSick = !!m.sick?.includes(id);
+          }
         }
         break;
       case "HE":
         for (const id of m.ids) {
           const p = this.players.get(id);
-          if (p) p.dying = false;
+          if (p) {
+            p.dying = false;
+            p.dyingSick = false;
+          }
         }
         break;
       case "GV":

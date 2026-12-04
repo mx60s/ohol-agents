@@ -163,6 +163,7 @@ function normPlayer(v: unknown): PlayerView | null {
     held: strOrNull(v.held),
     agentId: strOrNull(v.agentId),
     dying: v.dying === true,
+    dyingSick: v.dyingSick === true,
     condition: normCondition(v.condition),
     homesick: v.homesick === true,
     moving: v.moving === true,

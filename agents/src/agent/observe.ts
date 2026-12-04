@@ -690,6 +690,7 @@ export function conditionLine(w: World, gd: GameData, me: Player, clock: TurnClo
     const dying = me.dying ? ` You are bleeding: you die within ~${turnsText(WOUND_DEATH_SECONDS, clock).replace("about ", "")} unless someone${heal}; another wound halves the time left.` : "";
     return `You are WOUNDED: ${name}${from}. A wound fills your hands; it can't be dropped or eaten.${dying}`;
   }
+  if (me.dying && me.dyingSick) return "You are very SICK and may die of it.";
   if (me.dying) return `You are DYING unless someone heals you (within ~${turnsText(WOUND_DEATH_SECONDS, clock).replace("about ", "")}).`;
   return null;
 }
@@ -702,7 +703,7 @@ function othersCondition(gd: GameData, p: Player): string {
     return `, WOUNDED (${gd.name(p.held.id)}; hands taken${h.length ? `; treated only by ${h.slice(0, 3).map(withArticle).join(" or ")}` : ""})${p.dying ? ", bleeding" : ""}`;
   }
   if (c?.kind === "sickness") return `, SICK (${gd.name(p.held.id)}; hands taken)`;
-  return p.dying ? ", DYING" : "";
+  return p.dying ? (p.dyingSick ? ", SICK" : ", DYING") : "";
 }
 
 function dist(a: [number, number], b: [number, number]) {

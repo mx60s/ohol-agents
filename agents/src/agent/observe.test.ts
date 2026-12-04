@@ -1012,3 +1012,19 @@ test("no cursing: the prompt mentions neither cursing nor forgiving (zz-no-curse
   assert.doesNotMatch(p, /CURSE|FORGIVE/);
   assert.match(p, /"I TRUST YOU", "I DISTRUST YOU": recorded against the nearest person\./);
 });
+
+test("dying of a sickness (DY isSick) is not shown as bleeding or a wound", async () => {
+  const { parseMessage } = await import("../protocol/messages.ts");
+  assert.deepEqual(parseMessage({ type: "DY", lines: ["1 1", "2", "3 0"] } as any), { type: "DY", ids: [1, 2, 3], sick: [1] });
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
+  g.addPlayer({ id: 2, x: 2, y: 0, age: 30, held: 0, female: false });
+  g.addPlayer({ id: 3, x: 3, y: 0, age: 30, held: 0, female: false });
+  g.start();
+  g.world.handle({ type: "DY", ids: [1, 2, 3], sick: [1, 2] });
+  const obs = buildObservation(g.world, gd, { recipeHints: true, history: [], pastLifeNotes: [], goal: null, clock });
+  assert.match(obs, /You are very SICK and may die of it\./);
+  assert.doesNotMatch(obs, /You are DYING|bleeding/);
+  assert.match(obs, /#2 .*, SICK/);
+  assert.match(obs, /#3 .*, DYING/);
+});

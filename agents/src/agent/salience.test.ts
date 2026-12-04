@@ -258,7 +258,7 @@ test("someone starting an attack on you (PJ, sent only to the target) is urgent;
   const w = g.world;
   w.handle({ type: "PU", updates: [(g as any).pu(g.players.get(4)!)] });
   const seen = new Map<number, number>();
-  assert.deepEqual(posseEvent(w, gd, 4, 1, seen, 3, 9), { reason: "#4 is coming to kill you (holding a Knife)", urgent: true, t: 9 });
+  assert.deepEqual(posseEvent(w, gd, 4, 1, seen, 3, 9), { reason: "#4 is coming to kill you (holding a Knife)", urgent: true, t: 9, key: "posse:4" });
   assert.equal(posseEvent(w, gd, 4, 1, seen, 3, 9), null, "the same round");
   assert.deepEqual(posseEvent(w, gd, 4, 0, seen, 4, 9), { reason: "#4 is no longer coming at you", urgent: false, t: 9 });
   assert.equal(posseEvent(w, gd, 4, 0, seen, 5, 9), null, "nothing to end");
@@ -332,4 +332,88 @@ test("a dangerous animal coming close ends the rest of an action list, and the n
   await A.turn();
   assert.match(seen[1], /- just now: \(not done: use \(4, 0\), drop\) -> skipped because something happened: a wolf is 4 tiles away to the west, at \(-3, 1\); ran step 1 of 3/);
   assert.match(seen[1], /== JUST HAPPENED ==\n- a wolf is 4 tiles away to the west, at \(-3, 1\)/);
+});
+
+/** an agent on a FakeGame whose walks take time, a Hungry Grizzly Bear (chases people) 3 tiles west, told to walk east */
+function chased() {
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
+  g.setTile(-3, 0, gd.idByName("Hungry Grizzly Bear")!);
+  g.food = 15;
+  g.start();
+  g.walkMsPerTile = g.world.walkMs(1);
+  const llm = {
+    overBudget: false,
+    chat: async () => ({ text: '{"action":{"type":"go","x":10,"y":0}}', promptTokens: 0, completionTokens: 0, costUsd: 0, latencyMs: 1, model: "m", finishReason: "stop" }) as LlmResult,
+  } as unknown as Llm;
+  const log = { emitEvent: () => {}, write: () => {} } as unknown as EventLog;
+  const cfg = { runId: "t", recipeHints: false, llmModel: "m", llmReasoningCap: false, decisionIntervalMs: 0, babyDecisionIntervalMs: 0, babyIdleMaxMs: 400, decisionCycleMs: 0, memoryMode: "per-life", actionListMax: 4, dangerAlertTiles: 5, dangerAlertCooldownRounds: 5 };
+  const A = new Agent("a1", cfg as unknown as Config, gd, llm, log) as unknown as Record<string, any>;
+  A.world = g.world;
+  A.conn = { closed: false, close() {} };
+  A.body = new Body(g.conn, g.world, gd);
+  A.body.interrupt = () => A.urgentSinceActionStart();
+  A.sleepInterruptible = async () => {};
+  let round = 1;
+  A.round = () => round;
+  A.checkWorld(g.world); // the bear is seen (and the agent warned) before it decides
+  // every 150 ms a new round of the run: a chaser within its jump is alerted again each round
+  const tick = (each: (n: number) => void) => {
+    let n = 0;
+    const t = setInterval(() => {
+      round++;
+      each(++n);
+      A.checkWorld(g.world);
+    }, 150);
+    return () => clearInterval(t);
+  };
+  return { g, A, tick };
+}
+
+test("a chasing animal the agent already knew of, no closer than at the start: its repeat alerts don't stop the walk (a full leg away), but show next turn", async () => {
+  const { g, A, tick } = chased();
+  const stop = tick(() => {});
+  try {
+    await A.turn();
+  } finally {
+    stop();
+  }
+  const lines = A.history.map((h: { action: string; result: string }) => `${h.action} -> ${h.result}`);
+  assert.equal(lines.length, 1, lines.join("\n"));
+  assert.match(lines[0], /^go \(10, 0\) -> arrived \(your path passed within 4 tiles of a Hungry Grizzly Bear/);
+  assert.equal(g.moves.length, 1, `one leg, never stopped: ${g.moves.join(" | ")}`);
+  assert.ok(A.pending.filter((p: { reason: string }) => /hungry grizzly bear is 3 tiles away/.test(p.reason)).length >= 2, "the repeats are still there for JUST HAPPENED");
+});
+
+test("the same animal coming closer than at the start does stop the walk", async () => {
+  const { g, A, tick } = chased();
+  const BEAR = gd.idByName("Hungry Grizzly Bear")!;
+  const stop = tick((n) => {
+    if (n !== 2) return;
+    g.setTile(-3, 0, 0);
+    g.setTile(-1, 0, BEAR);
+    g.world.handle((g as any).mx(-3, 0));
+    g.world.handle((g as any).mx(-1, 0));
+  });
+  try {
+    await A.turn();
+  } finally {
+    stop();
+  }
+  const lines = A.history.map((h: { action: string; result: string }) => `${h.action} -> ${h.result}`);
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /^go \(10, 0\) -> stopped walking at \(\d+,0\): a hungry grizzly bear is 1 tile away to the west, at \(-1, 0\) \(your path passed/);
+  assert.equal(g.moves.length, 2, "the walk was replaced by a one-tile stop");
+});
+
+test("other repeating urgent events can't pin an agent either: a baby crying again or the same attacker again stops nothing known at the start; a new one does", () => {
+  const { A } = chased();
+  A.noteSalient({ reason: 'your baby #2 says "F" (hungry; holding it nurses it)', urgent: true, t: 1, key: "cry:2" });
+  A.noteSalient({ reason: "#4 is coming to kill you", urgent: true, t: 1, key: "posse:4" });
+  A.startAction();
+  assert.equal(A.interrupts({ reason: "again", urgent: true, t: 2, key: "cry:2" }), false);
+  assert.equal(A.interrupts({ reason: "again", urgent: true, t: 2, key: "posse:4" }), false);
+  assert.equal(A.interrupts({ reason: "another baby", urgent: true, t: 2, key: "cry:3" }), true);
+  assert.equal(A.interrupts({ reason: "a new attacker", urgent: true, t: 2, key: "posse:5" }), true);
+  assert.equal(A.interrupts({ reason: "you are STARVING", urgent: true, t: 2 }), true, "events without a key always stop");
 });

@@ -551,8 +551,8 @@ function Following(p: FollowingProps) {
             </div>
             {!dead && (player?.condition || player?.dying) && (
               <div className="condition ugc">
-                ⚠ {player?.condition ? `${player.condition.kind === "sickness" ? "Sick" : "Wounded"}: ${player.condition.name}` : "Wounded"}
-                {player?.dying ? " · bleeding" : ""}
+                ⚠ {player?.condition ? `${player.condition.kind === "sickness" ? "Sick" : "Wounded"}: ${player.condition.name}` : player?.dyingSick ? "Sick" : "Wounded"}
+                {player?.dying && !player?.dyingSick ? " · bleeding" : ""}
               </div>
             )}
             {!dead && player?.homesick && <div className="condition homesick">🏠 Homesick: outside their family's homeland</div>}

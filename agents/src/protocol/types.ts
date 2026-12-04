@@ -164,7 +164,8 @@ export type ServerMessage =
   | { type: "HX"; heat: HeatChange }
   | { type: "LN"; lineages: Lineage[] }
   | { type: "NM"; names: PlayerName[] }
-  | { type: "DY"; ids: number[] }
+  /** dying players; `sick`: those of them dying of a sickness, not a wound (the server's isSick flag) */
+  | { type: "DY"; ids: number[]; sick?: number[] }
   | { type: "HE"; ids: number[] }
   | { type: "BW"; ids: number[] }
   | { type: "PE"; emotes: Emote[] }

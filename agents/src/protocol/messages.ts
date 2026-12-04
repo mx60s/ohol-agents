@@ -278,8 +278,10 @@ function parseInner(raw: RawMessage): ServerMessage {
       return { type: "LN", lineages: lines.map(parseLineage) };
     case "NM":
       return { type: "NM", names: lines.map(parsePlayerName) };
-    case "DY": // "p_id [isSick]" per line; we only keep the id
-      return { type: "DY", ids: lines.map((l) => int(l.trim().split(/\s+/)[0])) };
+    case "DY": { // "p_id [isSick]" per line: dying from a wound, or (isSick 1) from a sickness
+      const rows = lines.map((l) => l.trim().split(/\s+/)).filter((f) => f[0]);
+      return { type: "DY", ids: rows.map((f) => int(f[0])), sick: rows.filter((f) => f[1] === "1").map((f) => int(f[0])) };
+    }
     case "HE":
       return { type: "HE", ids: lines.map((l) => int(l.trim())) };
     case "BW":

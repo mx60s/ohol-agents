@@ -12,6 +12,14 @@ export interface Salient {
   /** urgent = worth abandoning a walk/craft for */
   urgent: boolean;
   t: number;
+  /**
+   * What the event is about, for events that can repeat ("danger:wolf", "cry:7", "posse:4"): a repeat of something the
+   * agent already knew of when its action started does not stop that action (Agent.interrupts), unless it got closer
+   * (`d`). It is still shown under JUST HAPPENED.
+   */
+  key?: string;
+  /** distance in tiles (danger events), to tell a repeat that came closer */
+  d?: number;
 }
 
 export interface BodySnapshot {
@@ -92,7 +100,7 @@ export function posseEvent(w: World, gd: GameData, killerId: number, targetId: n
     last.set(killerId, round);
     const k = w.players.get(killerId);
     const weapon = k && k.held.id > 0 ? ` (holding ${withArticle(gd.name(k.held.id))})` : "";
-    return { reason: `${ref(killerId)} is coming to kill you${weapon}`, urgent: true, t: now };
+    return { reason: `${ref(killerId)} is coming to kill you${weapon}`, urgent: true, t: now, key: `posse:${killerId}` };
   }
   if (targetId === 0 && last.has(killerId)) {
     last.delete(killerId);
@@ -161,7 +169,7 @@ export function speechEvent(w: World, h: Heard, now = Date.now(), ref: PersonRef
   const spBaby = sp ? w.currentAge(sp) < BABY_AGE : false;
   const mine = !!sp && sp.ancestors[0] === me.id;
   if (spBaby && isHungryBabyCry(h.text)) {
-    if (mine) return { reason: `your baby #${sp!.id} says "${h.text}" (hungry; holding it nurses it)`, urgent: true, t: now };
+    if (mine) return { reason: `your baby #${sp!.id} says "${h.text}" (hungry; holding it nurses it)`, urgent: true, t: now, key: `cry:${sp!.id}` };
     if (!iAmBaby && d <= HEAR_RADIUS) return { reason: `${babyRef(ref, h.speakerId)} says "${h.text}" (hungry) ${d} tiles away`, urgent: false, t: now };
     return null;
   }
@@ -234,7 +242,7 @@ export function dangerEvents(w: World, gd: GameData, alerts: DangerAlerts, round
     if (!due) continue;
     alerts.set(kind, { round, d: n.d });
     const where = n.d === 0 ? "right here" : `${n.d} tile${n.d === 1 ? "" : "s"} away to the ${COMPASS[compass(n.x - mx, n.y - my)]}`;
-    out.push({ reason: `${/^[aeiou]/.test(kind) ? "an" : "a"} ${kind} is ${where}, at (${n.x}, ${n.y})`, urgent: true, t: now });
+    out.push({ reason: `${/^[aeiou]/.test(kind) ? "an" : "a"} ${kind} is ${where}, at (${n.x}, ${n.y})`, urgent: true, t: now, key: `danger:${kind}`, d: n.d });
   }
   return out;
 }

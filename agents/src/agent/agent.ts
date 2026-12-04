@@ -265,6 +265,10 @@ export class Agent implements TurnAgent<TurnPlan> {
   private woundsSeen = new Map<number, number>();
   /** when the current action started; urgent events after this interrupt walks/crafts */
   private actionStartedAt = Infinity;
+  /** repeatable events (Salient.key) the agent knew of when the current action started: key -> distance then */
+  private knownAtStart = new Map<string, number | null>();
+  /** repeatable events seen this life: key -> the round and distance of the latest */
+  private keysSeen = new Map<string, { round: number; d: number | null }>();
   /** tiles and people as the model last saw them (built with the observation) */
   private seen: Seen | null = null;
   /** counts lives (logins); the turn coordinator ignores work left over from an earlier one */
@@ -464,6 +468,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.knownKids = new Set();
     this.dangerAlerts = new Map();
     this.posseSeen = new Map();
+    this.keysSeen = new Map();
     this.woundsSeen = new Map();
     const conn = new Connection({ host: this.cfg.oholHost, port: this.cfg.oholPort, email: this.email });
     conn.on("message", (raw) => {
@@ -628,6 +633,7 @@ export class Agent implements TurnAgent<TurnPlan> {
   /** Queue a salient event; it wakes an idle agent (the minimum interval still applies). */
   noteSalient(s: Salient | null | undefined) {
     if (!s) return;
+    if (s.key) this.keysSeen.set(s.key, { round: this.round(), d: s.d ?? null });
     this.pending.push(s);
     if (this.pending.length > 12) this.pending.shift();
     this.poke();
@@ -659,8 +665,29 @@ export class Agent implements TurnAgent<TurnPlan> {
     return this.hooks.turns?.n?.() ?? Math.floor(Date.now() / Math.max(1, this.cfg.decisionCycleMs || 8000));
   }
 
+  /**
+   * Mark the start of an action: the repeatable events (Salient.key) seen in the last 3 rounds are "known" for it. A
+   * repeat of one of them stops the action only if it came closer than it was then; a new one always does.
+   */
+  private startAction(): number {
+    const r = this.round();
+    this.knownAtStart = new Map([...this.keysSeen].filter(([, v]) => v.round >= r - 3).map(([k, v]) => [k, v.d]));
+    return (this.actionStartedAt = Date.now());
+  }
+
+  /**
+   * Does this event stop the current action (a walk, the rest of an action list)? Any event without a key does; a
+   * repeat of something known at the action's start (a chasing animal re-alerted every round, a baby crying again, the
+   * same attacker) does only when it is closer than it was then. A repeat is still shown under JUST HAPPENED.
+   */
+  private interrupts(p: Salient): boolean {
+    if (!p.key || !this.knownAtStart.has(p.key)) return true;
+    const was = this.knownAtStart.get(p.key);
+    return p.d != null && was != null && p.d < was;
+  }
+
   private urgentSinceActionStart(): string | null {
-    const u = this.pending.find((p) => p.urgent && p.t >= this.actionStartedAt);
+    const u = this.pending.find((p) => p.urgent && p.t >= this.actionStartedAt && this.interrupts(p));
     return u ? u.reason : null;
   }
 
@@ -927,7 +954,7 @@ export class Agent implements TurnAgent<TurnPlan> {
       const desc = describeAction(action);
       this.lastAction = desc;
       const before = this.actionContext();
-      const startedAt = (this.actionStartedAt = Date.now());
+      const startedAt = this.startAction();
       let result: string;
       try {
         const stale = this.seen ? staleness(this.world!, this.gd, this.seen, action, i === 0) : null;
@@ -948,7 +975,7 @@ export class Agent implements TurnAgent<TurnPlan> {
       if (pendingSay && i >= pendingSay.after) await sayDeferred();
       if (i === n - 1 || !this.alive) break;
       const rest = steps.slice(i + 1).map(describeAction).join(", ");
-      const event = this.pending.find((p) => p.t >= listStart);
+      const event = this.pending.find((p) => p.t >= listStart && this.interrupts(p));
       const failed = stepFailed(result) && action.type !== "search";
       const why = failed ? `step ${i + 1} (${desc}) didn't work: ${shortResult(result)}` : event ? `something happened: ${event.reason}` : null;
       if (why) {

@@ -112,7 +112,9 @@ Check these perception limits first when agents play badly. Settings are env var
   `DANGER_ALERT_COOLDOWN_ROUNDS` (5) rounds unless it comes 2 tiles closer, and every round for an animal that
   chases people within its jump. Farther animals are only on the DANGER line. Urgent too: your own wound or
   sickness appearing, someone starting an attack on you (PJ), and a fight or a wound within 5 tiles (non-urgent
-  farther out). If agents keep resending the same action near a stationary animal, raise the cooldown; if
+  farther out). A repeat of one of these that the agent already knew of when its action started (same animal,
+  same crying baby, same attacker) does not stop the action unless the animal came closer; it still shows under
+  JUST HAPPENED. If agents keep resending the same action near a stationary animal, raise the cooldown; if
   they walk into animals, check the radius.
 - **A stopped action list** is reported on the next turn as one line in the recent actions: what was not
   done, why (the event, or the failed step and its result) and how many steps ran.

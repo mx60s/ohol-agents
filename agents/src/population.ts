@@ -1058,7 +1058,7 @@ export class Population implements SpeechSink {
       const pf = this.extras.lives?.playerFields(p.id) ?? { lifeId: null, lineageId: null, flower: null };
       players.set(p.id, {
         id: p.id, x: w.posOf(p)[0], y: w.posOf(p)[1], age: Math.round(w.currentAge(p) * 10) / 10, female: p.female,
-        name: p.name ?? w.names.get(p.id) ?? null, held, agentId: agentsByPlayer.get(p.id) ?? null, dying: p.dying, condition,
+        name: p.name ?? w.names.get(p.id) ?? null, held, agentId: agentsByPlayer.get(p.id) ?? null, dying: p.dying, dyingSick: !!p.dyingSick, condition,
         moving: w.isWalking(p), displayId: p.displayId,
         ...pf,
         personality: personalityOf(pf.lineageId),

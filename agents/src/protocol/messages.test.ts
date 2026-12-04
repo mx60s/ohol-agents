@@ -150,7 +150,7 @@ test("PO, DY, HE, BW parse id lists", () => {
   assert.deepEqual(po, { type: "PO", ids: [1, 22, 333] });
   // DY lines may carry an optional isSick flag; only the id is kept
   const dy = parseMessage(raw("DY", ["4 1", "5"]));
-  assert.deepEqual(dy, { type: "DY", ids: [4, 5] });
+  assert.deepEqual(dy, { type: "DY", ids: [4, 5], sick: [4] }, "isSick kept");
   const he = parseMessage(raw("HE", ["4", "5"]));
   assert.deepEqual(he, { type: "HE", ids: [4, 5] });
   const bw = parseMessage(raw("BW", ["6"]));
