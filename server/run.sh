@@ -66,6 +66,15 @@ while IFS='=' read -r key value; do
   echo "setting override: $name=$value"
 done < <(env | grep '^OHOL_SETTING_' || true)
 
+# Periodic placement on without our placement list would run the stock one
+# (Dark Nosaj with a false apocalypse message, Cluestones): refuse to start.
+pp="$(tr -d '[:space:]' < settings/allowPeriodicPlacements.ini 2>/dev/null || true)"
+if [ "${pp:-0}" != 0 ] && [ ! -f "$HERE/contentSettings/periodicPlacements.ini" ]; then
+  echo "run.sh: allowPeriodicPlacements=$pp but $HERE/contentSettings/periodicPlacements.ini is missing" >&2
+  echo "run.sh: the image or checkout lacks server/contentSettings/; refusing to start with the stock placement list" >&2
+  exit 1
+fi
+
 # The turn clock persists its game time in mtsClockGame.txt. With the turn
 # clock off the server doesn't update that file, so set it aside: switching
 # back on then starts from the normal game clock instead of jumping back.
