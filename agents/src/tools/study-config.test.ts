@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { diffArms, diffRuns, effective, parseEnvFile } from "./study-config.ts";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { writeRunSettings } from "../runsettings.ts";
 import { config } from "../config.ts";
@@ -226,10 +227,24 @@ test("launch checks: uncommitted changes, a hot-update override, or a server bui
     writeFileSync(path.join(build, "OneLife", "server", "OneLifeServer"), "#!/bin/sh\n", { mode: 0o755 });
     // the list server/build.sh writes
     const lines = spawnSync("bash", ["-c", `cd ${repo}/server/patches && for p in *.patch; do printf '%s  %s\\n' "$( (sha256sum 2>/dev/null || shasum -a 256) < "$p" | cut -d' ' -f1)" "$p"; done`], { encoding: "utf8" }).stdout;
-    writeFileSync(path.join(build, "OneLife", "server", "mtsPatches.txt"), lines + "digest x\n");
+    const bin = path.join(build, "OneLife", "server", "OneLifeServer");
+    const binSha = () => createHash("sha256").update(readFileSync(bin)).digest("hex");
+    const list = path.join(build, "OneLife", "server", "mtsPatches.txt");
     const appRoot = path.join(dir, "app");
+    // a list from before the binary digest: refused (can't tell the binary is the one built from it)
+    writeFileSync(list, lines + "digest x\n");
+    const old = run(repo, build, appRoot);
+    assert.equal(old.status, 1);
+    assert.match(old.stderr, /no binary digest/);
+    writeFileSync(list, lines + `digest x\nbinary ${binSha()}\n`);
     const ok = run(repo, build, appRoot);
     assert.equal(ok.status, 0, ok.stderr);
+    // an old binary beside a new list (a rebuild that failed after the list was written; or the binary replaced)
+    writeFileSync(bin, "#!/bin/sh\n# other build\n", { mode: 0o755 });
+    const mismatch = run(repo, build, appRoot);
+    assert.equal(mismatch.status, 1);
+    assert.match(mismatch.stderr, /digest differs/);
+    writeFileSync(list, lines + `digest x\nbinary ${binSha()}\n`);
     assert.match(ok.stdout, /^commit [0-9a-f]{40}\npatches [0-9a-f]{64}$/m);
     // a patch the binary wasn't built with
     writeFileSync(path.join(repo, "server", "patches", "c.patch"), "C\n");
@@ -266,4 +281,17 @@ test("a local .env can't reach a study world (OHOL_NO_DOTENV=1 required); malfor
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("server/build.sh removes the patch list before the build and writes it (with the binary's digest) only after make succeeds", () => {
+  const sh = readFileSync(path.join(study, "..", "..", "server", "build.sh"), "utf8");
+  const at = (needle: string) => {
+    const i = sh.indexOf(needle);
+    assert.ok(i >= 0, `build.sh has ${needle}`);
+    return i;
+  };
+  const rm = at('rm -f "$LIST"'), make = at('make -j"$JOBS"'), check = at("[ -x OneLifeServer ]"), write = at('mv "$LIST.tmp" "$LIST"');
+  assert.ok(rm < make && make < check && check < write, "list removed, then make, then the binary checked, then the list written");
+  assert.match(sh, /echo "binary \$\(filesha OneLifeServer\)"/);
+  assert.match(sh, /^set -euo pipefail$/m, "a failed make stops the script before the list is written");
 });

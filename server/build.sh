@@ -54,14 +54,23 @@ for p in "$HERE"/patches/*.patch; do
 done
 
 # the patches this binary is built with, for the study launch check (deploy/study/run-world.sh): one line per
-# patch (sha256, name) and a digest of them all; run.sh links it into the run dir with the binary
-( cd "$HERE/patches" && for p in *.patch; do printf '%s  %s\n' "$( (sha256sum "$p" 2>/dev/null || shasum -a 256 "$p") | cut -d' ' -f1)" "$p"; done ) > "$BUILD/OneLife/server/mtsPatches.txt"
-echo "digest $( (sha256sum "$BUILD/OneLife/server/mtsPatches.txt" 2>/dev/null || shasum -a 256 "$BUILD/OneLife/server/mtsPatches.txt") | cut -d' ' -f1)" >> "$BUILD/OneLife/server/mtsPatches.txt"
+# patch (sha256, name), a digest of them all, and the sha256 of the binary built from them ("binary <sha>");
+# run.sh links it into the run dir with the binary. The list is removed before the build and written only after
+# a successful one, so a failed build can't leave an old binary beside a new list (launch-checks.sh also checks
+# the binary's digest against the list).
+LIST="$BUILD/OneLife/server/mtsPatches.txt"
+rm -f "$LIST"
+filesha() { (sha256sum "$1" 2>/dev/null || shasum -a 256 "$1") | cut -d' ' -f1; }
+( cd "$HERE/patches" && for p in *.patch; do printf '%s  %s\n' "$(filesha "$p")" "$p"; done ) > "$BUILD/mtsPatches.pending"
 echo "== building server"
 cd "$BUILD/OneLife/server"
 cp "$HERE/tools/mtsDumpGameData.h" ./mtsDumpGameData.h
 ./configure "$PLATFORM" > /dev/null
 make -j"$JOBS" > /dev/null 2>&1 || make  # rerun serially to show errors
+[ -x OneLifeServer ] || { echo "build produced no OneLifeServer" >&2; exit 1; }
+{ cat "$BUILD/mtsPatches.pending"; echo "digest $(filesha "$BUILD/mtsPatches.pending")"; echo "binary $(filesha OneLifeServer)"; } > "$LIST.tmp"
+mv "$LIST.tmp" "$LIST"
+rm -f "$BUILD/mtsPatches.pending"
 echo "$SERVER_CODE_VERSION" > serverCodeVersionNumber.txt
 
 echo "== linking game data"

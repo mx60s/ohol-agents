@@ -90,11 +90,12 @@ function sha256File(f: string): string | null {
   }
 }
 
-function patchList(f: string): { patches: string[]; digest: string | null } | null {
+function patchList(f: string): { patches: string[]; digest: string | null; binary: string | null } | null {
   try {
     const lines = readFileSync(f, "utf8").trim().split("\n");
     const digest = lines.find((l) => l.startsWith("digest "))?.slice(7).trim() ?? null;
-    return { patches: lines.filter((l) => !l.startsWith("digest ")), digest };
+    const binary = lines.find((l) => l.startsWith("binary "))?.slice(7).trim() ?? null;
+    return { patches: lines.filter((l) => !l.startsWith("digest ") && !l.startsWith("binary ")), digest, binary };
   } catch {
     return null;
   }
