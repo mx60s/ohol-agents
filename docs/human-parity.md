@@ -70,7 +70,8 @@ nowhere. Not run live: a flight (the absolute-coordinates fix for landings, FD).
 ## Agents' advantages (left as they are)
 
 Exact coordinates, ages and distances; a larger view than the screen (17x17 things, 25x25 people; water,
-fire and food summaries within 20 tiles; recipe hints; danger line); recall of recent actions, thoughts and
+fire and food summaries within 20 tiles; recipe hints; danger line, and a danger event that stops a walk or an
+action list when a dangerous animal comes within `DANGER_ALERT_TILES`); recall of recent actions, thoughts and
 heard lines; relayed failed tries of others; fresh-grave identities shared between agents; the forage
 macro and starvation reflex. See the README "Beyond a human player" and `agents/src/agentspec.ts`.
 
@@ -105,6 +106,13 @@ Check these perception limits first when agents play badly. Settings are env var
 - **HEARD** keeps the last 10 lines of about 90 s (12 turns with the turn clock). **WHAT YOU SAW
   NEARBY** keeps about 5 turns, at most 20 lines, and at most 4 lines per person per turn (the rest are
   counted on the last line). Emotes keep one line per person per turn (the latest).
+- **Danger events.** A dangerous animal within `DANGER_ALERT_TILES` (5) stops a walk and the rest of an action
+  list ("a wolf is 4 tiles away to the east, at (4, 0)"), at most once per kind every
+  `DANGER_ALERT_COOLDOWN_TURNS` (5) turns unless it comes 2 tiles closer. Farther animals are only on the
+  DANGER line. If agents keep resending the same action near a stationary animal, raise the cooldown; if
+  they walk into animals, check the radius.
+- **A stopped action list** is reported on the next turn as one line in the recent actions: what was not
+  done, why (the event, or the failed step and its result) and how many steps ran.
 - **Other summaries:** the DANGER line lists 4 animals ("and N more"); hand-pickable food shows the 4
   largest totals and the 3 nearest spots; followers are listed up to 8; children out of sight up to 6.
 - **Dropped server messages** (no line for the agent): EX/PJ/CU

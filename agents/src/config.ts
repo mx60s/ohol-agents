@@ -458,6 +458,14 @@ export const config = {
    * action per turn. Human-UI equivalent (see README "Interventions").
    */
   actionListMax: Math.max(1, Math.floor(num("ACTION_LIST_MAX", 4))),
+  /**
+   * A dangerous animal (agent/salience.ts dangerEvents: wolf, bear, boar, snake, mosquito swarm, ...) within
+   * DANGER_ALERT_TILES (default 5; 0 = off) is an urgent event: it cuts a walk short and ends the rest of an action
+   * list. Per kind it is repeated only after DANGER_ALERT_COOLDOWN_TURNS of the agent's turns (default 5), or when that
+   * kind comes 2 tiles closer than when the agent was last warned
+   */
+  dangerAlertTiles: Math.max(0, Math.floor(num("DANGER_ALERT_TILES", 5))),
+  dangerAlertCooldownTurns: Math.max(0, Math.floor(num("DANGER_ALERT_COOLDOWN_TURNS", 5))),
   // --- turn-based clock (lockstep; docs/turn-clock.md). Needs the game server's mtsTurnClock=1.
   /** 1 = the game clock runs only in act windows the agents service opens (TurnCoordinator, turnclock.ts) */
   turnClock: env.TURN_CLOCK === "1",

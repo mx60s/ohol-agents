@@ -4,6 +4,7 @@
 // Everything else waits for the agent's normal turn.
 
 import type { World, Player, Heard } from "../game/world.ts";
+import type { GameData } from "../game/gameData.ts";
 
 export interface Salient {
   reason: string;
@@ -110,4 +111,49 @@ export function deathEvent(w: World, p: Player, now = Date.now(), ref: PersonRef
 function babyRef(ref: PersonRef, id: number): string {
   const r = ref(id);
   return r.startsWith("#") ? `baby ${r}` : r;
+}
+
+/** per kind of dangerous animal: the agent's turn and the distance when it was last warned */
+export type DangerAlerts = Map<string, { turn: number; d: number }>;
+
+const COMPASS: Record<string, string> = { N: "north", S: "south", E: "east", W: "west", NE: "north-east", NW: "north-west", SE: "south-east", SW: "south-west" };
+
+/**
+ * A dangerous animal (one that can wound: GameData.dangerRadius, from the game's deadlyDistance on animals that move:
+ * wolf, bear, boar, snake, mosquito swarm, ...) within `radius` tiles: one urgent event per kind, the nearest, e.g.
+ * "a wolf is 4 tiles away to the east, at (12, -3)". It cuts a walk short and ends the rest of an action list. Per kind,
+ * once warned it is repeated only after `cooldownTurns` of the agent's own turns, or when that kind comes at least 2
+ * tiles closer than when it was last warned (a stationary or circling animal does not interrupt every turn).
+ * `alerts` is updated in place; `turn` counts the agent's decisions this life. radius 0 = off.
+ */
+export function dangerEvents(w: World, gd: GameData, alerts: DangerAlerts, turn: number, o: { radius: number; cooldownTurns: number }, now = Date.now()): Salient[] {
+  const me = w.self;
+  if (!me || o.radius <= 0) return [];
+  const [mx, my] = w.posOf(me).map(Math.round) as [number, number];
+  const nearest = new Map<string, { d: number; x: number; y: number }>();
+  for (let dy = -o.radius; dy <= o.radius; dy++)
+    for (let dx = -o.radius; dx <= o.radius; dx++) {
+      const id = w.objAt(mx + dx, my + dy).id;
+      if (!(id > 0) || !(gd.dangerRadius(id) > 0)) continue;
+      const kind = gd.name(id).toLowerCase();
+      const d = Math.max(Math.abs(dx), Math.abs(dy));
+      const cur = nearest.get(kind);
+      if (!cur || d < cur.d) nearest.set(kind, { d, x: mx + dx, y: my + dy });
+    }
+  const out: Salient[] = [];
+  for (const [kind, n] of nearest) {
+    const prev = alerts.get(kind);
+    if (prev && turn - prev.turn < o.cooldownTurns && n.d > prev.d - 2) continue;
+    alerts.set(kind, { turn, d: n.d });
+    const where = n.d === 0 ? "right here" : `${n.d} tile${n.d === 1 ? "" : "s"} away to the ${COMPASS[compass(n.x - mx, n.y - my)]}`;
+    out.push({ reason: `${/^[aeiou]/.test(kind) ? "an" : "a"} ${kind} is ${where}, at (${n.x}, ${n.y})`, urgent: true, t: now });
+  }
+  return out;
+}
+
+/** "N", "SE", ... as observe.ts direction() names it (y grows to the north) */
+function compass(dx: number, dy: number): string {
+  const ns = Math.abs(dy) * 2 >= Math.abs(dx) ? (dy > 0 ? "N" : dy < 0 ? "S" : "") : "";
+  const ew = Math.abs(dx) * 2 >= Math.abs(dy) ? (dx > 0 ? "E" : dx < 0 ? "W" : "") : "";
+  return ns + ew;
 }

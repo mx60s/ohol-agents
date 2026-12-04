@@ -21,7 +21,7 @@ import { parseReply, parseRemember, parseForget, checkActions, sanitizeAction, t
 import { parseIssue } from "./tester.ts";
 import { cutDecision, type CutHealth } from "./thinkcut.ts";
 import { stepFailed, stepLabel, seenSnapshot, staleness, type Seen } from "./steps.ts";
-import { snapshot, bodyEvents, speechEvent, deathEvent, birthEvent, type Salient, type BodySnapshot } from "./salience.ts";
+import { snapshot, bodyEvents, speechEvent, deathEvent, birthEvent, dangerEvents, type DangerAlerts, type Salient, type BodySnapshot } from "./salience.ts";
 import { turnClock, realMs } from "./turns.ts";
 import { CraftPlanner, craftBudgetMs, runCraft } from "../game/craft.ts";
 import { search, searchSection, searchSummary, type SearchResult } from "../game/search.ts";
@@ -31,6 +31,8 @@ import type { TurnAgent, TurnLink, TurnStatus } from "../turnclock.ts";
 export { sanitizeAction, type Action };
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** a failed step's result, short enough to quote in the "not done" line (the full result is on the line above) */
+const shortResult = (r: string) => (r.length > 100 ? `${r.slice(0, 97).trimEnd()}...` : r);
 /** how long to wait for the server's FW (who follows whom) after saying "I FOLLOW ..." */
 const FOLLOW_WAIT_MS = 1500;
 /** steps whose try-that-did-nothing others nearby see (go, say, search, wait, remember and the craft macro are not) */
@@ -256,6 +258,9 @@ export class Agent implements TurnAgent<TurnPlan> {
   private pending: Salient[] = [];
   private lastSnap: BodySnapshot | null = null;
   private knownKids = new Set<number>();
+  /** dangerous animals the agent was warned about this life (salience.ts dangerEvents), and its decisions this life */
+  private dangerAlerts: DangerAlerts = new Map();
+  private decisionsThisLife = 0;
   /** when the current action started; urgent events after this interrupt walks/crafts */
   private actionStartedAt = Infinity;
   /** tiles and people as the model last saw them (built with the observation) */
@@ -453,6 +458,8 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.pending = [];
     this.lastSnap = null;
     this.knownKids = new Set();
+    this.dangerAlerts = new Map();
+    this.decisionsThisLife = 0;
     const conn = new Connection({ host: this.cfg.oholHost, port: this.cfg.oholPort, email: this.email });
     conn.on("message", (raw) => {
       try {
@@ -634,6 +641,10 @@ export class Agent implements TurnAgent<TurnPlan> {
       this.knownKids.add(p.id);
       this.noteSalient(birthEvent(w, p));
     }
+    const radius = this.cfg.dangerAlertTiles ?? 5;
+    if (radius > 0 && !w.dead) {
+      for (const e of dangerEvents(w, this.gd, this.dangerAlerts, this.decisionsThisLife, { radius, cooldownTurns: this.cfg.dangerAlertCooldownTurns ?? 5 })) this.noteSalient(e);
+    }
     if (w.dead) this.poke();
   }
 
@@ -787,6 +798,7 @@ export class Agent implements TurnAgent<TurnPlan> {
       { role: "user", content: obs + "\n\nWhat do you do next? Reply with JSON only." },
     ];
     let llmRes: LlmResult | undefined;
+    this.decisionsThisLife++;
     try {
       llmRes = await this.decide(messages, route, deadline);
     } catch (e) {
@@ -927,9 +939,11 @@ export class Agent implements TurnAgent<TurnPlan> {
       if (i === n - 1 || !this.alive) break;
       const rest = steps.slice(i + 1).map(describeAction).join(", ");
       const event = this.pending.find((p) => p.t >= listStart);
-      const why = stepFailed(result) && action.type !== "search" ? `step ${i + 1} didn't work` : event ? `something happened: ${event.reason}` : null;
+      const failed = stepFailed(result) && action.type !== "search";
+      const why = failed ? `step ${i + 1} (${desc}) didn't work: ${shortResult(result)}` : event ? `something happened: ${event.reason}` : null;
       if (why) {
-        this.record(`(not done: ${rest})`, `skipped because ${why}`);
+        // one line: what was not done, why, and which steps ran (their own results are the lines above)
+        this.record(`(not done: ${rest})`, `skipped because ${why}; ran ${i === 0 ? "step 1" : `steps 1-${i + 1}`} of ${n}`);
         break;
       }
     }

@@ -188,3 +188,80 @@ test("reasoning cap: a mild reasoning budget (300) inside 800 tokens, effort low
   await B.decide([]);
   assert.deepEqual(calls2[0].extra, { reasoning: { effort: "low" } });
 });
+
+test("dangerous animals: one urgent event per kind within the radius, saying what and where; repeated only after the cooldown or when it comes 2 tiles closer", async () => {
+  const { dangerEvents } = await import("./salience.ts");
+  const WOLF = gd.idByName("Wolf")!, BOAR = gd.idByName("Wild Boar")!, STONE = gd.idByName("Stone")!;
+  const at = (tiles: [number, number, number][]) => {
+    const g = new FakeGame(gd);
+    g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
+    for (const [x, y, id] of tiles) g.setTile(x, y, id);
+    g.start();
+    return g.world;
+  };
+  const o = { radius: 5, cooldownTurns: 5 };
+  const alerts = new Map();
+  assert.deepEqual(dangerEvents(at([[6, 0, WOLF], [1, 0, STONE]]), gd, alerts, 0, o), [], "6 tiles out: beyond the radius; a stone is no animal");
+  const e = dangerEvents(at([[4, 0, WOLF], [5, 1, WOLF], [-2, -3, BOAR]]), gd, alerts, 1, o, 1000);
+  assert.deepEqual(e.map((x) => x.reason).sort(), ["a wild boar is 3 tiles away to the south-west, at (-2, -3)", "a wolf is 4 tiles away to the east, at (4, 0)"]);
+  assert.ok(e.every((x) => x.urgent && x.t === 1000));
+  // the same wolf a turn later, a tile closer: no new event (a nearby animal must not interrupt every turn)
+  assert.deepEqual(dangerEvents(at([[3, 0, WOLF]]), gd, alerts, 2, o), []);
+  // 2 tiles closer than when the agent was warned: warned again
+  assert.deepEqual(dangerEvents(at([[0, 2, WOLF]]), gd, alerts, 3, o).map((x) => x.reason), ["a wolf is 2 tiles away to the north, at (0, 2)"]);
+  // staying there: nothing until the cooldown (5 of the agent's turns) has passed
+  assert.deepEqual(dangerEvents(at([[0, 2, WOLF]]), gd, alerts, 7, o), []);
+  assert.equal(dangerEvents(at([[0, 2, WOLF]]), gd, alerts, 8, o).length, 1);
+  assert.deepEqual(dangerEvents(at([[0, 0, WOLF]]), gd, new Map(), 0, o).map((x) => x.reason), ["a wolf is right here, at (0, 0)"]);
+  assert.deepEqual(dangerEvents(at([[1, 0, WOLF]]), gd, new Map(), 0, { ...o, radius: 0 }), [], "radius 0 = off");
+  assert.match(dangerEvents(at([[0, -1, gd.idByName("Mosquito Swarm")!]]), gd, new Map(), 0, o)[0].reason, /^a mosquito swarm is 1 tile away to the south/);
+});
+
+test("a dangerous animal coming close ends the rest of an action list, and the next turn says what was not done and why", async () => {
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
+  g.setTile(2, 0, gd.idByName("Stone")!);
+  g.setTile(4, 0, gd.idByName("Big Hard Rock")!);
+  g.food = 15;
+  g.start();
+  const replies = ['{"actions":[{"type":"use","x":2,"y":0},{"type":"use","x":4,"y":0},{"type":"drop"}]}', '{"action":{"type":"wait"}}'];
+  const seen: string[] = [];
+  const llm = {
+    overBudget: false,
+    chat: async (m: ChatMessage[]) => {
+      seen.push(String(m[m.length - 1].content));
+      return { text: replies.shift() ?? '{"action":{"type":"wait"}}', promptTokens: 0, completionTokens: 0, costUsd: 0, latencyMs: 1, model: "m", finishReason: "stop" } as LlmResult;
+    },
+  } as unknown as Llm;
+  const log = { emitEvent: () => {}, write: () => {} } as unknown as EventLog;
+  const cfg = { runId: "t", recipeHints: false, llmModel: "m", llmReasoningCap: false, decisionIntervalMs: 0, babyDecisionIntervalMs: 0, babyIdleMaxMs: 400, decisionCycleMs: 0, memoryMode: "per-life", actionListMax: 4, dangerAlertTiles: 5, dangerAlertCooldownTurns: 5 };
+  const a = new Agent("a1", cfg as unknown as Config, gd, llm, log);
+  const A = a as unknown as Record<string, any>;
+  A.world = g.world;
+  A.conn = { closed: false, close() {} };
+  A.body = new Body(g.conn, g.world, gd);
+  A.body.interrupt = () => A.urgentSinceActionStart();
+  A.sleepInterruptible = async () => {};
+  const exec = A.execute.bind(A);
+  let first = true;
+  A.execute = async (x: unknown) => {
+    const r = await exec(x);
+    if (first) {
+      first = false;
+      // a wolf comes within 4 tiles while step 1 runs (the agent stands at (1, 0) by then)
+      g.setTile(-3, 1, gd.idByName("Wolf")!);
+      g.world.handle((g as any).mx(-3, 1));
+      A.checkWorld(g.world);
+      A.checkWorld(g.world); // more server messages: no second warning
+    }
+    return r;
+  };
+  await A.turn();
+  const lines = A.history.map((h: { action: string; result: string }) => `${h.action} -> ${h.result}`);
+  assert.equal(lines.length, 2, lines.join("\n"));
+  assert.equal(lines[1], "(not done: use (4, 0), drop) -> skipped because something happened: a wolf is 4 tiles away to the west, at (-3, 1); ran step 1 of 3");
+  assert.equal(A.pending.filter((p: { reason: string }) => /wolf/.test(p.reason)).length, 1);
+  await A.turn();
+  assert.match(seen[1], /- just now: \(not done: use \(4, 0\), drop\) -> skipped because something happened: a wolf is 4 tiles away to the west, at \(-3, 1\); ran step 1 of 3/);
+  assert.match(seen[1], /== JUST HAPPENED ==\n- a wolf is 4 tiles away to the west, at \(-3, 1\)/);
+});

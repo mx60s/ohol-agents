@@ -89,7 +89,7 @@ test("actions list: a failed step stops the rest, and the skip says why", async 
   const r = results(A);
   assert.equal(r.length, 2, r.join("\n"));
   assert.match(r[0], /nothing happened/);
-  assert.match(r[1], /^\(not done: use \(4, 0\), drop\) -> skipped because step 1 didn't work/);
+  assert.equal(r[1], "(not done: use (4, 0), drop) -> skipped because step 1 (use (9, 9)) didn't work: use at (9,9): nothing happened (the tile at (9,9) is empty); ran step 1 of 3");
 });
 
 test("actions list: a salient event stops the rest", async () => {
@@ -104,7 +104,7 @@ test("actions list: a salient event stops the rest", async () => {
   await A.turn();
   const r = results(A);
   assert.equal(r.length, 2, r.join("\n"));
-  assert.match(r[1], /skipped because something happened: your baby #2 says "F"/);
+  assert.equal(r[1], '(not done: use (4, 0)) -> skipped because something happened: your baby #2 says "F" (hungry); ran step 1 of 2');
 });
 
 test("actions list: capped at ACTION_LIST_MAX; invalid later steps are not run and the model is told", async () => {
