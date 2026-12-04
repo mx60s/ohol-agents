@@ -35,9 +35,14 @@ export interface ThinkCutInfo {
   step1Ms: number;
 }
 
-const ABBREV = new Set(["e.g", "i.e", "vs", "cf", "approx", "mr", "mrs", "ms", "dr", "st", "etc.,"]);
-const CLOSERS = `)"'\`]*_”’`;
-const isLower = (c: string) => c >= "a" && c <= "z";
+/** words that end in a full stop without ending the sentence (lower case, without the final ".") */
+const ABBREV = new Set(["e.g", "i.e", "vs", "cf", "approx", "mr", "mrs", "ms", "dr", "st", "jr", "sr", "no", "nr", "fig", "ca", "resp", "incl", "esp", "min", "max", "sec"]);
+/** "Step 1." / "Option 2." / "No. 3": a numbered label, not a sentence */
+const LABEL_NUMBER = /\b(?:step|option|phase|plan|part|item|point|case|priority|choice|rule|stage|level|no|nr|number|#)\s*\d+$/i;
+const CLOSERS = `)"'\`]*_”’」』`;
+const LATIN_END = ".?!";
+const CJK_END = "。？！";
+const isLower = (c: string) => /\p{Ll}/u.test(c);
 
 /** start of the line holding index i */
 const lineStart = (t: string, i: number) => t.lastIndexOf("\n", i - 1) + 1;
@@ -46,56 +51,82 @@ const LIST_ITEM = /^\s*(?:\d+[.)]|[A-Za-z][.)]|[-*•])\s/;
 /** a line of a JSON draft inside the thought: `"key": ...` */
 const JSON_LINE = /^\s*"[\w ]+"\s*:/;
 
+/** quotes and brackets of one line are all closed (straight double quotes paired, “” and () [] 「」 matched) */
+export function balanced(line: string): boolean {
+  const n = (c: string) => line.split(c).length - 1;
+  return n('"') % 2 === 0 && n("“") <= n("”") && n("(") <= n(")") && n("[") <= n("]") && n("「") <= n("」");
+}
+
+/** the "." at text[i] ends an abbreviation, an initial, a list marker or a numbered label (not a sentence) */
+function nonFinalDot(lineBefore: string): boolean {
+  if (/^\s*(\d+|[A-Za-z]|[ivxIVX]+)$/.test(lineBefore)) return true; // list marker "1." / "a." / "iv."
+  if (LABEL_NUMBER.test(lineBefore)) return true; // "Step 1." "No. 3"
+  const word = /([\p{L}.]+)$/u.exec(lineBefore)?.[1] ?? "";
+  if (!word) return false;
+  if (ABBREV.has(word.toLowerCase())) return true;
+  if (/^(\p{L}\.)+\p{L}$/u.test(word)) return true; // "e.g", "a.m", "U.S", "p.m"
+  if (/^\p{Lu}$/u.test(word)) return true; // an initial: "John J."
+  return false;
+}
+
 /**
- * Where a thought may be closed: the index just after the first boundary whose end lies after `from`, or
+ * Where a thought may be closed: the index just after the first boundary whose end lies at or after `from`, or
  * null if none is confirmed yet (a sentence end needs the next non-blank character to be sure).
- * sentence: [.!?] (plus closing quotes/brackets) followed by a line break, or by a blank and a character
- *   that is not a lowercase letter; not after a list marker ("1."), an abbreviation (e.g., i.e., vs., Mr.)
- *   or in a JSON draft line. Also the end of a list item line. Decimals (2.5) have no blank and never count.
- * paragraph: a blank line ("\n\n") after text, unless the line before ends with ":" (a list follows).
- * Derived from the shakedown run's 692 recorded thoughts (tools/cut-boundaries.ts).
+ * sentence: [.!?] (plus closing quotes/brackets) followed by a line break, or by a blank and a character that
+ *   is not a lowercase letter; or 。？！; never after an abbreviation or initial (e.g., p.m., U.S., Mr., John J.),
+ *   a list marker or numbered label ("1.", "Step 1.", "No. 3"), inside an ellipsis ("...", "…"), in a JSON draft
+ *   line, or while a quote or bracket opened on the line is still open. Also the end of a list item line (balanced).
+ *   Decimals (2.5) have no blank and never count. Text without any of these runs to the hard stop.
+ * paragraph: a blank line ("\n\n") after text, unless the line before ends with ":" (a list follows), is a JSON
+ *   draft line or leaves a quote or bracket open.
+ * Derived from the shakedown run's recorded thoughts and checked on them (tools/cut-boundaries.ts).
  */
 export function findBoundary(text: string, from: number, mode: "sentence" | "paragraph"): number | null {
   if (mode === "paragraph") {
     let i = text.indexOf("\n\n", Math.max(0, from - 1));
     while (i >= 0) {
       const before = text.slice(0, i).trimEnd();
-      if (before && !before.endsWith(":") && before.length >= from) return before.length;
+      const last = before.slice(lineStart(before, before.length));
+      if (before && !before.endsWith(":") && before.length >= from && !JSON_LINE.test(last) && balanced(last)) return before.length;
       i = text.indexOf("\n\n", i + 2);
     }
     return null;
   }
-  for (let i = Math.max(0, from - 1); i < text.length; i++) {
+  for (let i = Math.max(0, from - 2); i < text.length; i++) {
     const c = text[i];
     if (c === "\n") {
       // end of a list item line (its last character is the boundary)
       const ls = lineStart(text, i);
       const line = text.slice(ls, i);
       const lineEnd = ls + line.trimEnd().length;
-      if (lineEnd >= from && LIST_ITEM.test(line) && line.trim().length > 3 && !/[:,]$/.test(line.trimEnd())) return lineEnd;
+      if (lineEnd >= from && LIST_ITEM.test(line) && line.trim().length > 3 && !/[:,]$/.test(line.trimEnd()) && balanced(line)) return lineEnd;
       continue;
     }
-    if (c !== "." && c !== "?" && c !== "!") continue;
+    const cjk = CJK_END.includes(c);
+    if (!cjk && !LATIN_END.includes(c)) continue;
+    if (c === "." && text[i - 1] === ".") continue; // inside an ellipsis (handled at its first dot)
     let j = i + 1;
-    while (j < text.length && (text[j] === "." || text[j] === "?" || text[j] === "!")) j++;
+    while (j < text.length && (LATIN_END.includes(text[j]) || CJK_END.includes(text[j]))) j++;
+    const run = text.slice(i, j);
+    if (run.includes("..")) continue; // an ellipsis trails off, it doesn't end
+    if (text[j] === "…") continue;
     while (j < text.length && CLOSERS.includes(text[j])) j++;
     const end = j;
     if (end < from) continue;
     if (j >= text.length) return null; // the next character decides
-    if (text[j] !== " " && text[j] !== "\t" && text[j] !== "\n") continue; // 2.5, e.g, "x".y, ".},"
     const ls = lineStart(text, i);
     const lineBefore = text.slice(ls, i);
-    if (c === "." && /^\s*(\d+|[A-Za-z])$/.test(lineBefore)) continue; // list marker "1." / "a."
+    if (!balanced(text.slice(ls, end))) continue; // inside quoted speech or brackets
     if (JSON_LINE.test(lineBefore)) continue;
-    if (c === ".") {
-      const word = /([A-Za-z.]+)$/.exec(lineBefore)?.[1]?.toLowerCase() ?? "";
-      if (ABBREV.has(word)) continue;
-    }
+    if (cjk) return end;
+    if (text[j] !== " " && text[j] !== "\t" && text[j] !== "\n") continue; // 2.5, e.g, "x".y, ".},"
+    if (c === "." && nonFinalDot(lineBefore)) continue;
     let k = j;
     while (k < text.length && (text[k] === " " || text[k] === "\t")) k++;
     if (k < text.length && text[k] === "\n") return end;
     if (k >= text.length) return null;
-    if (isLower(text[k])) continue; // "etc. and", "so... maybe"
+    if (isLower(text[k])) continue; // "etc. and", "so. maybe"
+    if (c === "." && /\d/.test(text[k]) && /\b(no|nr|number)$/i.test(lineBefore)) continue;
     return end;
   }
   return null;

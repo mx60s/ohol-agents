@@ -42,6 +42,21 @@ test("not a sentence end: decimals, coordinates, list markers, abbreviations, a 
   assert.equal(S('  "thought": "I need to gather food."\nSo. Then'), '  "thought": "I need to gather food."\nSo.', "a JSON line ending in a full stop is no end");
 });
 
+test("review cases: abbreviations and initials, numbered labels, ellipses, quoted speech and brackets, CJK, no punctuation", () => {
+  assert.equal(S("I met John J. Smith at the fire. Then"), "I met John J. Smith at the fire.");
+  assert.equal(S("We meet at 5 p.m. When it is dark. Ok"), "We meet at 5 p.m. When it is dark.");
+  assert.equal(S("The U.S. Army is far. Ok"), "The U.S. Army is far.");
+  assert.equal(S("Rule No. 5 is clear. Ok"), "Rule No. 5 is clear.");
+  assert.equal(S("Step 1. Drop the baby. Step 2. Eat. Ok"), "Step 1. Drop the baby.");
+  assert.equal(S('She said "Go now. Eat later." and left. Next'), 'She said "Go now. Eat later." and left.');
+  assert.equal(S("I could (if she agrees. Maybe not) take it. Next"), "I could (if she agrees. Maybe not) take it.");
+  assert.equal(S("Hmm... Maybe the bush. Or the rock… Then I go. Ok"), "Hmm... Maybe the bush.");
+  assert.equal(S("我饿了。然后去采浆果"), "我饿了。");
+  assert.equal(S("no punctuation at all here just words and more words "), null, "runs to the hard stop");
+  assert.equal(S("Some things, etc., and more. Yes"), "Some things, etc., and more.");
+  assert.equal(S("Some things etc. Then more"), "Some things etc.", "etc. before a capital ends the sentence");
+});
+
 test("list items end at their line break", () => {
   const t = "So she could do:\n\n1. Drop Luna\n2. Use (-168,45)\n3. Pick up Luna\n\nBut";
   assert.equal(S(t), "So she could do:\n\n1. Drop Luna");
