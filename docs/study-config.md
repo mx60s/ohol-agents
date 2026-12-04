@@ -1,0 +1,74 @@
+# Study configuration: the mixed and the control civilisation
+
+Both civilisations run the same commit with the same settings, except the arm switch. The settings are files:
+
+| file | what |
+| --- | --- |
+| `deploy/study/shared.env` | every setting that affects play, for both worlds (agents service and game server) |
+| `deploy/study/mixed.env` | `STUDY_ARM=mixed`, the mixed world's pods (vLLM + mixer), key file, ports, paths, run id |
+| `deploy/study/control.env` | `STUDY_ARM=control`, the control world's pod, key file, ports, paths, run id |
+| `deploy/study/run-world.sh mixed\|control` | runs the arm check, loads shared + arm file literally, then `deploy/start.sh` |
+
+`cd agents && npm run study-diff` computes both worlds' effective configuration (the agents' `config.ts` in a
+clean process with only the files' variables, the observation constants, world regeneration, every game server
+setting as `server/run.sh` leaves it, a hash of `server/contentSettings/`, `MAP_SEED`) and fails when:
+
+- they differ anywhere outside the allow-list (arm, traitSource, pods, LLM base URL, run id, ports, paths, which
+  key files are set): `agents/src/tools/study-config.ts` `ALLOWED`;
+- an arm file sets anything but the arm switch, endpoints, keys, ports, paths and run id (`ARM_KEYS`);
+- the agents and the server disagree on a shared rule: `INITIAL_EVES` = `mtsEveScatterStartCount`,
+  `EARLY_MAX_BABIES`/`_GENERATIONS` = `mtsEarlyMaxBabies`/`Generations`, `FOUNDER_GRACE_YEARS` x 60 =
+  `mtsEveBirthCooldownSeconds`, `TURN_CLOCK` = `mtsTurnClock`, `TIME_SCALE` = `timeScale`, and the grace needs
+  `mtsNoCooldownBypass=1`.
+
+`run-world.sh` refuses to start when the check fails. Keys are never read by the check (only whether a key
+variable is set). `npx tsx src/tools/study-config.ts dump deploy/study/shared.env deploy/study/mixed.env` prints
+one world's effective configuration.
+
+## What the shared file sets (and why)
+
+- **Model**: Qwen3-32B FP8 served by vLLM as `base`; thinking on with a 2,000-token budget inside 4,000 tokens per
+  reply (`LLM_REASONING_STYLE=vllm`, `LLM_REASONING_MAX_TOKENS=2000`, `LLM_DECISION_MAX_TOKENS=4000`). The mixer
+  builds its adapters against the same FP8 model.
+- **Genomes**: the study preset (`TRAIT_MODEL=study`, every parameter spelled out) with one `TRAIT_SEED` for both
+  worlds. The control world draws genomes too and never applies them (a placebo genome per life).
+- **Run shape**: `AGENT_COUNT=36` slots (the population target, about 30-40 alive), `INITIAL_EVES=6` founders placed
+  together (`mtsEveScatterStartCount=6`), `NO_NEW_EVES=1`, no world regeneration (`REGEN_ON_EXTINCTION=0`: a civ's
+  run ends when it dies out), no spend halts, the early birth cap 3 in generations 1-5.
+- **Founders' grace**: `FOUNDER_GRACE_YEARS=3` (agents: no login for 3 game years after the founders appear,
+  `agents/src/logins.ts`) with `mtsEveBirthCooldownSeconds=180` (server: a new Eve starts on birth cooldown,
+  `server/patches/zz-eve-cooldown.patch`). Both are needed: on the stock server an Eve has no cooldown, so the
+  starting burst would interleave babies (Eve, baby, Eve, ...). `npm run eve-cooldown-probe -- <build> <scratch>`
+  checks it on a real server.
+- **Clock**: the turn clock, 2.4 game seconds a turn, `TURN_DECIDE_TIMEOUT_S=120` (replies with a 2,000-token
+  thinking budget take 40-60 s at 40-50 tokens/s; a later reply is dropped). **To review** against the measured
+  latency on the pods.
+- **What agents see**: the human-parity prompt and observation (`PROMPT_BASELINE=new`, no prompted personalities,
+  year lines, recipe hints, 4 actions per reply, the default radii).
+- **Same land, same first spot**: `MAP_SEED` (written to a fresh world's `biomeRandSeed.txt` by `server/run.sh`)
+  and `mtsForceEveSpread=0`, so the first founder lands exactly on `forceEveLocationX/Y` in both worlds. The other
+  five land 3-10 tiles from a living founder in a random direction (`scatter-eves.patch`), so their tiles differ
+  between the worlds.
+- The endgame settings of human-parity are the shared `server/settings/` and `server/contentSettings/` files.
+- Not play: narrator, director, story and field notes are off.
+
+To fill in before a start: the pod ids in `mixed.env` / `control.env` (`LLM_PODS`, `LLM_BASE_URL`), and the key
+file on the machine (`~/.config/ohol/serving_api_key`).
+
+## Fewer founders (5 or 4)
+
+Change `INITIAL_EVES` and `OHOL_SETTING_mtsEveScatterStartCount` together in `shared.env` (study-diff checks
+they agree). The genome side assumes six founders: they are the six vertices of a regular 5-simplex, which is
+what makes the founders span all five traits, equally spaced, with mean exactly 0 and per-trait spread 0.3. With 5
+or 4 founders the harness would give them vertices 0-4 or 0-3 of that simplex: they no longer average 0 (the
+founders' mean genome is off-centre by a vector of length about 0.13 with 5 founders, 0.21 with 4), they span only 4 or 3
+directions, and the per-trait spread is not 0.3. For a clean design, decide one of:
+
+- keep the 6-vertex simplex and drop vertices at random (the current behaviour; document the offset), or
+- use a regular (n-1)-simplex for n founders in a random n-1 dimensional subspace of trait space, scaled to
+  per-trait spread 0.3 (mean 0 again; spans only n-1 of the five traits), which needs a change in
+  `simplexFounders` / `simplexFounder` (`agents/src/traits.ts`), the reference `compbench/genome.py` and its
+  fixture, and the founder group of the competence-check sample (`genomes_v2.json`), whose six founders were
+  benchmarked as the founders.
+
+Nothing else depends on six: the grace period, the early cap and the login burst take any count.

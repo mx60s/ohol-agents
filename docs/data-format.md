@@ -22,6 +22,8 @@ A torn last line is possible after a crash; skip lines that don't parse.
     positions.jsonl                      where everyone is, once per turn; walk targets
     director.jsonl                       stream camera decisions
     lives.jsonl                          each slot's login into a body
+    genomes.jsonl                        each life's trait genome, as drawn (g, e, p, seed, mother, civ mean)
+    adapters.jsonl                       each life's adapter routing: registration, failures, held turns, release
     narration.jsonl                      narrator outputs
     outages.jsonl                        LLM-outage pauses
     fieldnotes.jsonl                     the 20-minute field notes
@@ -105,7 +107,13 @@ line, craft actors/targets, cause of death, ...).
 One line per agent model call. Decisions:
 `{t, agentId, playerId, lifeIndex, observation, reply, latencyMs, promptTokens, completionTokens, cachedTokens, cacheWriteTokens, reasoningTokens, costUsd, model, provider, ttftMs, reasoning?, finishReason}`
 (`observation` is the observation body, `reply` the raw answer; fields from
-`llmLogFields` in `agents/src/agent/llm.ts`). Memory summaries have
+`llmLogFields` in `agents/src/agent/llm.ts`). With a study arm (`STUDY_ARM`), a
+call made on a life's route also has `requestedModel` (the model name sent:
+the life's adapter in the mixed arm, the base model otherwise) and `pod` (the
+`LLM_PODS` name, null with a single pod); `request.model` is the same name
+and `servedModel` what vLLM answered. A turn held because the life's adapter
+was not ready: `{t, agentId, playerId, lifeIndex, held: "adapter not ready"}`
+(no call was made). Memory summaries have
 `kind: "summary"` with `input`, `reply`, `memory`; year lines
 (MEMORY_SUMMARY=years) have `kind: "yearline"` with `input`, `reply` and
 `memory: ["Age 30-31: <line>"]`. Failed calls:
@@ -199,6 +207,82 @@ single/heuristic/llm/jev, `cause`, prompt and reply for model decisions),
 Each slot's arrival in a body: `{t, agentId, lifeIndex, playerId, eve, motherId, eveId, x, y}`,
 or `{..., reconnect: true}` when an agent logs back into a still-living body.
 
+### genomes.jsonl (trait genomes)
+
+One line per life, written when its genome is drawn (at birth; for a baby
+whose mother's record arrived a moment later, when it arrives; for one whose
+mother never arrives, after `TRAIT_MOTHER_WAIT_S`). The same object is
+`LifeRecord.genome` (`LifeGenome` in `agents/src/api-types.ts`), plus the
+life's ids:
+
+`{t, lifeId, runId, agentId, playerId, generation, traitSource, model, traits, kind, g, e, p, seed, founderIndex, founderVertex, founderBlock, motherLifeId, motherG, civ, params, drawnAt}`
+
+- `traits`: trait names in order (`["O","C","E","A","N"]`); `g`, `e`, `p`,
+  `motherG` and `civ.mean` are arrays in that order, at full double
+  precision (JSON round-trips them exactly).
+- `kind`: `founder` (an Eve of the run), `child` (born to one of our lives),
+  `no-mother` (born to someone we don't know; should not happen in the study).
+- `g` genotype, `e` per-life noise, `p = clip(g + e, ±params.clip)` the trait
+  setting (`LifeRecord.traits` is `p` by name).
+- `seed`: the life's draws are `numpy.random.default_rng(seed)`: first
+  `len(traits)` standard normals `z1`, then `len(traits)` more `z2`.
+  `e = params.noiseSd * z2` exactly. A child's
+  `g = params.wMother * motherG + params.wCiv * civ.mean + params.mutationSd * z1`
+  (the remaining `1 - wMother - wCiv` pulls toward 0). A founder's `g` is
+  vertex `founderVertex` of
+  `compbench.genome.simplex_founders(np.random.default_rng(runSeed), 5, founderSd)`
+  (`founderBlock` > 0, a seventh founder or later: `default_rng([runSeed, block])`);
+  `z1` is drawn and unused. `seed = [runSeed, h0, h1]` with `h0, h1` the first
+  8 bytes of sha256(lifeId) as little-endian uint32 words.
+- `civ`: `{n, mean, lifeIds, source}`: the run's living lives aged
+  `params.adultAge` or more at the birth (the mother included, ages from the
+  game: `source: "game"`; `"records"` = estimated from birth times), and the
+  mean of their `g`. null for founders.
+- `params`: `{founders, founderSd, wMother, wCiv, mutationSd, noiseSd, clip, clipGenotype, adultAge, runSeed}`.
+
+To recompute a life in Python:
+
+```python
+rng = np.random.default_rng(L["seed"]); d = len(L["traits"])
+z1, z2 = rng.standard_normal(d), rng.standard_normal(d)
+e = L["params"]["noiseSd"] * z2                       # == L["e"]
+g = wm * np.array(L["motherG"]) + wc * np.array(L["civ"]["mean"]) + L["params"]["mutationSd"] * z1   # children
+```
+
+Both arms draw genomes. In the control arm (`traitSource: "mock"`) they are
+recorded and never applied, so they are a placebo genome with the same
+distribution.
+
+### adapters.jsonl (which model each life used)
+
+One line per routing event of a life (`agents/src/agent/router.ts`),
+`{t, kind, lifeId, arm, ...}`:
+
+- `base`: the life uses the base model (`reason`: `control arm` or
+  `all-zero genome`), with `pod`, `model`. No mixer call.
+- `registered`: the mixer built the life's adapter: `pod`, `model` (the name
+  every call of this life uses), `coefficients` (exactly as sent), `set`,
+  `attempts`, `ms`, `response` (the mixer's answer).
+- `register-failed`: one failed attempt: `status` (HTTP; 0 = no answer),
+  `transient`, `error`, `attempts`. Transient failures are retried with
+  backoff (1 s doubling to `MIXER_RETRY_MAX_S`) for as long as the life lasts.
+- `rebuild`: a 409 (same id with another genome, or stale pole files): the
+  registration was deleted and posted again.
+- `failed`: a permanent refusal (400 / 422, or a mixer answering the base
+  model for a non-zero genome): no more attempts; the life's turns stay held.
+- `held`: a model call was held because the adapter was not ready
+  (`heldTurns` so far).
+- `released` / `release-failed`: the registration was deleted (at death, or by
+  the reconciler for a life that ended up dead or lost).
+- `genome-without-mother`, `mixer-row-problem` (the mixer lists a living
+  life's adapter as `stale` or with a `load_error`), `list-failed`.
+
+The life record carries the summary as `LifeRecord.adapter`
+(`LifeAdapter`: `arm, coefficients, set, pod, model, status, registeredAt,
+releasedAt, attempts, lastError, heldTurns`). For analysis, a life's model is
+`adapter.model`; its trait effect is `genome.e`; `adapter.heldTurns > 0` or a
+late `registeredAt` means it played fewer turns early in life.
+
 ### narration.jsonl
 
 Narrator outputs `{t, input, text, costUsd, latencyMs}`; `{t, dropped: true, finishReason, text}` when discarded.
@@ -222,7 +306,7 @@ server reused a player id.
 ## Across runs
 
 - `research/lives.snapshot.json` (+ `.prev.json`): every life record (traits,
-  family, birth/death, cause, ...), rewritten every few minutes.
+  genome, adapter, family, birth/death, cause, ...), rewritten every few minutes.
   `research/lives.journal.jsonl`: changes since the snapshot, one full record
   per line, last line per `lifeId` wins (compacted at startup). Together they
   are the life/lineage database (`agents/src/lifestore.ts`).
