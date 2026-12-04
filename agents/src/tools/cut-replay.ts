@@ -1,0 +1,78 @@
+// Replay recorded game turns through the harness's own decision call (decisionCall: hard cut, or the
+// sentence / paragraph cut of agent/thinkcut.ts) in turn-clock rounds: `conc` calls at once, the next round
+// when all are back. Validity by the harness's parseReply + checkActions. For measuring on a GPU pod against
+// local vLLM; every call has the harness's hard deadline.
+//
+//   npx tsx src/tools/cut-replay.ts --data turns.jsonl --out out.jsonl --mode sentence --soft 400 --stop 700
+//        [--answer 400] [--rounds 20] [--conc 36] [--base http://127.0.0.1:8000/v1] [--deadline-s 120] [--key-file f]
+// turns.jsonl: {id, system, user} per line. Round r uses rows r*conc .. r*conc+conc-1 (wrapping).
+// Output: one line per call, and a last line {rounds: [seconds...]}.
+
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { Llm, LlmDeadlineError } from "../agent/llm.ts";
+import { decisionCall } from "../agent/agent.ts";
+import { parseReply, checkActions } from "../agent/reply.ts";
+import type { Config } from "../config.ts";
+
+const arg = (k: string, d?: string) => {
+  const i = process.argv.indexOf(`--${k}`);
+  return i > 0 ? process.argv[i + 1] : d;
+};
+const mode = (arg("mode", "hard") as "hard" | "sentence" | "paragraph");
+const soft = Number(arg("soft", "400"));
+const stop = Number(arg("stop", "0"));
+const answer = Number(arg("answer", "400"));
+const rounds = Number(arg("rounds", "20"));
+const conc = Number(arg("conc", "36"));
+const base = arg("base", "http://127.0.0.1:8000/v1")!;
+const deadlineS = Number(arg("deadline-s", "120"));
+const keyFile = arg("key-file");
+const out = arg("out")!;
+const rows = readFileSync(arg("data")!, "utf8").trim().split("\n").map((l) => JSON.parse(l) as { id: string; system: string; user: string });
+
+const cfg = {
+  llmBaseUrl: base, llmApiKey: keyFile ? readFileSync(keyFile, "utf8").trim() : "x", llmModel: "base", llmModelName: "Qwen/Qwen3-32B-FP8",
+  llmReasoningStyle: "vllm", llmReasoningCap: true, llmReasoningMaxTokens: soft, llmDecisionMaxTokens: 4000, llmMaxTokens: 4000,
+  llmReasoningEffort: "", llmProviderOrder: [], llmProviderAllowFallbacks: true, llmPromptCache: true, llmStream: false, llmCaptureReasoning: true,
+  maxCostUsd: 0, llmAttemptTimeoutMs: deadlineS * 1000, llmTimeoutRetries: 0,
+  llmThinkCut: mode, llmThinkCutStopTokens: stop, llmThinkCutAnswerTokens: answer,
+} as unknown as Config;
+
+writeFileSync(out, "");
+const roundS: number[] = [];
+for (let r = 0; r < rounds; r++) {
+  const t0 = Date.now();
+  await Promise.all(
+    Array.from({ length: conc }, async (_, k) => {
+      const row = rows[(r * conc + k) % rows.length];
+      // a fresh client per call: one failure must not put the other agents of the replay into backoff
+      const llm = new Llm(cfg);
+      const deadline = Date.now() + deadlineS * 1000;
+      const ta = Date.now();
+      let rec: Record<string, unknown>;
+      try {
+        const res = await decisionCall({ chat: (m, o = {}) => llm.chat(m, { ...o, deadline }) }, [{ role: "system", content: row.system }, { role: "user", content: row.user }], cfg, { uncapped: new Set(), strikes: new Map() });
+        const p = parseReply(res.text);
+        let valid = false, error: string | null = null;
+        if (p.ok) {
+          const c = checkActions(p.value as Record<string, unknown>, false, 4);
+          if ("error" in c) error = c.error;
+          else valid = true;
+        } else error = "parse: " + p.reason;
+        const rt = res.reasoningTokens ?? 0;
+        rec = {
+          reasoning: res.reasoningText ?? "", content: res.text, finish: res.finishReason, latency: (Date.now() - ta) / 1000,
+          reasoning_tokens: res.thinkCut?.thinkTokens ?? rt, completion_tokens: res.completionTokens, prompt_tokens: res.promptTokens, cached_tokens: res.cachedTokens,
+          end: res.thinkCut?.end ?? (rt >= soft ? "hard" : "natural"), step1_ms: res.thinkCut?.step1Ms ?? null, step2_ms: res.thinkCut?.step2Ms ?? null,
+          parsed: p.ok, valid, error, retries: res.retries?.length ?? 0,
+        };
+      } catch (e) {
+        rec = { error: String(e).slice(0, 300), deadline: e instanceof LlmDeadlineError, latency: (Date.now() - ta) / 1000 };
+      }
+      appendFileSync(out, JSON.stringify({ id: row.id, round: r, mode, soft, stop, ...rec }) + "\n");
+    }),
+  );
+  roundS.push((Date.now() - t0) / 1000);
+  console.log(`round ${r}: ${roundS.at(-1)!.toFixed(1)} s`);
+}
+appendFileSync(out, JSON.stringify({ rounds: roundS }) + "\n");
