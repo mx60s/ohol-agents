@@ -9,7 +9,8 @@
     "probe": "tsx src/tools/probe.ts",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test \"src/**/*.test.ts\"",
-    "parity-probe": "tsx src/tools/parity-probe.ts"
+    "parity-probe": "tsx src/tools/parity-probe.ts",
+    "endgame-probe": "tsx src/tools/endgame-probe.ts"
   },
   "engines": {
     "node": ">=22"

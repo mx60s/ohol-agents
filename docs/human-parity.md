@@ -57,6 +57,15 @@ are to the pinned upstream code in `.ohol-build/OneLife` (server `server/server.
 | Attack a chosen person (KILL x y id) | No: only the spoken "YOU'RE DEAD" (nearest person) | none (not changed) |
 | /FAM, /FOLLOWER, /ALLY (client-side lists) | No | none |
 
+## Endgame (one civilisation, the whole tech tree)
+
+`npm run endgame-probe -- 127.0.0.1 <port> <run dir>` on a throwaway world (13 checks; README "Endgame
+settings"): births inside another family's homeland with `mtsNoHomelandBirthRule` 0 and 1, the launch
+site's placement reaching an agent as the "LNCH" arrow and notice, no bad biomes with 30+ alive (and
+bad biomes again at the stock threshold), the "+NEED N OTHER PLAYERS NEARBY+" notice at the Launch Pad,
+and a rocket ride seen by everyone and ending in the rider's death, with the Steam-key request going
+nowhere. Not run live: a flight (the absolute-coordinates fix for landings, FD).
+
 ## Agents' advantages (left as they are)
 
 Exact coordinates, ages and distances; a larger view than the screen (17x17 things, 25x25 people; water,
