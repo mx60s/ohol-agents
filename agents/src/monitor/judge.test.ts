@@ -47,6 +47,8 @@ test("year input: numbered turns, quoted thought and speech, world transcript ca
   const c = confirmInput({ flag: "thrashing", rule: "reversals", detail: "11 reversals", evidence: ["Wait, I'll go."] }, [turn(1, { reasoning: "Wait, I'll go. Actually, I'll stay." })]);
   assert.match(c, /reversed a decision/);
   assert.match(c, /The question: Is the agent unable to settle on a decision/);
+  assert.match(confirmInput({ flag: "repetition", rule: "phrase", detail: "d", evidence: [] }, [turn(1)]), /The question: Has the agent's text broken down in the flagged turn/);
+  assert.match(confirmInput({ flag: "repetition", rule: "thought", detail: "d", evidence: [] }, [turn(1)]), /The question: Is the agent stuck in a loop/);
   assert.match(c, /reasoning \(excerpt\)/);
 });
 
