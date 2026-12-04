@@ -533,9 +533,9 @@ test("logging: a boundary cut records the thought's own tokens (from step 2's pr
   try {
     const c = cfg(q.base);
     const r = await decisionCall(withDeadline(new Llm(c)), msgs, c);
-    assert.equal(r.thinkCut!.thinkTokens, 37, "step 2's prompt minus step 1's minus the 5 wrapper tokens");
+    assert.equal(r.thinkCut!.thinkTokens, 38, "step 2's prompt minus step 1's minus the 4 wrapper tokens");
     assert.equal(r.promptTokens, 100, "the decision's prompt tokens are step 1's");
-    assert.equal(r.reasoningTokens, 37);
+    assert.equal(r.reasoningTokens, 38);
   } finally {
     q.close();
   }

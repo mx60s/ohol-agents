@@ -27,7 +27,7 @@ export interface ThinkCutInfo {
   end: ThinkEnd;
   /**
    * the thought's own tokens: natural / hard, vLLM's reasoning_tokens; boundary, the closed thought's tokens in
-   * step 2's prompt (its prompt minus step 1's, minus THINK_WRAP_TOKENS; within 1 token)
+   * step 2's prompt (its prompt minus step 1's, minus THINK_WRAP_TOKENS)
    */
   thinkTokens: number;
   /** boundary: the completion tokens reported when the cut was seen (a few past the boundary); else null */
@@ -231,9 +231,9 @@ export class CutHealth {
   }
 }
 
-/** "<think>\n" before and "\n</think>\n\n" after the thought in step 2's prompt: 5 tokens (Qwen3), or 4 when the
- * thought's last character and the line break are one token (".\n"); checked on the pod (check_vllm.py) */
-export const THINK_WRAP_TOKENS = 5;
+/** "<think>\n" before and "\n</think>\n\n" after the thought in step 2's prompt: 4 tokens with Qwen3's tokenizer
+ * (measured with vLLM 0.34's /tokenize for thoughts ending in ".", "?", "!" and ")"; ~/ohol-traits/cut/scripts/check_vllm.py) */
+export const THINK_WRAP_TOKENS = 4;
 
 /**
  * One decision under the sentence / paragraph cut. `llm` carries the life's route and the decision's
