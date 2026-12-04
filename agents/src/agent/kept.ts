@@ -108,9 +108,9 @@ export class KeptMemory {
   }
 }
 
-/** The THINGS YOU CHOSE TO REMEMBER lines, oldest first: "1. (3 turns ago) text". */
-export function keptLines(entries: KeptEntry[], now: number, clock: TurnClock): string[] {
-  return entries.map((e, i) => `${i + 1}. (${turnsAgo(e.t, now, clock)}) ${e.text}`);
+/** The THINGS YOU CHOSE TO REMEMBER lines, oldest first: "1. (3 turns ago) text" (`stamp` writes the time; observe.ts passes its layout's). */
+export function keptLines(entries: KeptEntry[], now: number, clock: TurnClock, stamp: (t: number) => string = (t) => turnsAgo(t, now, clock)): string[] {
+  return entries.map((e, i) => `${i + 1}. (${stamp(e.t)}) ${e.text}`);
 }
 
 /** where an agent's kept memory is saved: LOG_DIR/research/kept-memory/<run>/<agent>.json */

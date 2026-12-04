@@ -93,7 +93,25 @@ export interface ObservationOptions {
   people?: Acquaintances | null;
   /** how graves name the dead; default config.ts GRAVE_NAMES */
   graveNames?: "shown" | "as-heard";
+  /** OBS_LAYOUT (config.ts): "current" (default, byte for byte as before) or "stable" (see renderObservation) */
+  layout?: ObsLayout;
+  /** stable layout: World.now of turn 0 of this life; stamps are turn numbers counted from it (default: from the age, see lifeTurnEpoch) */
+  turnEpoch?: number;
 }
+
+/**
+ * How the observation is laid out (OBS_LAYOUT). Both show the same lines; only their order, two headings and how
+ * times are written differ.
+ * - "current": as it always was; events are stamped relative to now ("5 turns ago", "just now").
+ * - "stable": what changes least first, so one agent's consecutive prompts share a long prefix (the model server
+ *   reuses that part of the previous turn's work): YOU (who you are), YOUR PAST YEARS, notes, THINGS YOU CHOSE TO
+ *   REMEMBER, SEARCH, YOUR LAST ACTIONS (actions, then your recent thoughts); then "== NOW: turn N ==" with the rest
+ *   of YOU (goal, home, body, food, holding, resources), PEOPLE, WHAT YOU SAW NEARBY, HEARD, THINGS, YOU COULD.
+ *   Events carry the turn they happened in ("turn 41"), counted from the start of this life, so an old line reads
+ *   the same on every turn; the current turn is in the NOW heading.
+ */
+export type ObsLayout = "current" | "stable";
+export const OBS_LAYOUTS: readonly ObsLayout[] = ["current", "stable"];
 
 const DEFAULT_CLOCK: TurnClock = { cycleMs: 8000, timeScale: 1 };
 /**
@@ -199,13 +217,115 @@ export function foodLine(w: World, clock: TurnClock, pv?: PeopleView): string {
   return `Food: ${w.food}/${w.foodCapacity}${label}. Drains ${rate}${why}; it runs out in ${turnsTextWall(per * w.food, clock)}.`;
 }
 
+/** The parts of an observation, in the order buildObservation makes them (the "current" order). */
+export type BlockKey = "task" | "you" | "now" | "people" | "seen" | "heard" | "things" | "could" | "search" | "actions" | "thoughts" | "pastnotes" | "notes" | "kept" | "years" | "just";
+export interface ObsBlock {
+  key: BlockKey;
+  /** the block's lines, heading first; times are stamp marks (stampMark) until rendered */
+  lines: string[];
+}
+
+/**
+ * Times in a block line are written as marks and rendered per layout (renderObservation):
+ * A = an event's time ("5 turns ago" / "turn 41"), G = when the goal was set (" (set 3 turns ago)" / " (set at turn 41)"),
+ * S = when a child was last seen ("6 turns ago" / "at turn 41").
+ */
+export type StampKind = "A" | "G" | "S";
+export const stampMark = (kind: StampKind, t: number) => `\u0000${kind}${t}\u0000`;
+const STAMP_MARK = /\u0000([AGS])([^\u0000]+)\u0000/g;
+
+/** How marks become text: relative to now ("current") or as turn numbers counted from `epoch` ("stable"). */
+export interface StampClock {
+  now: number;
+  clock: TurnClock;
+  /** World.now of turn 0 (stable layout) */
+  epoch: number;
+}
+
+/** The turn number of World.now time t, counted from the epoch. */
+export function turnNumber(t: number, s: StampClock): number {
+  return Math.round((t - s.epoch) / s.clock.cycleMs);
+}
+
+/**
+ * Turn 0 of a life for the stable layout: `now` minus the turns lived so far (a year is STOCK_SECONDS_PER_YEAR game
+ * seconds; an Eve appears at 14, everyone else is born at 0), rounded so that now falls on a whole turn. The agent
+ * computes it once per life (agent.ts) so stamps never shift.
+ */
+export function lifeTurnEpoch(age: number, isEve: boolean, now: number, clock: TurnClock): number {
+  const lived = Math.max(0, age - (isEve ? 14 : 0));
+  return now - Math.round((lived * STOCK_SECONDS_PER_YEAR * clock.timeScale * 1000) / clock.cycleMs) * clock.cycleMs;
+}
+
+function stampText(kind: StampKind, t: number, layout: ObsLayout, s: StampClock): string {
+  if (layout === "stable") {
+    const n = turnNumber(t, s);
+    return kind === "G" ? ` (set at turn ${n})` : kind === "S" ? `at turn ${n}` : `turn ${n}`;
+  }
+  const ago = turnsAgo(t, s.now, s.clock);
+  return kind === "G" ? (ago === "just now" ? " (just set)" : ` (set ${ago})`) : ago;
+}
+
+/** heading of the stable layout's changing block */
+export const nowHeading = (turn: number) => `== NOW: turn ${turn} ==`;
+
+/**
+ * The blocks as text in a layout. "current" is the order they are made in, byte for byte as before the layouts
+ * existed (YOU and its changing part are one section; your recent thoughts come before the actions). "stable":
+ * see ObsLayout.
+ */
+export function renderObservation(blocks: ObsBlock[], layout: ObsLayout, s: StampClock): string {
+  const by = new Map<BlockKey, string[]>();
+  for (const b of blocks) {
+    if (by.has(b.key)) throw new Error(`observation block ${b.key} twice`);
+    by.set(b.key, b.lines);
+  }
+  const act = by.get("actions"), th = by.get("thoughts") ?? [];
+  if (th.length && !act) throw new Error("thoughts without the YOUR LAST ACTIONS section");
+  const out: string[][] = [];
+  const add = (...keys: BlockKey[]) => {
+    for (const k of keys) if (by.get(k)) out.push(by.get(k)!);
+  };
+  if (layout === "current") {
+    add("task");
+    if (by.get("you") || by.get("now")) out.push([...(by.get("you") ?? []), ...(by.get("now") ?? [])]);
+    add("people", "seen", "heard", "things", "could", "search");
+    if (act) out.push([...act.slice(0, 2), ...th, ...act.slice(2)]);
+    add("pastnotes", "notes", "kept", "years", "just");
+  } else {
+    add("task", "you", "years", "pastnotes", "notes", "kept", "search");
+    if (act) out.push([...act, ...th]);
+    out.push([nowHeading(turnNumber(s.now, s)), ...(by.get("now") ?? [])]);
+    add("people", "seen", "heard", "things", "could", "just");
+  }
+  return out.map((ls) => ls.join("\n")).join("\n\n").replace(STAMP_MARK, (_m, k: StampKind, t: string) => stampText(k, Number(t), layout, s));
+}
+
 export function buildObservation(w: World, gd: GameData, o: ObservationOptions): string {
+  const blocks = observationBlocks(w, gd, o);
+  if (typeof blocks === "string") return blocks;
+  const me = w.self!;
+  const clock = o.clock ?? DEFAULT_CLOCK;
+  const now = o.now ?? Date.now();
+  const layout = o.layout ?? "current";
+  const epoch = o.turnEpoch ?? lifeTurnEpoch(w.currentAge(me), me.ancestors.length === 0, now, clock);
+  return renderObservation(blocks, layout, { now, clock, epoch });
+}
+
+/** The observation's blocks (stamps as marks), or the text to show when there is no body yet. */
+export function observationBlocks(w: World, gd: GameData, o: ObservationOptions): ObsBlock[] | string {
   const me = w.self;
   if (!me) return "You have no body yet.";
   const clock = o.clock ?? DEFAULT_CLOCK;
   const now = o.now ?? Date.now();
   const age = w.currentAge(me);
-  const L: string[] = [];
+  const blocks: ObsBlock[] = [];
+  let L: string[] = [];
+  const open = (key: BlockKey) => {
+    L = [];
+    blocks.push({ key, lines: L });
+  };
+  const ago = (t: number) => stampMark("A", t);
   const pos = w.posOf(me);
   const here = w.cell(pos[0], pos[1]);
   const isEve = me.ancestors.length === 0;
@@ -214,8 +334,12 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
   if (o.graveNames) pv.graveNames = o.graveNames;
 
   // tester mode: the family's task list, first so it isn't lost (tester.ts)
-  if (o.testTask) L.push(testTaskLine(o.testTask), "");
-  // --- identity and home: stable for a whole life
+  if (o.testTask) {
+    open("task");
+    L.push(testTaskLine(o.testTask));
+  }
+  // --- identity: stable for a whole life
+  open("you");
   L.push(`== YOU ==`);
   L.push(`${playerLabel(w, gd, me)}, ${isEve ? "an Eve (first of a family)" : `generation ${me.ancestors.length + 1}`}.`);
   const myFlower = o.flowerOf?.(me.id);
@@ -228,7 +352,9 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
   if (myFollowers.length) L.push(`Your followers: ${myFollowers.slice(0, 8).map(nameOf).join(", ")}${myFollowers.length > 8 ? `, and ${myFollowers.length - 8} more` : ""}.`);
   if (me.name) L.push(`Your name is ${me.name}.`);
   if (!me.name) L.push(isEve ? `You have no name yet, and neither does your family: name yourself and your family now, this turn, by saying "I AM <FIRST NAME> <FAMILY NAME>" (once only; your children carry the family name).${o.takenSurnames?.length ? ` Family names already taken (pick a new one): ${takenList(o.takenSurnames)}.` : ""}` : `No name yet; usually your mother names you.`);
-  if (o.goal) L.push(`Your current goal${goalAge(o.goalSetAt, now, clock)}: ${o.goal}`);
+  // --- what changes: goal, home, body, resources (the stable layout's NOW block)
+  open("now");
+  if (o.goal) L.push(`Your current goal${o.goalSetAt == null ? "" : stampMark("G", o.goalSetAt)}: ${o.goal}`);
   L.push(homeLine(w, pos, isEve));
   // the client's second arrow, set by the latest monument call (a Bell Tower rung, the rocket launch site found)
   if (PARITY && w.monument) L.push(`Arrow labelled "${w.monument.label}": points to (${w.monument.x}, ${w.monument.y}), ${direction(pos, [w.monument.x, w.monument.y])}.`);
@@ -268,7 +394,7 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
   // --- people
   const people = [...w.players.values()].filter((p) => p.id !== me.id && dist(pos, w.posOf(p, now)) <= PEOPLE_RADIUS);
   people.sort((a, b) => dist(pos, w.posOf(a, now)) - dist(pos, w.posOf(b, now)));
-  L.push(``);
+  open("people");
   L.push(`== PEOPLE ==`);
   if (!people.length) L.push(`Nobody in sight.`);
   for (const p of people.slice(0, MAX_PEOPLE)) {
@@ -299,7 +425,7 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
     const parts = gone.slice(0, 6).map((c) => {
       const a = w.childAge(c);
       const sex = c.female == null ? "child" : a < 3 ? (c.female ? "baby girl" : "baby boy") : c.female ? "girl" : "boy";
-      return `#${c.id}${c.name ? ` ${c.name}` : ""} (${sex}, ${ageText(a)}) last seen at (${c.x},${c.y}), ${dist(pos, [c.x, c.y])} tiles away, ${turnsAgo(c.t, now, clock)}`;
+      return `#${c.id}${c.name ? ` ${c.name}` : ""} (${sex}, ${ageText(a)}) last seen at (${c.x},${c.y}), ${dist(pos, [c.x, c.y])} tiles away, ${stampMark("S", c.t)}`;
     });
     L.push(`Your children out of sight: ${parts.join("; ")}${gone.length > 6 ? `; and ${gone.length - 6} more` : ""}.`);
   }
@@ -307,19 +433,19 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
   // --- what we saw happen nearby (World.seen): people, others' doings, dangerous animals, deaths
   const seen = w.seen.filter((e) => now - e.t < (SEEN_TURNS + 0.5) * clock.cycleMs).slice(-SEEN_SHOWN);
   if (seen.length) {
-    L.push(``);
+    open("seen");
     L.push(`== WHAT YOU SAW NEARBY ==`);
-    for (const e of seen) L.push(`- ${turnsAgo(e.t, now, clock)}: ${seenText(w, gd, e, pv)}`);
+    for (const e of seen) L.push(`- ${ago(e.t)}: ${seenText(w, gd, e, pv)}`);
   }
 
   // --- speech
   const heard = w.heard.filter((h) => now - h.t < shownMs(HEARD_SHOWN_MS, clock)).slice(-10);
-  L.push(``);
+  open("heard");
   L.push(`== HEARD ==`);
   if (!heard.length) L.push(`Nothing.`);
   for (const h of heard) {
     if (h.notice) {
-      L.push(`- ${turnsAgo(h.t, now, clock)}, notice from the game: "${h.text}"`);
+      L.push(`- ${ago(h.t)}, notice from the game: "${h.text}"`);
       continue;
     }
     const who = h.speakerId == null ? locationSpeaker(w, gd, h.x, h.y) : h.speakerId === me.id ? "you" : (() => {
@@ -329,14 +455,14 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
     })();
     if (h.read) {
       // read aloud from a written thing (the server makes the reader say it); a map we read also marks a place
-      L.push(`- ${turnsAgo(h.t, now, clock)}, ${who} read aloud${h.readFrom ? ` from the ${h.readFrom}` : ""}: "${pv.tags(h.text)}"${h.map ? mapMarkText(w, pos, h.map) : ""}`);
+      L.push(`- ${ago(h.t)}, ${who} read aloud${h.readFrom ? ` from the ${h.readFrom}` : ""}: "${pv.tags(h.text)}"${h.map ? mapMarkText(w, pos, h.map) : ""}`);
       continue;
     }
-    L.push(`- ${turnsAgo(h.t, now, clock)}, ${who}: "${pv.tags(h.text)}"`);
+    L.push(`- ${ago(h.t)}, ${who}: "${pv.tags(h.text)}"`);
   }
 
   // --- things
-  L.push(``);
+  open("things");
   L.push(`== THINGS (within ${VIEW_RADIUS}, nearest first) ==`);
   const sorted = groupThings(w, gd, pv, pos, VIEW_RADIUS);
   for (const [name, g] of sorted.slice(0, MAX_KINDS)) {
@@ -353,51 +479,54 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
     const forHints = HINT_RADIUS === VIEW_RADIUS ? sorted : groupThings(w, gd, pv, pos, HINT_RADIUS);
     const hints = recipeHints(w, gd, forHints.map(([, g]) => g.pos[0]), now, clock);
     if (hints.length) {
-      L.push(``);
+      open("could");
       L.push(`== YOU COULD (with what you hold) ==`);
       L.push(...hints);
     }
   }
 
   if (o.search) {
-    L.push(``);
+    open("search");
     L.push(`== SEARCH: ${o.search.title} ==`);
     L.push(...o.search.lines);
   }
 
   if (o.history.length || o.lastThought || o.recentThoughts?.length) {
-    L.push(``);
+    open("actions");
     L.push(`== YOUR LAST ACTIONS ==`);
     L.push(shortTermNote(o.yearLinesShown ?? 0));
+    const acts = L;
+    // the thoughts are their own block: "current" shows them before the actions, "stable" after
+    if (o.recentThoughts?.length || o.lastThought) open("thoughts");
     if (o.recentThoughts?.length) {
       L.push(`Your recent thoughts:`);
-      for (const th of o.recentThoughts) L.push(`- ${turnsAgo(th.t, now, clock)}: "${th.text}"`);
+      for (const th of o.recentThoughts) L.push(`- ${ago(th.t)}: "${th.text}"`);
     } else if (o.lastThought) L.push(`Your previous thought: "${o.lastThought}"`);
-    for (const h of o.history.slice(-HISTORY_SHOWN)) L.push(`- ${turnsAgo(h.t, now, clock)}: ${h.action} -> ${h.result}`);
+    for (const h of o.history.slice(-HISTORY_SHOWN)) acts.push(`- ${ago(h.t)}: ${h.action} -> ${h.result}`);
   }
 
   if (o.pastLifeNotes.length) {
-    L.push(``);
+    open("pastnotes");
     L.push(`== NOTES FROM YOUR PAST LIVES ==`);
     L.push(...o.pastLifeNotes.slice(-15).map((n) => `- ${n}`));
   }
   if (o.memory?.length) {
-    L.push(``);
+    open("notes");
     L.push(`== YOUR NOTES (this life) ==`);
     L.push(...notesLines(o.memory));
   }
   if (o.kept?.length) {
-    L.push(``);
+    open("kept");
     L.push(`== THINGS YOU CHOSE TO REMEMBER ==`);
-    L.push(...keptLines(o.kept, now, clock));
+    L.push(...keptLines(o.kept, now, clock, ago));
   }
   const years = o.yearLinesShown ? (o.years ?? []).slice(-o.yearLinesShown) : [];
   if (years.length) {
-    L.push(``);
+    open("years");
     L.push(`== YOUR PAST YEARS ==`);
     for (const y of years) L.push(`- ${yearLabel(y)}: ${y.text}`);
   }
-  return L.join("\n");
+  return blocks;
 }
 
 /** How much of the past the observation shows (under YOUR LAST ACTIONS); yearLines = MEMORY_YEAR_LINES when year lines are on, else 0. */
@@ -566,13 +695,6 @@ export function ownerLabel(w: World, gd: GameData, pv: PeopleView, x: number, y:
 /** The notes as shown: heading lines ("What worked:") as they are, facts as "- fact". */
 export function notesLines(notes: string[]): string[] {
   return notes.map((n) => (/:$/.test(n) && NOTE_HEADINGS.some((h) => `${h}:` === n) ? n : `- ${n}`));
-}
-
-/** " (set 3 turns ago)", " (just set)", or "" when unknown */
-function goalAge(setAt: number | null | undefined, now: number, clock: TurnClock): string {
-  if (setAt == null) return "";
-  const ago = turnsAgo(setAt, now, clock);
-  return ago === "just now" ? " (just set)" : ` (set ${ago})`;
 }
 
 /**
