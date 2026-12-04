@@ -93,3 +93,30 @@ test("the year-line call uses the life's route too, and is refused while the ada
   await call([{ role: "user", content: "x" }]);
   assert.deepEqual(calls[0].opts?.route, h.route);
 });
+
+test("llm.jsonl lines without a result (an error, a held turn) still say which model and, in the control arm, which fixed adapter", async () => {
+  const fixed = { name: "concise", source: "concise/entry_a", bSha256: "ab".repeat(32), scale: 2.2 };
+  const { A, logged } = setup({ studyArm: "control", controlAdapter: fixed });
+  A.llm.chat = async () => {
+    throw new Error("HTTP 500");
+  };
+  const { handle } = routeHandle({ model: "concise", baseUrl: null, pod: null, adapter: fixed });
+  A.route = handle;
+  await A.turn();
+  const err = logged.find((r) => r.error);
+  assert.ok(err, "an error line");
+  assert.equal(err!.requestedModel, "concise");
+  assert.deepEqual(err!.controlAdapter, fixed);
+  // a held turn (mixed arm: no route yet) names no adapter but still says which model was not asked
+  const m = setup({ studyArm: "mixed" });
+  m.A.route = routeHandle(null).handle;
+  await m.A.turn();
+  const held = m.logged.find((r) => r.held);
+  assert.equal(held!.requestedModel, null);
+  assert.equal(held!.controlAdapter, undefined);
+  // the control arm's held line (never expected: its route is ready at once) would carry the adapter
+  const c = setup({ studyArm: "control", controlAdapter: fixed });
+  c.A.route = routeHandle(null).handle;
+  await c.A.turn();
+  assert.deepEqual(c.logged.find((r) => r.held)!.controlAdapter, fixed);
+});

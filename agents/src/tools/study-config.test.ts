@@ -29,10 +29,12 @@ test("the shared settings are the study's: the sentence cut at 600 thinking toke
   const c = e.config;
   assert.deepEqual([c.llmReasoningStyle, c.llmReasoningCap, c.llmReasoningMaxTokens, c.llmDecisionMaxTokens, c.llmMaxTokens], ["vllm", true, 600, 4000, 4000]);
   assert.deepEqual([c.llmThinkCut, c.llmThinkCutAllowanceTokens, c.llmThinkCutAnswerTokens], ["sentence", 150, 400]);
-  assert.equal(c.controlAdapter.name, "concise");
-  assert.match(c.controlAdapter.source, /^concise\/[\w.-]+$/, "a manifest key; its B hash and scale come from the pods at launch");
-  assert.deepEqual([c.controlAdapter.bSha256, c.controlAdapter.scale], [null, null]);
-  assert.deepEqual((effective([files.shared, files.control]) as any).config.controlAdapter, c.controlAdapter, "one setting for both arms (study-diff compares it)");
+  assert.equal(c.controlAdapter, null, "the mixed world records no control adapter");
+  const ca = (effective([files.shared, files.control]) as any).config.controlAdapter;
+  assert.equal(ca.name, "concise");
+  assert.match(ca.source, /^concise\/[\w.-]+$/, "a manifest key");
+  assert.match(ca.bSha256, /^[0-9a-f]{64}$/, "the pinned B hash");
+  assert.ok(ca.scale > 0, "the pinned scale");
   assert.equal(c.promptThinkingLimit, false);
   assert.deepEqual([c.initialEves, c.noNewEves, c.turnClock, c.promptBaseline, c.personalities], [6, true, true, "new", []]);
   assert.equal(c.studyArm, "mixed");

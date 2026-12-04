@@ -141,6 +141,17 @@ export class LlmDeadlineError extends Error {
 }
 
 /**
+ * No call was made: the run's spend cap is reached, LLM calls are paused, or the client is backing off after provider
+ * failures. Not a failure of the call itself (the thinking cut's alarm does not count it).
+ */
+export class LlmUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "LlmUnavailableError";
+  }
+}
+
+/**
  * A streamed reply that broke (ChatOptions.streamIdleMs): no chunk for that long after the first one ("stalled",
  * aborted), or the stream ended without a finish reason ("ended"). Not retried: the decision is a missed turn.
  */
@@ -328,8 +339,8 @@ export class Llm {
    * `reasoning`); dropped along with response_format if the provider rejects the request (400).
    */
   async chat(messages: ChatMessage[], opts: ChatOptions = {}): Promise<LlmResult> {
-    if (this.overRunBudget || this.pausedReason != null) throw new Error(`LLM calls stopped: ${this.pausedReason ?? "run spend cap reached"}`);
-    if (!this.health.begin()) throw new Error(`LLM backing off after errors: ${this.health.status().lastError ?? "unavailable"}`);
+    if (this.overRunBudget || this.pausedReason != null) throw new LlmUnavailableError(`LLM calls stopped: ${this.pausedReason ?? "run spend cap reached"}`);
+    if (!this.health.begin()) throw new LlmUnavailableError(`LLM backing off after errors: ${this.health.status().lastError ?? "unavailable"}`);
     const t0 = Date.now();
     // a life's route (agent/router.ts): its model name on its pod; the call is still the agents' model
     const route = opts.route ?? null;

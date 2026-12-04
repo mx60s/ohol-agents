@@ -58,8 +58,9 @@ one world's effective configuration.
   missed turn, never re-sent. The second step's thought comes from the stream itself, whatever `LLM_CAPTURE_REASONING`
   says (the cut still requires it on, so the logs hold the thought). llm.jsonl logs `thinkCut: {mode, end:
   natural|boundary|hard, thinkTokens (the thought's own), tokensAtCut, soft, stop, step1Ms, step1PromptTokens,
-  step1CachedTokens, step2Ms, step2PromptTokens, step2CachedTokens}`. Failure alarm: second steps and broken streams
-  are counted (`/api/state` `stats.thinkCut`, `stats.llmStreamStalls`, `stats.llmStreamEndedEarly`); when the share of
+  step1CachedTokens, step2Ms, step2PromptTokens, step2CachedTokens}`. Failure alarm: second steps (failed when they err or the reply
+  can't be read), broken streams and one-request decisions (successes) are counted, never a passed deadline or a call
+  not made while backing off (`/api/state` `stats.thinkCut`, `stats.llmStreamStalls`, `stats.llmStreamEndedEarly`); when the share of
   failures in `LLM_THINK_CUT_ALARM_WINDOW_S` reaches `LLM_THINK_CUT_ALARM_FAIL_SHARE` (at least
   `LLM_THINK_CUT_ALARM_MIN_CALLS` calls), the run pauses like an LLM outage, an alert goes to
   `LOG_DIR/research/monitor-outbox`, and a probe decision resumes it once the cut works: the latest real decision
@@ -74,24 +75,32 @@ one world's effective configuration.
   `LLM_PODS` (streaming passes through, both steps return valid actions; in the mixed arm also on a probe agent's
   adapter registered through each pod's mixer) and refuses the start if it fails. Year
   summaries keep the hard cut.
-- **Control adapter** (`CONTROL_ADAPTER`, `CONTROL_ADAPTER_SOURCE`; `agent/pods.ts` parseControlAdapter): every control
-  life requests the served model `CONTROL_ADAPTER` (`concise`) instead of `base`. `CONTROL_ADAPTER_SOURCE` is the
-  concision adapter's key in `~/ohol-traits/adapters/manifest.json` and the only setting that names it. Stock vLLM has
-  no per-request scale, so the control pod serves a copy with B times the entry's `calibration_multiplier`, built at pod
-  start by `~/ohol-traits/serving/scripts/bake_adapter.py` after checking A0 and B against the manifest's hashes
+- **Control adapter** (`CONTROL_ADAPTER`, `CONTROL_ADAPTER_SOURCE`, `CONTROL_ADAPTER_EXPECT_B_SHA256`,
+  `CONTROL_ADAPTER_EXPECT_SCALE`, `CONTROL_ADAPTER_ALLOW_CANDIDATE`; `agent/pods.ts` parseControlAdapter): every
+  control life requests the served model `CONTROL_ADAPTER` (`concise`) instead of `base`. `CONTROL_ADAPTER_SOURCE` is
+  the concision adapter's key in `~/ohol-traits/adapters/manifest.json`; the two `EXPECT` values pin the build (the
+  sha256 of the published B, and the multiplier baked into the served B, the entry's `calibration_multiplier`). To
+  change the adapter, change those three lines together. Stock vLLM has no per-request scale, so the control pod
+  serves a copy with B times the multiplier, built at pod start by `~/ohol-traits/serving/scripts/bake_adapter.py`
+  after checking A0 and B against the manifest's hashes, only for an entry whose status is `final` (`candidate` with
+  `CONTROL_ADAPTER_ALLOW_CANDIDATE=1`, which the current entry needs until the owner's final yes)
   (`launch/serve.sh MODE=control CONTROL_ADAPTER=<key>`; vLLM flags `--enable-lora --max-lora-rank 64 --max-loras 1
   --lora-modules concise=<dir>`), in a directory named `<entry>_x<scale>_<B sha256>`. At launch `launch-checks.sh` runs
-  `agents/src/tools/adapter-probe.ts`: every pod must list `concise` in `/v1/models`, loaded from a directory built for
-  this key, all pods with the same B hash and scale, equal to the local manifest's entry when the launch machine has
-  one (and the entry not superseded); the name must change a greedy completion against `base`; and one free-text call
-  through it (thinking on, no JSON constraint, like the life summaries) must not begin with `{`. Otherwise the start is
-  refused, so the control never starts on plain base or on an adapter that breaks the json-false calls. The B hash and
-  scale it read go to the world as `CONTROL_ADAPTER_B_SHA256` / `CONTROL_ADAPTER_SCALE` (run-world.sh; the agents
-  service refuses a control start with the adapter but without them), and are recorded in every control life
-  (`adapter.controlAdapter`), every control call in llm.jsonl (`controlAdapter`), `serving.json`, the run-start event
-  and settings.json (study-diff allows those two values to differ between the worlds; the mixed world has none). The
-  cut probe then runs its decisions on `concise`. The mixed arm gets the concision adapter from the mixer's base
-  adapters (serving side; see "Mixed arm and the concision adapter" below).
+  `agents/src/tools/adapter-probe.ts` and refuses the start when: a pod does not list `concise` on `base`, loaded from
+  a directory built for this key with exactly the pinned hash and scale; the local manifest, when the launch machine
+  has one, disagrees with the pins or its entry is not `final` (or `candidate` when allowed; the status is printed;
+  without a manifest the probe says so and the pins alone decide); the name does not change a greedy completion
+  against `base`; any of 5 year-line calls through it (the harness's year-line prompt with a short transcript,
+  temperature 0.8, no JSON constraint) begins with `{`; or the run a start would resume recorded another control
+  adapter in its `settings.json`. During a run, a paused run (provider outage or cut pause) resumes only once every pod
+  again serves the pinned build, and its recovery probes call the adapter (docs/data-format.md, outages.jsonl). A
+  year-line reply that begins with `{` is rejected and retried like a cut-off one (`yearLineJsonRejects`). The four
+  values are recorded in every control life (`adapter.controlAdapter`), every control call in llm.jsonl, failed and
+  held lines included (`controlAdapter`), `serving.json`, the run-start event and settings.json; the mixed world
+  records none (`config.controlAdapter` is null there, and study-diff allows that difference). The cut probe then runs
+  its decisions on `concise` (and, when a model's thoughts all end before its limit, up to two more rounds at half the
+  limit each). The mixed arm gets the concision adapter from the mixer's base adapters (serving side; see "Mixed arm
+  and the concision adapter" below).
 - **Genomes**: the study preset (`TRAIT_MODEL=study`, every parameter spelled out) with one `TRAIT_SEED` for both
   worlds. The control world draws genomes too and never applies them (a placebo genome per life).
 - **Run shape**: `AGENT_COUNT=36` slots (the population target, about 30-40 alive), `INITIAL_EVES=6` founders placed

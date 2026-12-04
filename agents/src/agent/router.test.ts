@@ -190,7 +190,7 @@ test("control arm with CONTROL_ADAPTER: every life requests the adapter's name, 
   const mixer = await startFakeMixer();
   const prov = await fakeProvider();
   const sha = "ab".repeat(32);
-  const fixed = parseControlAdapter({ CONTROL_ADAPTER: "concise", CONTROL_ADAPTER_SOURCE: "concise/entry_a", CONTROL_ADAPTER_B_SHA256: sha, CONTROL_ADAPTER_SCALE: "2.2" })!;
+  const fixed = parseControlAdapter({ CONTROL_ADAPTER: "concise", CONTROL_ADAPTER_SOURCE: "concise/entry_a", CONTROL_ADAPTER_EXPECT_B_SHA256: sha, CONTROL_ADAPTER_EXPECT_SCALE: "2.2" })!;
   try {
     s.lives.handle("run1", s.runDir, s.f.eve("a01", 10));
     const r = s.router({ studyArm: "control", controlAdapter: fixed, pods: parsePods(undefined, "http://llm/v1", mixer.url) });
@@ -217,17 +217,18 @@ test("control arm with CONTROL_ADAPTER: every life requests the adapter's name, 
   }
 });
 
-test("CONTROL_ADAPTER settings: a name and a manifest key; the B hash and scale come from the launch (null until then)", () => {
+test("CONTROL_ADAPTER settings: name, manifest key and the pinned B hash and scale, all required; bad values stop the start", () => {
   const sha = "a".repeat(64);
-  const ok = { CONTROL_ADAPTER: "concise", CONTROL_ADAPTER_SOURCE: "concise/entry_a" };
+  const ok = { CONTROL_ADAPTER: "concise", CONTROL_ADAPTER_SOURCE: "concise/entry_a", CONTROL_ADAPTER_EXPECT_B_SHA256: sha.toUpperCase(), CONTROL_ADAPTER_EXPECT_SCALE: "2.2" };
   assert.equal(parseControlAdapter({}), null);
   assert.equal(parseControlAdapter({ ...ok, CONTROL_ADAPTER: "" }), null);
-  assert.deepEqual(parseControlAdapter(ok), { name: "concise", source: "concise/entry_a", bSha256: null, scale: null });
-  assert.deepEqual(parseControlAdapter({ ...ok, CONTROL_ADAPTER_B_SHA256: sha.toUpperCase(), CONTROL_ADAPTER_SCALE: "2.2" }), { name: "concise", source: "concise/entry_a", bSha256: sha, scale: 2.2 });
+  assert.deepEqual(parseControlAdapter(ok), { name: "concise", source: "concise/entry_a", bSha256: sha, scale: 2.2 });
   assert.throws(() => parseControlAdapter({ ...ok, CONTROL_ADAPTER_SOURCE: "" }), /CONTROL_ADAPTER_SOURCE/);
   assert.throws(() => parseControlAdapter({ ...ok, CONTROL_ADAPTER_SOURCE: "entry_a" }), /<kind>\/<entry>/);
-  assert.throws(() => parseControlAdapter({ ...ok, CONTROL_ADAPTER_B_SHA256: "aec120" }), /CONTROL_ADAPTER_B_SHA256/);
-  assert.throws(() => parseControlAdapter({ ...ok, CONTROL_ADAPTER_SCALE: "0" }), /CONTROL_ADAPTER_SCALE/);
+  assert.throws(() => parseControlAdapter({ ...ok, CONTROL_ADAPTER_EXPECT_B_SHA256: "" }), /CONTROL_ADAPTER_EXPECT_B_SHA256/);
+  assert.throws(() => parseControlAdapter({ ...ok, CONTROL_ADAPTER_EXPECT_B_SHA256: "aec120" }), /CONTROL_ADAPTER_EXPECT_B_SHA256/);
+  assert.throws(() => parseControlAdapter({ ...ok, CONTROL_ADAPTER_EXPECT_SCALE: "" }), /CONTROL_ADAPTER_EXPECT_SCALE/);
+  assert.throws(() => parseControlAdapter({ ...ok, CONTROL_ADAPTER_EXPECT_SCALE: "0" }), /CONTROL_ADAPTER_EXPECT_SCALE/);
   assert.throws(() => parseControlAdapter({ ...ok, CONTROL_ADAPTER: "base" }), /base model's name/);
   assert.throws(() => parseControlAdapter({ ...ok, CONTROL_ADAPTER: "con cise" }), /served model name/);
 });

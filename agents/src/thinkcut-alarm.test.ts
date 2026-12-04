@@ -209,14 +209,71 @@ test("the recovery probe: the latest real prompt, the run's own limit, a registe
   }
 });
 
-test("control arm with CONTROL_ADAPTER but without the served B hash and scale (not launched through run-world.sh): the start is refused", () => {
+test("control arm with CONTROL_ADAPTER: the cut's probe uses the adapter even with no life open; resuming waits until the pods serve the pinned build again", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "ctladapter-"));
+  const p = await fakeVllm();
+  const sha = "ab".repeat(32);
   try {
-    const fixed = { name: "concise", source: "concise/entry_a", bSha256: null, scale: null };
-    assert.throws(() => cutRun(dir, "http://127.0.0.1:9", { studyArm: "control", controlAdapter: fixed }), /without the served adapter's B hash and scale/);
-    assert.doesNotThrow(() => cutRun(dir, "http://127.0.0.1:9", { studyArm: "control", controlAdapter: { ...fixed, bSha256: "ab".repeat(32), scale: 2.2 } }));
-    assert.doesNotThrow(() => cutRun(dir, "http://127.0.0.1:9", { studyArm: "mixed", controlAdapter: fixed }), "the mixed arm never reads it");
+    const fixed = { name: "concise", source: "concise/entry_a", bSha256: sha, scale: 2.2 };
+    const { cfg, pop, llm, outages } = cutRun(dir, p.base, { studyArm: "control", controlAdapter: fixed, pods: { pods: [{ name: "default", llm: p.base, mixer: null }], explicit: false } });
+    const { decisionCall } = await import("./agent/agent.ts");
+    llm.cutHealth.sample = SAMPLE;
+    for (let i = 0; i < 4; i++) {
+      await assert.rejects(decisionCall(llm, SAMPLE, cfg, undefined, undefined, llm.cutHealth));
+      llm.health.success();
+    }
+    pop.checkOutage();
+    assert.equal(pop.outage?.kind, "cut");
+    // the pod comes back fixed, but restarted with another build of the adapter
+    p.set(200);
+    p.serve([{ id: "base", root: "/root/qwen3-32b-fp8" }, { id: "concise", root: `/root/agents/served/entry_a_x3_${sha}`, parent: "base" }]);
+    const n0 = p.bodies.length;
+    pop.outage!.nextProbeAt = 0;
+    await settle(pop, () => !!pop.outage?.servedRefused);
+    assert.equal(p.bodies[n0].model, "concise", "the probe decision runs on the adapter, not on base, with no life open");
+    assert.match(pop.outage!.servedRefused!, /built at scale 3, not the pinned CONTROL_ADAPTER_EXPECT_SCALE 2.2/);
+    for (let i = 0; i < 10; i++) pop.checkOutage();
+    await new Promise((r) => setTimeout(r, 50));
+    assert.ok(pop.outage, "stays paused");
+    assert.ok(readdirSync(path.join(dir, "research", "monitor-outbox")).some((f) => /served-control-adapter-differs/.test(f)), "an alert says why");
+    // the right build again; POST /api/resume checks again and the run resumes
+    p.serve([{ id: "base", root: "/root/qwen3-32b-fp8" }, { id: "concise", root: `/root/agents/served/entry_a_x2.2_${sha}`, parent: "base" }]);
+    pop.setOwnerPause(false);
+    await settle(pop, () => pop.outage == null);
+    assert.equal(pop.outage, null);
+    assert.deepEqual(outages().map((r) => r.event), ["paused", "probe", "served-refused", "served-recheck", "probe-rearmed", "served-ok", "resumed"]);
   } finally {
+    p.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a provider outage in the control arm: the recovery probe calls the adapter, and the run resumes only once the pinned build is served", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "ctloutage-"));
+  const p = await fakeVllm();
+  const sha = "ab".repeat(32);
+  try {
+    const fixed = { name: "concise", source: "concise/entry_a", bSha256: sha, scale: 2.2 };
+    const { pop, llm, outages } = cutRun(dir, p.base, { studyArm: "control", controlAdapter: fixed, llmThinkCut: "hard", pods: { pods: [{ name: "default", llm: p.base, mixer: null }], explicit: false } });
+    pop.outage = { since: Date.now() - 1000, pausedAt: Date.now(), reason: "test outage" };
+    llm.health.failure(new Error("provider down"));
+    (llm.health as any).retryAt = 0; // the backoff has passed: the next check probes
+    const n0 = p.bodies.length;
+    for (let i = 0; i < 50 && p.bodies.length === n0; i++) {
+      pop.checkOutage();
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.equal(p.bodies[n0]?.model, "concise", "the outage probe asks the adapter");
+    assert.ok(llm.health.status().ok);
+    await settle(pop, () => !!pop.outage?.servedRefused);
+    assert.match(pop.outage!.servedRefused!, /does not list concise/);
+    p.serve([{ id: "base", root: "/root/qwen3-32b-fp8" }, { id: "concise", root: `/root/agents/served/entry_a_x2.2_${sha}`, parent: "base" }]);
+    pop.setOwnerPause(false);
+    await settle(pop, () => pop.outage == null);
+    assert.equal(pop.outage, null);
+    assert.deepEqual(outages().map((r) => r.event), ["served-refused", "served-recheck", "served-ok", "resumed"]);
+  } finally {
+    p.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -287,32 +344,30 @@ test("launch-checks.sh: with LLM_THINK_CUT=sentence refuses when the cut's secon
     const noMixer = await run("sentence", { CUT_ARM: "mixed" });
     assert.equal(noMixer.code, 1);
     assert.match(noMixer.err, /mixed arm: no mixer/);
-    // the control arm's fixed adapter: refused unless the pods serve the configured manifest entry under the name, it
-    // changes the output and answers free text as text; what is served (B hash, scale) is printed for run-world.sh
+    // the control arm's fixed adapter: refused unless the pods serve exactly the pinned build, a local manifest agrees
+    // (status final, or candidate when allowed), it changes the output and its year lines are text
     const bSha = "ab".repeat(32);
     const manifest = path.join(dir, "manifest.json");
-    writeFileSync(manifest, JSON.stringify({ adapters: { "concise/entry_a": { B_sha256: bSha, calibration_multiplier: 2.2, status: "candidate" } } }));
-    const ctl = { CUT_ARM: "control", ADAPTER_NAME: "concise", ADAPTER_SOURCE: "concise/entry_a", ADAPTER_MANIFEST: path.join(dir, "none.json") };
-    const runOut = (cut: string, extra: Record<string, string>) =>
-      new Promise<{ code: number; out: string; err: string }>((resolve) => {
-        const c = spawn("bash", [path.join(study, "launch-checks.sh"), repo, path.join(dir, "build"), path.join(dir, "app")], {
-          env: { ...process.env, THINK_CUT: cut, CUT_BASE: `${p.base}/v1`, CUT_PODS: JSON.stringify([{ name: "x", llm: `${p.base}/v1` }]), CUT_IDLE_S: "20", CUT_PROBE_DIR: agents, ...extra },
-        });
-        let out = "", err = "";
-        c.stdout.on("data", (d) => (out += d));
-        c.stderr.on("data", (d) => (err += d));
-        c.on("close", (code) => resolve({ code: code ?? -1, out, err }));
-      });
+    const writeManifest = (e: Record<string, unknown>) => writeFileSync(manifest, JSON.stringify({ adapters: { "concise/entry_a": { B_sha256: bSha, calibration_multiplier: 2.2, status: "candidate", ...e } } }));
+    writeManifest({});
+    const ctl = { CUT_ARM: "control", ADAPTER_NAME: "concise", ADAPTER_SOURCE: "concise/entry_a", ADAPTER_EXPECT_B_SHA256: bSha, ADAPTER_EXPECT_SCALE: "2.2", ADAPTER_MANIFEST: path.join(dir, "none.json") };
     const notServed = await run("hard", ctl);
     assert.equal(notServed.code, 1, notServed.err);
     assert.match(notServed.err, /does not list concise/);
     assert.match(notServed.err, /refusing to start the control/);
+    assert.match(notServed.err, /no manifest at .*none.json: the pins alone decide/, "said, not skipped silently");
     const baseModel = { id: "base", root: "/root/qwen3-32b-fp8" };
     p.serve([baseModel, { id: "concise", root: `/root/agents/served/entry_b_x2.2_${bSha}`, parent: "base" }]);
     assert.match((await run("hard", ctl)).err, /not from a directory bake_adapter.py wrote for CONTROL_ADAPTER_SOURCE concise\/entry_a/, "another manifest entry");
     p.serve([baseModel, { id: "concise", root: `/root/agents/served/entry_a_x1.5_${bSha}`, parent: "base" }]);
-    assert.match((await run("hard", { ...ctl, ADAPTER_MANIFEST: manifest })).err, /built at scale 1.5, but the manifest's concise\/entry_a has calibration_multiplier 2.2/);
+    assert.match((await run("hard", ctl)).err, /built at scale 1.5, not the pinned CONTROL_ADAPTER_EXPECT_SCALE 2.2/, "the pins decide without a manifest");
     p.serve([baseModel, { id: "concise", root: `/root/agents/served/entry_a_x2.2_${bSha}`, parent: "base" }]);
+    const candidate = await run("hard", { ...ctl, ADAPTER_MANIFEST: manifest });
+    assert.equal(candidate.code, 1, candidate.err);
+    assert.match(candidate.err, /status "candidate" in the manifest: only "final" is served/);
+    writeManifest({ calibration_multiplier: 3 });
+    assert.match((await run("hard", { ...ctl, ADAPTER_MANIFEST: manifest, ADAPTER_ALLOW_CANDIDATE: "1" })).err, /calibration_multiplier 3, not the pinned CONTROL_ADAPTER_EXPECT_SCALE 2.2/);
+    writeManifest({});
     p.setAdapterChanges(false);
     const alias = await run("hard", ctl);
     assert.equal(alias.code, 1, alias.err);
@@ -321,12 +376,24 @@ test("launch-checks.sh: with LLM_THINK_CUT=sentence refuses when the cut's secon
     p.setFreeTextJson(true);
     const jsonText = await run("hard", ctl);
     assert.equal(jsonText.code, 1, jsonText.err);
-    assert.match(jsonText.err, /free-text reply begins with "\{"/);
+    assert.match(jsonText.err, /a year-line reply begins with "\{".*\(5 of 5\)/);
     p.setFreeTextJson(false);
-    const okHard = await runOut("hard", { ...ctl, ADAPTER_MANIFEST: manifest });
+    const okHard = await run("hard", { ...ctl, ADAPTER_MANIFEST: manifest, ADAPTER_ALLOW_CANDIDATE: "1" });
     assert.equal(okHard.code, 0, okHard.err);
+    assert.match(okHard.err, /status "candidate"/, "the status is printed");
     assert.match(okHard.err, /ADAPTER PROBE OK: concise \(concise\/entry_a, B abababababab\.\.\., scale 2.2\)/);
-    assert.match(okHard.out, new RegExp(`^control-adapter ${bSha} 2.2$`, "m"), "what is served, for run-world.sh");
+    const yearLines = p.bodies.filter((b) => b.messages?.[0]?.content?.startsWith("You write one line of a player's life record"));
+    assert.ok(yearLines.length >= 5 && yearLines.every((b) => b.model === "concise" && b.temperature === 0.8 && !b.response_format), "5 year-line calls on the adapter at 0.8, no JSON constraint");
+    // resuming a run that was started with another adapter is refused
+    const logDir = path.join(dir, "logs");
+    mkdirSync(path.join(logDir, "research"), { recursive: true });
+    mkdirSync(path.join(logDir, "study-control-r1-a-1"), { recursive: true });
+    writeFileSync(path.join(logDir, "research", "current-run.json"), JSON.stringify({ runId: "study-control-r1-a", halted: false }));
+    writeFileSync(path.join(logDir, "study-control-r1-a-1", "settings.json"), JSON.stringify({ effective: { config: { controlAdapter: { name: "concise", source: "concise/entry_a", bSha256: "cd".repeat(32), scale: 2.2 } } } }));
+    const resumed = await run("hard", { ...ctl, ADAPTER_LOG_DIR: logDir });
+    assert.equal(resumed.code, 1, resumed.err);
+    assert.match(resumed.err, /run study-control-r1-a .* was started with control adapter/);
+    assert.equal((await run("hard", { ...ctl, ADAPTER_LOG_DIR: logDir, ADAPTER_NEW_RUN: "1" })).code, 0, "a new run compares nothing");
     // with the sentence cut, the cut probe's decisions run on the adapter's name
     const n1 = p.bodies.length;
     const okCut = await run("sentence", ctl);

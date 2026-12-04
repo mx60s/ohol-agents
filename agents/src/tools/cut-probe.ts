@@ -13,8 +13,10 @@
 // 2. `n` decisions at once through the harness's own decisionCall in mode sentence, with a small soft limit so
 //    each thought is cut and both steps run: how each thought ended, each step's time, and whether the reply is a
 //    valid action (parseReply + checkActions).
-// Exit 0 when streaming passes through, every decision returned, at least one was cut at a sentence end (both
-// steps ran) and every reply is valid; else 1. The key is read from the file and never printed.
+//    A model none of whose thoughts reached the limit (a concise adapter may think briefly) gets up to two more rounds
+//    of `n` decisions with the limit halved each time (not below 20).
+// Exit 0 when streaming passes through, every decision returned, for every model at least one was cut at a sentence end
+// (both steps ran) and every reply is valid; else 1. The key is read from the file and never printed.
 
 import { readFileSync } from "node:fs";
 import { Llm } from "../agent/llm.ts";
@@ -151,35 +153,44 @@ async function probe(base: string) {
       }
     }
   }
-  // 2. both steps, n decisions at once, through the harness's decision call (odd ones on the adapter, if any)
-  const cfg = {
-    llmBaseUrl: base, llmApiKey: key, llmModel: model, llmModelName: "Qwen/Qwen3-32B-FP8", llmReasoningStyle: "vllm", llmReasoningCap: true,
-    llmReasoningMaxTokens: soft, llmDecisionMaxTokens: 4000, llmMaxTokens: 4000, llmReasoningEffort: "", llmProviderOrder: [], llmProviderAllowFallbacks: true,
-    llmPromptCache: true, llmStream: false, llmCaptureReasoning: true, maxCostUsd: 0, llmAttemptTimeoutMs: deadlineS * 1000, llmTimeoutRetries: 0,
-    llmThinkCut: "sentence", llmThinkCutAllowanceTokens: Math.max(50, stop - soft), llmThinkCutAnswerTokens: 400, llmThinkCutIdleMs: idleS * 1000,
-  } as unknown as Config;
-  const results = await Promise.all(
-    Array.from({ length: n }, async (_, k) => {
-      const m = adapter && k % 2 === 1 ? adapter : model;
-      const llm = new Llm({ ...cfg, llmModel: m } as Config);
-      const deadline = Date.now() + deadlineS * 1000;
-      const t0 = Date.now();
-      try {
-        const r = await decisionCall({ chat: (ms, o = {}) => llm.chat(ms, { ...o, deadline }) }, messages, { ...cfg, llmModel: m } as Config, { uncapped: new Set(), strikes: new Map() });
-        const p = parseReply(r.text);
-        const valid = p.ok && !("error" in checkActions(p.value as Record<string, unknown>, false, 4));
-        const tc = r.thinkCut;
-        console.log(`decision ${k + 1} (${m}): ${tc?.end ?? "?"} at ${tc?.thinkTokens ?? "?"} thinking tokens, step 1 ${tc?.step1Ms ?? "?"} ms, step 2 ${tc?.step2Ms ?? "-"} ms, total ${Date.now() - t0} ms, ${valid ? "valid" : `INVALID: ${p.ok ? "action" : p.reason}`}; thought ends ${JSON.stringify((r.reasoningText ?? "").slice(-60))}`);
-        if (!valid) fail(`decision ${k + 1}: reply not a valid action: ${r.text.slice(0, 120)}`);
-        return { m, end: tc?.end ?? null };
-      } catch (e) {
-        fail(`decision ${k + 1} (${m}): ${String(e).slice(0, 200)}`);
-        return { m, end: null };
-      }
-    }),
-  );
+  // 2. both steps, n decisions at once, through the harness's decision call (odd ones on the adapter, if any). A model
+  // whose thoughts all ended before the soft limit (a concise adapter can think briefly) gets up to two more rounds with
+  // the soft limit halved each time (not below 20): every model must still run both steps at least once.
+  const decide = async (k: number, m: string, softLimit: number) => {
+    const cfg = {
+      llmBaseUrl: base, llmApiKey: key, llmModel: m, llmModelName: "Qwen/Qwen3-32B-FP8", llmReasoningStyle: "vllm", llmReasoningCap: true,
+      llmReasoningMaxTokens: softLimit, llmDecisionMaxTokens: 4000, llmMaxTokens: 4000, llmReasoningEffort: "", llmProviderOrder: [], llmProviderAllowFallbacks: true,
+      llmPromptCache: true, llmStream: false, llmCaptureReasoning: true, maxCostUsd: 0, llmAttemptTimeoutMs: deadlineS * 1000, llmTimeoutRetries: 0,
+      llmThinkCut: "sentence", llmThinkCutAllowanceTokens: Math.max(50, stop - softLimit), llmThinkCutAnswerTokens: 400, llmThinkCutIdleMs: idleS * 1000,
+    } as unknown as Config;
+    const llm = new Llm(cfg);
+    const deadline = Date.now() + deadlineS * 1000;
+    const t0 = Date.now();
+    try {
+      const r = await decisionCall({ chat: (ms, o = {}) => llm.chat(ms, { ...o, deadline }) }, messages, cfg, { uncapped: new Set(), strikes: new Map() });
+      const p = parseReply(r.text);
+      const valid = p.ok && !("error" in checkActions(p.value as Record<string, unknown>, false, 4));
+      const tc = r.thinkCut;
+      console.log(`decision ${k} (${m}, limit ${softLimit}): ${tc?.end ?? "?"} at ${tc?.thinkTokens ?? "?"} thinking tokens, step 1 ${tc?.step1Ms ?? "?"} ms, step 2 ${tc?.step2Ms ?? "-"} ms, total ${Date.now() - t0} ms, ${valid ? "valid" : `INVALID: ${p.ok ? "action" : p.reason}`}; thought ends ${JSON.stringify((r.reasoningText ?? "").slice(-60))}`);
+      if (!valid) fail(`decision ${k}: reply not a valid action: ${r.text.slice(0, 120)}`);
+      return { m, end: tc?.end ?? null };
+    } catch (e) {
+      fail(`decision ${k} (${m}): ${String(e).slice(0, 200)}`);
+      return { m, end: null };
+    }
+  };
+  const models = adapter ? [model, adapter] : [model];
+  let results = await Promise.all(Array.from({ length: n }, (_, k) => decide(k + 1, adapter && k % 2 === 1 ? adapter : model, soft)));
+  let next = n + 1;
+  for (let round = 1, limit = soft; round <= 2; round++) {
+    const short = models.filter((m) => !results.some((r) => r.m === m && r.end === "boundary"));
+    if (!short.length) break;
+    limit = Math.max(20, Math.floor(limit / 2));
+    console.log(`no sentence-end cut yet for ${short.join(", ")}: ${n} more decisions at limit ${limit}`);
+    results = results.concat(await Promise.all(Array.from({ length: n }, (_, k) => decide(next++, short[k % short.length], limit))));
+  }
   await release?.();
-  for (const m of new Set(results.map((r) => r.m))) {
+  for (const m of models) {
     if (!results.some((r) => r.m === m && r.end === "boundary")) fail(`${m}: no thought was cut at a sentence end: the second step never ran`);
   }
 }

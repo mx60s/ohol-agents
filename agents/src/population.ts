@@ -22,7 +22,8 @@ import { LoginScheduler, type LoginDeps } from "./logins.ts";
 import { LANGUAGES_MIN_PLAYERS } from "./agent/observe.ts";
 import { FileClockPort, TurnCoordinator, type ClockPort } from "./turnclock.ts";
 import { LiveTesterGoals, taskFor } from "./agent/tester.ts";
-import { LifeRouter } from "./agent/router.ts";
+import { LifeRouter, type LifeRoute } from "./agent/router.ts";
+import { servedIdentityProblem } from "./agent/served-adapter.ts";
 
 /** positions.jsonl without the turn clock: one snapshot this often */
 export const POSITIONS_INTERVAL_MS = 10_000;
@@ -97,6 +98,10 @@ export interface OutagePause {
   probes?: number;
   nextProbeAt?: number;
   gaveUp?: boolean;
+  /** control arm with CONTROL_ADAPTER: the pods were seen to serve the pinned build again (resuming is allowed) */
+  servedOk?: boolean;
+  /** ... or they serve another build (or it couldn't be read): the run stays paused; POST /api/resume checks again */
+  servedRefused?: string;
 }
 
 /** An owner pause (see checkOwnerPause): set by the flag file LOG_DIR/research/pause.flag. */
@@ -244,10 +249,7 @@ export class Population implements SpeechSink {
         ? this.llm
         : new Llm({ ...cfg, llmBaseUrl: cfg.overheadBaseUrl, llmApiKey: cfg.overheadApiKey }, extras.spend);
     const lives = extras.lives;
-    const fixed = cfg.studyArm === "control" ? cfg.controlAdapter ?? null : null;
-    if (fixed && (fixed.bSha256 == null || fixed.scale == null)) {
-      throw new Error(`CONTROL_ADAPTER=${fixed.name} without the served adapter's B hash and scale (CONTROL_ADAPTER_B_SHA256, CONTROL_ADAPTER_SCALE): start the control through deploy/study/run-world.sh, whose launch probe reads and checks them`);
-    }
+    const fixed = this.fixedAdapter();
     this.router = lives
       ? new LifeRouter(
         {
@@ -563,7 +565,7 @@ export class Population implements SpeechSink {
     const cut = this.llm.cutHealth;
     if (this.outage?.kind === "cut") {
       // ends only when a probe decision has worked (cutHealth.recover); probes back off and give up after a cap
-      if (!cut.failing) return this.endOutage(now);
+      if (!cut.failing) return this.resumeIfServed(now);
       const o = this.outage;
       if (!o.gaveUp && !this.probing && now >= (o.nextProbeAt ?? 0)) void this.probeCut();
       return;
@@ -586,7 +588,7 @@ export class Population implements SpeechSink {
       return;
     }
     if (this.outage) {
-      if (health.status().ok) return this.endOutage(now);
+      if (health.status().ok) return this.resumeIfServed(now);
       // flag anyone who became alive since (e.g. a reconnect that raced the pause)
       this.extras.onOutage?.(this.outage.since, now);
       if (!health.unavailable && !this.probing) void this.probe();
@@ -696,7 +698,8 @@ export class Population implements SpeechSink {
         { role: "system" as const, content: "You are a person in a game. Reply with JSON only, like {\"thought\":\"...\",\"action\":{\"type\":\"wait\"}}." },
         { role: "user" as const, content: "You are hungry and a berry bush is two tiles away. Think it through, then reply with JSON only." },
       ];
-      const route = this.router?.registeredRoute() ?? null;
+      // a live life's route; in the control arm with CONTROL_ADAPTER the adapter's name even when no life is open
+      const route = this.router?.registeredRoute() ?? this.controlRoute();
       if (this.cfg.studyArm === "mixed" && !route) throw new Error("no registered adapter to probe with");
       const deadline = Date.now() + (this.cfg.llmCallDeadlineMs || 120_000);
       const r = await decisionCall({ chat: (m, x = {}) => this.llm.chat(m, { ...x, deadline, ...(route ? { route } : {}) }) }, messages, this.cfg, undefined, undefined, this.llm.cutHealth);
@@ -725,11 +728,54 @@ export class Population implements SpeechSink {
 
   /** POST /api/resume during a cut pause whose probes gave up: probe again now */
   private rearmCutProbe() {
+    if (this.outage?.servedRefused) {
+      this.outage.servedRefused = undefined;
+      this.log.write("outages.jsonl", { t: Date.now(), event: "served-recheck", kind: this.outage.kind ?? "provider" });
+    }
     if (this.outage?.kind !== "cut") return;
     this.outage.gaveUp = false;
     this.outage.probes = 0;
     this.outage.nextProbeAt = 0;
     this.log.write("outages.jsonl", { t: Date.now(), event: "probe-rearmed", kind: "cut" });
+  }
+
+  /** the control arm's fixed adapter (CONTROL_ADAPTER), or null */
+  private fixedAdapter() {
+    return this.cfg.studyArm === "control" ? this.cfg.controlAdapter ?? null : null;
+  }
+
+  /** a route on the control arm's fixed adapter (for probes when no life is open), or null */
+  private controlRoute(): LifeRoute | null {
+    const fixed = this.fixedAdapter();
+    return fixed ? { model: fixed.name, baseUrl: null, pod: null, adapter: fixed } : null;
+  }
+
+  /**
+   * The pause's cause is gone: resume, but in the control arm with CONTROL_ADAPTER only once every pod is seen to serve
+   * the run's pinned adapter build again (GET /v1/models, agent/served-adapter.ts). A pod restarted with another build,
+   * or one whose build can't be read, keeps the run paused with an alert; POST /api/resume checks again.
+   */
+  private resumeIfServed(now: number) {
+    const o = this.outage!;
+    const fixed = this.fixedAdapter();
+    if (!fixed || o.servedOk) return this.endOutage(now);
+    if (o.servedRefused || this.probing) return;
+    this.probing = true;
+    const bases = [...new Set([this.cfg.llmBaseUrl, ...(this.cfg.pods?.pods ?? []).map((p) => p.llm)])];
+    void servedIdentityProblem(bases, this.cfg.llmApiKey, fixed, this.cfg.llmModel)
+      .then((problem) => {
+        if (this.outage !== o) return;
+        if (!problem) {
+          o.servedOk = true;
+          this.log.write("outages.jsonl", { t: Date.now(), event: "served-ok", kind: o.kind ?? "provider", controlAdapter: fixed });
+          return;
+        }
+        o.servedRefused = problem;
+        this.log.write("outages.jsonl", { t: Date.now(), event: "served-refused", kind: o.kind ?? "provider", controlAdapter: fixed, detail: problem });
+        this.log.emitEvent("system", { text: `not resuming: the pods don't serve the run's control adapter (${problem}); the run stays paused until POST /api/resume`, data: { pauseKind: o.kind ?? "provider", servedRefused: true } });
+        this.cutAlert("still paused: the served control adapter differs from the run's", `The pause's cause is gone, but ${problem}. The run was started with ${fixed.name} = ${fixed.source}, B ${fixed.bSha256}, scale ${fixed.scale}; it stays paused. Restore that build on the pods, then POST /api/resume.`, { controlAdapter: fixed, detail: problem });
+      })
+      .finally(() => (this.probing = false));
   }
 
   /** the cut's alerts, written like the distress monitor's (an .eml in LOG_DIR/research/monitor-outbox) */
@@ -743,7 +789,8 @@ export class Population implements SpeechSink {
   private async probe() {
     this.probing = true;
     try {
-      await this.llm.chat([{ role: "user", content: "Reply with OK." }], { maxTokens: 16, json: false });
+      const route = this.controlRoute();
+      await this.llm.chat([{ role: "user", content: "Reply with OK." }], { maxTokens: 16, json: false, ...(route ? { route } : {}) });
     } catch {
       // still down; health keeps backing off
     } finally {

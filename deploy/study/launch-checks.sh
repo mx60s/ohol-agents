@@ -3,21 +3,20 @@
 #
 #   deploy/study/launch-checks.sh <repo> <server build dir> <app root>
 #
-# Prints the commit that would run and the patch-list digest ("commit <sha>", "patches <sha>"), and for the control's
-# fixed adapter what the pods serve ("control-adapter <B sha256> <scale>"), and exits 0, or explains the refusal and
-# exits 1:
+# Prints the commit that would run and the patch-list digest ("commit <sha>", "patches <sha>") and exits 0, or
+# explains the refusal and exits 1:
 # - <repo> is a git checkout with uncommitted changes (no bypass), or neither a checkout nor an image with a
 #   STUDY_COMMIT file;
 # - a hot-update override exists at <app root>/current (start.sh would run it instead of <repo>);
 # - no game server at <build>/OneLife/server/OneLifeServer, or it was not built from <repo>/server/patches
 #   (server/build.sh writes the list it applied to <build>/OneLife/server/mtsPatches.txt), or the binary's sha256
 #   is not the "binary" line of that list (the list is written only after a successful build);
-# - the control arm has a fixed adapter (CUT_ARM=control, ADAPTER_NAME=CONTROL_ADAPTER) and a pod does not serve it
-#   from a directory built from the manifest entry ADAPTER_SOURCE (CONTROL_ADAPTER_SOURCE), the pods disagree on its
-#   B hash or scale, those differ from the local manifest's entry (ADAPTER_MANIFEST, default
-#   ~/ohol-traits/adapters/manifest.json, when it exists), the name does not change the model's output, or a
-#   free-text reply through it begins with "{" (agents/src/tools/adapter-probe.ts): the control would otherwise run on
-#   plain base, or on an adapter that breaks the json-false calls;
+# - the control arm has a fixed adapter (CUT_ARM=control, ADAPTER_NAME=CONTROL_ADAPTER) and a pod does not serve exactly
+#   the pinned build (ADAPTER_SOURCE, ADAPTER_EXPECT_B_SHA256, ADAPTER_EXPECT_SCALE: shared.env's CONTROL_ADAPTER_SOURCE,
+#   CONTROL_ADAPTER_EXPECT_*), the local manifest (ADAPTER_MANIFEST, default ~/ohol-traits/adapters/manifest.json,
+#   when it exists) disagrees with the pins or its entry is not "final" (a candidate only with ADAPTER_ALLOW_CANDIDATE=1),
+#   the name does not change the model's output, a year-line reply through it begins with "{", or the run a start would
+#   resume (ADAPTER_LOG_DIR, ADAPTER_NEW_RUN) recorded another adapter (agents/src/tools/adapter-probe.ts);
 # - LLM_THINK_CUT is sentence or paragraph (THINK_CUT=...) and the cut's two steps fail against the configured pods
 #   (agents/src/tools/cut-probe.ts; in the control arm on the adapter's model name).
 set -euo pipefail
@@ -61,22 +60,22 @@ if [ -z "$listed" ] || [ "$listed" != "$(sha < "$build/OneLife/server/OneLifeSer
   echo "the game server binary at $build/OneLife/server/OneLifeServer is not the one $have was written for (${listed:+digest differs}${listed:-no binary digest: built before this check}): rebuild with server/build.sh $build" >&2
   exit 1
 fi
-# the control arm's fixed adapter (CONTROL_ADAPTER, CONTROL_ADAPTER_SOURCE; run-world.sh passes ADAPTER_NAME,
-# ADAPTER_SOURCE): every pod must serve that entry under that name, built at the same scale from the same B, and it
-# must change the output and answer free text as text. Its B hash and scale go to stdout for run-world.sh.
-# ADAPTER_PROBE_DIR: the agents dir to run the probe from (default <repo>/agents).
-cut_model=""; served_adapter=""
+# the control arm's fixed adapter (run-world.sh passes the CONTROL_ADAPTER* settings as ADAPTER_*): every pod must serve
+# exactly the pinned build; see adapter-probe.ts for the whole list. ADAPTER_PROBE_DIR: the agents dir to run the probe
+# from (default <repo>/agents).
+cut_model=""
 if [ "${CUT_ARM:-}" = control ] && [ -n "${ADAPTER_NAME:-}" ]; then
   probe_dir="${ADAPTER_PROBE_DIR:-${CUT_PROBE_DIR:-$repo/agents}}"
   if ! out="$(cd "$probe_dir" && OHOL_NO_DOTENV=1 npx tsx src/tools/adapter-probe.ts --base "${CUT_BASE:-}" ${CUT_PODS:+--pods "$CUT_PODS"} \
       --key-file "${CUT_KEY_FILE:-}" --name "$ADAPTER_NAME" --source "${ADAPTER_SOURCE:-}" \
-      --manifest "${ADAPTER_MANIFEST-$HOME/ohol-traits/adapters/manifest.json}" 2>&1)"; then
+      --expect-b-sha256 "${ADAPTER_EXPECT_B_SHA256:-}" --expect-scale "${ADAPTER_EXPECT_SCALE:-}" --allow-candidate "${ADAPTER_ALLOW_CANDIDATE:-0}" \
+      --manifest "${ADAPTER_MANIFEST-$HOME/ohol-traits/adapters/manifest.json}" ${ADAPTER_LOG_DIR:+--log-dir "$ADAPTER_LOG_DIR"} \
+      --new-run "${ADAPTER_NEW_RUN:-0}" --think-budget "${ADAPTER_THINK_BUDGET:-600}" 2>&1)"; then
     printf '%s\n' "$out" | sed 's/^/[adapter-probe] /' >&2
-    echo "CONTROL_ADAPTER=$ADAPTER_NAME (${ADAPTER_SOURCE:-}), but the pods don't serve it as configured (adapter-probe above): refusing to start the control" >&2
+    echo "CONTROL_ADAPTER=$ADAPTER_NAME (${ADAPTER_SOURCE:-}), but the pods don't serve it as pinned (adapter-probe above): refusing to start the control" >&2
     exit 1
   fi
-  printf '%s\n' "$out" | grep -v '^served ' | tail -1 | sed 's/^/[adapter-probe] /' >&2
-  served_adapter="$(printf '%s\n' "$out" | sed -n 's/^served //p' | tail -1)"
+  printf '%s\n' "$out" | grep -E '^(pinned|manifest|no manifest|run |NEW_RUN|ADAPTER PROBE)' | sed 's/^/[adapter-probe] /' >&2
   cut_model="$ADAPTER_NAME"
 fi
 # the sentence / paragraph thinking cut: both of its steps must work against the configured pods (through whatever
@@ -97,5 +96,4 @@ if [ -n "${THINK_CUT:-}" ] && [ "$THINK_CUT" != hard ]; then
   printf '%s\n' "$out" | tail -1 | sed 's/^/[cut-probe] /' >&2
 fi
 echo "commit $commit"
-if [ -n "$served_adapter" ]; then echo "control-adapter $served_adapter"; fi
 echo "patches $(printf '%s\n' "$want" | sha)"

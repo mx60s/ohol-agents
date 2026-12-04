@@ -319,9 +319,21 @@ export class Agent implements TurnAgent<TurnPlan> {
       onDone: (r) =>
         this.log.write("llm.jsonl", {
           t: Date.now(), kind: years ? "yearline" : "summary", agentId: this.id, playerId: this.world?.selfId ?? null, lifeIndex: this.lifeIndex, input: r.input,
-          ...(r.ok ? { reply: r.result.text, memory: r.memory, ...llmLogFields(r.result, this.log.dir ?? null), finishReason: r.result.finishReason } : { error: r.error }),
+          ...(r.ok ? { reply: r.result.text, memory: r.memory, ...llmLogFields(r.result, this.log.dir ?? null), finishReason: r.result.finishReason } : { error: r.error, ...this.callTags(this.route?.route() ?? null) }),
+          ...(years ? { yearLineJsonRejects: this.mem.jsonRejects } : {}),
         }),
     });
+  }
+
+  /**
+   * What an llm.jsonl line without a result (an error, a held turn) says about the model: the route's model name, pod
+   * and, in the control arm, the fixed adapter (as llmLogFields does for a result)
+   */
+  private callTags(route: LifeRoute | null): Record<string, unknown> {
+    if (route) return { requestedModel: route.model, pod: route.pod, ...(route.adapter ? { controlAdapter: route.adapter } : {}) };
+    if (!this.cfg.studyArm) return {};
+    const fixed = this.cfg.studyArm === "control" ? this.cfg.controlAdapter ?? null : null;
+    return { requestedModel: fixed ? fixed.name : null, ...(fixed ? { controlAdapter: fixed } : {}) };
   }
 
   /** this life's memory lines as the model sees them ([] with MEMORY_SUMMARY=0) */
@@ -730,7 +742,7 @@ export class Agent implements TurnAgent<TurnPlan> {
       route = await this.route.wait(this.cfg.adapterWaitMs ?? 15_000);
       if (!route) {
         this.route?.held();
-        this.log.write("llm.jsonl", { t: Date.now(), agentId: this.id, playerId: this.world?.selfId ?? null, lifeIndex: this.lifeIndex, held: "adapter not ready" });
+        this.log.write("llm.jsonl", { t: Date.now(), agentId: this.id, playerId: this.world?.selfId ?? null, lifeIndex: this.lifeIndex, held: "adapter not ready", ...this.callTags(null) });
         return null;
       }
       if (!this.alive || !this.body || !this.world?.self) return null;
@@ -780,7 +792,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     } catch (e) {
       // a passed deadline (the reply never came) is a missed turn like any other: nothing reaches the agent;
       // with the turn clock the decide phase ends at the same time and the agent is told it was too slow
-      this.log.write("llm.jsonl", { t: Date.now(), agentId: this.id, playerId: world.selfId, error: String(e), ...(e instanceof LlmDeadlineError ? { deadline: true } : {}) });
+      this.log.write("llm.jsonl", { t: Date.now(), agentId: this.id, playerId: world.selfId, lifeIndex: this.lifeIndex, error: String(e), ...(e instanceof LlmDeadlineError ? { deadline: true } : {}), ...this.callTags(route) });
       return null;
     }
     this.log.write("llm.jsonl", {

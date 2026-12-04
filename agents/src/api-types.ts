@@ -478,7 +478,7 @@ export interface LifeAdapter {
   /** model calls held back because the adapter was not ready */
   heldTurns: number;
   /** control arm with CONTROL_ADAPTER: the fixed adapter `model` names (served name, manifest key, source B sha256, baked scale) */
-  controlAdapter?: { name: string; source: string; bSha256: string | null; scale: number | null };
+  controlAdapter?: { name: string; source: string; bSha256: string; scale: number };
 }
 
 /**

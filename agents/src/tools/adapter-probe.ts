@@ -1,80 +1,99 @@
-// Before a control launch: do the pods serve the control arm's fixed adapter (CONTROL_ADAPTER, built from the manifest
-// entry CONTROL_ADAPTER_SOURCE), does its name change what the model writes, and does it still answer free text as
-// text? Without this check a pod started without the adapter (or with another one) would let the control civilisation
-// run on plain base without anyone noticing: vLLM answers 404 for an unknown name, but a name served from the wrong
-// directory, or an alias of the base model, would play.
+// Before a control launch: do the pods serve exactly the control arm's pinned adapter build, does its name change what
+// the model writes, and does it still answer free text as text? Without this check a pod started without the adapter
+// (or with another build) would let the control civilisation run on plain base, or on the wrong adapter, without
+// anyone noticing: vLLM answers 404 for an unknown name, but a name served from the wrong directory, or an alias of
+// the base model, would play.
 //
 //   npx tsx src/tools/adapter-probe.ts --base https://<POD>-8000.proxy.runpod.net/v1 --key-file ~/.config/ohol/serving_api_key
-//        --name concise --source concise/<entry> [--manifest ~/ohol-traits/adapters/manifest.json] [--pods '<LLM_PODS json>']
-//        [--model base] [--timeout-s 120]
-// deploy/study/launch-checks.sh runs it for STUDY_ARM=control with CONTROL_ADAPTER set. Per endpoint:
-// 1. GET /v1/models lists `name`, its parent is the base model, and its root (the directory vLLM loaded) is one
-//    bake_adapter.py wrote for this entry: "<entry>_x<scale>_<sha256 of the published B>". The B hash and scale are read
-//    from there; every endpoint must serve the same ones, and when --manifest is a readable file they must equal the
-//    entry's B_sha256 and calibration_multiplier there and the entry must not be marked superseded;
-// 2. the same short greedy completion (temperature 0, 16 tokens, logprobs) twice on the base model and once on `name`:
-//    the adapter must change the text, or move the tokens' log-probs by more than 0.05 on average and by more than 3x
-//    the difference between the two base runs (FP8 batches are not bit-stable, so a little base noise is expected);
-// 3. one free-text chat call on `name` (thinking on, no JSON constraint, like the harness's life summaries): the reply
-//    must not begin with "{" (an adapter trained with the JSON reply right after "</think>" does that, and would break
-//    every json-false call).
-// Exit 0 when every endpoint passes, printing last "served <B sha256> <scale>" (launch-checks.sh passes it on); else 1
-// with the reasons. The key is read from the file and never printed.
+//        --name concise --source concise/<entry> --expect-b-sha256 <64 hex> --expect-scale <x>
+//        [--manifest ~/ohol-traits/adapters/manifest.json] [--allow-candidate 1] [--log-dir <LOG_DIR> [--new-run 1]]
+//        [--pods '<LLM_PODS json>'] [--model base] [--think-budget 600] [--timeout-s 180]
+// deploy/study/launch-checks.sh runs it for STUDY_ARM=control with CONTROL_ADAPTER set (the CONTROL_ADAPTER* settings of
+// shared.env). Refused, with the reason, when:
+// 0. the local manifest (--manifest), if the file exists, disagrees with the pins (its entry's B_sha256 and
+//    calibration_multiplier), or the entry's status is not "final" ("candidate" only with --allow-candidate 1;
+//    "superseded" never). The status is printed. Without the file the pins alone decide, and the probe says so;
+// 1. a pod's GET /v1/models does not list `name` on the base model, loaded from a directory bake_adapter.py wrote for
+//    this entry ("<entry>_x<scale>_<sha256 of the published B>") with exactly the pinned B hash and scale;
+// 2. the adapter does not change a short greedy completion (temperature 0, 16 tokens, logprobs) against the base model:
+//    the text must differ while two base runs agree, or the log-probs must move by more than 0.05 on average and by
+//    more than 3x the difference between the two base runs (FP8 batches are not bit-stable);
+// 3. any of 5 year-line calls through the adapter (the harness's own year-line system prompt and a short transcript,
+//    thinking on, no JSON constraint, temperature 0.8) returns a reply that begins with "{" or has no text: an adapter
+//    that writes JSON right after its thought would break every json-false call;
+// 4. --log-dir: the run that a start would resume (LOG_DIR/research/current-run.json, not halted, unless --new-run 1)
+//    recorded another control adapter (or none) in its settings.json.
+// Exit 0 when nothing is refused; else 1. The key is read from the file and never printed.
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import path from "node:path";
+import { servedAdapter, type ServedModel } from "../agent/served-adapter.ts";
+import { YEAR_LINE_SYSTEM, isJsonReply, yearLineInput } from "../agent/memory.ts";
 
-export interface ServedModel {
-  id: string;
-  root?: string | null;
-  parent?: string | null;
+export { parseServedDir, servedAdapter } from "../agent/served-adapter.ts";
+
+type Pin = { bSha256: string; scale: number };
+
+/**
+ * The local manifest's entry against the pins: problems (empty = agrees) and its status. A missing entry, missing
+ * hash or multiplier, a different B or multiplier, "superseded", or any status other than "final" ("candidate" with
+ * allowCandidate) is a problem.
+ */
+export function manifestProblems(manifest: { adapters?: Record<string, any> }, source: string, pin: Pin, allowCandidate: boolean): { status: string | null; problems: string[] } {
+  const e = manifest.adapters?.[source];
+  if (!e) return { status: null, problems: [`${source} is not in the manifest`] };
+  const status = e.status == null ? null : String(e.status);
+  const problems: string[] = [];
+  if (status !== "final" && !(status === "candidate" && allowCandidate)) {
+    problems.push(`${source} has status ${JSON.stringify(status)} in the manifest: only "final" is served${status === "candidate" ? " (CONTROL_ADAPTER_ALLOW_CANDIDATE=1 allows a candidate)" : ""}`);
+  }
+  if (typeof e.B_sha256 !== "string") problems.push(`${source} has no B_sha256 in the manifest`);
+  else if (e.B_sha256 !== pin.bSha256) problems.push(`the manifest's ${source} has B ${e.B_sha256.slice(0, 12)}..., not the pinned CONTROL_ADAPTER_EXPECT_B_SHA256 ${pin.bSha256.slice(0, 12)}...`);
+  const m = Number(e.calibration_multiplier);
+  if (!(m > 0)) problems.push(`${source} has no calibration_multiplier in the manifest`);
+  else if (Math.abs(m - pin.scale) > 1e-9) problems.push(`the manifest's ${source} has calibration_multiplier ${m}, not the pinned CONTROL_ADAPTER_EXPECT_SCALE ${pin.scale}`);
+  return { status, problems };
 }
 
-/** an adapter directory bake_adapter.py wrote for manifest entry `source`: its scale and source B hash, else null */
-export function parseServedDir(root: string, source: string): { scale: number; bSha256: string } | null {
-  const entry = source.split("/").at(-1) ?? "";
-  const dir = root.replace(/\/+$/, "").split("/").at(-1) ?? "";
-  if (!dir.startsWith(`${entry}_x`)) return null;
-  const r = /^_x([0-9.]+)_([0-9a-f]{64})$/.exec(dir.slice(entry.length));
-  return r ? { scale: Number(r[1]), bSha256: r[2] } : null;
+/** a free-text reply (json false) through the adapter: it must have text, and must not open with "{" */
+export function freeTextProblem(content: string | null | undefined): string | null {
+  const t = String(content ?? "");
+  if (!t.replace(/<think>[\s\S]*?<\/think>/gi, "").trim()) return "a year-line call returned no text after the thought";
+  if (isJsonReply(t)) return `a year-line reply begins with "{" (${JSON.stringify(t.trimStart().slice(0, 60))}): the adapter answers JSON where the harness asks for text`;
+  return null;
 }
 
 /**
- * What /v1/models says about the adapter `name`: its scale and B hash when it is served from a directory bake_adapter.py
- * wrote for `source`, and the problems (empty = fine). `want`: the manifest entry's values, when known.
+ * The run a start would resume, and what it recorded: problems when its settings.json files (LOG_DIR/<runId>-*\/settings.json)
+ * name another control adapter than `want` (or none). Nothing to compare: no current run, a halted one, a new run, or no
+ * settings.json yet (`note` says which).
  */
-export function servedAdapter(
-  models: ServedModel[],
-  o: { name: string; source: string; base: string; want?: { bSha256: string; scale: number } | null },
-): { served: { scale: number; bSha256: string } | null; problems: string[] } {
-  const m = models.find((x) => x.id === o.name);
-  if (!m) return { served: null, problems: [`/v1/models does not list ${o.name} (served: ${models.map((x) => x.id).join(", ") || "nothing"}): the pod was started without the adapter`] };
-  const problems: string[] = [];
-  if (m.parent != null && m.parent !== o.base) problems.push(`${o.name} is served on ${m.parent}, not on ${o.base}`);
-  const served = parseServedDir(String(m.root ?? ""), o.source);
-  if (!served) problems.push(`${o.name} is served from ${JSON.stringify(m.root ?? null)}, not from a directory bake_adapter.py wrote for CONTROL_ADAPTER_SOURCE ${o.source} (<entry>_x<scale>_<B sha256>)`);
-  else if (o.want) {
-    if (served.bSha256 !== o.want.bSha256) problems.push(`${o.name} was built from B ${served.bSha256.slice(0, 12)}..., but the manifest's ${o.source} has B ${o.want.bSha256.slice(0, 12)}...`);
-    if (Math.abs(served.scale - o.want.scale) > 1e-9) problems.push(`${o.name} was built at scale ${served.scale}, but the manifest's ${o.source} has calibration_multiplier ${o.want.scale}`);
+export function resumedRunProblems(logDir: string, want: { name: string; source: string; bSha256: string; scale: number }, newRun: boolean): { note: string; problems: string[] } {
+  const cur = path.join(logDir, "research", "current-run.json");
+  if (newRun) return { note: "NEW_RUN=1: a new run starts, nothing to compare", problems: [] };
+  if (!existsSync(cur)) return { note: `no ${cur}: a new run starts`, problems: [] };
+  let rec: { runId?: string; halted?: boolean };
+  try {
+    rec = JSON.parse(readFileSync(cur, "utf8"));
+  } catch (e) {
+    return { note: "", problems: [`${cur} is unreadable (${(e as Error).message}): can't tell which run would resume`] };
   }
-  return { served, problems };
-}
-
-/** the manifest entry's B hash and multiplier (null when the file is missing); throws on a missing or superseded entry */
-export function manifestEntry(manifest: { adapters?: Record<string, any> } | null, source: string): { bSha256: string; scale: number } | null {
-  if (!manifest) return null;
-  const e = manifest.adapters?.[source];
-  if (!e) throw new Error(`${source} is not in the manifest`);
-  if (/supersed/i.test(String(e.status ?? ""))) throw new Error(`${source} is marked ${e.status} in the manifest`);
-  if (typeof e.B_sha256 !== "string" || !(Number(e.calibration_multiplier) > 0)) throw new Error(`${source} has no B_sha256 or calibration_multiplier in the manifest`);
-  return { bSha256: e.B_sha256, scale: Number(e.calibration_multiplier) };
-}
-
-/** a free-text reply (json false) through the adapter: it must not open with "{" */
-export function freeTextProblem(content: string | null | undefined): string | null {
-  const t = String(content ?? "").trimStart();
-  if (!t) return "the free-text call returned no text after the thought";
-  if (t.startsWith("{")) return `the free-text reply begins with "{" (${JSON.stringify(t.slice(0, 60))}): the adapter answers JSON where the harness asks for text (life summaries)`;
-  return null;
+  if (rec.halted || !rec.runId) return { note: `run ${rec.runId ?? "?"} is halted: a new run starts`, problems: [] };
+  const dirs = readdirSync(logDir).filter((d) => d.startsWith(`${rec.runId}-`) && existsSync(path.join(logDir, d, "settings.json")));
+  if (!dirs.length) return { note: `run ${rec.runId} has no settings.json yet: nothing recorded to compare`, problems: [] };
+  const problems: string[] = [];
+  const key = (a: unknown) => JSON.stringify(a == null ? null : (({ name, source, bSha256, scale }: any) => ({ name, source, bSha256, scale }))(a));
+  for (const d of dirs.sort((a, b) => statSync(path.join(logDir, a)).mtimeMs - statSync(path.join(logDir, b)).mtimeMs)) {
+    let got: unknown;
+    try {
+      got = JSON.parse(readFileSync(path.join(logDir, d, "settings.json"), "utf8"))?.effective?.config?.controlAdapter ?? null;
+    } catch (e) {
+      problems.push(`${d}/settings.json is unreadable (${(e as Error).message})`);
+      continue;
+    }
+    if (key(got) !== key(want)) problems.push(`run ${rec.runId} (${d}/settings.json) was started with control adapter ${key(got)}; the settings now pin ${key(want)}: resuming it would change the arm mid-run (start a new run, or restore the run's adapter)`);
+  }
+  return { note: `run ${rec.runId} would resume: ${dirs.length} settings.json compared`, problems };
 }
 
 export interface Completion {
@@ -91,16 +110,32 @@ const meanAbsDiff = (a: number[], b: number[]) => {
   return s / n;
 };
 
-/** does the adapter change the model's output? base1 / base2: the same request twice on the base model */
+/**
+ * Does the adapter change the model's output? base1 / base2: the same request twice on the base model. Different text
+ * counts only when the two base runs agree on the text (else base noise alone could explain it); otherwise the
+ * log-probs decide.
+ */
 export function adapterEffect(base1: Completion, base2: Completion, adapted: Completion): { ok: boolean; detail: string } {
-  if (adapted.text !== base1.text) return { ok: true, detail: `text differs from base (${JSON.stringify(adapted.text.slice(0, 40))} vs ${JSON.stringify(base1.text.slice(0, 40))})` };
+  if (base1.text === base2.text && adapted.text !== base1.text) return { ok: true, detail: `text differs from base (${JSON.stringify(adapted.text.slice(0, 40))} vs ${JSON.stringify(base1.text.slice(0, 40))})` };
   const d = meanAbsDiff(adapted.logprobs, base1.logprobs), noise = meanAbsDiff(base2.logprobs, base1.logprobs);
   const ok = d > 0.05 && d > 3 * noise;
-  return { ok, detail: `same text as base; mean |d log-prob| ${d.toFixed(4)} vs base repeat ${noise.toFixed(4)}${ok ? "" : ": the name behaves like the base model"}` };
+  const what = base1.text === base2.text ? "same text as base" : "the two base runs differ in text";
+  return { ok, detail: `${what}; mean |d log-prob| ${d.toFixed(4)} vs base repeat ${noise.toFixed(4)}${ok ? "" : ": the name behaves like the base model"}` };
 }
 
 const PROMPT =
   "<|im_start|>user\nYou are hungry and a berry bush is two tiles away. What do you do? Think briefly, then reply with JSON.<|im_end|>\n<|im_start|>assistant\n<think>\n";
+
+/** a short year of a life, in the transcript format the year-line writer gets (memory.ts yearLineInput) */
+export const SAMPLE_YEAR = [
+  "goal: find food for the baby",
+  "you: walked to the Wild Gooseberry Bush at (4, -2) -> arrived",
+  "you: picked a gooseberry -> holding Gooseberry",
+  "you: fed the baby girl Ana -> she ate",
+  "saw: Tom dropped a Sharp Stone at (1, 0)",
+  'claim: Tom said "THE RABBIT HOLES ARE NORTH"',
+  "game: you are 21 now",
+];
 
 async function main() {
   const arg = (k: string, d?: string) => {
@@ -118,23 +153,40 @@ async function main() {
   }
   const bases = [...new Set([arg("base"), ...pods.map((p) => p.llm ?? "")].filter((b): b is string => !!b).map(trim))];
   const name = arg("name", "")!, source = arg("source", "")!;
+  const pin: Pin = { bSha256: (arg("expect-b-sha256", "") ?? "").toLowerCase(), scale: Number(arg("expect-scale", "NaN")) };
   const model = arg("model", "base")!;
-  const timeoutMs = Number(arg("timeout-s", "120")) * 1000;
-  if (!bases.length || !name || !source) {
-    console.error("usage: adapter-probe.ts --base <url>/v1 --key-file <file> --name <served name> --source <manifest key> [--manifest file] [--pods json] [--model base]");
+  const timeoutMs = Number(arg("timeout-s", "180")) * 1000;
+  const thinkBudget = Number(arg("think-budget", "600"));
+  const allowCandidate = arg("allow-candidate", "0") === "1";
+  if (!bases.length || !name || !source || !/^[0-9a-f]{64}$/.test(pin.bSha256) || !(pin.scale > 0)) {
+    console.error("usage: adapter-probe.ts --base <url>/v1 --key-file <file> --name <served name> --source <manifest key> --expect-b-sha256 <64 hex> --expect-scale <x> [--manifest file] [--allow-candidate 1] [--log-dir dir] [--pods json]");
     process.exit(2);
   }
-  let want: { bSha256: string; scale: number } | null = null;
+  let failed = 0;
+  const fail = (m: string) => {
+    failed++;
+    console.log(`FAIL ${m}`);
+  };
+  console.log(`pinned: ${name} = ${source}, B ${pin.bSha256.slice(0, 12)}..., scale ${pin.scale}${allowCandidate ? " (candidate allowed)" : ""}`);
+  // 0. the local manifest, when there is one, must agree with the pins
   const manifestFile = arg("manifest");
   if (manifestFile && existsSync(home(manifestFile))) {
     try {
-      want = manifestEntry(JSON.parse(readFileSync(home(manifestFile), "utf8")), source);
-      console.log(`manifest ${manifestFile}: ${source} B ${want!.bSha256.slice(0, 12)}..., calibration_multiplier ${want!.scale}`);
+      const { status, problems } = manifestProblems(JSON.parse(readFileSync(home(manifestFile), "utf8")), source, pin, allowCandidate);
+      console.log(`manifest ${manifestFile}: ${source} status ${JSON.stringify(status)}`);
+      for (const p of problems) fail(`manifest: ${p}`);
     } catch (e) {
-      console.log(`FAIL manifest ${manifestFile}: ${(e as Error).message}`);
-      console.log("ADAPTER PROBE FAILED (1)");
-      process.exit(1);
+      fail(`manifest ${manifestFile} unreadable: ${(e as Error).message}`);
     }
+  } else {
+    console.log(`no manifest at ${manifestFile ?? "(none given)"}: the pins alone decide; the entry's status is not known here (the pod's bake_adapter.py refuses a status other than "final" unless CONTROL_ADAPTER_ALLOW_CANDIDATE=1)`);
+  }
+  // 4. the run a start would resume must have been started with the same adapter
+  const logDir = arg("log-dir");
+  if (logDir) {
+    const r = resumedRunProblems(home(logDir), { name, source, ...pin }, arg("new-run", "0") === "1");
+    if (r.note) console.log(r.note);
+    for (const p of r.problems) fail(p);
   }
   const keyFile = arg("key-file");
   const key = keyFile ? readFileSync(home(keyFile), "utf8").trim() : "";
@@ -150,46 +202,37 @@ async function main() {
     const c = j.choices?.[0] ?? {};
     return { text: String(c.text ?? ""), logprobs: (c.logprobs?.token_logprobs ?? []).map(Number) };
   };
-  let failed = 0;
-  const seen = new Set<string>();
-  let last: { scale: number; bSha256: string } | null = null;
+  const yearLine = [
+    { role: "system", content: YEAR_LINE_SYSTEM },
+    { role: "user", content: yearLineInput(20, 21, SAMPLE_YEAR) },
+  ];
   for (const base of bases) {
-    const fail = (m: string) => {
-      failed++;
-      console.log(`FAIL ${base}: ${m}`);
-    };
     try {
       const models = ((await get(`${base}/models`)).data ?? []) as ServedModel[];
-      const { served, problems } = servedAdapter(models, { name, source, base: model, want });
-      for (const p of problems) fail(p);
-      if (problems.length || !served) continue;
-      seen.add(`${served.bSha256} ${served.scale}`);
-      last = served;
+      const { problems } = servedAdapter(models, { name, source, base: model, pin });
+      for (const p of problems) fail(`${base}: ${p}`);
+      if (problems.length) continue;
       const b1 = await complete(base, model), b2 = await complete(base, model), a = await complete(base, name);
       const e = adapterEffect(b1, b2, a);
-      if (!e.ok) fail(e.detail);
-      // a free-text call as the harness makes for life summaries (json false): thinking on, no response_format
-      const ft = await get(`${base}/chat/completions`, {
-        model: name, max_tokens: 300, temperature: 0, chat_template_kwargs: { enable_thinking: true }, thinking_token_budget: 150,
-        messages: [{ role: "user", content: "In one short sentence: what did you do today?" }],
-      });
-      const ftProblem = freeTextProblem(ft.choices?.[0]?.message?.content);
-      if (ftProblem) fail(ftProblem);
-      if (e.ok && !ftProblem) console.log(`${base}: ${name} served from ${models.find((x) => x.id === name)?.root}; ${e.detail}; free text ok`);
+      if (!e.ok) fail(`${base}: ${e.detail}`);
+      // 5 year-line calls as the harness makes them (json false, thinking on, temperature 0.8)
+      const replies = await Promise.all(Array.from({ length: 5 }, () =>
+        get(`${base}/chat/completions`, {
+          model: name, messages: yearLine, max_tokens: thinkBudget + 400, temperature: 0.8,
+          chat_template_kwargs: { enable_thinking: true }, thinking_token_budget: thinkBudget,
+        }).then((j) => String(j.choices?.[0]?.message?.content ?? ""))));
+      const ft = replies.map(freeTextProblem).filter((x): x is string => !!x);
+      for (const p of new Set(ft)) fail(`${base}: ${p} (${ft.filter((x) => x === p).length} of 5)`);
+      if (e.ok && !ft.length) console.log(`${base}: ${name} served from ${models.find((x) => x.id === name)?.root}; ${e.detail}; 5 year lines are text`);
     } catch (e) {
-      fail(String((e as Error)?.message ?? e).slice(0, 300));
+      fail(`${base}: ${String((e as Error)?.message ?? e).slice(0, 300)}`);
     }
   }
-  if (seen.size > 1) {
-    failed++;
-    console.log(`FAIL the pods serve different builds of ${name}: ${[...seen].join(" | ")}`);
-  }
-  if (failed || !last) {
+  if (failed) {
     console.log(`ADAPTER PROBE FAILED (${failed})`);
     process.exit(1);
   }
-  console.log(`ADAPTER PROBE OK: ${name} (${source}, B ${last.bSha256.slice(0, 12)}..., scale ${last.scale}) is served, changes the output and answers free text on ${bases.length} endpoint${bases.length > 1 ? "s" : ""}`);
-  console.log(`served ${last.bSha256} ${last.scale}`);
+  console.log(`ADAPTER PROBE OK: ${name} (${source}, B ${pin.bSha256.slice(0, 12)}..., scale ${pin.scale}) is served as pinned, changes the output and writes year lines as text on ${bases.length} endpoint${bases.length > 1 ? "s" : ""}`);
   process.exit(0);
 }
 

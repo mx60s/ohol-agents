@@ -59,7 +59,7 @@ Object.assign(process.env, {
   // the study arm's own settings (ignored by code without arms)
   STUDY_ARM: arm === "none" ? "" : arm, TRAIT_MODEL: "study", TRAIT_SEED: "20261204", LLM_PODS: "", MIXER_URL: "",
   CONTROL_ADAPTER: variant === "control-adapter" ? "concise" : "", CONTROL_ADAPTER_SOURCE: "concise/entry_a",
-  CONTROL_ADAPTER_B_SHA256: "ab".repeat(32), CONTROL_ADAPTER_SCALE: "2.2",
+  CONTROL_ADAPTER_EXPECT_B_SHA256: "ab".repeat(32), CONTROL_ADAPTER_EXPECT_SCALE: "2.2",
 });
 
 const { config } = await import("../config.ts");

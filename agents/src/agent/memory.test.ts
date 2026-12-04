@@ -686,3 +686,21 @@ test("agent by default (MEMORY_SUMMARY unset): no year-line calls, no YOUR PAST 
   assert.ok(seen.every((o) => !/PAST YEARS|past year/.test(o)));
   assert.match(seen.at(-1)!, /== YOUR LAST ACTIONS ==\n\(You see your last 30 actions and last 10 thoughts; older ones fade unless you chose to remember them\.\)\n/);
 });
+
+test("YearMemory years mode: a year line that begins with { (JSON where text was asked) is rejected like a cut-off reply, counted, and retried", async () => {
+  let json = true;
+  const { m, done } = yearsWith(async () => res(json ? '<think>ok</think>\n\n{"line": "you fished"}' : "you fished"), { everyTurns: 2 });
+  m.add("year one");
+  m.tick(0, 10);
+  await m.tick(0, 11);
+  assert.deepEqual(m.years, [], "not stored");
+  assert.equal(m.jsonRejects, 1);
+  assert.match((done[0] as unknown as { error: string }).error, /year line rejected: the reply begins with "\{"/);
+  json = false;
+  await m.tick(0, 11.5);
+  assert.deepEqual(m.years, [{ from: 10, to: 11, text: "you fished" }], "the retry is stored");
+  assert.equal(m.jsonRejects, 1);
+  const { isJsonReply } = await import("./memory.ts");
+  assert.equal(isJsonReply("  {"), true);
+  assert.equal(isJsonReply("you said {hi}"), false);
+});

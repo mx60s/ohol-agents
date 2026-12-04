@@ -118,9 +118,13 @@ baked into the served B). A turn held because the life's adapter
 was not ready: `{t, agentId, playerId, lifeIndex, held: "adapter not ready"}`
 (no call was made). Memory summaries have
 `kind: "summary"` with `input`, `reply`, `memory`; year lines
-(MEMORY_SUMMARY=years) have `kind: "yearline"` with `input`, `reply` and
-`memory: ["Age 30-31: <line>"]`. Failed calls:
-`{t, agentId, playerId, error}`. The biggest file (~150 MB/day before the replay
+(MEMORY_SUMMARY=years) have `kind: "yearline"` with `input`, `reply`,
+`memory: ["Age 30-31: <line>"]` and `yearLineJsonRejects` (the agent's year-line
+replies so far that began with `{` and were rejected and retried, like a cut-off
+reply). Failed calls:
+`{t, agentId, playerId, lifeIndex, error}`. With a study arm, failed calls and
+held turns also carry `requestedModel` (the route's model name; null when there is
+none yet) and `pod`, and in the control arm `controlAdapter`. The biggest file (~150 MB/day before the replay
 fields; they add about one user message per line, see below).
 
 Since 2026-11-18 every successful call (decisions, turn-clock decisions and
@@ -293,7 +297,10 @@ The life record carries the summary as `LifeRecord.adapter`
 releasedAt, attempts, lastError, heldTurns`, and `controlAdapter` in the
 control arm with a fixed adapter). For analysis, a life's model is
 `adapter.model`; its trait effect is `genome.e`; `adapter.heldTurns > 0` or a
-late `registeredAt` means it played fewer turns early in life.
+late `registeredAt` means it played fewer turns early in life. Note: `status`
+is `"base"` for every control life, also with `CONTROL_ADAPTER`, where the life
+did run on the fixed adapter; read `adapter.model` and `adapter.controlAdapter`,
+not `status`, to tell what a control life ran on.
 
 ### narration.jsonl
 
@@ -317,6 +324,21 @@ whole answered. Records:
   `LLM_THINK_CUT_PROBE_MAX` failed probes (the run stays paused); `{t, event:
   "probe-rearmed", kind: "cut"}` when `POST /api/resume` starts probing again;
 - `{t, event: "resumed", kind: "cut", since, failingSince, pausedAt, resumedAt, probes, flagged}`.
+
+What the cut's alarm counts (`stats.thinkCut`: `step2Calls`, `step2Failures`,
+`streamFailures`, `singleCalls`): every second request (a failure when it errs or
+its reply can't be read as JSON), every broken first-step stream (a failure), and
+every decision answered in one request because the thought ended by itself or at
+the hard stop (a success). A call that passed its deadline, or one never made
+because the client was backing off or over budget, is not counted.
+
+Control arm with `CONTROL_ADAPTER` (both kinds of pause): when the pause's cause is
+gone, the run resumes only after every pod is seen to serve the run's pinned
+adapter build (GET `/v1/models`): `{t, event: "served-ok", kind, controlAdapter}`.
+If a pod serves another build, or it can't be read, `{t, event: "served-refused",
+kind, controlAdapter, detail}`, an alert, and the run stays paused;
+`POST /api/resume` checks again (`{t, event: "served-recheck", kind}`). The
+recovery probes of both kinds call the adapter's name.
 
 The rule for lives: during a cut pause the turn clock holds and nobody plays, so
 the pause itself loses no turns; turns were lost only in the failing stretch

@@ -60,13 +60,12 @@ else
     CUT_KEY_FILE="$(envval LLM_API_KEY_FILE)" CUT_IDLE_S="$(envval LLM_THINK_CUT_IDLE_S)" CUT_ARM="$(envval STUDY_ARM)" \
     CUT_MIXER_KEY_FILE="$(envval MIXER_API_KEY_FILE)" CUT_MIXER_SET="$(envval MIXER_SET)" \
     ADAPTER_NAME="$(envval CONTROL_ADAPTER)" ADAPTER_SOURCE="$(envval CONTROL_ADAPTER_SOURCE)" \
+    ADAPTER_EXPECT_B_SHA256="$(envval CONTROL_ADAPTER_EXPECT_B_SHA256)" ADAPTER_EXPECT_SCALE="$(envval CONTROL_ADAPTER_EXPECT_SCALE)" \
+    ADAPTER_ALLOW_CANDIDATE="$(envval CONTROL_ADAPTER_ALLOW_CANDIDATE)" ADAPTER_LOG_DIR="$(envval LOG_DIR)" ADAPTER_NEW_RUN="$(envval NEW_RUN)" \
+    ADAPTER_THINK_BUDGET="$(envval LLM_REASONING_MAX_TOKENS)" \
     "$HERE/launch-checks.sh" "$REPO" "$build" "$app_root")" || exit 1
   commit="$(printf '%s\n' "$checks" | sed -n 's/^commit //p')"
   patches="$(printf '%s\n' "$checks" | sed -n 's/^patches //p')"
-  # the control's fixed adapter as the pods serve it (checked against CONTROL_ADAPTER_SOURCE by launch-checks.sh):
-  # its B hash and scale reach the world as CONTROL_ADAPTER_B_SHA256 / CONTROL_ADAPTER_SCALE (recorded with every call)
-  served="$(printf '%s\n' "$checks" | sed -n 's/^control-adapter //p')"
-  if [ -n "$served" ]; then vars+=("CONTROL_ADAPTER_B_SHA256=${served%% *}" "CONTROL_ADAPTER_SCALE=${served#* }"); fi
 fi
 vars+=("IMAGE_APP_DIR=$REPO" "SERVER_DIR=$REPO/server" "AGENTS_DIR=$REPO/agents" "VIEWER_DIST=$REPO/viewer/dist" "OHOL_BUILD=$build")
 vars+=("STUDY_COMMIT=$commit" "STUDY_PATCHES_SHA256=$patches")

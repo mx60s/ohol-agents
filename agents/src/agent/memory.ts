@@ -170,6 +170,11 @@ export function yearLineInput(from: number, to: number, entries: string[], maxCh
   return transcriptText(`The player's age during this year: ${ages}.\n\n`, "this year", entries, maxChars);
 }
 
+/** a free-text reply that is JSON instead: its visible text (after any <think> block) begins with "{" */
+export function isJsonReply(text: string): boolean {
+  return text.replace(/<think>[\s\S]*?<\/think>/gi, "").trimStart().startsWith("{");
+}
+
 /** The writer's reply as one line: the first line with words, bullets, quotes and an echoed "Age 30-31:" label stripped, at most YEAR_LINE_CHARS; "" if none. */
 export function trimYearLine(text: string): string {
   for (const raw of text.replace(/<think>[\s\S]*?<\/think>/gi, "").split(/\r?\n/)) {
@@ -232,6 +237,8 @@ interface YearBatch {
 export class YearMemory {
   /** this life's notes: heading lines ("What worked:") and facts */
   memory: string[] = [];
+  /** year-line replies rejected because they began with "{" (JSON where text was asked; isJsonReply), over the agent's run */
+  jsonRejects = 0;
   /** the year's transcript, oldest first, each line labelled (you:, saw:, game:, claim:) */
   private entries: string[] = [];
   private inFlight: Promise<void> | null = null;
@@ -409,6 +416,12 @@ export class YearMemory {
       { role: "system", content: YEAR_LINE_SYSTEM },
       { role: "user", content: input },
     ], input, (text) => {
+      // JSON where one line of text was asked (e.g. an adapter that writes "{" right after its thought): rejected like a
+      // cut-off reply, so it is retried and never stored
+      if (isJsonReply(text)) {
+        this.jsonRejects++;
+        throw new Error('year line rejected: the reply begins with "{"');
+      }
       const line = trimYearLine(text);
       if (!line) throw new Error("empty year line");
       this.years.push({ from: batch.from, to: batch.to, text: line });

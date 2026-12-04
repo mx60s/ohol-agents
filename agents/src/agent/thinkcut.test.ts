@@ -458,7 +458,7 @@ test("tools/cut-probe.ts: passes against an endpoint that streams; fails against
   };
   const ok = await probe(false);
   assert.equal(ok.code, 0, ok.out);
-  assert.match(ok.out, /decision 1 \(base\): boundary at \d+ thinking tokens, step 1 \d+ ms, step 2 \d+ ms/);
+  assert.match(ok.out, /decision 1 \(base, limit 40\): boundary at \d+ thinking tokens, step 1 \d+ ms, step 2 \d+ ms/);
   assert.match(ok.out, /PROBE OK/);
   const bad = await probe(true);
   assert.equal(bad.code, 1, bad.out);
@@ -581,4 +581,41 @@ test("thinkWrapTokens: 4 after punctuation (the last token takes the line break)
   assert.equal(thinkWrapTokens('say "MA"'), 4);
   assert.equal(thinkWrapTokens("1. Drop Luna"), 5);
   assert.equal(thinkWrapTokens("go to 3"), 5);
+});
+
+test("CutHealth counts what the cut itself did: one-request decisions as successes, unreadable second replies as failures; a passed deadline or a call never made (backoff, budget) is not counted", async () => {
+  const { CutHealth } = await import("./thinkcut.ts");
+  const { LlmUnavailableError } = await import("./llm.ts");
+  const thought = "Okay, let me see. I am hungry and the bush is near. So I go there and pick berries.";
+  // a stub client: step 1 streams a thought past the limit (the cut closes it at a sentence end), step 2 does `step2`
+  const stub = (step2: () => Promise<Record<string, unknown>>, oneStep = false): Pick<Llm, "chat"> => ({
+    chat: async (_m: unknown, o: any): Promise<any> => {
+      if (o.stream) {
+        o.onAttempt?.();
+        if (oneStep) return { text: REPLY, promptTokens: 10, completionTokens: 30, costUsd: 0, latencyMs: 1, model: "m", finishReason: "stop", reasoningTokens: 20 };
+        o.onReasoning(thought.slice(0, 40), 120);
+        const stopped = o.onReasoning(thought, 130);
+        assert.equal(stopped, true);
+        return { text: "", promptTokens: 10, completionTokens: 130, costUsd: 0, latencyMs: 1, model: "m", finishReason: null, stoppedByClient: true, cutReasoning: thought };
+      }
+      return { promptTokens: 0, completionTokens: 5, costUsd: 0, latencyMs: 1, model: "m", finishReason: "stop", ...(await step2()) };
+    },
+  });
+  const c = { llmThinkCut: "sentence" as const, llmReasoningMaxTokens: 100 };
+  const h = new CutHealth({ windowMs: 60_000, minCalls: 3, maxFailShare: 0.5 });
+  await cutDecision(stub(async () => ({ text: REPLY }), true), msgs, c, h);
+  await cutDecision(stub(async () => ({ text: REPLY }), true), msgs, c, h);
+  assert.deepEqual([h.status().singleCalls, h.status().recentCalls, h.status().recentFailures], [2, 2, 0], "thoughts that ended in one request count as successes");
+  await assert.rejects(cutDecision(stub(async () => { throw new LlmDeadlineError(120_000, 1); }), msgs, c, h), LlmDeadlineError);
+  await assert.rejects(cutDecision(stub(async () => { throw new LlmUnavailableError("LLM backing off after errors: x"); }), msgs, c, h), LlmUnavailableError);
+  assert.deepEqual([h.status().step2Calls, h.status().step2Failures, h.status().recentCalls], [0, 0, 2], "a deadline or a call never made is not the cut failing");
+  const r = await cutDecision(stub(async () => ({ text: "I will eat the berries." })), msgs, c, h);
+  assert.equal(r.text, "I will eat the berries.", "the reply still goes back (a wasted turn for the caller)");
+  assert.deepEqual([h.status().step2Calls, h.status().step2Failures], [1, 1], "an unreadable second reply is a failure");
+  assert.match(h.lastError!, /second step's reply unreadable/);
+  await assert.rejects(cutDecision(stub(async () => { throw new Error("HTTP 400: continue_final_message rejected"); }), msgs, c, h));
+  assert.deepEqual([h.status().step2Calls, h.status().step2Failures, h.status().recentCalls], [2, 2, 4]);
+  assert.ok(h.failing, "real cut failures still trip the alarm: 2 of 4 reaches the share");
+  await cutDecision(stub(async () => ({ text: REPLY })), msgs, c, h);
+  assert.deepEqual([h.status().step2Calls, h.status().step2Failures, h.status().recentFailures], [3, 2, 2], "a working second step is a success");
 });

@@ -18,7 +18,8 @@
 // stop strings (literal only, checked over the whole output including the JSON reply; no regex, so
 // abbreviations can't be told apart); a logits processor in the server (a change to the pods' launch).
 
-import { LlmStreamError, type ChatMessage, type ChatOptions, type Llm, type LlmResult } from "./llm.ts";
+import { LlmDeadlineError, LlmStreamError, LlmUnavailableError, type ChatMessage, type ChatOptions, type Llm, type LlmResult } from "./llm.ts";
+import { parseReply } from "./reply.ts";
 
 export type ThinkCutMode = "hard" | "sentence" | "paragraph";
 /** how a thought ended: by itself, at a boundary after the soft limit (the client cut), or at the hard stop (server) */
@@ -190,15 +191,21 @@ export function thinkCutProblems(c: ThinkCutConfig & { llmThinkCutRaw?: string; 
 
 /**
  * How the cut's own steps are doing, over a sliding window (one per Llm, shared by the run's agents). A second
- * step that keeps failing (e.g. a 400 on every continuation) or a stream that keeps breaking would otherwise be
- * almost silent: each is a missed turn, and every first step that succeeds resets the provider's health. When
- * at least `minCalls` cut calls in `windowMs` include a share >= `maxFailShare` of failures, `failing` is set;
- * the population then pauses the run like an LLM outage and raises an alert (population.ts checkOutage).
+ * step that keeps failing (e.g. a 400 on every continuation, or replies the harness can't read) or a stream that keeps
+ * breaking would otherwise be almost silent: each is a missed turn, and every first step that succeeds resets the
+ * provider's health. The window holds every cut decision: second steps (ok, or failed), broken streams (failed), and
+ * decisions whose thought ended by itself or at the hard stop in one request (ok). Not counted at all: a call that
+ * passed its deadline (a slow server, the turn's own limit; LlmDeadlineError) and a call never made because the client
+ * was backing off or over budget (LlmUnavailableError); the provider outage pause covers those. When at least
+ * `minCalls` decisions in `windowMs` include a share >= `maxFailShare` of failures, `failing` is set; the population
+ * then pauses the run like an LLM outage and raises an alert (population.ts checkOutage).
  */
 export class CutHealth {
   step2Calls = 0;
   step2Failures = 0;
   streamFailures = 0;
+  /** decisions answered in one request (the thought ended by itself or at the hard stop) */
+  singleCalls = 0;
   /** since: when the alarm fired; firstFailureAt: the first failure in the window then (turns were lost from there) */
   failing: { since: number; firstFailureAt: number; reason: string; calls: number; failures: number } | null = null;
   lastError: string | null = null;
@@ -207,10 +214,14 @@ export class CutHealth {
   private recent: { t: number; ok: boolean }[] = [];
   constructor(readonly o: { windowMs: number; minCalls: number; maxFailShare: number } = { windowMs: 120_000, minCalls: 10, maxFailShare: 0.3 }, private now: () => number = Date.now) {}
 
-  /** a cut decision's outcome: step "2" = the second request; "stream" = the first step's stream broke (stall / early end) */
-  record(step: "2" | "stream", ok: boolean, err?: unknown) {
+  /**
+   * a cut decision's outcome: step "2" = the second request; "stream" = the first step's stream broke (stall / early
+   * end); "single" = answered in one request (ok)
+   */
+  record(step: "2" | "stream" | "single", ok: boolean, err?: unknown) {
     const t = this.now();
-    if (step === "2") {
+    if (step === "single") this.singleCalls++;
+    else if (step === "2") {
       this.step2Calls++;
       if (!ok) this.step2Failures++;
     } else if (!ok) this.streamFailures++;
@@ -233,7 +244,7 @@ export class CutHealth {
   status() {
     const t = this.now();
     const recent = this.recent.filter((r) => t - r.t <= this.o.windowMs);
-    return { step2Calls: this.step2Calls, step2Failures: this.step2Failures, streamFailures: this.streamFailures, recentCalls: recent.length, recentFailures: recent.filter((r) => !r.ok).length, failing: this.failing, lastError: this.lastError };
+    return { step2Calls: this.step2Calls, step2Failures: this.step2Failures, streamFailures: this.streamFailures, singleCalls: this.singleCalls, recentCalls: recent.length, recentFailures: recent.filter((r) => !r.ok).length, failing: this.failing, lastError: this.lastError };
   }
 }
 
@@ -307,6 +318,7 @@ export async function cutDecision(
     // ended by itself or at the hard stop; the answer came in the same request
     const rt = r1.reasoningTokens ?? 0;
     const end: ThinkEnd = rt >= stop ? "hard" : "natural";
+    health?.record("single", true);
     return { ...r1, thinkCut: { ...base, end, thinkTokens: rt, tokensAtCut: null, step2Ms: null, step2PromptTokens: null, step2CachedTokens: null } };
   }
   // the thought from the stream itself (independent of LLM_CAPTURE_REASONING, which only decides what is logged)
@@ -321,10 +333,13 @@ export async function cutDecision(
       noFallback: true,
     });
   } catch (e) {
-    health?.record("2", false, e);
+    // a passed deadline or a call never made (backoff, budget) is not the cut failing: not counted
+    if (!(e instanceof LlmDeadlineError || e instanceof LlmUnavailableError)) health?.record("2", false, e);
     throw e;
   }
-  health?.record("2", true);
+  const readable = parseReply(r2.text);
+  if (readable.ok) health?.record("2", true);
+  else health?.record("2", false, new Error(`second step's reply unreadable (${readable.reason}; finish ${r2.finishReason})`));
   const step2Ms = Date.now() - t2;
   // the thought's own tokens: step 2's prompt is step 1's plus the closed thought
   const own = r1.promptTokens > 0 && r2.promptTokens > r1.promptTokens ? r2.promptTokens - r1.promptTokens - thinkWrapTokens(thought) : null;
