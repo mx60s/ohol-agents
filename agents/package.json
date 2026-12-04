@@ -11,7 +11,8 @@
     "test": "tsx --test \"src/**/*.test.ts\"",
     "parity-probe": "tsx src/tools/parity-probe.ts",
     "endgame-probe": "tsx src/tools/endgame-probe.ts",
-    "clock-probe": "tsx src/tools/clock-probe.ts"
+    "clock-probe": "tsx src/tools/clock-probe.ts",
+    "lineage-probe": "tsx src/tools/lineage-probe.ts"
   },
   "engines": {
     "node": ">=22"
