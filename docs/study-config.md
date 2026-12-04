@@ -47,17 +47,26 @@ one world's effective configuration.
 - **Thinking cut** (`LLM_THINK_CUT`, `agent/thinkcut.ts`): what happens when a decision's thinking reaches
   `LLM_REASONING_MAX_TOKENS`. `hard` (default; requests byte-identical to 0ee3dbd): vLLM's `thinking_token_budget`
   ends the thought there, mid-sentence. `sentence` / `paragraph`: the decision is streamed with the server budget set
-  to `LLM_THINK_CUT_STOP_TOKENS` (0 = limit + 200); after the limit the client closes the stream at the next sentence
+  to the limit + `LLM_THINK_CUT_ALLOWANCE_TOKENS`; after the limit the client closes the stream at the next sentence
   end (paragraph: blank line) and a second request continues the same assistant turn after the closed thought
   (`continue_final_message`) with the JSON constraint and `LLM_THINK_CUT_ANSWER_TOKENS`. A thought that ends by
-  itself, or reaches the stop, gets its answer in the first request. A reply is at most stop + answer tokens (no
-  out-of-tokens retry in these modes); both steps share the decision's deadline (`LLM_CALL_DEADLINE_S`); a failed
-  second step is a missed turn. llm.jsonl logs `thinkCut: {mode, end: natural|boundary|hard, thinkTokens, soft,
-  stop, step1Ms, step2Ms}`. The streamed first step is aborted when no data comes for `LLM_THINK_CUT_IDLE_S` (20)
-  after its first chunk, and a stream that ends without a finish reason is an error; both are a missed turn, never
-  re-sent. Before a launch, `npx tsx src/tools/cut-probe.ts --base <pod proxy>/v1 --key-file <serving key>` (in
-  `agents/`) checks that the endpoint passes the stream through and that both steps return valid actions. Year summaries keep the hard cut. study-diff checks the cut applies (vLLM style, capped)
-  and stop > limit.
+  itself, or reaches the stop, gets its answer in the first request. A reply is at most limit + allowance + answer
+  tokens (no out-of-tokens retry in these modes); both steps share the decision's deadline (`LLM_CALL_DEADLINE_S`);
+  a failed second step is a missed turn. The streamed first step is aborted when no data comes for
+  `LLM_THINK_CUT_IDLE_S` after its first chunk, and a stream that ends without a finish reason is an error; both are a
+  missed turn, never re-sent. The second step's thought comes from the stream itself, whatever `LLM_CAPTURE_REASONING`
+  says (the cut still requires it on, so the logs hold the thought). llm.jsonl logs `thinkCut: {mode, end:
+  natural|boundary|hard, thinkTokens (the thought's own), tokensAtCut, soft, stop, step1Ms, step1PromptTokens,
+  step1CachedTokens, step2Ms, step2PromptTokens, step2CachedTokens}`. Failure alarm: second steps and broken streams
+  are counted (`/api/state` `stats.thinkCut`, `stats.llmStreamStalls`, `stats.llmStreamEndedEarly`); when the share of
+  failures in `LLM_THINK_CUT_ALARM_WINDOW_S` reaches `LLM_THINK_CUT_ALARM_FAIL_SHARE` (at least
+  `LLM_THINK_CUT_ALARM_MIN_CALLS` calls), the run pauses like an LLM outage, an alert goes to
+  `LOG_DIR/research/monitor-outbox`, and a probe decision every 15 s resumes it once both steps work. The start
+  refuses a mistyped mode or settings that don't fit together (limit >= 100, allowance 50-1000, answer 150-1000, their
+  sum within `LLM_DECISION_MAX_TOKENS`, vLLM style, cap and reasoning capture on); study-diff runs the same checks;
+  with the cut on, `launch-checks.sh` runs `agents/src/tools/cut-probe.ts` against `LLM_BASE_URL` and every pod in
+  `LLM_PODS` (streaming passes through, both steps return valid actions) and refuses the start if it fails. Year
+  summaries keep the hard cut.
 - **Genomes**: the study preset (`TRAIT_MODEL=study`, every parameter spelled out) with one `TRAIT_SEED` for both
   worlds. The control world draws genomes too and never applies them (a placebo genome per life).
 - **Run shape**: `AGENT_COUNT=36` slots (the population target, about 30-40 alive), `INITIAL_EVES=6` founders placed
