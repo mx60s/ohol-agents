@@ -92,7 +92,10 @@ COPY data/ /app/data/
 COPY --from=viewer /app/viewer/dist /app/viewer/dist
 
 COPY deploy/start.sh deploy/app-switch.sh /app/deploy/
-RUN chmod +x /app/server/run.sh /app/deploy/start.sh /app/deploy/app-switch.sh && mkdir -p /data
+# the study worlds start through deploy/study/run-world.sh <arm> (fly.toml entrypoint); it runs the arm check
+# (agents/src/tools/study-config.ts reads deploy/study/, server/settings/ and server/contentSettings/)
+COPY deploy/study /app/deploy/study
+RUN chmod +x /app/server/run.sh /app/deploy/start.sh /app/deploy/app-switch.sh /app/deploy/study/run-world.sh && mkdir -p /data
 # Identifies this image. A hot-update override on the volume (/data/app/current)
 # records the stamp of the image it was installed on; start.sh ignores and
 # unlinks an override from another image, so a full deploy always runs its own code.
