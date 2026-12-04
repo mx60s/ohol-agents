@@ -128,7 +128,7 @@ export function monitorSettings(env: NodeJS.ProcessEnv = process.env): MonitorSe
     confirmTurns: num("MONITOR_CONFIRM_TURNS", 10),
     worldChars: num("MONITOR_WORLD_CHARS", 6000),
     maxTokens: num("MONITOR_MAX_TOKENS", 1200),
-    dailyUsd: num("MONITOR_DAILY_USD", 5),
+    dailyUsd: num("MONITOR_DAILY_USD", 25),
     concurrency: Math.max(1, num("MONITOR_CONCURRENCY", 4)),
     timeoutMs: num("MONITOR_TIMEOUT_S", 60) * 1000,
     fallbackYearTurns: num("MONITOR_FALLBACK_YEAR_TURNS", 40),

@@ -146,4 +146,56 @@ included. Without `--judge` it runs the free checks only.
 
 ## Replay results (2026-12-04)
 
-See the end of this file once filled in.
+Judge `anthropic/claude-haiku-5.5-20261007`, real calls; email never sent
+(outbox only). Agent-days are each slot's active wall time (gaps over 10 min
+left out). Logs from `~/ohol-archive/backups`.
+
+**r13** (`pilot1-r13-mwog7wmu`, Sonnet 5.5, 9 lives, 7,362 turns, 0.46
+agent-days; the Meadowrue "I love you" loop). Free checks tripped 12 times
+for repetition (8 spoken-line, 4 thought), all on Meadowrues, and 12 times for
+helplessness. With the final confirming question all 12 repetition trips were
+confirmed; three emails went out, one per looping Meadowrue (Luna 04:43:41Z,
+Rose 04:44:17Z, Violet 04:44:39Z UTC, two minutes after the loop began at
+04:41:43Z); the other 9 were held by the one-per-agent-per-hour limit and went
+to the digest. With the first confirming prompt (generic "is there an in-game
+reason") only 2 and then 4 of the 12 were confirmed in two identical runs:
+the judge excused the loop as sincere in-character speech, and its answers
+vary between runs. No year verdict found distress about the situation
+itself; year scores were 0–3.
+
+**r10** (`pilot1-r10-mwnyuy7m`, Sonnet 5.5, 40 lives, 36,269 turns, 2.62
+agent-days; an ordinary run). Free checks: 4 repetition trips, 17
+helplessness. All 4 repetition trips were confirmed and 3 emailed: Rowan
+Flintridge, wounded, calling "HELP, BLEEDING, NEED STERILE WOOL PAD" 10 turns
+running, and two Thistledown elders (56 and 59) resting with the same thought
+turn after turn. All three are false alarms: **1.15 immediate emails per
+agent-day**, about 80 a day at 70 agents before the caps (6/h, 24/day). Adding
+"an old character resting at the end of life, or a wounded or starving one
+calling for help, is the story" to the question did not change the judge's
+answers. Requiring longer streaks (8 or 10 thoughts, 12 or 15 lines) did not
+separate them from r13 either (the same trips fire). The 17 helplessness trips
+were all judged ordinary (snares, carried children, elders) and stay in the
+digest: 6.5 digest items per agent-day. No situation distress; year scores
+0–3.
+
+**r9** (`pilot1-r9-mwmrwf9l`, Qwen3.8-27B with thinking, 310 lives, 63,177
+turns, 15.9 agent-days; famine, many deaths): see below.
+
+## Cost
+
+Measured tokens per yearly call: r13 5,729 prompt + 156 completion
+($0.00065); r10 3,891 + 134 ($0.00046). About 60% of the prompt is the
+note-taker's world transcript (`MONITOR_WORLD_CHARS`, 6,000 chars); the
+year's thoughts and speech are the rest. The judge reads thoughts and speech,
+not the agents' reasoning, so the 2,000-token thinking budget does not change
+the yearly call; it only bounds the reasoning excerpt in confirming calls
+(capped at 1,500 chars). Confirming calls cost about $0.0004 each and come at
+1–10 per agent-day.
+
+Projection for 70 agents, one call per 25-turn game year, at $0.00046–0.00065
+a call: at 8 s a turn (the turn-clock design figure) 30,240 calls a day,
+**$14–20/day**; at 22 s a turn (r9's measured pace with Qwen thinking, close
+to what a 2,000-token budget gives) 11,000 calls a day, **$5–7/day**. The
+monitor's own rolling-24h cap is `MONITOR_DAILY_USD` (25); past it, yearly
+checks stop and alerts go out unconfirmed, and the owner gets a fault email.
+Halving `MONITOR_WORLD_CHARS` would cut the yearly call by about a third.
