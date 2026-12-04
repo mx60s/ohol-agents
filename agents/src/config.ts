@@ -88,6 +88,13 @@ if (llmCallLimits.llmCallLimitProblems.length) {
   console.warn(msg);
 }
 
+/** CONTROL_TOKEN or the file CONTROL_TOKEN_FILE names; a named file that can't be read is said loudly (the endpoints then refuse) */
+function controlToken(): string {
+  const t = secret("CONTROL_TOKEN") ?? "";
+  if (!t && env.CONTROL_TOKEN_FILE) console.warn(`CONTROL_TOKEN_FILE=${env.CONTROL_TOKEN_FILE} is missing or empty: /api/start, /api/halt, /api/pause and /api/resume refuse everyone`);
+  return t;
+}
+
 const int = (k: string, d: number) => {
   const v = env[k] ? Math.floor(Number(env[k])) : d;
   return Number.isFinite(v) && v >= 0 ? v : d;
@@ -271,8 +278,12 @@ export const config = {
   openControl: env.OPEN_CONTROL === "1",
   /** spend cap across all runs since this process started; Start is refused past it. 0 = no cap */
   maxTotalCostUsd: num("MAX_TOTAL_COST_USD", 0),
-  /** if set, POST /api/halt?token=<this> halts the run */
-  controlToken: env.CONTROL_TOKEN ?? "",
+  /**
+   * The control token for POST /api/start, /api/halt, /api/pause, /api/resume: CONTROL_TOKEN, or the file named
+   * by CONTROL_TOKEN_FILE (the study launch starts from an empty environment, so it uses the file). Empty = those
+   * endpoints refuse everyone (unless OPEN_CONTROL=1).
+   */
+  controlToken: controlToken(),
   port: num("PORT", 8787),
   /** max concurrent SSE (/api/stream) clients; more get 503 */
   sseMaxClients: num("SSE_MAX_CLIENTS", 200),

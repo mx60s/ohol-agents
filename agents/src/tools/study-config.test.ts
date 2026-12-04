@@ -295,3 +295,19 @@ test("server/build.sh removes the patch list before the build and writes it (wit
   assert.match(sh, /echo "binary \$\(filesha OneLifeServer\)"/);
   assert.match(sh, /^set -euo pipefail$/m, "a failed make stops the script before the list is written");
 });
+
+test("study-diff: an arm without a control token file is inconsistent (the owner pause would refuse everyone)", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "tok-"));
+  try {
+    const strip = (f: string) => {
+      const out = path.join(dir, f);
+      writeFileSync(out, readFileSync(path.join(study, f), "utf8").split("\n").filter((l) => !l.startsWith("CONTROL_TOKEN_FILE=")).join("\n"));
+      return out;
+    };
+    const d = diffArms(path.join(study, "shared.env"), path.join(study, "mixed.env"), strip("control.env"));
+    assert.ok(d.inconsistent.some((x) => /control\.env: no control token/.test(x)), JSON.stringify(d.inconsistent));
+    assert.ok(!d.inconsistent.some((x) => /mixed\.env: no control token/.test(x)));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

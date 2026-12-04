@@ -108,7 +108,9 @@ file on the machine (`~/.config/ohol/serving_api_key`).
   nothing the agents read. It never creates the pause flag: its alerts print the command. Its judge calls go to
   OpenRouter (study-diff fails if `MONITOR_BASE_URL` is a study pod). `MONITOR_EMAIL=file`: alerts are files,
   so a run starts without mail credentials. `MONITOR_REPEAT_PHRASE_COUNT=40`.
-- **Owner pause**: `LOG_DIR/research/pause.flag` (or `POST /api/pause`, `/api/resume`). Like the LLM outage
+- **Owner pause**: `LOG_DIR/research/pause.flag` (or `POST /api/pause`, `/api/resume`, with the control token: the file
+  `CONTROL_TOKEN_FILE` in the arm files, since the launch starts from an empty environment; without one these endpoints
+  and `/api/start`, `/api/halt` refuse everyone, and study-diff reports it). Like the LLM outage
   pause: every agent is disconnected, the login scheduler holds every login, and the turn clock holds (the world's
   game clock stops, so the founders' grace and every game timer stop too). Lives are not marked invalid; the
   pause and resume go to `interventions.jsonl`. Identical in both arms (no arm-specific code; a mixed-arm life's

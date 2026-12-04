@@ -29,7 +29,7 @@ export const ARM_KEYS = new Set([
   "OPENROUTER_API_KEY", "OPENROUTER_API_KEY_FILE", "POD_LAUNCH_FLAGS", "MONITOR_PAUSE_COMMAND", "MONITOR_RESUME_COMMAND", "MONITOR_LOG_LINK",
   "MONITOR_OUTBOX", "ALERT_EMAIL_TO", "ALERT_EMAIL_FROM", "SMTP_USER", "SMTP_PASS", "SMTP_HOST", "SMTP_PORT", "SMTP_SECURITY", "MONITOR_GITHUB_REPO",
   "MONITOR_GITHUB_ISSUE", "MONITOR_GITHUB_TOKEN", "STUDY_OHOL_BUILD", "APP_ROOT",
-  "DATA_DIR", "WORLD_DIR", "LOG_DIR", "GAME_PORT", "PORT", "MTS_CLOCK_DIR", "RUN_LABEL", "CONTROL_TOKEN",
+  "DATA_DIR", "WORLD_DIR", "LOG_DIR", "GAME_PORT", "PORT", "MTS_CLOCK_DIR", "RUN_LABEL", "CONTROL_TOKEN", "CONTROL_TOKEN_FILE",
 ]);
 
 /** Map seeds with the founding spot chosen on them (forceEveLocationX/Y): docs/study-config.md "Founding site" */
@@ -135,6 +135,10 @@ export function consistency(e: any): string[] {
     if (c.llmThinkCutStopTokens && c.llmThinkCutStopTokens <= c.llmReasoningMaxTokens) out.push(`LLM_THINK_CUT_STOP_TOKENS (${c.llmThinkCutStopTokens}) must exceed LLM_REASONING_MAX_TOKENS (${c.llmReasoningMaxTokens}), or be 0 (= + 200)`);
     if (!(c.llmThinkCutAnswerTokens > 0)) out.push("LLM_THINK_CUT_ANSWER_TOKENS must be > 0");
   }
+  // the owner pause (POST /api/pause) and start/halt need a control token; the launch's empty environment can only
+  // carry it as a file. settings files: secrets.* (the child never sees keys); a launched run: config.controlToken
+  const tokenSet = e.secrets ? e.secrets.CONTROL_TOKEN_FILE === "file" || e.secrets.CONTROL_TOKEN === "set" : c.controlToken === "<set>";
+  if (!c.openControl && !tokenSet) out.push("no control token (CONTROL_TOKEN_FILE): POST /api/pause, /api/resume, /api/start and /api/halt would refuse everyone");
   eq("TIME_SCALE vs server timeScale", c.timeScale, sv.timeScale ?? 1);
   if (sv.mtsNewPlayerFoodBonus === "1") eq("FOOD_BONUS_S vs server newPlayerFoodDecrementSecondsBonus", c.foodBonusS, sv.newPlayerFoodDecrementSecondsBonus);
   if ((c.founderGraceYears ?? 0) > 0 && sv.mtsNoCooldownBypass !== "1") out.push("FOUNDER_GRACE_YEARS needs server mtsNoCooldownBypass=1 (else a mother on cooldown still gets the baby)");
