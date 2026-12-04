@@ -114,7 +114,7 @@ kill_timeout = "60s"
   # grow the volume instead of filling it (game logs + research data only grow)
   auto_extend_size_threshold = 80
   auto_extend_size_increment = "1GB"
-  auto_extend_size_limit = "10GB"
+  auto_extend_size_limit = "40GB"
 
 [http_service]
   internal_port = 8787
