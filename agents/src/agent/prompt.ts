@@ -59,16 +59,20 @@ const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
 /**
  * The urgent events that end a thinking turn: every urgent salient event (salience.ts) an agent aged 3 or more can get,
- * no more: food crossing a quarter or starving, its own baby's hungry cry (not while it holds the baby: holding nurses
- * it), giving birth, its mother or child dying near it, a dangerous animal close by (when on). Keep in step with salience.ts.
+ * no more (keep in step with salience.ts): food crossing a quarter or starving; its own baby's hungry cry (not while it
+ * holds that baby: holding nurses it); giving birth; its mother or child dying near it; a dangerous animal close by
+ * (when on); its own wound or sickness appearing; someone starting an attack on it (PJ); a wounding within 5 tiles
+ * (the server's notice, or someone's wound appearing).
  */
 export function thinkUrgentList(t: ThinkPromptOptions): string {
   return [
-    "your food falling to a quarter",
-    "your baby crying",
-    "giving birth",
+    "your food falling low",
+    "your baby crying (when not in your arms) or being born",
     "your mother or child dying near you",
     ...(t.danger ? ["a dangerous animal close by"] : []),
+    "being wounded or falling sick",
+    "someone coming to kill you",
+    "someone wounded close by",
   ].join(", ");
 }
 

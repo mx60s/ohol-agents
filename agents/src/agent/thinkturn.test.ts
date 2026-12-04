@@ -389,3 +389,20 @@ test("think-replay: a recorded prompt gets exactly the line THINK_TURN=1 adds; c
   assert.ok(repetition(loop).rep5 > 0.5 && repetition(loop).max8 >= 5);
   assert.equal(repetition("one two three four five six seven eight nine ten").rep5, 0);
 });
+
+test("while thinking, a dangerous animal one tile closer warns again (it would take 2 tiles otherwise)", async () => {
+  const { dangerEvents } = await import("./salience.ts");
+  const BEAR = gd.idByName("Grizzly Bear")!;
+  const at = (x: number) => {
+    const g = new FakeGame(gd);
+    g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
+    g.setTile(x, 0, BEAR);
+    g.start();
+    return g.world;
+  };
+  const a1 = new Map(), a2 = new Map();
+  assert.equal(dangerEvents(at(5), gd, a1, 1, { radius: 5, cooldownRounds: 5 }).length, 1);
+  assert.equal(dangerEvents(at(4), gd, a1, 2, { radius: 5, cooldownRounds: 5 }).length, 0);
+  assert.equal(dangerEvents(at(5), gd, a2, 1, { radius: 5, cooldownRounds: 5, thinking: true }).length, 1);
+  assert.equal(dangerEvents(at(4), gd, a2, 2, { radius: 5, cooldownRounds: 5, thinking: true }).length, 1);
+});

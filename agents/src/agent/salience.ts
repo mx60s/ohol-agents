@@ -223,7 +223,7 @@ const COMPASS: Record<string, string> = { N: "north", S: "south", E: "east", W: 
  * or decision cycles of wall time), so it advances while the agent walks, waits or thinks. `alerts` is updated in
  * place. radius 0 = off.
  */
-export function dangerEvents(w: World, gd: GameData, alerts: DangerAlerts, round: number, o: { radius: number; cooldownRounds: number }, now = Date.now()): Salient[] {
+export function dangerEvents(w: World, gd: GameData, alerts: DangerAlerts, round: number, o: { radius: number; cooldownRounds: number; thinking?: boolean }, now = Date.now()): Salient[] {
   const me = w.self;
   if (!me || o.radius <= 0) return [];
   const [mx, my] = w.posOf(me).map(Math.round) as [number, number];
@@ -240,7 +240,8 @@ export function dangerEvents(w: World, gd: GameData, alerts: DangerAlerts, round
   const out: Salient[] = [];
   for (const [kind, n] of nearest) {
     const prev = alerts.get(kind);
-    const due = !prev || round - prev.round >= o.cooldownRounds || n.d <= prev.d - 2 || (n.chase && n.d <= ANIMAL_JUMP_TILES && round !== prev.round);
+    // in a thinking turn (thinkturn.ts) any step closer warns: it stands still and must be pulled out in time
+    const due = !prev || round - prev.round >= o.cooldownRounds || n.d <= prev.d - (o.thinking ? 1 : 2) || (n.chase && n.d <= ANIMAL_JUMP_TILES && round !== prev.round);
     if (!due) continue;
     alerts.set(kind, { round, d: n.d });
     const where = n.d === 0 ? "right here" : `${n.d} tile${n.d === 1 ? "" : "s"} away to the ${COMPASS[compass(n.x - mx, n.y - my)]}`;

@@ -704,7 +704,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     }
     const radius = this.cfg.dangerAlertTiles ?? 5;
     if (radius > 0) {
-      for (const e of dangerEvents(w, this.gd, this.dangerAlerts, this.round(), { radius, cooldownRounds: this.cfg.dangerAlertCooldownRounds ?? 5 })) this.noteSalient(e);
+      for (const e of dangerEvents(w, this.gd, this.dangerAlerts, this.round(), { radius, cooldownRounds: this.cfg.dangerAlertCooldownRounds ?? 5, thinking: this.thinkingNow })) this.noteSalient(e);
     }
     for (const e of othersWoundEvents(w, this.gd, this.woundsSeen, PEOPLE_RADIUS, Date.now(), this.refIn(w))) this.noteSalient(e);
   }
