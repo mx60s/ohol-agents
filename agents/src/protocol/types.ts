@@ -172,6 +172,10 @@ export type ServerMessage =
   | { type: "FW"; follows: Follow[] }
   | { type: "GV"; graves: Grave[] }
   | { type: "GO"; graves: OldGrave[] }
+  /** war and peace between families (protocol.txt WR): the full list; unlisted pairs are neutral */
+  | { type: "WR"; pairs: { a: number; b: number; status: "war" | "peace" }[] }
+  /** who owns the thing at x,y (protocol.txt OW; answer to OWNER x y, or sent on a change) */
+  | { type: "OW"; x: number; y: number; owners: number[] }
   /** a monument call (Bell Tower rung, launch site placed, rocket countdown): the client's labelled arrow */
   | { type: "MN"; x: number; y: number; id: number }
   /** someone rides a rocket (the client plays the launch) */

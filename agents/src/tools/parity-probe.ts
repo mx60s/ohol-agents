@@ -15,6 +15,7 @@ import { GameData } from "../game/gameData.ts";
 import { World } from "../game/world.ts";
 import { Body } from "../game/body.ts";
 import { buildObservation, oldGraveLabel } from "../agent/observe.ts";
+import { askGraves } from "../agent/agent.ts";
 
 const [host = "127.0.0.1", port = "8105"] = process.argv.slice(2);
 const gd = new GameData();
@@ -37,7 +38,7 @@ const raw: string[] = [];
 conn.on("message", (m) => {
   if (m.type !== "FM" && m.type !== "MC") raw.push(`${m.type} ${m.lines.join(" | ").slice(0, 200)}`);
   world.handle(parseMessage(m));
-  if (m.type === "MC" || m.type === "MX" || m.type === "PU") for (const [x, y] of world.graveQueries()) conn.send(`GRAVE ${x} ${y}`);
+  askGraves(world, m.type, (c) => conn.send(c));
 });
 console.log("login:", await conn.connect());
 await sleep(2500);
@@ -60,10 +61,13 @@ const place: [number, number, string][] = [
   [sx + 2, sy - 2, "Table"],
   [sx + 3, sy - 2, "Wet Clay Bowl"],
   [sx + 4, sy - 2, "Stone"],
+  [sx - 1, sy - 2, "Stone"],
 ];
+const APPROVED_GATE = 2974;
 conn.send("VOGS 0 0");
 await sleep(500);
 for (const [x, y, n] of place) conn.send(`VOGI ${x} ${y} ${id(n)}`);
+conn.send(`VOGI ${sx - 2} ${sy - 2} ${APPROVED_GATE}`);
 await sleep(800);
 conn.send("VOGX 0 0");
 await sleep(1500);
@@ -166,6 +170,18 @@ console.log(await body.use(sx + 4, sy - 2));
 const onTable = await body.use(sx + 2, sy - 2, "Wet Clay Bowl");
 check("table: USE x y id i changes the thing inside (Stone on Wet Clay Bowl)", world.objAt(sx + 2, sy - 2).contained.some((c) => gd.name(c.id) === "Wet Clay Plate"), onTable);
 console.log(await body.drop());
+
+// --- ownership: a gate we make is ours (OWNER x y -> OW), as the client's hover says
+if (world.self!.held.id) console.log(await body.drop());
+console.log(await body.use(sx - 1, sy - 2));
+console.log(await body.use(sx - 2, sy - 2));
+await sleep(1500);
+const gateTile = world.objAt(sx - 2, sy - 2);
+check("ownership: Stone on an Approved Property Gate makes a Shaky Property Gate", gd.isOwnable(gateTile.id), gd.name(gateTile.id));
+const obsGate = buildObservation(world, gd, { recipeHints: false, history: [], pastLifeNotes: [], goal: null });
+check("ownership: the server's OW answer shows it as ours", /Shaky Property Gate \(owned by you\)/.test(obsGate), (obsGate.match(/.*Property Gate.*/) ?? [""])[0]);
+check("war report: WR arrives at login and is parsed (no families at war)", raw.some((l) => l.startsWith("WR")) && world.wars.size === 0, raw.filter((l) => l.startsWith("WR")).join(" | "));
+if (world.self!.held.id) console.log(await body.drop());
 
 // --- grave: asked about, answered (the harness asked while we were in VOG mode, which the server ignores: ask again)
 conn.send(`GRAVE ${sx - 3} ${sy}`);

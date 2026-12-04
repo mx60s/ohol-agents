@@ -8,7 +8,7 @@ cd agents && npm test && npm run typecheck
 # against a locally built server (never a live world: VOG mode places objects):
 PORT_OVERRIDE=8105 OHOL_SETTING_allowVOGMode=1 OHOL_SETTING_vogAllowAccounts='*' \
   ../server/run.sh <build dir> <fresh, empty run dir>     # e.g. ../.ohol-build /tmp/parity-run
-npm run parity-probe -- 127.0.0.1 8105                     # 30 checks, needs a fresh world (it must log in as an Eve)
+npm run parity-probe -- 127.0.0.1 8105                     # 33 checks, needs a fresh world (it must log in as an Eve)
 ```
 
 Unit tests are in `agents/src/**.test.ts`; "probe" is `agents/src/tools/parity-probe.ts`. Source references
@@ -37,8 +37,8 @@ are to the pinned upstream code in `.ohol-build/OneLife` (server `server/server.
 | Strangers' names on hover | **No, deliberately** (agentspec `names`, category less-than-human) | `agentspec.test.ts` "response shape ..." |
 | Relation words (aunt, cousin, niece...) | Partly: 7 coarse labels (mother, child, grandmother, grandchild, sibling, same family, other family) | none (not changed) |
 | Leader titles, exile/posse/curse status of others (FW colours, EX, PJ, CU) | No: only own leader and followers | none (not changed) |
-| War/peace between families (WR) | No | none (not changed) |
-| Ownership hover (OWNER/OW) | No (only /PROPERTY for own property) | none (not changed) |
+| War/peace between families (WR) | Yes: "[other family, at war]" / "at peace" on the people line (the client's hover on someone of another family); a change for our family is seen ("your family and another family are now at war"). The elders' PEACE/WAR words are heard as speech | `messages.test.ts` "WR and OW"; `people.test.ts` "war and ownership"; probe "war report" (WR at login only: a real declaration needs two elders over 55) |
+| Ownership hover (OWNER/OW) | Yes: OWNER x y asked once per owned thing in view; "(owned by you)", the nearest owner in view by the name rules (a stranger described), else "an unknown person" | `people.test.ts` "war and ownership"; probe "ownership" |
 | Homeland labels (HL) | No (homesick cues only) | none (not changed) |
 | Flight landing (FD), photos | No | none (late tech) |
 
@@ -106,7 +106,7 @@ Check these perception limits first when agents play badly. Settings are env var
   counted on the last line). Emotes keep one line per person per turn (the latest).
 - **Other summaries:** the DANGER line lists 4 animals ("and N more"); hand-pickable food shows the 4
   largest totals and the 3 nearest spots; followers are listed up to 8; children out of sight up to 6.
-- **Dropped server messages** (no line for the agent): OW (ownership), WR (war/peace), EX/PJ/CU
+- **Dropped server messages** (no line for the agent): EX/PJ/CU
   (exile, posse, curse status of others), HL (homeland labels), FD (flights), PH (photos), GM (a grave
   carried elsewhere: its label is asked again where it lands), ST (statues), and unknown types.
   Parsed but unused: TS, LR.

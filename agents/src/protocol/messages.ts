@@ -296,6 +296,22 @@ function parseInner(raw: RawMessage): ServerMessage {
       return { type: "FW", follows: lines.map(parseFollow) };
     case "GV":
       return { type: "GV", graves: lines.map(parseGrave) };
+    case "WR": {
+      // eve_id_a eve_id_b war|peace, one pair per line
+      const pairs: { a: number; b: number; status: "war" | "peace" }[] = [];
+      for (const l of lines) {
+        const f = l.trim().split(/\s+/);
+        if (f.length < 3 || (f[2] !== "war" && f[2] !== "peace")) continue;
+        pairs.push({ a: int(f[0]), b: int(f[1]), status: f[2] });
+      }
+      return { type: "WR", pairs };
+    }
+    case "OW": {
+      // x y p_id p_id ... (no ids: nobody owns it any more)
+      const f = tokens(lines);
+      if (f.length < 2) throw new Error(`OW has ${f.length} fields, need 2+`);
+      return { type: "OW", x: int(f[0]), y: int(f[1]), owners: f.slice(2).map(int) };
+    }
     case "MN": {
       // x y o_id (protocol.txt MONUMENT_CALL)
       const f = tokens(lines);

@@ -1146,9 +1146,12 @@ export class Agent implements TurnAgent<TurnPlan> {
   }
 }
 
-/** Graves in view: ask the server who lies there (GRAVE x y), as the client does on hover; answered with GO. After map and position updates only. */
+/** Graves and owned things in view: ask the server who lies there (GRAVE x y -> GO) and who owns it (OWNER x y -> OW), as the client does on hover. After map and position updates only. */
 export function askGraves(world: World, msgType: string, send: (cmd: string) => void) {
-  if (msgType === "MC" || msgType === "MX" || msgType === "PU") for (const [x, y] of world.graveQueries()) send(`GRAVE ${x} ${y}`);
+  if (msgType !== "MC" && msgType !== "MX" && msgType !== "PU") return;
+  for (const [x, y] of world.graveQueries()) send(`GRAVE ${x} ${y}`);
+  // owned things too: who owns them (OWNER x y, answered with OW), as on hover
+  for (const [x, y] of world.ownerQueries()) send(`OWNER ${x} ${y}`);
 }
 
 function describeAction(a: Action): string {

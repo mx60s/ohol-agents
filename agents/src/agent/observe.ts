@@ -272,7 +272,10 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
   L.push(`== PEOPLE ==`);
   if (!people.length) L.push(`Nobody in sight.`);
   for (const p of people.slice(0, MAX_PEOPLE)) {
-    const rel = relation(w, p);
+    let rel = relation(w, p);
+    // the client's hover on someone of another family: "AT WAR" / "AT PEACE" (WR)
+    const war = PARITY && rel === "other family" ? w.warWith(p.eveId) : null;
+    if (war) rel = `${rel}, at ${war}`;
     const held = p.held.id && !gd.condition(p.held.id) ? `, holding ${heldText(w, gd, p, pv)}` : "";
     const by = w.carrierOf(p);
     const pp = w.posOf(p, now);
@@ -431,7 +434,7 @@ export function seenText(w: World, gd: GameData, e: SeenEvent, pv: PeopleView = 
  */
 export function thingName(w: World, gd: GameData, pv: PeopleView, x: number, y: number): string {
   const obj = w.objAt(x, y);
-  const s = gd.describeStack(obj);
+  const s = gd.describeStack(obj) + ownerLabel(w, gd, pv, x, y, obj.id);
   const e = gd.isFreshGrave(obj.id) ? w.graveBook.at(x, y) : undefined;
   if (!e) {
     const g = PARITY && gd.isGrave(obj.id) ? w.oldGraves.get(`${x},${y}`) : undefined;
@@ -541,6 +544,23 @@ function groupThings(w: World, gd: GameData, pv: PeopleView, pos: [number, numbe
       groups.set(name, g);
     }
   return [...groups].sort((a, b) => a[1].d - b[1].d);
+}
+
+/**
+ * " (owned by you)" / " (owned by <person>)" on an owned thing, as the client's hover says it
+ * ("... OWNED BY <name|YOU>", LivingLifePage.cpp): us if we are an owner, else the nearest owner in
+ * view, named by this character's name rules (a stranger described, as everywhere else), else
+ * "an unknown person". Nothing until the server has answered OWNER x y, or with no owner.
+ */
+export function ownerLabel(w: World, gd: GameData, pv: PeopleView, x: number, y: number, id: number): string {
+  if (!PARITY || !gd.isOwnable(id)) return "";
+  const owners = w.owners.get(`${x},${y}`);
+  if (!owners?.length) return "";
+  if (w.selfId != null && owners.includes(w.selfId)) return " (owned by you)";
+  const me = w.self;
+  const seen = owners.map((o) => w.players.get(o)).filter((p): p is Player => !!p && !!me);
+  seen.sort((a, b) => dist(w.posOf(me!), w.posOf(a)) - dist(w.posOf(me!), w.posOf(b)));
+  return ` (owned by ${seen.length ? pv.ref(seen[0].id) : "an unknown person"})`;
 }
 
 /** The notes as shown: heading lines ("What worked:") as they are, facts as "- fact". */

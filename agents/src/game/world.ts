@@ -251,7 +251,7 @@ export interface TriedNothing {
  */
 export interface SeenEvent {
   t: number;
-  kind: "view" | "born" | "died" | "baby" | "named" | "did" | "tried" | "ate" | "animal_seen" | "animal_move" | "wounded" | "emote" | "wiggle" | "rocket" | "flight";
+  kind: "view" | "born" | "died" | "baby" | "named" | "did" | "tried" | "ate" | "animal_seen" | "animal_move" | "wounded" | "emote" | "wiggle" | "rocket" | "flight" | "war";
   text: string;
   people: (Player | { id: number })[];
   /** a later event with the same key within a turn replaces this one */
@@ -456,6 +456,13 @@ export class World {
    * One at a time; a child inherits its mother's (the server resends it).
    */
   monument: { x: number; y: number; id: number; label: string } | null = null;
+  /** war or peace between pairs of families (WR; key "a,b" with a < b; unlisted = neutral) */
+  wars = new Map<string, "war" | "peace">();
+  private warsSeen = false;
+  /** who owns each ownable thing the server told us about (OW), by tile */
+  owners = new Map<string, number[]>();
+  /** ownable things asked about (OWNER x y), so each is asked once while it stays */
+  private ownerAsked = new Set<string>();
   /** the latest emote shown on each person (PE), when (World.now) */
   lastEmote = new Map<number, { emot: number; t: number }>();
   /** the emote we last asked for (Body.emote): its echo is not news to us */
@@ -794,6 +801,32 @@ export class World {
           if (p && id !== this.selfId && this.inSight(this.posOf(p, now), PEOPLE_RADIUS)) this.pushSeen("wiggle", "{0} wiggled on the ground", [this.snap(p)], `wiggle:${id}`);
         }
         break;
+      case "WR": {
+        if (OBS_LEGACY) break;
+        const next = new Map<string, "war" | "peace">();
+        for (const p of m.pairs) next.set(`${Math.min(p.a, p.b)},${Math.max(p.a, p.b)}`, p.status);
+        // a change between our family and another (an elders' PEACE or WAR): seen; the list sent at login is not news
+        const mine = this.self?.eveId;
+        if (this.warsSeen && mine != null) {
+          const keys = new Set([...this.wars.keys(), ...next.keys()]);
+          for (const k of keys) {
+            const [a, b] = k.split(",").map(Number);
+            if (a !== mine && b !== mine) continue;
+            const before = this.wars.get(k) ?? "neutral", after = next.get(k) ?? "neutral";
+            if (before === after) continue;
+            const other = a === mine ? b : a;
+            // which family: the people line of anyone of it in view says "[other family, at war]"
+            this.pushSeen("war", after === "neutral" ? `your family and another family are no longer at ${before}` : `your family and another family are now at ${after}`, [], `war:${other}`);
+          }
+        }
+        this.wars = next;
+        this.warsSeen = true;
+        break;
+      }
+      case "OW":
+        if (OBS_LEGACY) break;
+        this.owners.set(`${m.x},${m.y}`, m.owners);
+        break;
       case "MN": {
         if (OBS_LEGACY) break;
         const raw = this.gd.get(m.id)?.name ?? "";
@@ -860,6 +893,37 @@ export class World {
         if (this.graveAsked.has(k) || this.graveBook.at(x, y)) continue;
         this.graveAsked.add(k);
         out.push([x, y]);
+      }
+    return out;
+  }
+
+  /** War or peace between our family and the family `eveId` (WR), or null when neutral or unknown. */
+  warWith(eveId: number | null): "war" | "peace" | null {
+    const mine = this.self?.eveId;
+    if (mine == null || eveId == null || mine === eveId) return null;
+    return this.wars.get(`${Math.min(mine, eveId)},${Math.max(mine, eveId)}`) ?? null;
+  }
+
+  /**
+   * Owned things in view to ask the server about (OWNER x y), as the client does on hover: every
+   * ownable thing (+owned, +tempOwned, +followerOwned) within VIEW_RADIUS not asked about yet. Each
+   * is returned once while it stays (the server sends changes itself); a thing that goes is forgotten.
+   */
+  ownerQueries(): [number, number][] {
+    const me = this.self;
+    if (!me || this.dead || OBS_LEGACY) return [];
+    const [mx, my] = this.posOf(me);
+    const out: [number, number][] = [];
+    for (let dy = -VIEW_RADIUS; dy <= VIEW_RADIUS; dy++)
+      for (let dx = -VIEW_RADIUS; dx <= VIEW_RADIUS; dx++) {
+        const x = mx + dx, y = my + dy, k = `${x},${y}`;
+        if (!this.gd.isOwnable?.(this.objAt(x, y).id)) {
+          if (this.ownerAsked.delete(k)) this.owners.delete(k);
+          continue;
+        }
+        if (this.ownerAsked.has(k)) continue;
+        this.ownerAsked.add(k);
+        if (!this.owners.has(k)) out.push([x, y]);
       }
     return out;
   }

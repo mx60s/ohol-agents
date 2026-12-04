@@ -386,3 +386,35 @@ test("an introduction anywhere in a line teaches the speaker's full name; a firs
   acq.sync(w);
   assert.ok(!acq.knows(w, 3), "not their name");
 });
+
+test("war and ownership: other families at war or peace on their people line; a change for our family seen; owners as the client's hover says, strangers described", async () => {
+  const { askGraves } = await import("./agent.ts");
+  const { w, acq, send, tick, now } = busyWorld();
+  const gate = gd.idByName("Property Gate")!;
+  send({ type: "MX", changes: [{ x: 2, y: 2, floor: 0, obj: { id: gate, contained: [] }, responsibleId: -1 }, { x: -2, y: 2, floor: 0, obj: { id: gate, contained: [] }, responsibleId: -1 }, { x: 3, y: -2, floor: 0, obj: { id: gate, contained: [] }, responsibleId: -1 }, { x: 4, y: -3, floor: 0, obj: { id: gate, contained: [] }, responsibleId: -1 }] });
+  const asked: string[] = [];
+  askGraves(w, "MX", (c) => asked.push(c));
+  assert.deepEqual(asked.filter((c) => c.startsWith("OWNER")).sort(), ["OWNER -2 2", "OWNER 2 2", "OWNER 3 -2", "OWNER 4 -3"]);
+  askGraves(w, "PU", (c) => asked.push(c));
+  assert.equal(asked.length, 4, "asked once");
+  // the list at login is not news; a change for our family is
+  const mine = w.self!.eveId!;
+  const theirs = w.players.get(3)!.eveId!;
+  send({ type: "WR", pairs: [] });
+  tick(100);
+  send({ type: "WR", pairs: [{ a: mine, b: theirs, status: "war" }] });
+  send({ type: "OW", x: 2, y: 2, owners: [1] });
+  send({ type: "OW", x: -2, y: 2, owners: [3] });
+  send({ type: "OW", x: 3, y: -2, owners: [2] });
+  send({ type: "OW", x: 4, y: -3, owners: [999] });
+  const o = obs(w, acq, now());
+  assert.match(o, /a woman, 30, with a red rose[^\n]*\[other family, at war\]/);
+  assert.match(o, /your family and another family are now at war$/m);
+  assert.match(o, /- Property Gate \(owned by you\): \(2, 2\)/);
+  assert.match(o, /- Property Gate \(owned by a woman, 30, with a red rose[^)]*\): \(-2, 2\)/, "a stranger owner described, not named");
+  assert.match(o, /- Property Gate \(owned by #2 ANNA STONE\): \(3, -2\)/);
+  assert.match(o, /- Property Gate \(owned by an unknown person\): \(4, -3\)/);
+  for (const bad of ["LIRA", "TIDEWICK", "#3"]) assert.ok(!o.includes(bad), bad);
+  send({ type: "WR", pairs: [{ a: theirs, b: mine, status: "peace" }] });
+  assert.match(obs(w, acq, now()), /\[other family, at peace\]/);
+});

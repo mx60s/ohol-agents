@@ -345,6 +345,12 @@ export class GameData {
    * Pile): objects tagged "fromDeath" that change on their own. It decays into an old Grave (or
    * nothing), which no longer shows whose body it is. Baby Bones, which never decay, don't count.
    */
+  /** an object the client labels with its owner (objectBank.cpp setupOwned: +owned, +tempOwned, +followerOwned) */
+  isOwnable(id: number): boolean {
+    const o = id > 0 ? this.objects.get(id) : undefined;
+    return !!o && /\+(owned|tempOwned|followerOwned)/.test(o.name);
+  }
+
   /** a grave or bones the client labels with who lies there ("origGrave" in the object's description; LivingLifePage.cpp asks GRAVE x y) */
   isGrave(id: number): boolean {
     const o = id > 0 ? this.objects.get(id) : undefined;

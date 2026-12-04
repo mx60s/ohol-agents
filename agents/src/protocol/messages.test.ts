@@ -359,3 +359,10 @@ test("MN, RR and FD: monument calls, rocket rides and flight landings (were drop
   assert.deepEqual(parseMessage(raw("FD", ["7 30 -40"])), { type: "FD", playerId: 7, x: 30, y: -40 });
   assert.equal(parseMessage(raw("MN", ["1 2"])).type, "OTHER");
 });
+
+test("WR and OW: war and peace between families, owners of a tile (were dropped as OTHER)", () => {
+  assert.deepEqual(parseMessage(raw("WR", ["5 9 war", "5 12 peace", ""])), { type: "WR", pairs: [{ a: 5, b: 9, status: "war" }, { a: 5, b: 12, status: "peace" }] });
+  assert.deepEqual(parseMessage(raw("WR", [])), { type: "WR", pairs: [] });
+  assert.deepEqual(parseMessage(raw("OW", ["10 -3 4 7"])), { type: "OW", x: 10, y: -3, owners: [4, 7] });
+  assert.deepEqual(parseMessage(raw("OW", ["10 -3"])), { type: "OW", x: 10, y: -3, owners: [] });
+});
