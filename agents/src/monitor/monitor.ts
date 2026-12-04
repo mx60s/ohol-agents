@@ -41,6 +41,9 @@ export interface MonitorStats {
   faults: number;
 }
 
+/** judge failures in a row that count as a monitor fault (the owner hears about it, at most once a day) */
+const JUDGE_FAILS_FAULT = 5;
+
 const inc = (o: Record<string, number>, k: string) => (o[k] = (o[k] ?? 0) + 1);
 
 /** a simple counting semaphore */
@@ -82,6 +85,7 @@ export class Monitor {
   private spread: Spread;
   private gate: Gate;
   private pending = new Set<Promise<void>>();
+  private judgeFailsInRow = 0;
   readonly stats: MonitorStats = { turns: 0, yearMarks: 0, fallbackYears: 0, trips: {}, confirmed: {}, notConfirmed: {}, unchecked: {}, flags: {}, yearScores: [], judgeErrors: 0, faults: 0 };
 
   constructor(private s: MonitorSettings, private d: MonitorDeps) {
@@ -166,10 +170,10 @@ export class Monitor {
       try {
         v = await judge.year(turns, world);
       } catch (e) {
-        this.stats.judgeErrors++;
-        this.d.log.write({ kind: "judge-error", call: "year", lifeId: life.lifeId, error: (e as Error).message.slice(0, 300) });
+        this.judgeFailed("year", life.lifeId, e);
         return;
       }
+      this.judgeFailsInRow = 0;
       this.stats.yearScores.push(v.score);
       this.d.onYear?.(life.lifeId, turns.length, v);
       const last = turns[turns.length - 1];
@@ -194,6 +198,13 @@ export class Monitor {
     });
   }
 
+  private judgeFailed(call: string, lifeId: string, e: unknown) {
+    this.stats.judgeErrors++;
+    const msg = (e as Error)?.message?.slice(0, 300) ?? String(e);
+    this.d.log.write({ kind: "judge-error", call, lifeId, error: msg });
+    if (++this.judgeFailsInRow === JUDGE_FAILS_FAULT) void this.d.router.fault(`the judge model failed ${JUDGE_FAILS_FAULT} times in a row (last: ${msg}); free-check alerts go out unconfirmed and yearly distress checks are not running`);
+  }
+
   private async confirmAndRaise(life: Life, trip: Trip, ctx: TurnRecord[]) {
     let confirmed: boolean | null = null;
     let detail = trip.detail;
@@ -207,9 +218,9 @@ export class Monitor {
         detail = `${trip.detail}. Judge: ${c.reason}`;
         evidence = [...trip.evidence.slice(0, 2), ...c.evidence].slice(0, 4);
         situation = c.situationDistress;
+        this.judgeFailsInRow = 0;
       } catch (e) {
-        this.stats.judgeErrors++;
-        this.d.log.write({ kind: "judge-error", call: "confirm", lifeId: life.lifeId, error: (e as Error).message.slice(0, 300) });
+        this.judgeFailed("confirm", life.lifeId, e);
       }
     }
     const k = `${trip.flag}/${trip.rule}`;

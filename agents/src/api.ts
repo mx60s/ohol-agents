@@ -119,6 +119,20 @@ export function startApi(port: number, runs: RunController, gd: GameData, cfgTok
           const r = url.pathname === "/api/start" ? runs.start() : runs.halt("stopped from the dashboard");
           return json({ ok: !r.startsWith("refused"), result: r });
         }
+        // owner pause (distress monitor, docs/monitor.md): writes or removes LOG_DIR/research/pause.flag
+        case "/api/pause":
+        case "/api/resume": {
+          const tok = url.searchParams.get("token") ?? (req.headers.authorization ?? "").replace(/^Bearer\s+/i, "");
+          const authed = runs.openControl || tokenMatches(tok, cfgToken);
+          if (req.method !== "POST" || !authed) {
+            res.statusCode = 403;
+            return json({ error: "wrong password" });
+          }
+          if (!runs.pop?.started || runs.pop.halted) return json({ ok: false, result: "not running" });
+          const reason = (url.searchParams.get("reason") ?? "").slice(0, 300);
+          const r = runs.pop.setOwnerPause(url.pathname === "/api/pause", reason);
+          return json({ ok: true, result: r });
+        }
         case "/api/stream":
           if (sseClients.size >= maxSse) {
             res.statusCode = 503;

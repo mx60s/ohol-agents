@@ -1,6 +1,6 @@
 // Keeps N agent slots running, and assembles the run-wide view for the API.
 
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { Agent, type SpeechSink } from "./agent/agent.ts";
 import { Llm, type LlmHealth, type SpendGate } from "./agent/llm.ts";
@@ -79,6 +79,17 @@ export interface OutagePause {
   /** when the run was paused */
   pausedAt: number;
   reason: string;
+}
+
+/** An owner pause (see checkOwnerPause): set by the flag file LOG_DIR/research/pause.flag. */
+export interface OwnerPause {
+  pausedAt: number;
+  reason: string;
+}
+
+/** the owner's pause switch: while this file exists the run is paused (docs/monitor.md) */
+export function pauseFlagPath(logDir: string): string {
+  return path.join(logDir, "research", "pause.flag");
 }
 
 /** agent slot ids: a01, a02, ... (login emails derive from them) */
@@ -171,6 +182,8 @@ export class Population implements SpeechSink {
   private llmDownAnnounced = false;
   /** non-null while the run is paused by an LLM provider outage */
   outage: OutagePause | null = null;
+  /** non-null while the owner has paused the run (pause.flag exists) */
+  ownerPause: OwnerPause | null = null;
   private probing = false;
   /** "agentId|playerId" already counted as births (a reconnect after a pause re-announces the same body) */
   private bornPlayers = new Set<string>();
@@ -187,7 +200,7 @@ export class Population implements SpeechSink {
         : new Llm({ ...cfg, llmBaseUrl: cfg.overheadBaseUrl, llmApiKey: cfg.overheadApiKey }, extras.spend);
     this.logins = new LoginScheduler(
       cfg,
-      { paused: () => this.outage != null || (extras.holdLogins?.() ?? false), familyRoom: () => this.familyRoom(), motherComing: () => this.motherComing(), ...extras.loginDeps },
+      { paused: () => this.outage != null || this.ownerPause != null || (extras.holdLogins?.() ?? false), familyRoom: () => this.familyRoom(), motherComing: () => this.motherComing(), ...extras.loginDeps },
       extras.resume?.slots ?? [],
     );
     log.on("event", (e) => {
@@ -300,9 +313,9 @@ export class Population implements SpeechSink {
     if (!this.turns) this.positionsTimer = setInterval(() => this.logPositions(null, null), POSITIONS_INTERVAL_MS);
   }
 
-  /** started, not halted, not paused (LLM outage or daily cap): our characters are being played */
+  /** started, not halted, not paused (LLM outage, daily cap or owner pause): our characters are being played */
   get playing(): boolean {
-    return this.started && !this.halted && !this.outage && !this.llm.pausedReason;
+    return this.started && !this.halted && !this.outage && !this.ownerPause && !this.llm.pausedReason;
   }
 
   /** slots with a character in the world or on their way in (a login past the gate) */
@@ -328,6 +341,7 @@ export class Population implements SpeechSink {
     if (paused && !this.pausedFor) this.log.emitEvent("system", { text: `paused: ${paused}` });
     else if (!paused && this.pausedFor) this.log.emitEvent("system", { text: "resumed: daily spend window has room again" });
     this.pausedFor = paused;
+    this.checkOwnerPause();
     this.checkOutage();
     const h = this.llm.health.status();
     if (!h.ok && h.consecutiveFailures >= 2 && !this.llmDownAnnounced) {
@@ -431,6 +445,64 @@ export class Population implements SpeechSink {
     for (const a of this.agents) a.conn?.close();
     this.extras.onOutage?.(since, now);
     this.log.write("outages.jsonl", { t: now, event: "paused", since, reason });
+  }
+
+  /**
+   * Owner pause (every 5 s, from checkLimits): while LOG_DIR/research/pause.flag
+   * exists the run is paused the same way as an LLM outage: every agent is
+   * disconnected (their characters stay in the world, unplayed; with the turn
+   * clock the world's clock stops too), the login scheduler holds every login,
+   * and the turn clock holds. Removing the file resumes: agents log back in
+   * with the same emails, so living characters are resumed. Lives are not
+   * marked invalid; the pause and the resume are written to the interventions
+   * log (research/interventions.jsonl) and as system events. Manual only:
+   * nothing in the code creates the file except POST /api/pause.
+   */
+  checkOwnerPause(now = Date.now()) {
+    if (this.halted || !this.started) return;
+    const file = pauseFlagPath(this.cfg.logDir);
+    const on = existsSync(file);
+    if (on && !this.ownerPause) {
+      let reason = "";
+      try {
+        reason = readFileSync(file, "utf8").replace(/\s+/g, " ").trim().slice(0, 300);
+      } catch {
+        // unreadable: still a pause
+      }
+      this.ownerPause = { pausedAt: now, reason: reason || "paused by the owner" };
+      const text = `paused by the owner: ${this.ownerPause.reason}; agents disconnected until ${file} is removed`;
+      this.log.emitEvent("system", { text, data: { pauseKind: "owner" } });
+      console.error(`run ${text}`);
+      for (const a of this.agents) a.conn?.close();
+      this.intervention({ kind: "pause", by: "owner", reason: this.ownerPause.reason, alive: this.agents.filter((a) => a.status === "alive").length });
+    } else if (!on && this.ownerPause) {
+      const p = this.ownerPause;
+      this.ownerPause = null;
+      this.log.emitEvent("system", { text: `resumed: owner pause lifted after ${Math.round((now - p.pausedAt) / 1000)}s; agents logging back in`, data: { pauseKind: "owner" } });
+      this.intervention({ kind: "resume", by: "owner", pausedAt: p.pausedAt, reason: p.reason });
+    }
+  }
+
+  /** Pause (write the flag file) or resume (remove it); applied at once. Returns the new state. */
+  setOwnerPause(on: boolean, reason = ""): "paused" | "running" {
+    const file = pauseFlagPath(this.cfg.logDir);
+    if (on) {
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(file, (reason || "paused from the API").slice(0, 300) + "\n");
+    } else rmSync(file, { force: true });
+    this.checkOwnerPause();
+    return this.ownerPause ? "paused" : "running";
+  }
+
+  /** one line in LOG_DIR/research/interventions.jsonl (shared with the distress monitor; docs/data-format.md) */
+  private intervention(rec: Record<string, unknown>) {
+    try {
+      const f = path.join(this.cfg.logDir, "research", "interventions.jsonl");
+      mkdirSync(path.dirname(f), { recursive: true });
+      appendFileSync(f, JSON.stringify({ t: Date.now(), runId: this.cfg.runId, ...rec }) + "\n");
+    } catch (e) {
+      console.error("interventions log write failed", e);
+    }
   }
 
   private endOutage(now: number) {
@@ -733,8 +805,9 @@ export class Population implements SpeechSink {
     const alive = views.filter((v) => v.status === "alive");
     const dailyPause = this.halted ? null : this.llm.pausedReason;
     const outage = this.halted ? null : this.outage;
-    const pauseReason = outage?.reason ?? dailyPause;
-    const pauseKind = !this.started ? null : outage ? "llm-outage" : dailyPause ? "daily-cap" : null;
+    const owner = this.halted ? null : this.ownerPause;
+    const pauseReason = owner ? `paused by the owner: ${owner.reason}` : outage?.reason ?? dailyPause;
+    const pauseKind = !this.started ? null : owner ? "owner" : outage ? "llm-outage" : dailyPause ? "daily-cap" : null;
     return {
       run: {
         id: this.cfg.runId, label: this.cfg.runLabel ?? "", startedAt: this.startedAt, model: this.cfg.llmModelName, memoryMode: this.cfg.memoryMode,
@@ -744,7 +817,7 @@ export class Population implements SpeechSink {
         continuous: this.cfg.continuous,
         pauseKind,
         pauseReason: this.started ? pauseReason : null,
-        resumesAt: !this.started || !pauseKind ? null : pauseKind === "llm-outage" ? this.llm.health.status().retryAt : this.extras.spend?.resumesAt() ?? null,
+        resumesAt: !this.started || !pauseKind || pauseKind === "owner" ? null : pauseKind === "llm-outage" ? this.llm.health.status().retryAt : this.extras.spend?.resumesAt() ?? null,
         dailySpend: { last24hUsd: Math.round((this.extras.spend?.last24hUsd() ?? 0) * 10000) / 10000, capUsd: this.cfg.dailyCostUsd },
         llmStatus: this.llm.health.status(),
         timeScale: this.cfg.timeScale ?? 1,

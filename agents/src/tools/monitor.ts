@@ -28,10 +28,9 @@ function arg(args: string[], name: string, dflt?: string): string | undefined {
   return i >= 0 ? args[i + 1] : dflt;
 }
 
-/** OPENROUTER_API_KEY from the environment, or from a KEY=VALUE file (never printed) */
+/** OPENROUTER_API_KEY from a KEY=VALUE file if one is given, else from the environment (never printed) */
 function openRouterKey(keysFile?: string): string {
-  if (process.env.OPENROUTER_API_KEY) return process.env.OPENROUTER_API_KEY;
-  if (!keysFile) return "";
+  if (!keysFile) return process.env.OPENROUTER_API_KEY ?? "";
   try {
     for (const line of readFileSync(keysFile, "utf8").split("\n")) {
       const m = /^\s*(?:export\s+)?OPENROUTER_API_KEY\s*=\s*["']?([^"'\s]+)/.exec(line);

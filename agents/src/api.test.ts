@@ -20,6 +20,7 @@ import { FLOWER_COLORS, FLOWER_SHAPES } from "./flowers.ts";
 let dir: string;
 let server: http.Server;
 let base: string;
+const pauseCalls: [boolean, string][] = [];
 
 before(async () => {
   dir = mkdtempSync(path.join(tmpdir(), "api-"));
@@ -46,7 +47,7 @@ before(async () => {
   const runs = Object.assign(new EventEmitter(), {
     lives,
     inventions,
-    pop: { state: () => ({ run: { id: "run1", status: "running" }, agents: [], players: [] }), map: () => ({ cells: [], names: {} }), minimap: () => ({ block: 1, cells: [] }), leadership: () => ({ runId: "run1", at: 5, edges: [{ follower: 2, leader: 1 }], people: [] }), personalityOfLineage: (id: string) => (id === "run1:10" ? "sociable and sentimental" : null) },
+    pop: { started: true, halted: false, setOwnerPause: (on: boolean, reason: string) => (pauseCalls.push([on, reason]), on ? "paused" : "running"), state: () => ({ run: { id: "run1", status: "running" }, agents: [], players: [] }), map: () => ({ cells: [], names: {} }), minimap: () => ({ block: 1, cells: [] }), leadership: () => ({ runId: "run1", at: 5, edges: [{ follower: 2, leader: 1 }], people: [] }), personalityOfLineage: (id: string) => (id === "run1:10" ? "sociable and sentimental" : null) },
     log: { since: (n: number) => [{ seq: n + 1, kind: "system" }] },
     openControl: false,
     maxTotalCostUsd: 0,
@@ -87,6 +88,16 @@ test("existing endpoints still work", async () => {
   assert.equal((await get("/api/objects")).body.names[1], "Stone");
   assert.equal((await get("/api/halt", { method: "POST" })).status, 403);
   assert.equal((await get("/api/nope")).status, 404);
+});
+
+test("POST /api/pause and /api/resume: token required, then the owner pause is set and lifted", async () => {
+  assert.equal((await get("/api/pause", { method: "POST" })).status, 403);
+  assert.equal((await get("/api/pause?token=secret")).status, 403, "GET is refused");
+  assert.equal(pauseCalls.length, 0);
+  const r = await get("/api/pause?reason=monitor%20alert", { method: "POST", headers: { authorization: "Bearer secret" } });
+  assert.deepEqual(r.body, { ok: true, result: "paused" });
+  assert.deepEqual((await get("/api/resume?token=secret", { method: "POST" })).body, { ok: true, result: "running" });
+  assert.deepEqual(pauseCalls, [[true, "monitor alert"], [false, ""]]);
 });
 
 test("GET /api/fieldnotes: the current run's notes, newest first, limit", async () => {
