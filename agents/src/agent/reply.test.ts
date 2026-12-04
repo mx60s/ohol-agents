@@ -230,6 +230,32 @@ test("give: needs a person; hand/pass are aliases", () => {
   assert.ok("error" in checkAction({ action: { type: "give" } }, false));
 });
 
+test("give / pick_up_baby / feed: every form the prompt's person line can be read as (the 2026-12-04 shakedown had 60 nested ones refused)", () => {
+  // prompt.ts: For pick_up_baby, feed and give, the person is "person":ID or "x":X,"y":Y of where they stand.
+  const line = actionList({ craft: false, actionListMax: 4 });
+  assert.match(line, /the person is "person":ID or "x":X,"y":Y of where they stand/);
+  for (const type of ["give", "pick_up_baby", "feed"]) {
+    const forms: [Record<string, unknown>, Partial<Record<"person" | "x" | "y", number>>][] = [
+      [{ person: 8 }, { person: 8 }],
+      [{ person: "#11" }, { person: 11 }],
+      [{ x: -168, y: 46 }, { x: -168, y: 46 }],
+      // recorded in the 2026-12-04 shakedown: {"type":"give","person":{"x":-168,"y":46}}
+      [{ person: { x: -168, y: 46 } }, { x: -168, y: 46 }],
+      [{ person: { x: "-163", y: "58" } }, { x: -163, y: 58 }],
+      [{ person: [-163, 58] }, { x: -163, y: 58 }],
+      [{ person: "(-163, 58)" }, { x: -163, y: 58 }],
+      [{ person: { id: 7 } }, { person: 7 }],
+    ];
+    for (const [fields, want] of forms) {
+      const c = checkAction({ action: { type, ...fields } }, false);
+      assert.ok(!("error" in c), `${type} ${JSON.stringify(fields)}: ${"error" in c ? c.error : ""}`);
+      const got = c.action as unknown as Record<string, unknown>;
+      for (const [k, v] of Object.entries(want)) assert.equal(got[k], v, `${type} ${JSON.stringify(fields)} ${k}`);
+    }
+    for (const bad of [{}, { person: {} }, { person: { x: 3 } }, { person: "the baby" }]) assert.ok("error" in checkAction({ action: { type, ...bad } }, false), `${type} ${JSON.stringify(bad)}`);
+  }
+});
+
 test("a reply with a say and no action is a say turn, not an invalid reply", () => {
   const c = checkActions({ thought: "x", say: "HELLO" }, false, 4);
   assert.ok("steps" in c && c.steps.length === 1 && c.steps[0].type === "say" && !c.steps[0].text, JSON.stringify(c));

@@ -341,6 +341,24 @@ export function sanitizeAction(v: unknown): Action | null {
   if (xy) [out.x, out.y] = xy;
   const person = num(a.person) ?? num(a.person_id) ?? num(a.player) ?? num(a.id) ?? num(a.target_id) ?? num(a.baby);
   if (person !== undefined) out.person = person;
+  // the prompt's "the person is "person":ID or "x":X,"y":Y of where they stand", read as one value of "person":
+  // {"x":X,"y":Y}, [X,Y], "(X, Y)", or {"id":ID}
+  else if (!xy) {
+    for (const k of ["person", "baby", "target", "player"]) {
+      const v = a[k];
+      if (v === undefined || v === null) continue;
+      const at = coords({ at: v });
+      if (at) {
+        [out.x, out.y] = at;
+        break;
+      }
+      const id = isObj(v) ? num(v.id) ?? num(v.person) ?? num(v.player_id) : undefined;
+      if (id !== undefined) {
+        out.person = id;
+        break;
+      }
+    }
+  }
   for (const k of ["slot", "seconds", "turns"] as const) {
     const val = num(a[k]);
     if (val !== undefined) out[k] = val;
