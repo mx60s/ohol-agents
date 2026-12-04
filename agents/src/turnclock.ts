@@ -90,6 +90,13 @@ export interface TurnAgent<P = unknown> {
   actTurn(plan: P): Promise<void>;
   /** its reply missed the decide phase: it does nothing this turn */
   tooSlow(): void;
+  /**
+   * Thinking turns (agent/thinkturn.ts): true = it is eligible now and back from a thinking turn whose reply still has to
+   * be awaited and applied. The decide phase first runs awaitReturn() for every such agent (all at once; each bounded by
+   * its call's THINK_DEADLINE_S), then starts the decision calls and the decide timeout for everyone.
+   */
+  returning?(): boolean;
+  awaitReturn?(): Promise<void>;
 }
 
 /** What an agent gets from the coordinator (AgentHooks.turns). */
@@ -106,6 +113,15 @@ export interface TurnLink {
   now(): number;
   /** turns started so far this run (TurnInfo.n) */
   n?(): number;
+  /** act windows opened so far (turns whose act window was withheld are not counted) */
+  acts?(): number;
+  /** turns whose act window was withheld so far (holdWhen) */
+  heldTurns?(): number;
+  /**
+   * As turns(), counted in act windows: resolves when the act window n windows after the current one opens (held
+   * turns don't count), or at the start of an earlier decide phase where wake() is true.
+   */
+  actWindows?(n: number, wake: () => boolean): Promise<number>;
   /** the server's game time (s; continuous across restarts), for counts of rounds that must survive a restart */
   gameTime?(): number;
 }
@@ -149,6 +165,8 @@ const PAUSED_CREEP = 0.001;
 interface Waiter {
   until: number;
   from: number;
+  /** count act windows (actWindows) instead of turns */
+  byActs?: boolean;
   wake: () => boolean;
   resolve: (n: number) => void;
 }
@@ -162,6 +180,10 @@ export class TurnCoordinator {
   phase: TurnInfo["phase"] = "idle";
   /** turns whose act window was withheld (holdWhen) */
   held = 0;
+  /** act windows opened */
+  acts = 0;
+  /** this turn's wait for returning thinkers' calls before the decide phase (ms; 0 = none) */
+  returnWaitMs = 0;
   private decided = 0;
   private deciding = 0;
   private stopped = false;
@@ -237,6 +259,9 @@ export class TurnCoordinator {
       turns: (n, wake) => this.turns(n, wake),
       now: () => this.now(),
       n: () => this.n,
+      acts: () => this.acts,
+      heldTurns: () => this.held,
+      actWindows: (n, wake) => this.actWindows(n, wake),
       gameTime: () => this.gameTime(),
     };
   }
@@ -249,6 +274,11 @@ export class TurnCoordinator {
   turns(n: number, wake: () => boolean): Promise<number> {
     if (this.stopped || n <= 0) return Promise.resolve(0);
     return new Promise((resolve) => this.turnWaiters.push({ until: this.n + n, from: this.n, wake, resolve }));
+  }
+
+  actWindows(n: number, wake: () => boolean): Promise<number> {
+    if (this.stopped || n <= 0) return Promise.resolve(0);
+    return new Promise((resolve) => this.turnWaiters.push({ until: this.acts + n, from: this.acts, byActs: true, wake, resolve }));
   }
 
   /** game time now (s), extrapolated while the clock runs */
@@ -346,7 +376,7 @@ export class TurnCoordinator {
     for (const w of [...this.turnWaiters]) {
       if (!w.wake()) continue;
       this.turnWaiters.splice(this.turnWaiters.indexOf(w), 1);
-      w.resolve(this.n - 1 - w.from);
+      w.resolve(w.byActs ? this.acts - w.from : this.n - 1 - w.from);
       woke = true;
     }
     // let the woken action lists finish, so their agents can decide this turn
@@ -367,6 +397,16 @@ export class TurnCoordinator {
   private async decide(): Promise<Map<TurnAgent, unknown>> {
     this.phase = "decide";
     const eligible = this.agents().filter((a) => this.eligible(a));
+    // thinkers back this turn: their thinking calls first (bounded by each call's own deadline), then everyone's
+    // decide phase with its full timeout; slow thinking costs wall time, never game time or a decision
+    this.returnWaitMs = 0;
+    const returning = eligible.filter((a) => a.returning?.());
+    if (returning.length) {
+      const t0 = this.wall();
+      await Promise.all(returning.map((a) => a.awaitReturn!().catch((e) => console.error(a.id, "think return failed", e))));
+      this.returnWaitMs = this.wall() - t0;
+      if (this.stopped) return new Map();
+    }
     const plans = new Map<TurnAgent, unknown>();
     const waiting = new Map<TurnAgent, number>();
     this.decided = 0;
@@ -426,12 +466,13 @@ export class TurnCoordinator {
     this.target = target;
     this.running = true;
     this.lastReadAt = this.wall();
+    this.acts++;
     this.actOpen = true;
     for (const r of this.openWaiters.splice(0)) r();
     for (const w of [...this.turnWaiters]) {
-      if (this.n < w.until) continue;
+      if ((w.byActs ? this.acts : this.n) < w.until) continue;
       this.turnWaiters.splice(this.turnWaiters.indexOf(w), 1);
-      w.resolve(this.n - w.from);
+      w.resolve((w.byActs ? this.acts : this.n) - w.from);
     }
     for (const [a, plan] of plans) {
       const life = a.turnStatus().life;

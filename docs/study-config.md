@@ -159,11 +159,14 @@ The action list gains `think`: the agent stands still for `THINK_TURNS` (3) roun
 life's own model (`THINK_MODEL=route`: its adapter and pod in the mixed arm, the concision adapter in the control arm,
 exactly as its ordinary turns; another value would send that model name to the life's pod). The call: the same system
 prompt, a fresh observation and a short suffix; thinking budget `THINK_TOKENS` (1,800), reply `THINK_ANSWER_TOKENS`
-(500), streamed, no sentence cut, one attempt. The agent comes back at the decide phase `THINK_TURNS` rounds later
-also when the call came back early, so a thinker loses the same rounds in both arms; an unfinished call is waited for
-there until `THINK_DEADLINE_S` (120, at most `TURN_DECIDE_TIMEOUT_S`) after it began, then dropped. Its reply sets only
+(500), streamed, no sentence cut; a timed-out attempt is never re-sent (the attempt timeout is the deadline), a 5xx or
+network error is retried within the deadline, a 400 is a failure (never retried without the budget). The agent stands
+through `THINK_TURNS` act windows and comes back at the next decide phase also when the call came back early (nothing is
+applied before), so a thinker loses the same rounds in both arms. Before that decide phase starts, the coordinator waits
+for returning thinkers' calls, each until `THINK_DEADLINE_S` (120, at most `TURN_DECIDE_TIMEOUT_S`) after it began
+(then dropped), and applies them; slow thinking costs wall time only, recorded per think and per turn. Its reply sets only
 `goal`, `remember` (at most `THINK_REMEMBER_MAX`, 2) and a thought; nothing else is done. Once per
-`THINK_COOLDOWN_TURNS` (25) rounds per agent, counted in game time so it survives a restart. Not from age 3, nor with
+`THINK_COOLDOWN_TURNS` (25) rounds per agent, counted in game time so it survives a restart. Not under age 3, nor with
 food at a quarter or less, nor wounded; when it is not possible the observation says so in one line. Every urgent
 event ends it at once (the call is aborted, nothing kept). `THINK_MAX_CONCURRENT` 0 = no cap: each agent either
 decides or thinks, so there are never more streams than agents. Thinking calls never touch the shared provider health

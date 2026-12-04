@@ -104,7 +104,10 @@ export const THINK_TEXT = {
   interrupted: (n: number, reason: string) => `interrupted after ${plural(n, "turn")}: ${reason}; nothing from it is kept`,
   noCome: "your thoughts did not come together; nothing was kept",
   unreadable: (reason: string) => `your thoughts did not come together (${reason}); nothing was kept`,
-  actionsNotDone: "the actions in your reply were not done (you were thinking)",
+  notDone: (what: ("say" | "forget" | "actions")[]) => {
+    const names = what.map((w) => (w === "say" ? "the words to say" : w === "forget" ? "the memories to forget" : "the actions"));
+    return `${names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0]} in your reply ${names.length > 1 || what[0] !== "say" ? "were" : "was"} not done (you were thinking)`;
+  },
   rememberCapped: (k: number, dropped: number) => `only ${plural(k, "thing")} can be kept from one thinking turn; ${dropped} more not kept`,
   /** the observation's line when "think" is not possible this turn (absent when it is, and for children under 3) */
   notNowCooldown: (ago: number, left: number) => `Thinking at length ("think"): not now: you thought deeply ${plural(ago, "turn")} ago; possible again in ${plural(left, "turn")}.`,

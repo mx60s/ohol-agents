@@ -126,9 +126,11 @@ export interface AgentHooks {
 interface ThinkJob {
   life: number;
   playerId: number;
-  /** the round it started in, and the decide phase it comes back at (startRound + THINK_TURNS) */
+  /** the turn it started in (TurnCoordinator.n, as llm.jsonl `round`) */
   startRound: number;
-  returnRound: number;
+  /** act windows opened when it started (its own is the first of THINK_TURNS it stands still through), and held turns */
+  startActs: number;
+  startHeld: number;
   observation: string;
   obsWorldT: number;
   route: LifeRoute | null;
@@ -146,8 +148,7 @@ interface ThinkJob {
   ended: boolean;
 }
 
-/** execute()'s result for a thinking turn that started (recorded when it ends, not now) */
-const THINK_STARTED = "\u0000think started";
+
 
 /** A decision waiting for the act window (turn clock): the parsed reply, or the starving reflex. */
 export type TurnPlan = { kind: "reflex" } | Decision;
@@ -309,6 +310,8 @@ export class Agent implements TurnAgent<TurnPlan> {
   /** the round of this agent's last decision, and the step running now (positions log: roundState) */
   private decidedRound = -1;
   private stepNow: string | null = null;
+  /** the "think" step just started a thinking turn (runSteps stops there; recorded when the turn ends) */
+  private thinkStartedNow = false;
   /** counts lives (logins); the turn coordinator ignores work left over from an earlier one */
   private lifeSeq = 0;
   /** whom this character knows by name (people.ts), saved per agent for the current life */
@@ -711,7 +714,9 @@ export class Agent implements TurnAgent<TurnPlan> {
 
   /** the run's round: the turn clock's turns started so far, else decision cycles of wall time (event cooldowns) */
   private round(): number {
-    return this.hooks.turns?.n?.() ?? Math.floor(Date.now() / Math.max(1, this.cfg.decisionCycleMs || 8000));
+    // act windows actually run (a held turn moves no game time), else turns, else decision cycles of wall time
+    const t = this.hooks.turns;
+    return t?.acts?.() ?? t?.n?.() ?? Math.floor(Date.now() / Math.max(1, this.cfg.decisionCycleMs || 8000));
   }
 
   /**
@@ -807,6 +812,7 @@ export class Agent implements TurnAgent<TurnPlan> {
 
   /** The decide phase ended before our reply: it is dropped. */
   tooSlow() {
+    this.decidedRound = -1;
     if (!this.alive) return;
     this.record("(thinking)", "you were too slow to act this turn; nothing happened");
     this.ev("system", "too slow: reply missed the decide phase and was dropped", { tooSlow: true });
@@ -929,7 +935,8 @@ export class Agent implements TurnAgent<TurnPlan> {
   private async apply(d: Decision) {
     if (d.kind === "unparseable") {
       const cut = d.cut ? " (it was cut off: keep it short)" : "";
-      this.record("think", `wasted turn: ${d.reason}${cut}. Reply with one JSON object like {"thought":"...","action":{"type":"go","x":3,"y":4}}`);
+      // with thinking turns on, "think" is the thinking turn's label: an unreadable reply gets its own
+      this.record(this.thinkOn ? "(unreadable reply)" : "think", `wasted turn: ${d.reason}${cut}. Reply with one JSON object like {"thought":"...","action":{"type":"go","x":3,"y":4}}`);
       this.ev("system", `unparseable reply: ${d.reason}`, { parseError: true });
       return;
     }
@@ -1054,7 +1061,10 @@ export class Agent implements TurnAgent<TurnPlan> {
         this.stepNow = null;
       }
       // a thinking turn started (always the last step): recorded when it ends
-      if (result.endsWith(THINK_STARTED)) break;
+      if (this.thinkStartedNow) {
+        this.thinkStartedNow = false;
+        break;
+      }
       this.record(stepLabel(desc, i, n), result);
       const noop = this.body?.lastNoop;
       if (noop && RELAYED_TRIES.has(action.type)) this.hooks.triedNothing?.(this, noop);
@@ -1119,10 +1129,11 @@ export class Agent implements TurnAgent<TurnPlan> {
   }
 
   /**
-   * The "think" step (act window of round t): refuse it (a result line), or start the background call and return
-   * THINK_STARTED; apply() then keeps the body still until the decide phase of round t + THINK_TURNS (thinkOut).
+   * The "think" step (in an act window): refuse it (a result line), or start the background call, set thinkStartedNow
+   * and return ""; apply() then keeps the body still through THINK_TURNS act windows (thinkOut), and the reply is
+   * applied at the next decide phase (awaitReturn, before anyone's decision).
    */
-  private startThinking(): string {
+  private async startThinking(): Promise<string> {
     const turns = this.hooks.turns;
     const t = thinkPromptOptions(this.cfg);
     if (!turns || !t) return `unknown action type "think"`;
@@ -1133,12 +1144,18 @@ export class Agent implements TurnAgent<TurnPlan> {
     if (this.tooHungryToThink()) return THINK_TEXT.refusedHungry;
     const left = this.thinkRoundsLeft();
     if (left > 0) return THINK_TEXT.refusedCooldown(left);
-    // the life's own model, as its ordinary turns (never another model while its adapter isn't ready)
-    const route = this.route ? this.route.route() : null;
-    if (this.route && !route) return THINK_TEXT.refusedFull;
+    // the life's own model, as its ordinary turns: wait a little for its adapter as a decision does (never another model)
+    let route: LifeRoute | null = null;
+    if (this.route) {
+      route = await this.route.wait(this.cfg.adapterWaitMs ?? 15_000);
+      if (!this.alive || !this.world?.self) return THINK_TEXT.refusedFull;
+      if (!route) {
+        this.hooks.thinkGate?.refusedAdapter();
+        return THINK_TEXT.refusedFull;
+      }
+    }
     const slot = this.hooks.thinkGate ? this.hooks.thinkGate.tryAcquire() : { release: () => {} };
     if (!slot) return THINK_TEXT.refusedFull;
-    const round = turns.n?.() ?? 0;
     this.thinkCooldown.started(this.gameTimeNow());
     // a fresh observation: nothing consumed (pending alerts stay for the return), no memory tick
     const observation = this.observation(w, this.pending.map((p) => p.reason), false);
@@ -1148,7 +1165,8 @@ export class Agent implements TurnAgent<TurnPlan> {
     ];
     const now = Date.now();
     const job: ThinkJob = {
-      life: this.lifeSeq, playerId: me.id, startRound: round, returnRound: round + t.turns, observation, obsWorldT: w.now(), route,
+      life: this.lifeSeq, playerId: me.id, startRound: turns.n?.() ?? 0, startActs: turns.acts?.() ?? 0, startHeld: turns.heldTurns?.() ?? 0,
+      observation, obsWorldT: w.now(), route,
       abort: new AbortController(), release: slot.release, callStartedAt: now, deadline: now + this.cfg.thinkDeadlineMs,
       promise: Promise.resolve(), done: false, ended: false,
     };
@@ -1157,29 +1175,44 @@ export class Agent implements TurnAgent<TurnPlan> {
       : { reasoning: { max_tokens: this.cfg.thinkTokens } };
     const model = this.cfg.thinkModel;
     const routeOpt = route ? { route: model === "route" ? route : { model, baseUrl: route.baseUrl, pod: route.pod ?? null } } : model !== "route" ? { model } : {};
-    // one streamed request, no cut, no retry after a timeout; isolated: never touches the shared provider health
+    // one streamed request, no cut; a timed-out attempt is never re-sent (the attempt timeout is the deadline), a 5xx or
+    // network error is retried within the deadline; a 400 is a failure (noFallback: the budget is never stripped);
+    // isolated: never touches the shared provider health
     job.promise = this.llm
       .chat(messages, {
         maxTokens: this.cfg.thinkTokens + this.cfg.thinkAnswerTokens, extra, stream: true, streamIdleMs: this.cfg.llmThinkCutIdleMs,
-        deadline: job.deadline, attemptTimeoutMs: this.cfg.thinkDeadlineMs, signal: job.abort.signal, isolated: true, ...routeOpt,
+        deadline: job.deadline, attemptTimeoutMs: this.cfg.thinkDeadlineMs, signal: job.abort.signal, isolated: true, noFallback: true, ...routeOpt,
       })
       .then((r) => void (job.result = r), (e) => void (job.error = e))
       .finally(() => void (job.done = true));
     this.thinkJob = job;
-    return THINK_STARTED;
+    this.thinkStartedNow = true;
+    return "";
   }
 
-  /** The body stands still: skip the decide phases until the return round (an urgent event or death ends it early). */
+  /**
+   * The body stands still through THINK_TURNS act windows (its own and the next THINK_TURNS - 1; turns whose window was
+   * held don't count). An urgent event or death ends it early. Nothing is applied here, even if the reply is in: every
+   * reply is applied at the next decide phase (awaitReturn), so the outcome doesn't depend on how fast the call was.
+   */
   private async thinkOut(job: ThinkJob) {
     const turns = this.hooks.turns!;
-    const n = job.returnRound - 1 - (turns.n?.() ?? job.startRound);
-    if (n > 0) await turns.turns(n, () => job.ended || !this.alive || job.life !== this.lifeSeq);
-    if (job.ended || job !== this.thinkJob) return;
-    // finished early: applied now; else the decide phase of the return round waits for it (returnFromThinking)
-    if (job.done) this.finishThinking(job, 0);
+    const t = thinkPromptOptions(this.cfg)!;
+    const n = job.startActs + t.turns - 1 - (turns.acts?.() ?? job.startActs);
+    if (n > 0) await turns.actWindows!(n, () => job.ended || !this.alive || job.life !== this.lifeSeq);
   }
 
-  /** The decide phase of the return round: wait for an unfinished call until its deadline, then apply it or drop it. */
+  /** TurnAgent: back from a thinking turn, its reply still to be applied (the coordinator awaits it before the decide phase) */
+  returning(): boolean {
+    return !!this.thinkJob && !this.thinkJob.ended;
+  }
+
+  /** TurnAgent: wait for the thinking call (until its deadline) and apply it, before anyone's decision this turn */
+  async awaitReturn(): Promise<void> {
+    if (this.thinkJob) await this.returnFromThinking(this.thinkJob);
+  }
+
+  /** Wait for an unfinished call until its deadline, then apply it or drop it. An urgent event meanwhile still ends it. */
   private async returnFromThinking(job: ThinkJob) {
     if (job.ended) {
       if (this.thinkJob === job) this.thinkJob = null;
@@ -1190,8 +1223,15 @@ export class Agent implements TurnAgent<TurnPlan> {
     if (!job.done) {
       const t0 = Date.now();
       let timer: ReturnType<typeof setTimeout> | undefined;
-      await Promise.race([job.promise, new Promise<void>((r) => (timer = setTimeout(r, Math.max(0, job.deadline - Date.now()) + 100)))]);
+      let tick: ReturnType<typeof setInterval> | undefined;
+      await Promise.race([
+        job.promise,
+        new Promise<void>((r) => (timer = setTimeout(r, Math.max(0, job.deadline - Date.now()) + 100))),
+        // an interrupt (urgent event) or the life ending stops the wait too
+        new Promise<void>((r) => (tick = setInterval(() => (job.ended || !this.alive || job.life !== this.lifeSeq) && r(), 20))),
+      ]);
       clearTimeout(timer);
+      clearInterval(tick);
       waited = Date.now() - t0;
     }
     if (job.ended) return;
@@ -1204,9 +1244,13 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.finishThinking(job, waited);
   }
 
+  /** act windows this thinking turn has stood through so far */
+  private thinkActsOut(job: ThinkJob): number {
+    return Math.max(0, (this.hooks.turns?.acts?.() ?? job.startActs) - job.startActs + 1);
+  }
+
   /** The call is back (or failed): apply goal / remember / thought as on an ordinary turn, or say it didn't work. */
   private finishThinking(job: ThinkJob, returnWaitMs: number) {
-    const turnsOut = job.returnRound - job.startRound;
     if (job.error || !job.result) {
       this.record("think", THINK_TEXT.noCome);
       return this.endThinking(job, job.error instanceof LlmDeadlineError ? "deadline" : "error", THINK_TEXT.noCome, { returnWaitMs, error: String(job.error) });
@@ -1217,27 +1261,28 @@ export class Agent implements TurnAgent<TurnPlan> {
       this.record("think", text);
       return this.endThinking(job, "unreadable", text, { returnWaitMs });
     }
-    const goalSet = this.applyGoal(r.goal ?? "", job.obsWorldT);
-    const parts = [THINK_TEXT.kept(turnsOut)];
+    // the goal dates from the return, when the agent can start working on it
+    const goalSet = this.applyGoal(r.goal ?? "", this.world?.now() ?? Date.now());
+    const parts = [THINK_TEXT.kept(Math.min(thinkPromptOptions(this.cfg)!.turns, this.thinkActsOut(job)))];
     if (goalSet) parts.push(`goal set: "${this.goal}"`);
     if (r.remember.length) parts.push(`you chose to remember ${r.remember.length === 1 ? "1 thing" : `${r.remember.length} things`}`);
     if (r.rememberDropped) parts.push(THINK_TEXT.rememberCapped(this.cfg.thinkRememberMax, r.rememberDropped));
-    if (r.hadActions) parts.push(THINK_TEXT.actionsNotDone);
+    if (r.notDone.length) parts.push(THINK_TEXT.notDone(r.notDone));
     const text = parts.join("; ");
     this.record("think", text);
     this.applyRemember({ texts: r.remember, unusable: r.rememberUnusable }, job.obsWorldT);
     this.applyThought(r.thought ?? "", job.obsWorldT);
-    this.endThinking(job, "kept", text, { returnWaitMs, set: { thought: r.thought, goal: goalSet ? this.goal : null, remember: r.remember }, hadActions: r.hadActions });
+    this.endThinking(job, "kept", text, { returnWaitMs, set: { thought: r.thought, goal: goalSet ? this.goal : null, remember: r.remember }, notDone: r.notDone });
   }
 
   /** An urgent event while thinking: the call is aborted (its GPU work freed), nothing is kept; back at the next decide phase. */
   private interruptThinking(job: ThinkJob, reason: string) {
     if (job.ended) return;
     job.abort.abort();
-    const n = Math.max(1, Math.min(job.returnRound - job.startRound, (this.hooks.turns?.n?.() ?? job.startRound) - job.startRound + 1));
+    const n = Math.max(1, Math.min(thinkPromptOptions(this.cfg)?.turns ?? 1, this.thinkActsOut(job)));
     const text = THINK_TEXT.interrupted(n, reason);
     this.record("think", text);
-    this.endThinking(job, "interrupted", text, { interruptedBy: reason, roundsOut: n });
+    this.endThinking(job, "interrupted", text, { interruptedBy: reason });
   }
 
   /** The life ended (death, a dropped connection): the call is aborted; nothing reaches anyone. */
@@ -1259,15 +1304,18 @@ export class Agent implements TurnAgent<TurnPlan> {
     const returnWaitMs = typeof extra.returnWaitMs === "number" ? extra.returnWaitMs : 0;
     this.hooks.thinkGate?.ended(outcome, returnWaitMs);
     const res = job.result;
-    const roundsOut = outcome === "kept" || outcome === "deadline" || outcome === "unreadable" || outcome === "error" ? job.returnRound - job.startRound : extra.roundsOut ?? null;
+    const turns = this.hooks.turns;
+    const roundsOut = outcome === "dropped" ? null : this.thinkActsOut(job);
+    const endRound = turns?.n?.() ?? null;
+    const heldRounds = (turns?.heldTurns?.() ?? job.startHeld) - job.startHeld;
     this.log.write("llm.jsonl", {
       t: Date.now(), kind: "think", agentId: this.id, playerId: job.playerId, lifeIndex: this.lifeIndex,
-      round: job.startRound, startRound: job.startRound, returnRound: job.returnRound, roundsOut, outcome, returnWaitMs,
+      round: job.startRound, startRound: job.startRound, endRound, roundsOut, heldRounds, outcome, returnWaitMs,
       callMs: (res ? res.latencyMs : Date.now() - job.callStartedAt), observation: job.observation,
       ...(res ? { reply: res.text, ...llmLogFields(res, this.log.dir ?? null), finishReason: res.finishReason } : this.callTags(job.route)),
       ...extra,
     });
-    if (text) this.ev("action", `think -> ${text}`, { action: { type: "think" }, think: { outcome, startRound: job.startRound, returnRound: job.returnRound, roundsOut, returnWaitMs } });
+    if (text) this.ev("action", `think -> ${text}`, { action: { type: "think" }, think: { outcome, startRound: job.startRound, endRound, roundsOut, heldRounds, returnWaitMs } });
   }
 
   /** in a thinking turn now (others see it in PEOPLE; it clears the moment the turn ends or is interrupted) */
@@ -1499,7 +1547,7 @@ export class Agent implements TurnAgent<TurnPlan> {
           return searchSummary(this.gd, r);
         }
         case "think":
-          return this.startThinking();
+          return await this.startThinking();
         case "wait": {
           // no model calls while waiting; a salient event (noteSalient) ends the wait early
           const turns = Math.min(Math.max(Math.round(Number(a.turns ?? 1)), 1), 4);

@@ -11,7 +11,7 @@ import { Body } from "../game/body.ts";
 import { Agent } from "./agent.ts";
 import { TurnCoordinator } from "../turnclock.ts";
 import { checkActions, parseReply, validActionTypes } from "./reply.ts";
-import { systemPromptFor, thinkPromptOptions, thinkSuffix } from "./prompt.ts";
+import { systemPromptFor, thinkPromptOptions, thinkSuffix, THINK_TEXT } from "./prompt.ts";
 import { ThinkCooldown, ThinkGate, readThinkReply, thinkTurnProblems } from "./thinkturn.ts";
 import { speechEvent } from "./salience.ts";
 import { THINKING_MARK } from "./observe.ts";
@@ -80,7 +80,13 @@ test("the thinking reply: goal, thought, remember capped, actions noticed; setti
   const r = readThinkReply('{"thought":"slow down","goal":"fire","remember":["a","b","c"],"action":{"type":"go","x":1,"y":1}}', 2);
   assert.ok(r.ok);
   if (r.ok) {
-    assert.deepEqual([r.thought, r.goal, r.remember, r.rememberDropped, r.hadActions], ["slow down", "fire", ["a", "b"], 1, true]);
+    assert.deepEqual([r.thought, r.goal, r.remember, r.rememberDropped, r.notDone], ["slow down", "fire", ["a", "b"], 1, ["actions"]]);
+  }
+  const r2 = readThinkReply('{"thought":"x","say":"HELLO","forget":2}', 2);
+  assert.ok(r2.ok);
+  if (r2.ok) {
+    assert.deepEqual(r2.notDone, ["say", "forget"]);
+    assert.equal(THINK_TEXT.notDone(r2.notDone), "the words to say and the memories to forget in your reply were not done (you were thinking)");
   }
   assert.equal(readThinkReply("hmm", 2).ok, false);
   assert.deepEqual(thinkTurnProblems({ thinkTurn: false }), []);
@@ -145,7 +151,7 @@ interface Rig {
   agents: Agent[];
   games: FakeGame[];
   /** decision calls: [agent, round, last message] */
-  calls: { agent: string; turn: number; obs: string; at: number }[];
+  calls: { agent: string; turn: number; obs: string; at: number; messages: ChatMessage[]; opts: ChatOptions }[];
   thinkCalls: { agent: string; turn: number; user: string; opts: ChatOptions; aborted: () => boolean }[];
   lines: Record<string, any>[];
   events: { kind: string; text: string; data?: any }[];
@@ -153,11 +159,11 @@ interface Rig {
 }
 
 /** n agents (ids 1..n, 20 years old, food 15/20), each with its own decisions script and thinking replies */
-function rig(n: number, decisions: Step[][], thinks: Step[][], over: Record<string, unknown> = {}, decideTimeoutMs = 3000): Rig {
+function rig(n: number, decisions: Step[][], thinks: Step[][], over: Record<string, unknown> = {}, decideTimeoutMs = 3000, coordOver: Record<string, unknown> = {}): Rig {
   const cfg = { ...thinkCfg, ...over } as unknown as Config;
   const port = new FakeClockPort(500, 8);
   const agents: Agent[] = [];
-  const coord = new TurnCoordinator(port, () => agents, { turnGameS: 2.4, timeScale: 1, decideTimeoutMs, babyIdleTurns: 10, pollMs: 2, idleMs: 5 });
+  const coord = new TurnCoordinator(port, () => agents, { turnGameS: 2.4, timeScale: 1, decideTimeoutMs, babyIdleTurns: 10, pollMs: 2, idleMs: 5, ...coordOver });
   const gate = new ThinkGate((over.thinkMaxConcurrent as number) ?? 0);
   const R: Rig = { coord, agents, games: [], calls: [], thinkCalls: [], lines: [], events: [], gate };
   for (let i = 0; i < n; i++) {
@@ -188,7 +194,7 @@ function rig(n: number, decisions: Step[][], thinks: Step[][], over: Record<stri
           R.thinkCalls.push({ agent: id, turn: coord.n, user: String(m[m.length - 1].content), opts: o, aborted: () => ac.aborted });
           return run(thinks[i].shift() ?? '{"thought":"..."}', o.signal);
         }
-        R.calls.push({ agent: id, turn: coord.n, obs: String(m[m.length - 1].content), at: Date.now() });
+        R.calls.push({ agent: id, turn: coord.n, obs: String(m[m.length - 1].content), at: Date.now(), messages: m, opts: o });
         return run(decisions[i].shift() ?? '{"action":{"type":"wait","turns":1}}');
       },
     } as unknown as Llm;
@@ -241,7 +247,7 @@ test("think: the body stands still 3 rounds, back at the decide phase of t+3 eve
   assert.match(obs, /Thinking at length \("think"\): not now: you thought deeply 3 turns ago; possible again in 22 turns\./);
   assert.match(R.calls[2].obs, /think -> you thought deeply not long ago; possible again in 2[12] turns/);
   const line = R.lines.find((l) => l.kind === "think")!;
-  assert.deepEqual([line.outcome, line.startRound, line.returnRound, line.roundsOut, line.returnWaitMs], ["kept", 1, 4, 3, 0]);
+  assert.deepEqual([line.outcome, line.startRound, line.endRound, line.roundsOut, line.heldRounds, line.returnWaitMs], ["kept", 1, 4, 3, 0, 0]);
   assert.deepEqual(line.set.remember, ["the pond is east", "berries north"]);
   assert.ok(R.lines.filter((l) => l.observation && l.kind == null).every((l) => typeof l.round === "number"), "decision lines carry the round");
   assert.equal(R.gate.counts().kept, 1);
@@ -405,4 +411,97 @@ test("while thinking, a dangerous animal one tile closer warns again (it would t
   assert.equal(dangerEvents(at(4), gd, a1, 2, { radius: 5, cooldownRounds: 5 }).length, 0);
   assert.equal(dangerEvents(at(5), gd, a2, 1, { radius: 5, cooldownRounds: 5, thinking: true }).length, 1);
   assert.equal(dangerEvents(at(4), gd, a2, 2, { radius: 5, cooldownRounds: 5, thinking: true }).length, 1);
+});
+
+test("the coordinator waits for a returning thinker's call before the decide phase: the slow ordinary decision after it still gets the whole timeout", async () => {
+  // decide timeout 800 ms; the thinking call takes ~2 s (beyond the 3 rounds), the decision after it 600 ms
+  const R = rig(1, [[THINK, { delayMs: 600, text: '{"action":{"type":"jump"}}' }, '{"action":{"type":"jump"}}']], [[{ delayMs: 2000, text: '{"thought":"ok","goal":"rest"}' }]], {}, 800);
+  let maxWait = 0;
+  R.coord.start();
+  const end = Date.now() + 8000;
+  while (R.calls.length < 3 && Date.now() < end) {
+    maxWait = Math.max(maxWait, R.coord.returnWaitMs);
+    await sleep(5);
+  }
+  await R.coord.stop();
+  assert.equal(R.calls[1].turn, 4);
+  assert.doesNotMatch(R.calls[2].obs, /too slow/, "the decision after the wait was not dropped");
+  assert.match(R.calls[1].obs, /think -> you thought for 3 turns; goal set: "rest"/);
+  assert.ok(R.lines.find((l) => l.kind === "think")!.returnWaitMs > 0);
+  assert.ok(maxWait > 0, "the turn's wait is recorded (positions.jsonl returnWaitMs)");
+});
+
+test("held turns (no act window) don't count: the thinker stands through 3 act windows; the line records the held turns", async () => {
+  // hold turns 2 and 3 (as when the model fails for everyone)
+  const R = rig(1, [[THINK, '{"action":{"type":"jump"}}']], [['{"thought":"ok"}']], {}, 3000, { holdWhen: () => R.coord.n === 2 || R.coord.n === 3, holdMs: 10 });
+  await until(R, () => R.calls.length >= 2);
+  assert.equal(R.calls[1].turn, 6, "act windows 1, 4, 5: back at turn 6");
+  const line = R.lines.find((l) => l.kind === "think")!;
+  assert.deepEqual([line.roundsOut, line.heldRounds], [3, 2]);
+});
+
+test("a reply that came back early is not applied before the return: an urgent event in the last act window still discards it", async () => {
+  const R = rig(1, [[THINK, '{"action":{"type":"jump"}}']], [['{"thought":"ok","goal":"never set"}']]);
+  R.coord.start();
+  const end = Date.now() + 5000;
+  while (R.coord.acts < 3 && Date.now() < end) await sleep(2);
+  assert.ok(R.agents[0].thinkingNow, "still thinking in act window t+2 though the reply is in");
+  assert.equal(R.agents[0].roundState(), "thinking");
+  R.agents[0].noteSalient({ reason: "you caught Yellow Fever", urgent: true, t: Date.now() });
+  while (R.calls.length < 2 && Date.now() < end) await sleep(5);
+  await R.coord.stop();
+  assert.equal(R.lines.find((l) => l.kind === "think")!.outcome, "interrupted");
+  assert.equal(R.agents[0].goal, null);
+  assert.match(R.calls[1].obs, /think -> interrupted after 3 turns: you caught Yellow Fever/);
+});
+
+test("an urgent event during the return wait ends it at once; the decide phase goes on", async () => {
+  const R = rig(1, [[THINK, '{"action":{"type":"jump"}}']], [[{ hang: true, text: "" }]], { thinkDeadlineMs: 4000 });
+  R.coord.start();
+  const end = Date.now() + 6000;
+  while (!(R.coord.n === 4 && R.coord.phase === "decide") && Date.now() < end) await sleep(2);
+  await sleep(100);
+  const t0 = Date.now();
+  R.agents[0].noteSalient({ reason: "#3 is coming to kill you (holding a Knife)", urgent: true, t: Date.now() });
+  while (R.calls.length < 2 && Date.now() < end) await sleep(2);
+  await R.coord.stop();
+  assert.ok(Date.now() - t0 < 1000, "no wait until the deadline");
+  assert.equal(R.calls[1].turn, 4);
+  assert.equal(R.lines.find((l) => l.kind === "think")!.outcome, "interrupted");
+  assert.ok(R.thinkCalls[0].aborted());
+});
+
+test("a reconnect into a new life mid-think drops it: nothing reaches the new life", async () => {
+  const R = rig(1, [[THINK, '{"action":{"type":"jump"}}']], [[{ delayMs: 200, text: '{"goal":"old life"}' }]]);
+  R.coord.start();
+  const end = Date.now() + 5000;
+  while (!R.thinkCalls.length && Date.now() < end) await sleep(2);
+  (R.agents[0] as unknown as { lifeSeq: number }).lifeSeq++;
+  while (R.calls.length < 2 && Date.now() < end) await sleep(5);
+  await R.coord.stop();
+  assert.equal(R.lines.find((l) => l.kind === "think")!.outcome, "dropped");
+  assert.equal(R.agents[0].goal, null);
+  assert.doesNotMatch(R.calls[1].obs, /think ->/);
+});
+
+test("THINK_TURN=0: the decision request (messages and options) is the one without the feature, and the population gives no hooks", async () => {
+  const { thinkHooks } = await import("../population.ts");
+  assert.deepEqual(thinkHooks({ thinkTurn: false, thinkMaxConcurrent: 0 }, true, () => []), {});
+  assert.deepEqual(thinkHooks({ thinkTurn: true, thinkMaxConcurrent: 0 }, false, () => []), {});
+  assert.ok(thinkHooks({ thinkTurn: true, thinkMaxConcurrent: 0 }, true, () => []).thinkGate);
+  const first = async (over: Record<string, unknown>, plain: boolean) => {
+    const R = rig(1, [['{"action":{"type":"jump"}}']], [[]], over);
+    if (plain) {
+      // no thinking hooks at all, as the population gives with the feature off
+      const A = R.agents[0] as unknown as { hooks: Record<string, unknown>; cfg: Record<string, unknown> };
+      delete A.hooks.thinkGate;
+      delete A.hooks.thinkingNow;
+      A.cfg = { ...base, logDir: undefined };
+    }
+    await until(R, () => R.calls.length >= 1);
+    const c = R.calls[0];
+    return JSON.stringify({ m: c.messages, o: c.opts });
+  };
+  assert.equal(await first({ thinkTurn: false }, true), await first({}, true));
+  assert.equal(await first({ thinkTurn: false }, false), await first({}, true));
 });

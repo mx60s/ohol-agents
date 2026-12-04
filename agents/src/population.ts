@@ -353,15 +353,10 @@ export class Population implements SpeechSink {
     }
     // every slot starts now; the login scheduler decides when each one actually logs in
     this.graves.flowerOf = (pid: number) => this.extras.lives?.flowerLabel(pid) ?? null;
-    this.thinkGate = c.thinkTurn && this.turns ? new ThinkGate(c.thinkMaxConcurrent) : null;
+    const think = thinkHooks(c, !!this.turns, () => this.agents);
+    this.thinkGate = think.thinkGate ?? null;
     const hooks = {
-      ...(this.thinkGate
-        ? {
-            thinkGate: this.thinkGate,
-            // a person in a thinking turn is seen standing still, deep in thought (observe.ts THINKING_MARK)
-            thinkingNow: (pid: number) => this.agents.some((x) => x.thinkingNow && x.world?.selfId === pid),
-          }
-        : {}),
+      ...think,
       beforeLogin: (a: Agent) => this.logins.beforeLogin(a.id, a.lifeIndex === 0),
       flowerOf: (pid: number) => this.extras.lives?.flowerLabel(pid) ?? null,
       graves: this.graves,
@@ -1035,7 +1030,9 @@ export class Population implements SpeechSink {
             return st && id != null ? [[String(id), st]] : [];
           }))
         : null;
-      this.log.write("positions.jsonl", { t: Date.now(), turn, gameTime, players, ...(states ? { states } : {}) });
+      // returning thinkers' calls waited for before this turn's decide phase (wall ms; thinking turns)
+      const returnWaitMs = this.turns?.returnWaitMs ?? 0;
+      this.log.write("positions.jsonl", { t: Date.now(), turn, gameTime, players, ...(states ? { states } : {}), ...(returnWaitMs > 0 ? { returnWaitMs } : {}) });
     } catch (e) {
       console.error("positions log failed", e);
     }
@@ -1139,4 +1136,17 @@ export class Population implements SpeechSink {
       },
     };
   }
+}
+
+/**
+ * The agents' thinking-turn hooks (agent/thinkturn.ts): the world's gate and who is thinking now (others see a thinker
+ * "standing still, deep in thought", observe.ts THINKING_MARK). {} with THINK_TURN=0 or without the turn clock, so the
+ * agents run exactly as without the feature.
+ */
+export function thinkHooks(c: Pick<Config, "thinkTurn" | "thinkMaxConcurrent">, turnClock: boolean, agents: () => readonly Agent[]): { thinkGate?: ThinkGate; thinkingNow?: (pid: number) => boolean } {
+  if (!c.thinkTurn || !turnClock) return {};
+  return {
+    thinkGate: new ThinkGate(c.thinkMaxConcurrent),
+    thinkingNow: (pid: number) => agents().some((x) => x.thinkingNow && x.world?.selfId === pid),
+  };
 }

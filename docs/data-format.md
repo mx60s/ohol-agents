@@ -79,7 +79,10 @@ Two kinds of line.
 - `states` (turn clock only): what each of our characters did in the round just played, by player id:
   `"deciding"` (made a decision this round), `"walking"`, `"waiting"` (a `wait`), `"thinking"` (in a thinking turn,
   `THINK_TURN=1`), `"acting"` (another step still running at the end of the act window), `"idle"` (none of these:
-  a baby not asked this round, a dropped reply). Tells a thinker from a stuck agent.
+  a baby not asked this round, a reply dropped as too slow). Tells a thinker from a stuck agent. A thinker is
+  `"thinking"` until its reply is applied at the decide phase it returns at.
+- `returnWaitMs` (thinking turns; only when > 0): how long this turn's decide phase waited for returning thinkers' calls
+  before it started (wall ms).
 
 **Walk** (`kind: "walk"`): one of our agents starts a walk (a `go`, an
 `approach`, or a walk inside another action such as forage or a craft).
@@ -114,18 +117,20 @@ One line per agent model call. Decisions:
 also on failed calls).
 
 Thinking turns (`THINK_TURN=1`, `agents/src/agent/thinkturn.ts`) have `kind: "think"`, one line when the turn ends:
-`{t, kind: "think", agentId, playerId, lifeIndex, round, startRound, returnRound, roundsOut, outcome, returnWaitMs, callMs, observation, reply?, set?, hadActions?, interruptedBy?, error?, ...}`.
-`round`/`startRound`: the round the think action ran in; `returnRound`: the decide phase it was due back at
-(`startRound + THINK_TURNS`); `roundsOut`: rounds it stood still (`THINK_TURNS`, fewer when interrupted, null when
-dropped). `outcome`: `kept` (goal / remember / thought applied; `set: {thought, goal (null if unchanged), remember: [...]}`),
+`{t, kind: "think", agentId, playerId, lifeIndex, round, startRound, endRound, roundsOut, heldRounds, outcome, returnWaitMs, callMs, observation, reply?, set?, notDone?, interruptedBy?, error?, ...}`.
+`round`/`startRound`: the turn the think action ran in; `endRound`: the turn it ended in (the decide phase it came
+back at, or the turn of the interrupt); `roundsOut`: act windows it stood still through (`THINK_TURNS`, fewer when
+interrupted, null when dropped); `heldRounds`: turns meanwhile whose act window was held (no game time; they don't
+count). `outcome`: `kept` (goal / remember / thought applied; `set: {thought, goal (null if unchanged), remember: [...]}`;
+`notDone`: `say`, `forget` or `actions` in the reply, reported to the agent as not done),
 `interrupted` (an urgent event, in `interruptedBy`; the call was aborted, nothing kept), `deadline` (no reply by
-`THINK_DEADLINE_S` after the call began: dropped at the return round), `unreadable` (no JSON), `error` (the call failed),
-`dropped` (death or a dropped connection; no history line). `returnWaitMs`: how long the decide phase of the return
-round waited for the unfinished call (0 when it was back in time). `observation` is the thinking call's observation
-(its user message ends with the thinking suffix, see `messages`); `hadActions`: the reply also held actions (not done).
+`THINK_DEADLINE_S` after the call began: dropped at the return), `unreadable` (no JSON), `error` (the call failed),
+`dropped` (death, a dropped connection or a new life; no history line). `returnWaitMs`: how long the coordinator waited
+for this unfinished call before the decide phase of the return turn (0 when it was back in time). `observation` is the thinking call's observation
+(its user message ends with the thinking suffix, see `messages`).
 When the call came back the line has the usual call fields (`llmLogFields`: tokens, `reasoning`, replay fields, ...),
 else the route tags as on a failed call. These calls are not in the decisions' statistics: not in `/api/state`
-`stats.llmCalls` or `llmDeadlineAborts`, not in calibration scorecards; `stats.thinkTurns` counts them. The distress
+`stats.llmCalls` or `llmDeadlineAborts`, not in calibration scorecards (their action events neither); `stats.thinkTurns` counts them. The distress
 monitor reads them like a decision (their thought and reasoning are checked; they count as the action "think").
 (`observation` is the observation body, `reply` the raw answer; fields from
 `llmLogFields` in `agents/src/agent/llm.ts`). With a study arm (`STUDY_ARM`), a

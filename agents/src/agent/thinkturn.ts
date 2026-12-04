@@ -16,7 +16,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { cleanText } from "../safety.ts";
-import { parseReply, parseRemember } from "./reply.ts";
+import { parseForget, parseReply, parseRemember } from "./reply.ts";
 
 /** How a thinking turn ended (llm.jsonl kind "think" outcome). */
 export type ThinkOutcome = "kept" | "interrupted" | "deadline" | "unreadable" | "error" | "dropped";
@@ -31,6 +31,8 @@ export interface ThinkCounts {
   dropped: number;
   /** refused because THINK_MAX_CONCURRENT thinkers were running (no cooldown charged) */
   refusedFull: number;
+  /** refused because the life's adapter was not ready within ADAPTER_WAIT_S (no cooldown charged) */
+  refusedAdapter: number;
   /** thinking now (call running or finished and waiting for the return round) */
   running: number;
   /** returns where the decide phase waited for an unfinished call, and the total wait (ms) */
@@ -45,7 +47,7 @@ export interface ThinkCounts {
  */
 export class ThinkGate {
   private holders = new Set<object>();
-  private c: Omit<ThinkCounts, "running"> = { started: 0, kept: 0, interrupted: 0, deadline: 0, unreadable: 0, error: 0, dropped: 0, refusedFull: 0, returnWaits: 0, returnWaitMs: 0 };
+  private c: Omit<ThinkCounts, "running"> = { started: 0, kept: 0, interrupted: 0, deadline: 0, unreadable: 0, error: 0, dropped: 0, refusedFull: 0, refusedAdapter: 0, returnWaits: 0, returnWaitMs: 0 };
 
   /** max: thinkers at once; 0 = no cap */
   constructor(readonly max: number) {}
@@ -60,6 +62,10 @@ export class ThinkGate {
     this.holders.add(token);
     this.c.started++;
     return { release: () => void this.holders.delete(token) };
+  }
+
+  refusedAdapter() {
+    this.c.refusedAdapter++;
   }
 
   ended(outcome: ThinkOutcome, returnWaitMs = 0) {
@@ -125,7 +131,7 @@ export class ThinkCooldown {
   /** rounds still to wait (0 = it may think now) */
   roundsLeft(gameTimeNow: number, turnGameS: number, cooldownTurns: number): number {
     if (this.at == null || cooldownTurns <= 0) return 0;
-    const since = Math.round((gameTimeNow - this.at) / turnGameS);
+    const since = Math.max(0, Math.round((gameTimeNow - this.at) / turnGameS));
     return Math.max(0, cooldownTurns - since);
   }
 }
@@ -135,9 +141,9 @@ export function thinkCooldownPath(logDir: string, runId: string, agentId: string
   return path.join(logDir, "research", "think-cooldown", safe(runId), `${safe(agentId)}.json`);
 }
 
-/** A thinking reply, read: a thought, a goal, what to remember (at most `rememberMax`), and whether it held actions. */
+/** A thinking reply, read: a thought, a goal, what to remember (at most `rememberMax`), and what it held that isn't done. */
 export type ThinkReply =
-  | { ok: true; thought: string | null; goal: string | null; remember: string[]; rememberDropped: number; rememberUnusable: boolean; hadActions: boolean }
+  | { ok: true; thought: string | null; goal: string | null; remember: string[]; rememberDropped: number; rememberUnusable: boolean; notDone: ("say" | "forget" | "actions")[] }
   | { ok: false; reason: string };
 
 export function readThinkReply(text: string, rememberMax: number): ThinkReply {
@@ -152,7 +158,11 @@ export function readThinkReply(text: string, rememberMax: number): ThinkReply {
     remember: rem.texts.slice(0, rememberMax),
     rememberDropped: Math.max(0, rem.texts.length - rememberMax),
     rememberUnusable: rem.unusable,
-    hadActions: v.action != null || v.actions != null,
+    notDone: [
+      ...(typeof v.say === "string" && v.say.trim() ? ["say" as const] : []),
+      ...(parseForget(v).length ? ["forget" as const] : []),
+      ...(v.action != null || v.actions != null ? ["actions" as const] : []),
+    ],
   };
 }
 

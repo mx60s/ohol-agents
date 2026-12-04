@@ -210,7 +210,7 @@ export interface Stats {
    */
   thinkTurns?: {
     started: number; kept: number; interrupted: number; deadline: number; unreadable: number; error: number; dropped: number;
-    refusedFull: number; running: number; returnWaits: number; returnWaitMs: number; calls: number; callFailures: number;
+    refusedFull: number; refusedAdapter: number; running: number; returnWaits: number; returnWaitMs: number; calls: number; callFailures: number;
   };
   /** the thinking cut's own steps (sentence/paragraph modes; null in mode hard): totals, the recent window, failing */
   thinkCut?: {
