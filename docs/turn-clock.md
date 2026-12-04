@@ -165,6 +165,25 @@ time-scale.patch); local check: `server/tools/turn-clock-test.sh` (use a fresh r
 - **State.** `/api/state` `run.turn = { n, phase: idle|decide|act, decided, total,
   gameTime, target, busy, turnGameS }` (absent when off). No per-turn event (it would
   flood events.jsonl).
+- **Thinking turns** (`THINK_TURN=1`, `agent/thinkturn.ts`). The action `think` in round t: the agent's act step
+  starts one background call (the life's own model, the same system prompt, a fresh observation built without
+  consuming its pending events or ticking memory, the thinking suffix; `THINK_TOKENS` + `THINK_ANSWER_TOKENS`,
+  streamed, no cut) and then keeps the agent busy (`turns(THINK_TURNS - 1)`), so it skips the decide phases of
+  t+1 .. t+THINK_TURNS-1 and is eligible again at the decide phase of t+THINK_TURNS, the same round whether the call
+  came back early or not. There its `decideTurn` first applies the reply (goal, remember, thought; a "think -> ..."
+  history line) and then decides as usual; a call still running is waited for until `THINK_DEADLINE_S` after it began
+  (`returnWaitMs` in its llm.jsonl line), then aborted and dropped. While it thinks, the other agents' decide phases
+  never wait for it (the call is not a decide-phase call). Every urgent salient event (`Salient.urgent`, except its own
+  baby crying in its arms: holding nurses it) aborts the call at once (vLLM frees the sequence when the connection
+  closes), nothing is kept, and the agent decides at the next decide phase with the event under JUST HAPPENED. Death or a
+  dropped connection drops it. The calls are `isolated` (`ChatOptions.isolated` in `agent/llm.ts`): they never claim the
+  probe slot or report success or failure to `LlmHealth`, so they cannot start a backoff, the outage clock, a held turn
+  or the outage pause, nor hide a failing pod; a caller abort (`ChatOptions.signal`) is never a failure for any call.
+  Cooldown: `THINK_COOLDOWN_TURNS` rounds from the start, as game seconds / `TURN_GAME_S`, saved per agent under
+  `LOG_DIR/research/think-cooldown/` (restored for the same life after a restart). `/api/state` `stats.thinkTurns`
+  counts them; `positions.jsonl` `states` marks thinkers. Measure on a GPU with `tools/cut-replay.ts --thinkers k`
+  (round time with k thinking calls running) and `tools/think-replay.ts` (how often think is chosen, thinking tokens,
+  repetition).
 - **Local check without a server:** `npx tsx agents/src/tools/turnclock-sim.ts` (real
   agents on FakeGame worlds, fake LLM over HTTP, fake server clock).
 - **Reconnects after a restart:** ages lag wall time under the turn clock, so `lives.ts`

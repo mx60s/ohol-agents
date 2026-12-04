@@ -377,3 +377,15 @@ test("the distress monitor reads a thinking turn's reply like a decision (its th
   assert.deepEqual([t.thought, t.reasoning, t.actions, t.thinking], ["I feel lost", "long thought", ["think"], true]);
   assert.equal(parseLlmLine({ t: 1, kind: "think", agentId: "a1", outcome: "interrupted" }, "r"), null, "no reply: nothing to read");
 });
+
+test("think-replay: a recorded prompt gets exactly the line THINK_TURN=1 adds; conditions and repetition", async () => {
+  const { withThinkAction, conditionsOf, repetition } = await import("../tools/think-replay.ts");
+  assert.equal(withThinkAction(systemPromptFor({ ...base }), thinkPromptOptions(thinkCfg)!), systemPromptFor({ ...thinkCfg }));
+  const c = conditionsOf("Food: 4/20. Drains 1 pip\n== YOUR LAST ACTIONS ==\n- just now: use (1, 2) -> nothing happened\n\n== JUST HAPPENED ==\n- a wolf is 4 tiles away to the east, at (5, 0)");
+  assert.equal(c.foodBelowHalf, true);
+  assert.equal(c.danger, true);
+  assert.equal(conditionsOf("Food: 15/20.").foodBelowHalf, false);
+  const loop = "I should go to the pond and get water now. ".repeat(6);
+  assert.ok(repetition(loop).rep5 > 0.5 && repetition(loop).max8 >= 5);
+  assert.equal(repetition("one two three four five six seven eight nine ten").rep5, 0);
+});

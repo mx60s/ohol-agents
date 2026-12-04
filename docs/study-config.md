@@ -152,6 +152,25 @@ shared `shared-...` model only when it is asked. The mixer and the dense config 
 under the set's directory and a manifest entry there with `calibration_multiplier` and `B_sha256` (or a mixer change). Until then the
 two arms differ in more than the personality adapters for zero-genome lives.
 
+## Thinking turns
+
+`THINK_TURN=1` (both arms, the same settings; `agents/src/agent/thinkturn.ts`, docs/turn-clock.md "Thinking turns").
+The action list gains `think`: the agent stands still for `THINK_TURNS` (3) rounds while one long call runs on the
+life's own model (`THINK_MODEL=route`: its adapter and pod in the mixed arm, the concision adapter in the control arm,
+exactly as its ordinary turns; another value would send that model name to the life's pod). The call: the same system
+prompt, a fresh observation and a short suffix; thinking budget `THINK_TOKENS` (1,800), reply `THINK_ANSWER_TOKENS`
+(500), streamed, no sentence cut, one attempt. The agent comes back at the decide phase `THINK_TURNS` rounds later
+also when the call came back early, so a thinker loses the same rounds in both arms; an unfinished call is waited for
+there until `THINK_DEADLINE_S` (120, at most `TURN_DECIDE_TIMEOUT_S`) after it began, then dropped. Its reply sets only
+`goal`, `remember` (at most `THINK_REMEMBER_MAX`, 2) and a thought; nothing else is done. Once per
+`THINK_COOLDOWN_TURNS` (25) rounds per agent, counted in game time so it survives a restart. Not from age 3, nor with
+food at a quarter or less, nor wounded; when it is not possible the observation says so in one line. Every urgent
+event ends it at once (the call is aborted, nothing kept). `THINK_MAX_CONCURRENT` 0 = no cap: each agent either
+decides or thinks, so there are never more streams than agents. Thinking calls never touch the shared provider health
+(no backoff, no outage clock, no hold, not in the cut alarm). Others see a thinker in their PEOPLE list as "standing
+still, deep in thought". The start refuses settings that don't fit (`thinkTurnProblems`: turn clock needed, three
+rounds must cost less than one food pip, the deadline within a decide phase); study-diff reports the same.
+
 ## Distress monitor and the owner pause
 
 - `STUDY_MONITOR=1`: `run-world.sh` starts `npm run monitor -- watch` (docs/monitor.md) next to the world, from the

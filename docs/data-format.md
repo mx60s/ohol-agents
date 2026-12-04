@@ -76,6 +76,10 @@ Two kinds of line.
   - `heldId`: object id in hand (OneLifeData7 `objects/<id>.txt`), 0 empty,
     negative = carrying the baby with player id `-heldId`.
   - `moving`: 1 while walking.
+- `states` (turn clock only): what each of our characters did in the round just played, by player id:
+  `"deciding"` (made a decision this round), `"walking"`, `"waiting"` (a `wait`), `"thinking"` (in a thinking turn,
+  `THINK_TURN=1`), `"acting"` (another step still running at the end of the act window), `"idle"` (none of these:
+  a baby not asked this round, a dropped reply). Tells a thinker from a stuck agent.
 
 **Walk** (`kind: "walk"`): one of our agents starts a walk (a `go`, an
 `approach`, or a walk inside another action such as forage or a craft).
@@ -105,7 +109,24 @@ line, craft actors/targets, cause of death, ...).
 ### llm.jsonl
 
 One line per agent model call. Decisions:
-`{t, agentId, playerId, lifeIndex, observation, reply, latencyMs, promptTokens, completionTokens, cachedTokens, cacheWriteTokens, reasoningTokens, costUsd, model, provider, ttftMs, reasoning?, finishReason}`
+`{t, agentId, playerId, lifeIndex, round?, observation, reply, latencyMs, promptTokens, completionTokens, cachedTokens, cacheWriteTokens, reasoningTokens, costUsd, model, provider, ttftMs, reasoning?, finishReason}`
+(`round`: the turn clock's round number in this process, as `positions.jsonl` `turn`; absent without the turn clock;
+also on failed calls).
+
+Thinking turns (`THINK_TURN=1`, `agents/src/agent/thinkturn.ts`) have `kind: "think"`, one line when the turn ends:
+`{t, kind: "think", agentId, playerId, lifeIndex, round, startRound, returnRound, roundsOut, outcome, returnWaitMs, callMs, observation, reply?, set?, hadActions?, interruptedBy?, error?, ...}`.
+`round`/`startRound`: the round the think action ran in; `returnRound`: the decide phase it was due back at
+(`startRound + THINK_TURNS`); `roundsOut`: rounds it stood still (`THINK_TURNS`, fewer when interrupted, null when
+dropped). `outcome`: `kept` (goal / remember / thought applied; `set: {thought, goal (null if unchanged), remember: [...]}`),
+`interrupted` (an urgent event, in `interruptedBy`; the call was aborted, nothing kept), `deadline` (no reply by
+`THINK_DEADLINE_S` after the call began: dropped at the return round), `unreadable` (no JSON), `error` (the call failed),
+`dropped` (death or a dropped connection; no history line). `returnWaitMs`: how long the decide phase of the return
+round waited for the unfinished call (0 when it was back in time). `observation` is the thinking call's observation
+(its user message ends with the thinking suffix, see `messages`); `hadActions`: the reply also held actions (not done).
+When the call came back the line has the usual call fields (`llmLogFields`: tokens, `reasoning`, replay fields, ...),
+else the route tags as on a failed call. These calls are not in the decisions' statistics: not in `/api/state`
+`stats.llmCalls` or `llmDeadlineAborts`, not in calibration scorecards; `stats.thinkTurns` counts them. The distress
+monitor reads them like a decision (their thought and reasoning are checked; they count as the action "think").
 (`observation` is the observation body, `reply` the raw answer; fields from
 `llmLogFields` in `agents/src/agent/llm.ts`). With a study arm (`STUDY_ARM`), a
 call made on a life's route also has `requestedModel` (the model name sent:

@@ -38,6 +38,7 @@ are to the pinned upstream code in `.ohol-build/OneLife` (server `server/server.
 | Relation words (aunt, cousin, niece...) | Partly: 7 coarse labels (mother, child, grandmother, grandchild, sibling, same family, other family) | none (not changed) |
 | Leader titles, exile/posse/curse status of others (FW colours, EX, CU) | No: only own leader and followers | none (not changed) |
 | Someone starting an attack on you (PJ, sent only to the target; the client marks the attacker as chasing you) | Yes: an urgent event "<who> is coming to kill you (holding a Knife)"; "<who> is no longer coming at you" when they give up | `agents/src/agent/salience.test.ts` |
+| Seeing that someone stands lost in thought | Yes, deliberately: a person in a thinking turn (`THINK_TURN=1`) is ", standing still, deep in thought" on the people line, in both arms, cleared the moment the turn ends or is interrupted. A signal like a person visibly standing still; a human sees a still body but not why (an addition beyond the client) | `thinkturn.test.ts` "gates: ..." |
 | War/peace between families (WR) | Yes: "[other family, at war]" / "at peace" on the people line (the client's hover on someone of another family); a change for our family is seen ("your family and another family are now at war"). The elders' PEACE/WAR words are heard as speech | `messages.test.ts` "WR and OW"; `people.test.ts` "war and ownership"; probe "war report" (WR at login only: a real declaration needs two elders over 55) |
 | Ownership hover (OWNER/OW) | Yes: OWNER x y asked once per owned thing in view; "(owned by you)", the nearest owner in view by the name rules (a stranger described), else "an unknown person" | `people.test.ts` "war and ownership"; probe "ownership" |
 | Homeland labels (HL) | No (homesick cues only) | none (not changed) |
@@ -74,7 +75,10 @@ Exact coordinates, ages and distances; a larger view than the screen (17x17 thin
 fire and food summaries within 20 tiles; recipe hints; danger line, and a danger event that stops a walk or an
 action list when a dangerous animal comes within `DANGER_ALERT_TILES`); recall of recent actions, thoughts and
 heard lines; relayed failed tries of others; fresh-grave identities shared between agents; the forage
-macro and starvation reflex. See the README "Beyond a human player" and `agents/src/agentspec.ts`.
+macro and starvation reflex; with `THINK_TURN=1`, a thinking turn: three turns of standing still with a long thought,
+ended at once by any urgent event, and others seeing the thinker "deep in thought" (a human can stand and think
+too, but nothing pulls them out of it, and no one sees why they stand). See the README "Beyond a human player" and
+`agents/src/agentspec.ts`.
 
 ## Not covered by any automatic check
 
