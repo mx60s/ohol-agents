@@ -209,7 +209,10 @@ export class Population implements SpeechSink {
       : null;
     this.logins = new LoginScheduler(
       cfg,
-      { paused: () => this.outage != null || (extras.holdLogins?.() ?? false), familyRoom: () => this.familyRoom(), motherComing: () => this.motherComing(), ...extras.loginDeps },
+      {
+        paused: () => this.outage != null || (extras.holdLogins?.() ?? false), familyRoom: () => this.familyRoom(), motherComing: () => this.motherComing(),
+        foundersGraceOver: () => this.foundersGraceOver(), ...extras.loginDeps,
+      },
       extras.resume?.slots ?? [],
     );
     log.on("event", (e) => {
@@ -380,6 +383,23 @@ export class Population implements SpeechSink {
       this.llmDownAnnounced = false;
       this.log.emitEvent("system", { text: "LLM provider recovered" });
     }
+  }
+
+  /**
+   * Founders' grace (FOUNDER_GRACE_YEARS): true once every living founder (an Eve: no ancestors) has lived that
+   * many game years since she appeared (her age now minus her age at birth, both from the game), or none is alive.
+   */
+  foundersGraceOver(): boolean {
+    const years = this.cfg.founderGraceYears ?? 0;
+    if (!(years > 0)) return true;
+    for (const a of this.agents) {
+      const me = a.status === "alive" ? a.world?.self : null;
+      if (!me || !a.world || a.world.dead || me.ancestors.length !== 0) continue;
+      const lifeId = this.extras.lives?.agentFields(this.cfg.runId, a.id, me.id).lifeId;
+      const atBirth = (lifeId ? this.extras.lives?.get(lifeId)?.ageAtBirth : null) ?? 14;
+      if (a.world.currentAge(me) - atBirth < years) return false;
+    }
+    return true;
   }
 
   /** lifeIds of our living characters of genome.adultAge or older, ages from the game (a newborn's civ mean) */

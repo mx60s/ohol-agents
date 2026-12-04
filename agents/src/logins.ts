@@ -36,6 +36,14 @@
 // (ready moms, soonest cooldown end) next to the clock files. Then a join
 // waits while no mom is ready but one is coming off cooldown, past the hold
 // limit too (Population.familyRoom / motherComing).
+//
+// Founders' grace (FOUNDER_GRACE_YEARS, default 3 game years; 0 = off): once the burst is over, no login
+// at all until every living founder has lived that long since she appeared, so the founding women can find
+// food and each other before any of them carries a child. Game years come from the founders' ages in the
+// game (Population.foundersGraceOver), so the turn clock's pauses don't count. The server side of it is
+// mtsEveBirthCooldownSeconds (server/patches/zz-eve-cooldown.patch): stock gives a new Eve no birth cooldown,
+// so the burst itself would interleave babies (Eve, baby, Eve, ...); with the Eves on cooldown and
+// mtsNoCooldownBypass=1 every burst login is an Eve.
 
 export interface LoginPlanConfig {
   agentCount: number;
@@ -47,6 +55,11 @@ export interface LoginPlanConfig {
   respawnDelayMaxMs: number;
   /** longest a join or respawn waits for family room (ms); 0 = no limit (a new Eve only when no woman can have a baby). Default FAMILY_ROOM_MAX_HOLD_MS */
   familyRoomMaxHoldMs?: number;
+  /**
+   * Founders' grace period (FOUNDER_GRACE_YEARS, game years; 0 = off): once the burst is over, no login
+   * (no join, no respawn) until the founders have had this long, on the game clock (deps.foundersGraceOver).
+   */
+  founderGraceYears?: number;
 }
 
 export interface LoginDeps {
@@ -66,6 +79,11 @@ export interface LoginDeps {
    * keep waiting past familyRoomMaxHoldMs, since logging in now would make an Eve.
    */
   motherComing?(): boolean;
+  /**
+   * Founders' grace: true once every living founder has lived founderGraceYears game years since she
+   * appeared (ages from the game, so it follows the game clock and the turn clock's pauses), or none is alive.
+   */
+  foundersGraceOver?(): boolean;
 }
 
 /** gap between burst logins once the previous one was born, so the server sees them in order */
@@ -156,6 +174,7 @@ export class LoginScheduler {
       this.diedAt.delete(agentId);
       const wait = died + this.respawnDelayMs() - this.deps.now();
       if (wait > 0) await this.sleep(wait);
+      await this.waitGrace();
       await this.waitFamilyRoom();
     }
     await this.whilePaused();
@@ -192,7 +211,10 @@ export class LoginScheduler {
           await this.sleep(this.joinDelayMs());
         }
       } else await this.sleep(this.joinDelayMs());
-      if (this.phase === "join") await this.waitFamilyRoom();
+      if (this.phase === "join") {
+        await this.waitGrace();
+        await this.waitFamilyRoom();
+      }
     }
     await this.whilePaused();
     if (this.phase === "burst") this.burstLogins++;
@@ -214,6 +236,13 @@ export class LoginScheduler {
       this.bornWaiters.set(agentId, finish);
       void this.sleep(timeoutMs).then(finish);
     });
+  }
+
+  /** founders' grace (founderGraceYears > 0): after the burst, hold every login until the founders have had their years */
+  private async waitGrace() {
+    if (!(this.plan.founderGraceYears && this.plan.founderGraceYears > 0) || !this.deps.foundersGraceOver) return;
+    if (this.phase === "burst") return;
+    while (!this.closed && !this.deps.foundersGraceOver()) await this.sleep(ROOM_POLL_MS);
   }
 
   /** hold until a login would be born into a family (see top), at most familyRoomMaxHoldMs (0 = until then) */

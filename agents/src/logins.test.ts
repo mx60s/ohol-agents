@@ -42,6 +42,12 @@ class FakeServer {
   players: { agentId: string; female: boolean; bornAt: number; age0: number; cooldownUntil: number; kids: number }[] = [];
   log: { agentId: string; eve: boolean; mother: string | null }[] = [];
   constructor(private clock: Clock, private rnd: () => number, private yearMs = 60_000) {}
+  clockNow() {
+    return this.clock.now;
+  }
+  rand() {
+    return this.rnd();
+  }
   age(p: FakeServer["players"][number]) {
     return p.age0 + (this.clock.now - p.bornAt) / this.yearMs;
   }
@@ -254,4 +260,99 @@ test("family-room hold: while the server says a mother is only on cooldown, the 
   assert.equal(in1, true, "past the 10 min hold and no mother coming: logs in");
   room = true;
   sched.close();
+});
+
+/**
+ * The study's server: mtsNoCooldownBypass=1 (a mother on cooldown never gets the baby; no pass ignoring
+ * cooldowns), the birth cooldown of birth-spacing.patch (300-480 game s), the cap of 4 living children, the
+ * early cap of 3 births in generations 1-5, and optionally zz-eve-cooldown.patch (a new Eve starts on cooldown).
+ */
+class StudyServer extends FakeServer {
+  gen = new Map<string, number>();
+  constructor(clock: Clock, rnd: () => number, private eveCooldownMs: number) {
+    super(clock, rnd);
+  }
+  override login(agentId: string): { eve: boolean } {
+    const now = this.clockNow();
+    const fertile = this.players.filter((p) => p.female && this.age(p) >= 14 && this.age(p) <= 40);
+    const moms = fertile.filter((p) => now >= p.cooldownUntil && p.kids < 4 && !((this.gen.get(p.agentId) ?? 1) <= 5 && p.kids >= 3));
+    const mom = moms.length ? moms[Math.floor(this.rand() * moms.length)] : null;
+    if (mom) {
+      mom.kids++;
+      mom.cooldownUntil = now + (300 + 180 * this.rand()) * 1000;
+    }
+    this.players.push({ agentId, female: mom ? this.rand() < 0.5 : true, bornAt: now, age0: mom ? 0 : 14, cooldownUntil: mom ? 0 : now + this.eveCooldownMs, kids: 0 });
+    this.gen.set(agentId, mom ? (this.gen.get(mom.agentId) ?? 1) + 1 : 1);
+    this.log.push({ agentId, eve: !mom, mother: mom?.agentId ?? null });
+    return { eve: !mom };
+  }
+  /** mtsBirthReady.txt: no woman ready but one coming off cooldown */
+  coming = () => {
+    const now = this.clockNow();
+    const fertile = this.players.filter((p) => p.female && this.age(p) >= 14 && this.age(p) <= 40);
+    return !fertile.some((p) => now >= p.cooldownUntil) && fertile.some((p) => p.cooldownUntil > now);
+  };
+  /** Population.foundersGraceOver: every living founder has lived `years` since she appeared */
+  graceOver = (years: number) => () => this.players.filter((p) => p.age0 === 14).every((p) => this.age(p) - 14 >= years);
+}
+
+for (const [label, eveCooldownS] of [["with the server's Eve cooldown", 180], ["stock Eve cooldown (0)", 0]] as const) {
+  test(`founders' grace, ${label}: 6 founders, no login for 3 game years after the last, no Eve afterwards`, async () => {
+    for (let seed = 1; seed <= 10; seed++) {
+      const clock = new Clock();
+      const rnd = seeded(seed * 31);
+      const server = new StudyServer(clock, rnd, eveCooldownS * 1000);
+      const years = 3;
+      const sched = new LoginScheduler(plan({ initialEves: 6, agentCount: 36, founderGraceYears: years, familyRoomMaxHoldMs: 0 }), {
+        now: () => clock.now, sleep: clock.sleep, random: rnd,
+        // Population.familyRoom with the server's readiness file and NO_NEW_EVES: wait while a mother is coming
+        familyRoom: () => !server.coming() && server.room(),
+        motherComing: () => server.coming(),
+        foundersGraceOver: server.graceOver(years),
+      });
+      startSlots(sched, server, clock, 36);
+      await clock.advance(60_000);
+      const burst = server.log.length;
+      assert.equal(server.log.filter((l) => l.eve).length, 6, `seed ${seed}: ${JSON.stringify(server.log)}`);
+      if (eveCooldownS > 0) assert.deepEqual(server.log.map((l) => l.eve), Array(6).fill(true), "every burst login is a founder, no baby");
+      else assert.equal(burst, 11, "stock: the burst interleaves 5 babies (Eve, baby, Eve, ...)");
+      const lastFounderAt = server.players.filter((p) => p.age0 === 14).at(-1)!.bornAt;
+      // nobody logs in during the grace years
+      await clock.advance(lastFounderAt + years * 60_000 - 1000 - clock.now);
+      assert.equal(server.log.length, burst, `seed ${seed}: a login during the grace period`);
+      // afterwards everyone joins as a baby; never another Eve
+      await clock.advance(10 * 3_600_000);
+      assert.equal(server.log.filter((l) => l.eve).length, 6, `seed ${seed}: an Eve after the founders`);
+      assert.ok(server.log.length > burst, "joins resume after the grace period");
+      const firstJoin = server.players[burst];
+      assert.ok(firstJoin.bornAt >= lastFounderAt + years * 60_000, "the first join comes after 3 game years");
+    }
+  });
+}
+
+test("founders' grace 0: the starting setup is as before", async () => {
+  const clock = new Clock();
+  const rnd = seeded(7);
+  const server = new FakeServer(clock, rnd);
+  const sched = new LoginScheduler(plan({ initialEves: 2, agentCount: 10, founderGraceYears: 0 }), {
+    now: () => clock.now, sleep: clock.sleep, random: rnd, familyRoom: () => server.room(), foundersGraceOver: () => false,
+  });
+  startSlots(sched, server, clock, 10);
+  await clock.advance(40 * 60_000);
+  assert.equal(server.log.length, 10, "foundersGraceOver is not consulted with 0 years");
+  assert.equal(server.log.filter((l) => l.eve).length, 2);
+});
+
+test("founders' grace holds respawns too", async () => {
+  const clock = new Clock();
+  let over = false;
+  const sched = new LoginScheduler(plan({ initialEves: 0, founderGraceYears: 3 }), { now: () => clock.now, sleep: clock.sleep, random: () => 0.5, foundersGraceOver: () => over });
+  sched.onDied("a01", clock.now);
+  let back = false;
+  void sched.beforeLogin("a01", false).then(() => (back = true));
+  await clock.advance(10 * 60_000);
+  assert.equal(back, false);
+  over = true;
+  await clock.advance(10_000);
+  assert.equal(back, true);
 });

@@ -1,0 +1,44 @@
+MTS patch: a new Eve starts on birth cooldown (setting mtsEveBirthCooldownSeconds,
+game seconds, default 0 = stock). Applies after the other patches (name order).
+
+Stock OHOL sets every new player's birth cooldown to 0, an Eve's too, so the
+login right after an Eve appears is born as her baby: a quick burst of logins
+alternates Eve, baby, Eve, baby. With mtsEveBirthCooldownSeconds = s > 0 an Eve
+is on cooldown for s game seconds after she appears (the game clock of
+time-scale.patch, which the turn clock pauses). With mtsNoCooldownBypass=1 a
+mother on cooldown never gets a baby, so the next login is another Eve: a
+burst of N logins gives N founders and no baby, and the first baby can come
+s game seconds after the founders appear (the founders' grace period; the
+agents hold their logins for the same time, agents/src/logins.ts
+FOUNDER_GRACE_YEARS). mtsBirthReady.txt (wait-for-mothers.patch) reports the
+Eves' cooldown like any other, so the agents wait for it.
+
+Only the starting cooldown changes: the cooldown after each birth
+(birth-spacing.patch), the cap of living children and the early birth cap are
+as before. 0 restores stock.
+
+diff --git a/server/server.cpp b/server/server.cpp
+index 28c9741..4db7c6d 100644
+--- a/server/server.cpp
++++ b/server/server.cpp
+@@ -12057,6 +12057,20 @@ int processLoggedInPlayer( int inAllowOrForceReconnect,
+     
+     newObject.birthCoolDown = 0;
+     
++    // MTS patch (zz-eve-cooldown.patch): with mtsEveBirthCooldownSeconds > 0
++    // a new Eve starts on birth cooldown for that many game seconds (stock: 0,
++    // so the next login is her baby); with mtsNoCooldownBypass=1 the next
++    // login then becomes another Eve instead
++    if( newObject.isEve ) {
++        int mtsEveCooldown = 
++            SettingsManager::getIntSetting( "mtsEveBirthCooldownSeconds", 0 );
++        if( mtsEveCooldown > 0 ) {
++            newObject.birthCoolDown = Time::timeSec() + mtsEveCooldown;
++            AppLog::infoF( "MTS Eve birth cooldown: %s, %d game seconds",
++                           newObject.email, mtsEveCooldown );
++            }
++        }
++    
+     newObject.monumentPosSet = false;
+     newObject.monumentPosSent = true;
+     

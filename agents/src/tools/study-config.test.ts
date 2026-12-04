@@ -14,6 +14,7 @@ test("the study's settings files: mixed and control differ only in the arm switc
   const d = diffArms(files.shared, files.mixed, files.control);
   assert.deepEqual(d.unexpected, []);
   assert.deepEqual(d.badArmKeys, []);
+  assert.deepEqual(d.inconsistent, []);
   assert.ok(d.allowed.some((x) => x.path === "config.studyArm"));
   assert.ok(d.compared > 150);
 });
@@ -45,6 +46,20 @@ test("a play setting changed in one arm file, or a server setting, is caught", (
     for (const p of ["config.genome.noiseSd", "server.maxPlayers", "config.agentCount"]) assert.ok(paths.includes(p), p);
     assert.deepEqual(d.badArmKeys.sort(), ["control.env: AGENT_COUNT", "control.env: OHOL_SETTING_maxPlayers", "control.env: TRAIT_NOISE_SD"]);
     assert.deepEqual(parseEnvFile(bad).AGENT_COUNT, "30");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("agents and server settings must agree: founders, the founders' grace and the Eve cooldown, the early cap", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "study-"));
+  try {
+    const shared = path.join(dir, "shared.env");
+    writeFileSync(shared, readFileSync(files.shared, "utf8").replace("INITIAL_EVES=6", "INITIAL_EVES=5").replace("FOUNDER_GRACE_YEARS=3", "FOUNDER_GRACE_YEARS=2"));
+    const d = diffArms(shared, files.mixed, files.control);
+    assert.deepEqual(d.unexpected, [], "both arms changed alike");
+    assert.ok(d.inconsistent.some((x) => /INITIAL_EVES/.test(x)));
+    assert.ok(d.inconsistent.some((x) => /FOUNDER_GRACE_YEARS/.test(x)));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

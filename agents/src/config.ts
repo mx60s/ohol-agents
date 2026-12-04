@@ -277,6 +277,12 @@ export const config = {
    */
   earlyMaxBabies: num("EARLY_MAX_BABIES", 0),
   earlyMaxGenerations: num("EARLY_MAX_GENERATIONS", 5),
+  /**
+   * Founders' grace (FOUNDER_GRACE_YEARS, game years, default 3; 0 = off): after the starting Eves have appeared,
+   * no login (no join, no respawn) until each living founder has lived this many game years since (logins.ts).
+   * Pair it with the server's mtsEveBirthCooldownSeconds (= 60 x years) so the burst itself makes no baby.
+   */
+  founderGraceYears: Math.max(0, num("FOUNDER_GRACE_YEARS", 3)),
   /** after a login comes out as an Eve (outside the starting burst), hold joins this long: no Eve floods. 0 = off */
   eveMinGapMs: num("EVE_MIN_GAP_S", 300) * 1000,
   /**

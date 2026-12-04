@@ -11,7 +11,8 @@
 // overlaid with OHOL_SETTING_*, TIME_SCALE and TURN_CLOCK as server/run.sh writes them), a hash of
 // server/contentSettings/, and MAP_SEED. Keys are never read: *_KEY / *_KEY_FILE show only whether one is set.
 //
-// diff fails (exit 1) on any difference outside ALLOWED, and on any arm-file variable not in ARM_KEYS.
+// diff fails (exit 1) on any difference outside ALLOWED, on any arm-file variable not in ARM_KEYS, and when the
+// agents and the game server disagree on a shared rule (consistency(): founders, grace, early cap, clock).
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -87,16 +88,40 @@ export interface StudyDiff {
   allowed: { path: string; a: string | undefined; b: string | undefined }[];
   unexpected: { path: string; a: string | undefined; b: string | undefined }[];
   badArmKeys: string[];
+  /** settings the agents and the game server must agree on, and don't (per arm) */
+  inconsistent: string[];
   compared: number;
+}
+
+/**
+ * Pairs the agents service and the game server must agree on: the founders, the founders' grace and the
+ * Eve cooldown, the early birth cap, the clock, the food bonus, no cooldown bypass when founders get a grace.
+ */
+export function consistency(e: any): string[] {
+  const c = e.config, sv = e.server, out: string[] = [];
+  const eq = (what: string, a: unknown, b: unknown) => {
+    if (String(a) !== String(b)) out.push(`${what}: ${a} vs ${b}`);
+  };
+  eq("INITIAL_EVES vs server mtsEveScatterStartCount", c.initialEves, sv.mtsEveScatterStartCount);
+  eq("EARLY_MAX_BABIES vs server mtsEarlyMaxBabies", c.earlyMaxBabies, sv.mtsEarlyMaxBabies ?? 0);
+  eq("EARLY_MAX_GENERATIONS vs server mtsEarlyMaxGenerations", c.earlyMaxGenerations, sv.mtsEarlyMaxGenerations ?? 5);
+  eq("FOUNDER_GRACE_YEARS x 60 vs server mtsEveBirthCooldownSeconds", Math.round((c.founderGraceYears ?? 0) * 60), sv.mtsEveBirthCooldownSeconds ?? 0);
+  eq("TURN_CLOCK vs server mtsTurnClock", c.turnClock ? 1 : 0, sv.mtsTurnClock ?? 0);
+  eq("TIME_SCALE vs server timeScale", c.timeScale, sv.timeScale ?? 1);
+  if (sv.mtsNewPlayerFoodBonus === "1") eq("FOOD_BONUS_S vs server newPlayerFoodDecrementSecondsBonus", c.foodBonusS, sv.newPlayerFoodDecrementSecondsBonus);
+  if ((c.founderGraceYears ?? 0) > 0 && sv.mtsNoCooldownBypass !== "1") out.push("FOUNDER_GRACE_YEARS needs server mtsNoCooldownBypass=1 (else a mother on cooldown still gets the baby)");
+  return out;
 }
 
 export function diffArms(shared: string, armA: string, armB: string): StudyDiff {
   const badArmKeys: string[] = [];
   for (const f of [armA, armB]) for (const k of Object.keys(parseEnvFile(f))) if (!ARM_KEYS.has(k)) badArmKeys.push(`${path.basename(f)}: ${k}`);
-  const a = flatten(effective([shared, armA]));
-  const b = flatten(effective([shared, armB]));
+  const ea = effective([shared, armA]), eb = effective([shared, armB]);
+  const inconsistent = [...consistency(ea).map((x) => `${path.basename(armA)}: ${x}`), ...consistency(eb).map((x) => `${path.basename(armB)}: ${x}`)];
+  const a = flatten(ea);
+  const b = flatten(eb);
   const keys = [...new Set([...Object.keys(a), ...Object.keys(b)])].sort();
-  const res: StudyDiff = { allowed: [], unexpected: [], badArmKeys, compared: keys.length };
+  const res: StudyDiff = { allowed: [], unexpected: [], badArmKeys, inconsistent, compared: keys.length };
   for (const k of keys) {
     if (a[k] === b[k]) continue;
     (ALLOWED.some((re) => re.test(k)) ? res.allowed : res.unexpected).push({ path: k, a: a[k], b: b[k] });
@@ -148,8 +173,9 @@ async function main() {
     for (const x of res.allowed) console.log(`  allowed     ${x.path}: ${x.a} | ${x.b}`);
     for (const x of res.unexpected) console.log(`  DIFFERENT   ${x.path}: ${x.a} | ${x.b}`);
     for (const k of res.badArmKeys) console.log(`  NOT AN ARM SETTING  ${k} (move it to ${path.basename(shared)})`);
-    if (res.unexpected.length || res.badArmKeys.length) {
-      console.log("FAIL: the arms differ outside the allow-list");
+    for (const k of res.inconsistent) console.log(`  INCONSISTENT  ${k}`);
+    if (res.unexpected.length || res.badArmKeys.length || res.inconsistent.length) {
+      console.log("FAIL: the arms differ outside the allow-list, or agents and server settings disagree");
       process.exit(1);
     }
     console.log("OK: the arms differ only in the arm switch, endpoints, keys, ports, paths and run id");
