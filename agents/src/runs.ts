@@ -4,6 +4,7 @@
 // CONTINUOUS: the run id survives process restarts (runstate.ts), so a
 // restarted service logs back into its still-living characters.
 
+import { runAlert } from "./runalert.ts";
 import { EventEmitter } from "node:events";
 import { writeRunSettings } from "./runsettings.ts";
 import type { Config } from "./config.ts";
@@ -181,6 +182,10 @@ export class RunController extends EventEmitter {
     const startSeq = resume ? readLastSeq(resume.eventsDir) + RunController.SEQ_GAP : 0;
     this.log = new EventLog(cfg.logDir, runId, Math.max(0, cfg.logMaxFileMb) * 1024 * 1024, startSeq, Math.max(0, cfg.logMaxTotalMb) * 1024 * 1024);
     this.log.on("event", (e: RunEvent) => this.emit("event", e));
+    this.log.onPrune = (deleted, total) =>
+      void runAlert(cfg.logDir, runId, `log files deleted: LOG_MAX_TOTAL_MB (${cfg.logMaxTotalMb}) reached`,
+        `${deleted.length} rotated log file(s) older than 24 h were deleted to stay under LOG_MAX_TOTAL_MB (${cfg.logMaxTotalMb} MB); ${(total / 1e6).toFixed(0)} MB remain. Back the logs up (deploy/backup-logs.sh) and check the volume.`,
+        { deleted: deleted.map((d) => ({ file: path.basename(d.path), mb: +(d.bytes / 1e6).toFixed(1) })) });
     // what serves the agents' model (host, model ids, /v1/models), for replaying llm.jsonl; fire and forget
     void writeServing(this.log.dir, cfg);
     // the run's effective settings as launched (runsettings.ts; compared across worlds by study-config.ts runs)

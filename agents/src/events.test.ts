@@ -65,7 +65,10 @@ test("past the total cap (last resort) the oldest rotated files go, but only one
     const twoDaysAgo = new Date(Date.now() - 2 * 24 * 3600_000);
     for (const f of gens(old.dir)) utimesSync(path.join(old.dir, f), twoDaysAgo, twoDaysAgo);
     const log = new EventLog(dir, "new", 10_000, 0, 60_000);
+    const pruned: { path: string; bytes: number }[] = [];
+    log.onPrune = (deleted) => void pruned.push(...deleted);
     for (let i = 0; i < 100; i++) log.write("llm.jsonl", { observation: "x".repeat(900) });
+    assert.ok(pruned.length > 0 && pruned.every((d) => d.path.startsWith(old.dir) && d.bytes > 0), "every deletion is reported (the run alerts on it)");
     assert.ok(existsSync(path.join(old.dir, "llm.jsonl")) && existsSync(path.join(log.dir, "llm.jsonl")), "live files kept");
     assert.equal(gens(old.dir).length, 0, "the older run's old rotated files went");
     // the new run's rotated files are fresh: over the cap, but none is deleted

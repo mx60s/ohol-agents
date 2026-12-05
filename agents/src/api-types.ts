@@ -214,7 +214,7 @@ export interface Stats {
    * call and the total wait, and the thinking calls that came back / failed (not in llmCalls). Absent when off.
    */
   thinkTurns?: {
-    started: number; kept: number; interrupted: number; deadline: number; unreadable: number; error: number; dropped: number;
+    started: number; kept: number; interrupted: number; "interrupted-kept": number; deadline: number; unreadable: number; error: number; dropped: number;
     refusedFull: number; refusedAdapter: number; running: number; returnWaits: number; returnWaitMs: number; calls: number; callFailures: number;
   };
   /** the thinking cut's own steps (sentence/paragraph modes; null in mode hard): totals, the recent window, failing */

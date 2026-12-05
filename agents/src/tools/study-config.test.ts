@@ -192,9 +192,10 @@ test("the founders' tiles: spot + server offsets = STUDY_FOUNDER_TILES = the til
   }
 });
 
-test("model call limits: the study's fit (one 120 s attempt, no re-send after a timeout); a misfit is caught", () => {
+test("model call limits: the study's fit (one 30 s attempt, no re-send after a timeout); a misfit is caught", () => {
   const c = (effective([files.shared, files.mixed]) as any).config;
-  assert.deepEqual([c.llmCallDeadlineMs, c.llmAttemptTimeoutMs, c.llmTimeoutRetries, c.turnDecideTimeoutMs, c.llmCallLimitProblems], [120_000, 120_000, 0, 120_000, []]);
+  assert.deepEqual([c.llmCallDeadlineMs, c.llmAttemptTimeoutMs, c.llmTimeoutRetries, c.turnDecideTimeoutMs, c.llmCallLimitProblems], [30_000, 30_000, 0, 30_000, []]);
+  assert.equal(c.thinkDeadlineMs, 120_000, "a thinking turn keeps its own deadline");
   const dir = mkdtempSync(path.join(tmpdir(), "study-"));
   try {
     const shared = path.join(dir, "shared.env");

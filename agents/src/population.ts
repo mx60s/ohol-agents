@@ -25,8 +25,7 @@ import { LiveTesterGoals, taskFor } from "./agent/tester.ts";
 import { LifeRouter, type LifeRoute } from "./agent/router.ts";
 import { servedIdentityProblem } from "./agent/served-adapter.ts";
 import { mixedServedCheck } from "./agent/mixed-identity.ts";
-import { mailChain } from "./monitor/mailer.ts";
-import { monitorSettings } from "./monitor/settings.ts";
+import { runAlert } from "./runalert.ts";
 import { ThinkGate } from "./agent/thinkturn.ts";
 
 /** positions.jsonl without the turn clock: one snapshot this often */
@@ -990,22 +989,9 @@ export class Population implements SpeechSink {
    * and recorded in interventions.jsonl as kind "alert" (flag "run").
    */
   private cutAlert(subject: string, text: string, status: unknown) {
-    const dir = path.join(this.cfg.logDir, "research", "monitor-outbox");
-    const m = { subject: `[${this.cfg.runId}] ${subject}`, text: `${text}\n\n${JSON.stringify(status, null, 1)}\n` };
-    let chain: { send(m: { subject: string; text: string }): Promise<{ via: string; errors: string[] }> };
-    try {
-      chain = mailChain(monitorSettings(process.env), dir);
-    } catch (e) {
-      console.error("alert transports misconfigured; writing the outbox only", e);
-      chain = { send: async (x) => (await new FileMailer(dir).send(x), { via: "file", errors: [String((e as Error)?.message ?? e)] }) };
-    }
-    void chain.send(m)
-      .then((r) => this.intervention({ kind: "alert", flag: "run", recipient: "owner", via: r.via, detail: subject, ...(r.errors.length ? { errors: r.errors } : {}) }))
-      .catch((e) => {
-        console.error("alert send failed", e);
-        this.intervention({ kind: "alert-failed", flag: "run", detail: subject, error: String((e as Error)?.message ?? e) });
-      });
+    void runAlert(this.cfg.logDir, this.cfg.runId, subject, text, status);
   }
+
 
 
   /** one minimal call to see whether the provider is back (the outcome updates the shared health) */

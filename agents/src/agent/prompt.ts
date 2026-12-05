@@ -83,7 +83,7 @@ export function thinkFoodLine(t: ThinkPromptOptions): string {
 
 /** The "think" line of the action list. */
 export function thinkActionLine(t: ThinkPromptOptions): string {
-  return `{"type":"think"}  spend this turn thinking. Your body stands still for ${plural(t.turns, "turn")} while the world goes on around you, and you can think far longer than usual. Urgent things pull you out at once (${thinkUrgentList(t)}); then on your next turn you see how far you had got. It is good to end it by setting a goal and/or remembering something for later. ${thinkFoodLine(t)}. At most once every ${plural(t.cooldownTurns, "turn")}, and not when your food is at a quarter or less, you are wounded or sick, your baby needs you, or it is not safe`;
+  return `{"type":"think"}  spend this turn thinking. Your body stands still for ${plural(t.turns, "turn")} while the world goes on around you, and you can think far longer than usual. Urgent things pull you out at once (${thinkUrgentList(t)}); then on your next turn you see how far you had got, if you had got anywhere. It is good to end it by setting a goal and/or remembering something for later. ${thinkFoodLine(t)}. At most once every ${plural(t.cooldownTurns, "turn")}, and not when your food is at a quarter or less, you are wounded or sick, your baby needs you, or it is not safe`;
 }
 
 /** The end of the thinking call's user message (after the observation). */
@@ -107,7 +107,7 @@ export const THINK_TEXT = {
   /** an interrupt with a partial thought: the last complete sentences of it, in the agent's own words */
   interruptedPartial: (n: number, reason: string, excerpt: string) => `interrupted after ${plural(n, "turn")}: ${reason}; you had got this far: "${excerpt}"`,
   /** the recent-thoughts entry for an interrupted thought */
-  interruptedThought: (reason: string, excerpt: string) => `(my thinking was interrupted: ${reason}) ${excerpt}`,
+  interruptedThought: (reason: string, excerpt: string) => `(my thinking was interrupted: ${reason}; see the think line) ${excerpt}`,
   /** an interrupt after the reply had come back: it is applied, and this says the turn was cut short */
   cutShort: (n: number, reason: string) => `you thought for ${plural(n, "turn")}, cut short: ${reason}`,
   noCome: "your thoughts did not come together; nothing was kept",

@@ -10,7 +10,7 @@ import { PEOPLE_RADIUS, type Config } from "../config.ts";
 import type { EventLog } from "../events.ts";
 import type { AgentView } from "../api-types.ts";
 import { Llm, LlmDeadlineError, llmLogFields, type ChatMessage, type ChatOptions, type LlmResult } from "./llm.ts";
-import { ThinkCooldown, thinkCooldownPath, readThinkReply, thoughtExcerpt, THINK_PARTIAL_MIN_TOKENS, type ThinkGate, type ThinkOutcome } from "./thinkturn.ts";
+import { ThinkCooldown, thinkCooldownPath, readThinkReply, thoughtExcerpt, THINK_PARTIAL_MIN_TOKENS, THINK_POINTER_CHARS, type ThinkGate, type ThinkOutcome } from "./thinkturn.ts";
 import { isLostModelError, type LifeRoute, type LifeRouteHandle } from "./router.ts";
 import { YearMemory, summaryMaxTokens, yearLinesPath, YEAR_LINE_REPLY_TOKENS, type YearLine } from "./memory.ts";
 import { KEPT_MAX, KeptMemory, keptMemoryPath } from "./kept.ts";
@@ -250,6 +250,9 @@ export function summaryCallOptions(cfg: Parameters<typeof capOptions>[0] & Pick<
  * attempt timeout is the deadline), a 5xx or network error is retried within it; a 400 is a failure (noFallback: the
  * budget is never stripped); isolated: never touches the shared provider health.
  */
+/** a life summary's (year line's) deadline and attempt timeout: it thinks (LLM_REASONING_MAX_TOKENS) and is not on a turn's path */
+export const SUMMARY_DEADLINE_MS = 120_000;
+
 export function thinkRequestOptions(cfg: Pick<Config, "llmReasoningStyle" | "thinkTokens" | "thinkAnswerTokens" | "llmThinkCutIdleMs" | "thinkDeadlineMs">): ChatOptions {
   const extra = cfg.llmReasoningStyle === "vllm"
     ? { chat_template_kwargs: { enable_thinking: true }, thinking_token_budget: cfg.thinkTokens }
@@ -412,7 +415,10 @@ export class Agent implements TurnAgent<TurnPlan> {
         // the life's own model (its adapter in the mixed arm); never another model while it isn't ready
         const route = this.route ? this.route.route() : null;
         if (this.route && !route) return Promise.reject(new Error("adapter not ready"));
-        return this.lifeLlm(route, this.callDeadline()).chat(messages, summaryCallOptions(this.cfg, years));
+        // a life summary runs beside play (never awaited by a turn) and thinks for up to LLM_REASONING_MAX_TOKENS: it keeps
+        // a deadline and attempt timeout of its own (SUMMARY_DEADLINE_MS), not the ordinary decision's
+        const ms = Math.max(this.cfg.llmCallDeadlineMs ?? 0, SUMMARY_DEADLINE_MS);
+        return this.lifeLlm(route, Date.now() + ms).chat(messages, { ...summaryCallOptions(this.cfg, years), attemptTimeoutMs: ms });
       },
       onDone: (r) =>
         this.log.write("llm.jsonl", {
@@ -1404,7 +1410,8 @@ export class Agent implements TurnAgent<TurnPlan> {
     }
     const partial = job.partial || job.result?.reasoningText || "";
     const tokens = job.partialTokens || Math.round(partial.trim().length / 4);
-    const excerpt = tokens >= THINK_PARTIAL_MIN_TOKENS ? thoughtExcerpt(partial) : "";
+    // the same cleaning as an ordinary thought (control characters, whitespace), then the excerpt
+    const excerpt = tokens >= THINK_PARTIAL_MIN_TOKENS ? thoughtExcerpt(cleanText(partial, partial.length + 1)) : "";
     if (!excerpt) {
       const text = THINK_TEXT.interrupted(n, reason);
       this.record("think", text);
@@ -1412,7 +1419,8 @@ export class Agent implements TurnAgent<TurnPlan> {
     }
     const text = THINK_TEXT.interruptedPartial(n, reason, excerpt);
     this.record("think", text);
-    this.applyThought(THINK_TEXT.interruptedThought(reason, excerpt), at);
+    // the recent-thoughts entry is a short pointer (its last 200 characters), not the same excerpt twice in one observation
+    this.applyThought(THINK_TEXT.interruptedThought(reason, thoughtExcerpt(excerpt, THINK_POINTER_CHARS)), at);
     this.endThinking(job, "interrupted-kept", text, { interruptedBy: reason, partialThought: partial, partialTokens: tokens, excerpt });
   }
 

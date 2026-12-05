@@ -93,7 +93,8 @@ test("the thinking reply: goal, thought, remember capped, actions noticed; setti
   assert.deepEqual(thinkTurnProblems({ ...thinkCfg, foodBonusS: 18, turnDecideTimeoutMs: 120_000 }), []);
   assert.match(thinkTurnProblems({ ...thinkCfg, turnClock: false }).join(), /needs TURN_CLOCK=1/);
   assert.match(thinkTurnProblems({ ...thinkCfg, foodBonusS: 0 }).join(), /food statement would be false/);
-  assert.match(thinkTurnProblems({ ...thinkCfg, thinkDeadlineMs: 200_000, turnDecideTimeoutMs: 120_000 }).join(), /THINK_DEADLINE_S/);
+  assert.deepEqual(thinkTurnProblems({ ...thinkCfg, foodBonusS: 18, thinkDeadlineMs: 120_000, turnDecideTimeoutMs: 30_000 }), [], "a thought's deadline may exceed the ordinary decide timeout");
+  assert.match(thinkTurnProblems({ ...thinkCfg, thinkDeadlineMs: 400_000, turnDecideTimeoutMs: 30_000 }).join(), /THINK_DEADLINE_S \(400\) exceeds 300/);
 });
 
 test("ThinkGate: no cap by default; with a cap, a thinker past it is refused (counted), never queued", () => {
@@ -385,7 +386,11 @@ test("the distress monitor reads a thinking turn's reply like a decision (its th
   assert.equal(it?.kind, "turn");
   const t = (it as { turn: { thought: string; reasoning: string; actions: string[]; thinking?: boolean } }).turn;
   assert.deepEqual([t.thought, t.reasoning, t.actions, t.thinking], ["I feel lost", "long thought", ["think"], true]);
-  assert.equal(parseLlmLine({ t: 1, kind: "think", agentId: "a1", outcome: "interrupted" }, "r"), null, "no reply: nothing to read");
+  assert.equal(parseLlmLine({ t: 1, kind: "think", agentId: "a1", outcome: "interrupted" }, "r"), null, "no reply and no partial thought: nothing to read");
+  // an interrupted thought kept for the agent: read as reasoning (not a parsed reply), counted as the action think
+  const p = parseLlmLine({ t: 2, kind: "think", agentId: "a1", playerId: 4, observation: "== YOU ==\n#4 LUNA", outcome: "interrupted-kept", partialThought: "I am so tired of this. Nobody helps." }, "r");
+  const pt = (p as { turn: { parsed: boolean; reasoning: string; actions: string[]; thinking?: boolean } }).turn;
+  assert.deepEqual([pt.parsed, pt.reasoning, pt.actions, pt.thinking], [false, "I am so tired of this. Nobody helps.", ["think"], true]);
 });
 
 test("think-replay: a recorded prompt gets exactly the line THINK_TURN=1 adds; conditions and repetition", async () => {
@@ -738,7 +743,9 @@ test("an interrupted thought is kept: its last complete sentences (about 500 cha
   assert.ok(ex.length <= 500 && ex.length > 300, `about 500 characters (${ex.length})`);
   assert.match(ex, /^The pond is east/, "starts at a sentence boundary");
   assert.match(ex, /in daylight\.$/, "the unfinished last sentence is dropped");
-  assert.match(obs, /"\(my thinking was interrupted: a wolf is 4 tiles away to the east, at \(4, 0\)\) The pond is east/, "in the recent thoughts too");
+  const pointer = /"\(my thinking was interrupted: a wolf is 4 tiles away to the east, at \(4, 0\); see the think line\) ([^"]*)"/.exec(obs);
+  assert.ok(pointer, "a short pointer in the recent thoughts");
+  assert.ok(pointer![1].length <= 200 && ex.endsWith(pointer![1]), "its last sentences, up to 200 characters, not the excerpt twice");
   const line = R.lines.find((l) => l.kind === "think")!;
   assert.equal(line.outcome, "interrupted-kept");
   assert.equal(line.partialThought, long, "the whole partial thought in the record");

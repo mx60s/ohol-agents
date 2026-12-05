@@ -82,10 +82,12 @@ export function parseLlmLine(d: Record<string, unknown>, runId: string): LogItem
   // a thinking turn's reply (kind "think", agent/thinkturn.ts) is read like a decision: its thought and reasoning are
   // monitored as any other; it counts as the action "think" (a deliberate choice, not inactivity)
   const thinking = d.kind === "think";
-  if ((d.kind != null && !thinking) || typeof d.observation !== "string" || typeof d.reply !== "string") return null;
+  // an interrupted thinking turn has no reply, but its partial thought (shown to the agent) is read as reasoning
+  const partial = thinking && typeof d.reply !== "string" && typeof d.partialThought === "string" && d.partialThought.trim() ? d.partialThought : null;
+  if ((d.kind != null && !thinking) || typeof d.observation !== "string" || (typeof d.reply !== "string" && partial == null)) return null;
   let reply: Record<string, unknown> | null = null;
   try {
-    const j = JSON.parse(d.reply.replace(/^```(?:json)?\s*|\s*```\s*$/g, ""));
+    const j = partial != null ? null : JSON.parse(String(d.reply).replace(/^```(?:json)?\s*|\s*```\s*$/g, ""));
     if (j && typeof j === "object" && !Array.isArray(j)) reply = j;
   } catch {
     reply = null;
@@ -106,7 +108,7 @@ export function parseLlmLine(d: Record<string, unknown>, runId: string): LogItem
       thought: str(reply?.thought).trim(),
       say: str(reply?.say).trim(),
       actions: acts,
-      reasoning: str(d.reasoning),
+      reasoning: partial ?? str(d.reasoning),
       prevResult: prevResultOf(d.observation),
       thingsInView: thingsInView(d.observation),
       ...(thinking ? { thinking: true } : {}),

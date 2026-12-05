@@ -53,6 +53,10 @@ export interface ThinkCounts {
 export const THINK_PARTIAL_MIN_TOKENS = 20;
 /** the excerpt of an interrupted thought shown on the next turn: about this many characters */
 export const THINK_PARTIAL_CHARS = 500;
+/** THINK_DEADLINE_S at most this: the world waits up to it at a thinker's return round */
+export const THINK_DEADLINE_MAX_MS = 300_000;
+/** ... and in the recent thoughts, where it would otherwise appear twice: its last sentences up to about this many */
+export const THINK_POINTER_CHARS = 200;
 
 /**
  * The last complete sentences of a partial thought, up to about `max` characters, starting at a sentence boundary: the
@@ -210,8 +214,10 @@ export function thinkTurnProblems(c: ThinkCfg): string[] {
   // the prompt says thinking costs less than one food pip: the fastest drain is 4 game s + the per-life bonus per pip
   const pip = 4 + (c.foodBonusS ?? 18);
   if (gameS >= pip) out.push(`THINK_TURNS x TURN_GAME_S (${gameS} game s) is not less than the fastest food drain per pip (${pip} game s): the prompt's food statement would be false`);
-  if (c.turnClock && (c.thinkDeadlineMs ?? 0) > (c.turnDecideTimeoutMs ?? Infinity))
-    out.push(`THINK_DEADLINE_S (${(c.thinkDeadlineMs ?? 0) / 1000}) exceeds TURN_DECIDE_TIMEOUT_S (${(c.turnDecideTimeoutMs ?? 0) / 1000}): the wait at the return round must stay within one decide phase`);
+  // the return round's wait (before the decide phase, for an unfinished thinking call) is bounded by THINK_DEADLINE_S
+  // itself, not by TURN_DECIDE_TIMEOUT_S (ordinary replies take seconds; a thought up to the deadline): at most 5 minutes
+  if (c.turnClock && (c.thinkDeadlineMs ?? 0) > THINK_DEADLINE_MAX_MS)
+    out.push(`THINK_DEADLINE_S (${(c.thinkDeadlineMs ?? 0) / 1000}) exceeds ${THINK_DEADLINE_MAX_MS / 1000}: the world would wait that long at a thinker's return round`);
   if (!c.thinkModel) out.push("THINK_MODEL is empty (use \"route\" for the life's own model)");
   return out;
 }
