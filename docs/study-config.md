@@ -217,7 +217,7 @@ resume check and `mode-probe.ts`, and refuses the start when any check fails; it
    of the numbers sent, the serving tests the arithmetic.
 
 **Isolation audit.** The pods run `serve.sh AUDIT=1` (`~/ohol-traits/serving/SERVING.md`): before every vLLM start for
-play the pod starts vLLM with `VLLM_BATCH_INVARIANT=1` on port 8001 (never the play port, so no live call reaches it and
+play the pod starts vLLM with `VLLM_BATCH_INVARIANT=1` on port 8003 (never the play port, not exposed by the pod proxy, so no live call reaches it and
 the play port is down meanwhile) and runs `scripts/isolation_audit.py`, up to 3 attempts, each on a fresh start, the procedure the
 dense path's validation used (`decode_bi.py`, `isolation_controls.py`): seven probe agents with distinct genomes (one
 with O_low) and one base request, distinct prompts, greedy 64 tokens, each alone and all eight together, two rounds;
