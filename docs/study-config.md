@@ -213,9 +213,11 @@ held), then checks the reply's spec, hashes and weights; the life record keeps t
 the spec's version and hash and its poles' B hashes (docs/data-format.md "adapters.jsonl"). A paused run (provider
 outage, cut pause, or the owner's pause) resumes only once every pod reports the pinned identity again, and after
 `reverify` has registered again any open life the pod no longer lists; otherwise it stays paused with an alert and
-`POST /api/resume` checks again. A call that gets 404 for a life's model (the pod lost its registry, e.g. a pod
-restart with the agent directory on container disk) makes the router register that life again; its next calls are
-held until then.
+`POST /api/resume` checks again. The pod keeps its registry on the persistent volume (`serve.sh` agent directory
+`/workspace/agents/<pod id>`), so a pod stop/start keeps every registration. A call that gets 404 for a life's model
+(a registry lost anyway, or kept entries the restarted server no longer serves because its pole files or spec changed)
+makes the router register that life again (the mixer rebuilds a stale entry after a 409); its next calls are held until
+then. The pod runs `MODE=dense SET=raw` with no `BASE_ADAPTERS` (serve.sh's defaults).
 
 **The zero rule.** Only an exactly all-zero genome (every trait value 0) plays the base model without asking the
 mixer; any non-zero value, however small, goes through the mixer. With no base adapters (checked at launch and on
