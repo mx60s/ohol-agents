@@ -285,7 +285,12 @@ It can't start (the observation says why in one line, "not now: ...", and the hi
 dying; food at a quarter or less; not safe (an urgent event in the observation the decision was made from, or since,
 or a dangerous animal within `DANGER_ALERT_TILES`); its own baby, not in its arms, cried in the last 3 rounds ("your
 baby needs you"); or within `THINK_COOLDOWN_TURNS` rounds of its last one (counted in game time, so it survives a
-restart). Once it thinks, every urgent event ends it at once (the call is aborted, nothing kept), except its own baby
+restart). Once it thinks, every urgent event ends it at once (the call is aborted; the reasoning streamed so far is kept, with no extra model call: on the next turn the think line says `interrupted
+after N turns: <why>; you had got this far: "<excerpt>"` and the recent thoughts get `(my thinking was interrupted:
+<why>) <excerpt>`, the excerpt being the last complete sentences of the partial thought, up to about 500 characters,
+starting at a sentence boundary (`thoughtExcerpt`); under about 20 tokens of thought only `interrupted after N turns:
+<why>` is said; a reply that had already come back is applied (goal, remember, thought) and the line says `you thought
+for N turns, cut short: <why>`), except its own baby
 crying in its arms (holding nurses it); because nothing urgent may be around when it starts, there is no exemption for
 repeats. `THINK_MAX_CONCURRENT` 0 = no cap: each agent either decides or thinks, so there are never more streams than
 agents. Thinking calls never touch the shared provider health (no backoff, no outage clock, no hold, not in the cut

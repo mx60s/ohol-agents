@@ -441,7 +441,7 @@ export class Llm {
           }
           throw new LlmHttpError(res.status, errorMessage(errText), retryAfterMs(res.headers.get("retry-after")));
         }
-        const { j, ttftMs, stopped } = stream ? await readStream(res, t0, opts.onReasoning, () => ctl.abort(), opts.streamIdleMs) : { j: (await res.json()) as any, ttftMs: null, stopped: false };
+        const { j, ttftMs, stopped } = stream ? await readStream(res, t0, opts.onReasoning, () => ctl.abort(), opts.streamIdleMs, opts.onProgress) : { j: (await res.json()) as any, ttftMs: null, stopped: false };
         const message = j.choices?.[0]?.message;
         const text: string = message?.content ?? "";
         const u = j.usage ?? {};
@@ -543,6 +543,7 @@ export async function readStream(
   onReasoning?: (reasoning: string, completionTokens: number) => boolean,
   abort?: () => void,
   idleMs?: number,
+  onProgress?: (reasoning: string, completionTokens: number) => void,
 ): Promise<{ j: any; ttftMs: number | null; stopped: boolean }> {
   let stopped = false;
   // idleMs: after the first chunk, a gap longer than this aborts the read (a stalled proxy); the wait for the
@@ -595,6 +596,7 @@ export async function readStream(
     if (Array.isArray(d.reasoning_details)) details.push(...d.reasoning_details);
     if (ch.finish_reason) j.choices[0].finish_reason = ch.finish_reason;
     if (typeof d.content === "string" && d.content) contentSeen = true;
+    if (onProgress && typeof d.reasoning === "string" && d.reasoning) onProgress(reasoning, Number(c.usage?.completion_tokens) || 0);
     if (onReasoning && !contentSeen && !ch.finish_reason && typeof d.reasoning === "string" && d.reasoning) {
       const toks = Number(c.usage?.completion_tokens) || 0;
       if (onReasoning(reasoning, toks)) stopped = true;
@@ -653,6 +655,9 @@ export interface ChatOptions {
    * return what came (stoppedByClient). The thinking cut (thinkcut.ts).
    */
   onReasoning?: (reasoning: string, completionTokens: number) => boolean;
+  /** streamed calls: told the reasoning text received so far after every reasoning chunk (the request is unchanged;
+   * completionTokens is 0 when the server sends no running usage). A thinking turn keeps it in case it is interrupted */
+  onProgress?: (reasoning: string, completionTokens: number) => void;
   /** the caller's abort: the request is cancelled (vLLM frees the sequence) and LlmAbortedError thrown; never a health failure */
   signal?: AbortSignal;
   /** this call's attempt timeout (ms) instead of the client's LLM_ATTEMPT_TIMEOUT_S */

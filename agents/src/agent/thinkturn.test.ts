@@ -144,7 +144,7 @@ test("a held baby's cry is urgent but doesn't end a thinking turn; an unheld one
 
 // --- the turn itself, under the turn clock
 
-type Step = string | { delayMs?: number; text: string; hang?: boolean };
+type Step = string | { delayMs?: number; text: string; hang?: boolean; partial?: string; partialTokens?: number };
 
 interface Rig {
   coord: TurnCoordinator;
@@ -192,7 +192,10 @@ function rig(n: number, decisions: Step[][], thinks: Step[][], over: Record<stri
         if (o.isolated) {
           const ac = o.signal!;
           R.thinkCalls.push({ agent: id, turn: coord.n, user: String(m[m.length - 1].content), opts: o, aborted: () => ac.aborted });
-          return run(thinks[i].shift() ?? '{"thought":"..."}', o.signal);
+          const step = thinks[i].shift() ?? '{"thought":"..."}';
+          // a streamed thought: the reasoning received so far, as the client's onProgress sees it
+          if (typeof step !== "string" && step.partial) o.onProgress?.(step.partial, step.partialTokens ?? 0);
+          return run(step, o.signal);
         }
         R.calls.push({ agent: id, turn: coord.n, obs: String(m[m.length - 1].content), at: Date.now(), messages: m, opts: o });
         return run(decisions[i].shift() ?? '{"action":{"type":"wait","turns":1}}');
@@ -275,7 +278,7 @@ test("past THINK_DEADLINE_S the call is dropped at the return round: nothing kep
   assert.equal(R.agents[0].goal, null);
 });
 
-test("an urgent event ends the thinking at once: call aborted, nothing kept, back at the next decide phase", async () => {
+test("an urgent event ends the thinking at once: call aborted, back at the next decide phase; with nothing thought yet only the interrupt is said", async () => {
   const R = rig(1, [[THINK, '{"action":{"type":"jump"}}']], [[{ hang: true, text: "" }]]);
   R.coord.start();
   const end = Date.now() + 5000;
@@ -291,7 +294,8 @@ test("an urgent event ends the thinking at once: call aborted, nothing kept, bac
   while (R.calls.length < 2 && Date.now() < end) await sleep(5);
   await R.coord.stop();
   assert.ok(R.calls[1].turn <= 3, `back at round ${R.calls[1].turn}`);
-  assert.match(R.calls[1].obs, /think -> interrupted after 1 turn: a wolf is 3 tiles away[^\n]*nothing from it is kept/);
+  assert.match(R.calls[1].obs, /think -> interrupted after 1 turn: a wolf is 3 tiles away to the east, at \(3, 0\)\n/);
+  assert.equal(R.thinkCalls.length, 1, "no extra model call");
   assert.match(R.calls[1].obs, /== JUST HAPPENED ==[\s\S]*a wolf is 3 tiles away/);
   assert.equal(R.lines.find((l) => l.kind === "think")!.outcome, "interrupted");
 });
@@ -441,7 +445,7 @@ test("held turns (no act window) don't count: the thinker stands through 3 act w
   assert.deepEqual([line.roundsOut, line.heldRounds], [3, 2]);
 });
 
-test("a reply that came back early is not applied before the return: an urgent event in the last act window still discards it", async () => {
+test("a reply that came back early is not applied before the return; an urgent event in the last act window applies it, cut short", async () => {
   const R = rig(1, [[THINK, '{"action":{"type":"jump"}}']], [['{"thought":"ok","goal":"never set"}']]);
   R.coord.start();
   const end = Date.now() + 5000;
@@ -451,9 +455,9 @@ test("a reply that came back early is not applied before the return: an urgent e
   R.agents[0].noteSalient({ reason: "you caught Yellow Fever", urgent: true, t: Date.now() });
   while (R.calls.length < 2 && Date.now() < end) await sleep(5);
   await R.coord.stop();
-  assert.equal(R.lines.find((l) => l.kind === "think")!.outcome, "interrupted");
-  assert.equal(R.agents[0].goal, null);
-  assert.match(R.calls[1].obs, /think -> interrupted after 3 turns: you caught Yellow Fever/);
+  assert.equal(R.lines.find((l) => l.kind === "think")!.outcome, "interrupted-kept");
+  assert.equal(R.agents[0].goal, "never set");
+  assert.match(R.calls[1].obs, /think -> you thought for 3 turns, cut short: you caught Yellow Fever; goal set: "never set"/);
 });
 
 test("an urgent event during the return wait ends it at once; the decide phase goes on", async () => {
@@ -714,4 +718,59 @@ test("a mixed life: its ordinary turns (thinking off) and its thinking call both
     assert.deepEqual(c.opts.route, route, "ordinary turns on the same route");
     assert.deepEqual(c.opts.extra?.chat_template_kwargs, { enable_thinking: false }, "ordinary turns without thinking");
   }
+});
+
+test("an interrupted thought is kept: its last complete sentences (about 500 characters) in the think line and the recent thoughts, the whole of it in the record; no extra call", async () => {
+  const long = "First I should look for water. " + "The pond is east of the camp and the path is safe in daylight. ".repeat(9) + "Then I will gather reeds and make a basket so that I can carry ber";
+  const R = rig(1, [[THINK, '{"action":{"type":"jump"}}']], [[{ hang: true, text: "", partial: long, partialTokens: 180 }]]);
+  R.coord.start();
+  const end = Date.now() + 5000;
+  while (!R.thinkCalls.length && Date.now() < end) await sleep(5);
+  await sleep(20);
+  R.agents[0].noteSalient({ reason: "a wolf is 4 tiles away to the east, at (4, 0)", urgent: true, t: Date.now() });
+  while (R.calls.length < 2 && Date.now() < end) await sleep(5);
+  await R.coord.stop();
+  assert.equal(R.thinkCalls.length, 1, "no extra model call");
+  const obs = R.calls[1].obs;
+  const m = /think -> interrupted after 1 turn: a wolf is 4 tiles away to the east, at \(4, 0\); you had got this far: "([^"]*)"/.exec(obs);
+  assert.ok(m, obs);
+  const ex = m![1];
+  assert.ok(ex.length <= 500 && ex.length > 300, `about 500 characters (${ex.length})`);
+  assert.match(ex, /^The pond is east/, "starts at a sentence boundary");
+  assert.match(ex, /in daylight\.$/, "the unfinished last sentence is dropped");
+  assert.match(obs, /"\(my thinking was interrupted: a wolf is 4 tiles away to the east, at \(4, 0\)\) The pond is east/, "in the recent thoughts too");
+  const line = R.lines.find((l) => l.kind === "think")!;
+  assert.equal(line.outcome, "interrupted-kept");
+  assert.equal(line.partialThought, long, "the whole partial thought in the record");
+  assert.equal(line.partialTokens, 180);
+  assert.equal(R.gate.counts()["interrupted-kept"], 1);
+});
+
+test("an interrupted thought under 20 tokens: only the interrupt is said", async () => {
+  const R = rig(1, [[THINK, '{"action":{"type":"jump"}}']], [[{ hang: true, text: "", partial: "Okay, so I", partialTokens: 4 }]]);
+  R.coord.start();
+  const end = Date.now() + 5000;
+  while (!R.thinkCalls.length && Date.now() < end) await sleep(5);
+  await sleep(20);
+  R.agents[0].noteSalient({ reason: "you are starving", urgent: true, t: Date.now() });
+  while (R.calls.length < 2 && Date.now() < end) await sleep(5);
+  await R.coord.stop();
+  assert.match(R.calls[1].obs, /think -> interrupted after 1 turn: you are starving\n/);
+  assert.doesNotMatch(R.calls[1].obs, /you had got this far|my thinking was interrupted/);
+  assert.equal(R.lines.find((l) => l.kind === "think")!.outcome, "interrupted");
+});
+
+test("thoughtExcerpt: the last complete sentences from a sentence boundary, about 500 characters", async () => {
+  const { thoughtExcerpt } = await import("./thinkturn.ts");
+  assert.equal(thoughtExcerpt("I see a bush. It has berries. So I"), "I see a bush. It has berries.");
+  assert.equal(thoughtExcerpt("no sentence end at all yet"), "no sentence end at all yet");
+  assert.equal(thoughtExcerpt("<think>\nOkay.   Let me   think.</think>"), "Okay. Let me think.");
+  const one = "word ".repeat(200).trim() + ".";
+  const e = thoughtExcerpt(one, 100);
+  assert.ok(e.startsWith("...") && e.length <= 103 && e.endsWith("word."));
+  const many = Array.from({ length: 30 }, (_, i) => `Sentence number ${i} is here.`).join(" ");
+  const e2 = thoughtExcerpt(many, 120);
+  assert.match(e2, /^Sentence number \d+ is here\./);
+  assert.match(e2, /Sentence number 29 is here\.$/);
+  assert.ok(e2.length <= 120);
 });

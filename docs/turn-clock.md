@@ -180,8 +180,14 @@ time-scale.patch); local check: `server/tools/turn-clock-test.sh` (use a fresh r
   observation or since, a dangerous animal within `DANGER_ALERT_TILES`, its own unheld baby crying in the last 3
   rounds; also wounded, sick, hungry or on cooldown: docs/study-config.md). Once started, every urgent salient event
   (`Salient.urgent`, except its own baby crying in its arms: holding nurses it), until the reply is applied, aborts the
-  call at once (vLLM frees the sequence when the connection closes), nothing is kept, and the agent decides at the next
-  decide phase with the event under JUST HAPPENED. A dangerous animal within the radius alerts a thinker every time
+  call at once (vLLM frees the sequence when the connection closes) and the agent decides at the next decide phase with
+  the event under JUST HAPPENED. the reasoning streamed so far is kept, with no extra model call: on the next turn the think line says `interrupted
+  after N turns: <why>; you had got this far: "<excerpt>"` and the recent thoughts get `(my thinking was interrupted:
+  <why>) <excerpt>`, the excerpt being the last complete sentences of the partial thought, up to about 500 characters,
+  starting at a sentence boundary (`thoughtExcerpt`); under about 20 tokens of thought only `interrupted after N turns:
+  <why>` is said; a reply that had already come back is applied (goal, remember, thought) and the line says `you thought
+  for N turns, cut short: <why>`. The kind "think" record keeps the partial thought in full (outcome
+  `interrupted-kept`). A dangerous animal within the radius alerts a thinker every time
   (no cooldown, no repeat rule: it can't have been there at the start). Death, a dropped connection or a new life drops it. The calls are `isolated` (`ChatOptions.isolated` in
   `agent/llm.ts`): they never claim the probe slot or report success or failure to `LlmHealth`, so they cannot start a
   backoff, the outage clock, a held turn or the outage pause, nor hide a failing pod; a caller abort

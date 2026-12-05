@@ -10,7 +10,7 @@ import { PEOPLE_RADIUS, type Config } from "../config.ts";
 import type { EventLog } from "../events.ts";
 import type { AgentView } from "../api-types.ts";
 import { Llm, LlmDeadlineError, llmLogFields, type ChatMessage, type ChatOptions, type LlmResult } from "./llm.ts";
-import { ThinkCooldown, thinkCooldownPath, readThinkReply, type ThinkGate, type ThinkOutcome } from "./thinkturn.ts";
+import { ThinkCooldown, thinkCooldownPath, readThinkReply, thoughtExcerpt, THINK_PARTIAL_MIN_TOKENS, type ThinkGate, type ThinkOutcome } from "./thinkturn.ts";
 import { isLostModelError, type LifeRoute, type LifeRouteHandle } from "./router.ts";
 import { YearMemory, summaryMaxTokens, yearLinesPath, YEAR_LINE_REPLY_TOKENS, type YearLine } from "./memory.ts";
 import { KEPT_MAX, KeptMemory, keptMemoryPath } from "./kept.ts";
@@ -142,6 +142,9 @@ interface ThinkJob {
   promise: Promise<void>;
   result?: LlmResult;
   error?: unknown;
+  /** the reasoning received so far (streamed) and its token count (0 when the server sends no running count) */
+  partial: string;
+  partialTokens: number;
   /** the call settled */
   done: boolean;
   /** recorded and released (kept, interrupted, dropped, ...) */
@@ -1258,7 +1261,7 @@ export class Agent implements TurnAgent<TurnPlan> {
       life: this.lifeSeq, playerId: me.id, startRound: turns.n?.() ?? 0, startActs: turns.acts?.() ?? 0, startHeld: turns.heldTurns?.() ?? 0,
       observation, obsWorldT: w.now(), route,
       abort: new AbortController(), release: slot.release, callStartedAt: now, deadline: now + this.cfg.thinkDeadlineMs,
-      promise: Promise.resolve(), done: false, ended: false,
+      promise: Promise.resolve(), done: false, ended: false, partial: "", partialTokens: 0,
     };
     const model = this.cfg.thinkModel;
     const routeOpt = route ? { route: model === "route" ? route : { model, baseUrl: route.baseUrl, pod: route.pod ?? null } } : model !== "route" ? { model } : {};
@@ -1266,7 +1269,14 @@ export class Agent implements TurnAgent<TurnPlan> {
     // network error is retried within the deadline; a 400 is a failure (noFallback: the budget is never stripped);
     // isolated: never touches the shared provider health
     job.promise = this.llm
-      .chat(messages, { ...thinkRequestOptions(this.cfg), deadline: job.deadline, signal: job.abort.signal, ...routeOpt })
+      .chat(messages, {
+        ...thinkRequestOptions(this.cfg), deadline: job.deadline, signal: job.abort.signal, ...routeOpt,
+        // kept in case an urgent event interrupts it (interruptThinking)
+        onProgress: (r, toks) => {
+          job.partial = r;
+          job.partialTokens = toks;
+        },
+      })
       .then((r) => void (job.result = r), (e) => {
         job.error = e;
         this.noteLostRoute(e, route);
@@ -1362,14 +1372,48 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.endThinking(job, "kept", text, { returnWaitMs, set: { thought: r.thought, goal: goalSet ? this.goal : null, remember: r.remember }, notDone: r.notDone });
   }
 
-  /** An urgent event while thinking: the call is aborted (its GPU work freed), nothing is kept; back at the next decide phase. */
+  /**
+   * An urgent event while thinking: the call is aborted (its GPU work freed), no other call is made, and the agent is back
+   * at the next decide phase. What it had thought is kept: a reply that had already come back is applied (goal,
+   * remember, thought) and said to be cut short; otherwise the reasoning received so far is shown on its next turn, in the
+   * think line and in its recent thoughts, as the last complete sentences up to about THINK_PARTIAL_CHARS (thoughtExcerpt),
+   * with the reason it was interrupted. Under THINK_PARTIAL_MIN_TOKENS of thought only the interrupt is said. The kind
+   * "think" record carries the partial thought in full (outcome "interrupted-kept").
+   */
   private interruptThinking(job: ThinkJob, reason: string) {
     if (job.ended) return;
     job.abort.abort();
     const n = Math.max(1, Math.min(thinkPromptOptions(this.cfg)?.turns ?? 1, this.thinkActsOut(job)));
-    const text = THINK_TEXT.interrupted(n, reason);
+    const at = job.obsWorldT;
+    // the call had already come back: apply its reply as on a normal return, cut short
+    if (job.done && job.result) {
+      const r = readThinkReply(job.result.text, this.cfg.thinkRememberMax);
+      if (r.ok) {
+        const goalSet = this.applyGoal(r.goal ?? "", this.world?.now() ?? Date.now());
+        const parts = [THINK_TEXT.cutShort(n, reason)];
+        if (goalSet) parts.push(`goal set: "${this.goal}"`);
+        if (r.remember.length) parts.push(`you chose to remember ${r.remember.length === 1 ? "1 thing" : `${r.remember.length} things`}`);
+        if (r.rememberDropped) parts.push(THINK_TEXT.rememberCapped(this.cfg.thinkRememberMax, r.rememberDropped));
+        if (r.notDone.length) parts.push(THINK_TEXT.notDone(r.notDone));
+        const text = parts.join("; ");
+        this.record("think", text);
+        this.applyRemember({ texts: r.remember, unusable: r.rememberUnusable }, at);
+        this.applyThought(r.thought ?? "", at);
+        return this.endThinking(job, "interrupted-kept", text, { interruptedBy: reason, replyBack: true, set: { thought: r.thought, goal: goalSet ? this.goal : null, remember: r.remember }, notDone: r.notDone });
+      }
+    }
+    const partial = job.partial || job.result?.reasoningText || "";
+    const tokens = job.partialTokens || Math.round(partial.trim().length / 4);
+    const excerpt = tokens >= THINK_PARTIAL_MIN_TOKENS ? thoughtExcerpt(partial) : "";
+    if (!excerpt) {
+      const text = THINK_TEXT.interrupted(n, reason);
+      this.record("think", text);
+      return this.endThinking(job, "interrupted", text, { interruptedBy: reason, ...(partial ? { partialThought: partial, partialTokens: tokens } : {}) });
+    }
+    const text = THINK_TEXT.interruptedPartial(n, reason, excerpt);
     this.record("think", text);
-    this.endThinking(job, "interrupted", text, { interruptedBy: reason });
+    this.applyThought(THINK_TEXT.interruptedThought(reason, excerpt), at);
+    this.endThinking(job, "interrupted-kept", text, { interruptedBy: reason, partialThought: partial, partialTokens: tokens, excerpt });
   }
 
   /** The life ended (death, a dropped connection): the call is aborted; nothing reaches anyone. */

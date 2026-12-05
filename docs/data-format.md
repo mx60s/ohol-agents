@@ -124,7 +124,10 @@ back at, or the turn of the interrupt); `roundsOut`: act windows it stood still 
 interrupted, null when dropped); `heldRounds`: turns meanwhile whose act window was held (no game time; they don't
 count). `outcome`: `kept` (goal / remember / thought applied; `set: {thought, goal (null if unchanged), remember: [...]}`;
 `notDone`: `say`, `forget` or `actions` in the reply, reported to the agent as not done),
-`interrupted` (an urgent event, in `interruptedBy`; the call was aborted, nothing kept), `deadline` (no reply by
+`interrupted` (an urgent event, in `interruptedBy`; the call was aborted and almost nothing had been thought: nothing
+kept), `interrupted-kept` (an urgent event; what it had thought is kept: `partialThought` (the reasoning received so far,
+in full), `partialTokens`, `excerpt` (what the agent is shown); or, when the reply had already come back, `replyBack: true`
+and `set` as for `kept`), `deadline` (no reply by
 `THINK_DEADLINE_S` after the call began: dropped at the return), `unreadable` (no JSON), `error` (the call failed),
 `dropped` (death, a dropped connection or a new life; no history line). `returnWaitMs`: how long the coordinator waited
 for this unfinished call before the decide phase of the return turn (0 when it was back in time). `observation` is the thinking call's observation

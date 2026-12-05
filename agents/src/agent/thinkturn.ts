@@ -6,7 +6,9 @@
 // THINK_TURNS rounds after the round it started in, also when the call finished early, so every thinker loses the
 // same number of rounds; an unfinished call is waited for there until THINK_DEADLINE_S after it began, then dropped.
 // The reply carries only goal / remember / a short thought, applied as on an ordinary turn; no action is run.
-// An urgent salient event (salience.ts) ends it at once: the call is aborted and nothing is kept.
+// An urgent salient event (salience.ts) ends it at once: the call is aborted (no other call is made) and what it had
+// thought so far is shown on the next turn, as the last complete sentences of the streamed reasoning (thoughtExcerpt),
+// or the reply, if it had already come back, is applied and said to be cut short (agent.ts interruptThinking).
 //
 // This file: the per-world limit on concurrent thinkers (ThinkGate, also the counts for /api/state), the per-agent
 // cooldown kept across restarts (ThinkCooldown), the settings check (thinkTurnProblems) and reading the reply.
@@ -19,12 +21,14 @@ import { cleanText } from "../safety.ts";
 import { parseForget, parseReply, parseRemember } from "./reply.ts";
 
 /** How a thinking turn ended (llm.jsonl kind "think" outcome). */
-export type ThinkOutcome = "kept" | "interrupted" | "deadline" | "unreadable" | "error" | "dropped";
+/** interrupted-kept: an interrupt that kept something (the thought so far, or a reply that had already come back) */
+export type ThinkOutcome = "kept" | "interrupted" | "interrupted-kept" | "deadline" | "unreadable" | "error" | "dropped";
 
 export interface ThinkCounts {
   started: number;
   kept: number;
   interrupted: number;
+  "interrupted-kept": number;
   deadline: number;
   unreadable: number;
   error: number;
@@ -45,9 +49,35 @@ export interface ThinkCounts {
  * without one) a thinker past it is refused at once, never queued: a queue would keep agents standing longer than they
  * were told, depending on GPU load.
  */
+/** an interrupted thought this short (in tokens; ~4 characters a token when the server sends no count) is not shown */
+export const THINK_PARTIAL_MIN_TOKENS = 20;
+/** the excerpt of an interrupted thought shown on the next turn: about this many characters */
+export const THINK_PARTIAL_CHARS = 500;
+
+/**
+ * The last complete sentences of a partial thought, up to about `max` characters, starting at a sentence boundary: the
+ * unfinished last sentence is dropped (unless it is all there is), tags are stripped and whitespace collapsed. When even
+ * the last sentence is longer than `max`, its end is kept from a word boundary, starting with "...".
+ */
+export function thoughtExcerpt(text: string, max = THINK_PARTIAL_CHARS): string {
+  let t = text.replace(/<\/?think>/gi, " ").replace(/\s+/g, " ").trim();
+  if (!t) return "";
+  const ends = [...t.matchAll(/[.!?…]["')\]]?(?=\s|$)/g)].map((m) => m.index! + m[0].length);
+  if (ends.length) t = t.slice(0, ends.at(-1)).trim();
+  if (t.length <= max) return t;
+  const tail = t.slice(t.length - max);
+  const b = tail.search(/[.!?…]["')\]]?\s+\S/);
+  if (b >= 0) {
+    const start = tail.slice(b).search(/\s\S/) + b + 1;
+    return tail.slice(start).trim();
+  }
+  const sp = tail.indexOf(" ");
+  return `...${(sp >= 0 ? tail.slice(sp + 1) : tail).trim()}`;
+}
+
 export class ThinkGate {
   private holders = new Set<object>();
-  private c: Omit<ThinkCounts, "running"> = { started: 0, kept: 0, interrupted: 0, deadline: 0, unreadable: 0, error: 0, dropped: 0, refusedFull: 0, refusedAdapter: 0, returnWaits: 0, returnWaitMs: 0 };
+  private c: Omit<ThinkCounts, "running"> = { started: 0, kept: 0, interrupted: 0, "interrupted-kept": 0, deadline: 0, unreadable: 0, error: 0, dropped: 0, refusedFull: 0, refusedAdapter: 0, returnWaits: 0, returnWaitMs: 0 };
 
   /** max: thinkers at once; 0 = no cap */
   constructor(readonly max: number) {}
