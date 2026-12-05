@@ -36,6 +36,7 @@ POD=$(echo "$OUT" | python3 -c "import json,sys;print(json.load(sys.stdin)['data
 until [ "$(curl -s -m 8 -A Mozilla/5.0 "https://$POD-8001.proxy.runpod.net/health")" = ok ]; do sleep 15; done
 echo "control up on $POD $(date +%T)"
 "$W/c.sh" "$POD" run qwen "$SERVE"
-K=$(cat ~/.config/artificial-selection/vllm_key)
-until [ "$(curl -s -o /dev/null -w '%{http_code}' -m 10 -A Mozilla/5.0 -H "Authorization: Bearer $K" "https://$POD-8000.proxy.runpod.net/v1/models")" = 200 ]; do sleep 20; done
+K=$(< ~/.config/artificial-selection/vllm_key)
+# the key reaches curl through a process substitution (-K), never curl's argv (a process listing would show it)
+until [ "$(curl -s -o /dev/null -w '%{http_code}' -m 10 -A Mozilla/5.0 -K <(printf 'header = "Authorization: Bearer %s"\n' "$K") "https://$POD-8000.proxy.runpod.net/v1/models")" = 200 ]; do sleep 20; done
 echo "vLLM ready on $POD $(date +%T): https://$POD-8000.proxy.runpod.net/v1"

@@ -367,3 +367,23 @@ test("the mixed arm's pinned identity: recorded only in the mixed world (allowed
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("deploy scripts never put a key on a command line (curl bearer headers, --api-key)", async () => {
+  const { readdirSync, statSync } = await import("node:fs");
+  const root = path.resolve(study, "..");
+  const files: string[] = [];
+  const walk = (d: string) => {
+    for (const f of readdirSync(d)) {
+      const p = path.join(d, f);
+      if (statSync(p).isDirectory()) walk(p);
+      else if (f.endsWith(".sh")) files.push(p);
+    }
+  };
+  walk(root);
+  assert.ok(files.length > 5);
+  for (const f of files) {
+    const t = readFileSync(f, "utf8");
+    assert.doesNotMatch(t, /-H "[Aa]uthorization: Bearer \$/, f);
+    assert.doesNotMatch(t, /--api-key "?\$/, f);
+  }
+});
