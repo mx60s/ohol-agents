@@ -85,7 +85,7 @@ test("mixed arm: an Eve's genome becomes pole coefficients, registered on the mi
     assert.deepEqual(res.route, { model: route!.model, pod: null });
     // death: released on the mixer
     r.close("run1:10", true);
-    for (let i = 0; i < 50 && mixer.registry.size; i++) await new Promise((x) => setTimeout(x, 10));
+    for (let i = 0; i < 300 && (mixer.registry.size || s.lives.get("run1:10")!.adapter!.status !== "released"); i++) await new Promise((x) => setTimeout(x, 10));
     assert.equal(mixer.registry.size, 0);
     assert.equal(s.lives.get("run1:10")!.adapter!.status, "released");
     r.stop();
