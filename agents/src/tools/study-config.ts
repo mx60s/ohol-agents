@@ -3,6 +3,7 @@
 //
 //   npm run study-diff                       # deploy/study/shared.env + mixed.env vs shared.env + control.env
 //   npx tsx src/tools/study-config.ts diff <shared.env> <a.env> <b.env>
+//   npx tsx src/tools/study-config.ts diff --extra deploy/study/pilot.env   # an overlay on top of both arms (EXTRA_ENV_FILE)
 //   npx tsx src/tools/study-config.ts dump <file.env>...        # one effective configuration as JSON
 //   npx tsx src/tools/study-config.ts runs <run dir A>/settings.json <run dir B>/settings.json   # two launched runs
 //
@@ -22,6 +23,7 @@ import { fileURLToPath } from "node:url";
 import { thinkCutProblems } from "../agent/thinkcut.ts";
 import { ordinaryThinkingProblems, thinkTurnProblems } from "../agent/thinkturn.ts";
 import { thinkNudgeProblems } from "../agent/thinknudge.ts";
+import { backupProblems } from "../backup/settings.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "../../..");
@@ -32,7 +34,7 @@ export const ARM_KEYS = new Set([
   "OPENROUTER_API_KEY", "OPENROUTER_API_KEY_FILE", "POD_LAUNCH_FLAGS", "MONITOR_PAUSE_COMMAND", "MONITOR_RESUME_COMMAND", "MONITOR_LOG_LINK",
   "MONITOR_OUTBOX", "ALERT_EMAIL_TO", "ALERT_EMAIL_FROM", "SMTP_USER", "SMTP_PASS", "SMTP_HOST", "SMTP_PORT", "SMTP_SECURITY", "MONITOR_GITHUB_REPO",
   "MONITOR_GITHUB_ISSUE", "MONITOR_GITHUB_TOKEN", "STUDY_OHOL_BUILD", "APP_ROOT", "SMTP_PASS_FILE", "SMTP_USER_FILE", "ALERT_EMAIL_TO_FILE",
-  "ALERT_EMAIL_FROM_FILE",
+  "ALERT_EMAIL_FROM_FILE", "HF_TOKEN_FILE",
   "DATA_DIR", "WORLD_DIR", "LOG_DIR", "GAME_PORT", "PORT", "MTS_CLOCK_DIR", "RUN_LABEL", "CONTROL_TOKEN", "CONTROL_TOKEN_FILE",
 ]);
 
@@ -153,6 +155,8 @@ export function consistency(e: any): string[] {
   // thinking turns (agent/thinkturn.ts): the same checks that stop the start
   for (const p of thinkTurnProblems(c)) out.push(`thinking turns: ${p}`);
   for (const p of thinkNudgeProblems(c)) out.push(`thinking nudge: ${p}`);
+  // the off-site backup (docs/backup.md): BACKUP=hf with a repo, or BACKUP=off only with ALLOW_NO_BACKUP=1
+  for (const p of backupProblems(c.backup)) out.push(`backup: ${p}`);
   for (const p of ordinaryThinkingProblems(c)) out.push(`ordinary thinking: ${p}`);
   // the owner pause (POST /api/pause) and start/halt need a control token; the launch's empty environment can only
   // carry it as a file. settings files: secrets.* (the child never sees keys); a launched run: config.controlToken
@@ -214,10 +218,15 @@ export function consistency(e: any): string[] {
   return out;
 }
 
-export function diffArms(shared: string, armA: string, armB: string): StudyDiff {
+/**
+ * extra: an overlay applied on top of both arms (EXTRA_ENV_FILE, e.g. deploy/study/pilot.env for a pilot run): it may set
+ * anything, and the same file goes on both sides, so the comparison still finds any difference between the arm files.
+ */
+export function diffArms(shared: string, armA: string, armB: string, extra?: string): StudyDiff {
   const badArmKeys: string[] = [];
   for (const f of [armA, armB]) for (const k of Object.keys(parseEnvFile(f))) if (!ARM_KEYS.has(k)) badArmKeys.push(`${path.basename(f)}: ${k}`);
-  const ea = effective([shared, armA]), eb = effective([shared, armB]);
+  const over = extra ? [extra] : [];
+  const ea = effective([shared, armA, ...over]), eb = effective([shared, armB, ...over]);
   const inconsistent = [...consistency(ea).map((x) => `${path.basename(armA)}: ${x}`), ...consistency(eb).map((x) => `${path.basename(armB)}: ${x}`)];
   const a = flatten(ea);
   const b = flatten(eb);
@@ -306,9 +315,12 @@ async function main() {
   }
   if (cmd === "diff" || cmd === undefined) {
     const d = path.join(repo, "deploy/study");
+    // --extra <file>: the overlay run-world.sh got as EXTRA_ENV_FILE, applied on top of both arms
+    const xi = args.indexOf("--extra");
+    const extra = xi >= 0 ? args.splice(xi, 2)[1] : undefined;
     const [shared, a, b] = args.length ? args : [path.join(d, "shared.env"), path.join(d, "mixed.env"), path.join(d, "control.env")];
-    const res = diffArms(shared, a, b);
-    console.log(`compared ${res.compared} effective settings of ${path.basename(a)} and ${path.basename(b)} (on ${path.basename(shared)})`);
+    const res = diffArms(shared, a, b, extra);
+    console.log(`compared ${res.compared} effective settings of ${path.basename(a)} and ${path.basename(b)} (on ${path.basename(shared)}${extra ? `, with ${path.basename(extra)} on top of both` : ""})`);
     for (const x of res.allowed) console.log(`  allowed     ${x.path}: ${x.a} | ${x.b}`);
     for (const x of res.unexpected) console.log(`  DIFFERENT   ${x.path}: ${x.a} | ${x.b}`);
     for (const k of res.badArmKeys) console.log(`  NOT AN ARM SETTING  ${k} (move it to ${path.basename(shared)})`);
@@ -335,7 +347,7 @@ async function main() {
     console.log(`RESUME CHECK OK (${RESUME_FIELDS.length} settings)`);
     return;
   }
-  throw new Error("usage: study-config.ts [diff [shared a b] | dump files... | resume-check shared.env:arm.env]");
+  throw new Error("usage: study-config.ts [diff [--extra overlay.env] [shared a b] | dump files... | resume-check shared.env:arm.env[:overlay.env]]");
 }
 
 if (process.argv[1]?.endsWith("study-config.ts")) await main();

@@ -284,6 +284,32 @@ is a shell builtin; `base64` reads the file). Before the first study start fill 
 More secrets, for the alert mail (docs/monitor.md "Email"): `SMTP_USER_B64` -> `/run/secrets/smtp_user`,
 `SMTP_PASS_B64` -> `/run/secrets/smtp_pass`, `ALERT_EMAIL_TO_B64` -> `/run/secrets/alert_email_to`.
 
+### Off-site backup (staging checklist)
+
+The study backs its run data up to a private Hugging Face dataset repo by itself (`BACKUP=hf` in shared.env;
+docs/backup.md), so no laptop has to be awake. Before the first study start:
+
+1. **Create the repo.** On huggingface.co, New Dataset: owner = the account (or organisation) that will hold the data,
+   name `ohol-study-logs` (or another, then change `BACKUP_HF_REPO`), visibility **Private**. The uploader refuses a
+   public repo.
+2. **Create a write token limited to that one repo.** Settings, Access Tokens, Create new token, type **Fine-grained**;
+   under "Repositories permissions" search for and add only `<owner>/ohol-study-logs` and tick "Write access to contents
+   and settings of selected repos" (nothing under user or organisation permissions). Save it to a file without echoing
+   it into the shell history, e.g. `pbpaste > ~/.config/ohol/hf_token && chmod 600 ~/.config/ohol/hf_token` after copying
+   it.
+3. **Give it to the world as a file.** On Fly, the secret `HF_TOKEN_B64` (fly.toml `[[files]]` writes it to
+   `/run/secrets/hf_token`, control.env `HF_TOKEN_FILE`):
+   `printf 'HF_TOKEN_B64=%s\n' "$(base64 < ~/.config/ohol/hf_token)" | fly secrets import --stage`. Locally (mixed.env)
+   the file `~/.config/ohol/hf_token`.
+4. **Fill in the owner.** In `deploy/study/shared.env` replace `BACKUP_HF_OWNER=FILL_AT_STAGING` with the repo's owner
+   and commit. The start refuses while it is the placeholder.
+5. **Check it.** `cd agents && BACKUP=hf BACKUP_HF_OWNER=<owner> BACKUP_HF_REPO=ohol-study-logs
+   HF_TOKEN_FILE=~/.config/ohol/hf_token npx tsx src/tools/backup.ts check` prints `BACKUP CHECK OK`; the launch runs
+   the same check and refuses otherwise. After the first cycles, look at `/api/state` `stats.backup` and
+   `LOG_DIR/backup.out`, and try a restore (docs/backup.md "Commands").
+
+The laptop job below can keep running as a second copy; it is no longer the only one.
+
 **Runs and restarts on Fly.** The Fly world starts on a fresh volume (no `/data/world`, no `/data/logs`) with
 `NEW_RUN=0`, and from then on resumes its run across machine restarts and redeploys; `NEW_RUN` is never flipped on Fly
 (a restart with it would start a new run, and a redeploy on another commit mid-run is refused by the resume check).
@@ -404,6 +430,9 @@ Caveat: unpacking while the server is running can race with its writes. The
 safest order is snapshot first, then restore, then restart right away.
 
 ## Log backups (laptop, every 3 hours)
+
+(The study world now backs itself up to a private Hugging Face repo, see docs/backup.md and "Off-site backup (staging
+checklist)" above. This laptop job still works as a second copy.)
 
 Every log is kept on the volume (rotated files get stable names,
 `llm.<YYYYMMDDTHHMMSSZ>.jsonl`; `LOG_MAX_TOTAL_MB` 8192 is a last-resort cap that

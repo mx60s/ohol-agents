@@ -8,6 +8,7 @@ Both civilisations run the same commit with the same settings, except the arm sw
 | `deploy/study/mixed.env` | `STUDY_ARM=mixed`, the mixed world's pods (vLLM + mixer), key file, ports, paths, run id |
 | `deploy/study/control.env` | `STUDY_ARM=control`, the control world's pod, key files, ports, paths, run id: it runs on Fly (`fly.toml` entrypoint `deploy/study/run-world.sh control`, the same launch checks; keys as files from Fly secrets; deploy with `deploy/study/fly-deploy.sh`; deploy/README.md) |
 | `deploy/study/run-world.sh mixed\|control` | runs the arm check, loads shared + arm file literally, then `deploy/start.sh` |
+| `deploy/study/pilot.env` | an overlay for a pilot run, not a study arm: `EXTRA_ENV_FILE=deploy/study/pilot.env deploy/study/run-world.sh control` (docs/pilot.md) |
 
 `cd agents && npm run study-diff` computes both worlds' effective configuration (the agents' `config.ts` in a
 clean process with only the files' variables, the observation constants, world regeneration, every game server
@@ -275,6 +276,23 @@ mixer; any non-zero value, however small, goes through the mixer. With no base a
 every resume) the mixer would answer `base` for a zero genome too, so both routes are the same model. The life record
 says which route it took (`adapter.routeKind`: `mixer` or `base-zero-genome`). Under the study's genome model an exact
 zero does not occur in practice.
+
+## A third file: EXTRA_ENV_FILE
+
+`run-world.sh` reads one variable from the calling shell: `EXTRA_ENV_FILE`, a settings file inside the checkout loaded
+after the arm file, so it may change any setting (the pilot, `deploy/study/pilot.env`). study-diff applies it on top of
+both arms (`study-config.ts diff --extra <file>`), the resume check and the mode probe read all three files, its
+contents are part of `STUDY_SETTINGS_SHA256`, and the world's environment carries `EXTRA_ENV_FILE=<path>`, so
+`settings.json` shows a run started with it and `study-config.ts runs` flags it against a study run. A file outside the
+checkout is refused (the clean-tree check must cover it). A leading `~/` in `DATA_DIR`, `WORLD_DIR`, `LOG_DIR`,
+`APP_ROOT`, `STUDY_OHOL_BUILD` and `MTS_CLOCK_DIR` is expanded to the caller's home.
+
+## Off-site backup
+
+`BACKUP=hf` (shared.env): the world uploads its run data to a private Hugging Face dataset repo every
+`BACKUP_EVERY_MIN` (docs/backup.md); with it on, the log cap deletes only backed-up files. study-diff refuses
+`BACKUP=off` unless `ALLOW_NO_BACKUP=1`; launch-checks.sh refuses the staging placeholder owner, a missing token file
+(`HF_TOKEN_FILE` in each arm file) and a missing or public repo.
 
 ## Thinking turns
 

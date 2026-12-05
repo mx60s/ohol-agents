@@ -31,6 +31,8 @@
 #   identity (agents/src/tools/mixed-probe.ts);
 # - LLM_BASE_URL or LLM_PODS (CUT_BASE, CUT_PODS) still carry a placeholder pod id (CONTROL_POD_n, MIXED_POD_n);
 # - a mail file named in the arm file (MAIL_SMTP_USER_FILE, MAIL_SMTP_PASS_FILE, MAIL_ALERT_EMAIL_TO_FILE) is missing or empty;
+# - BACKUP=hf and the backup repo's owner is still FILL_AT_STAGING, HF_TOKEN_FILE is missing or empty, or the repo does not
+#   exist, can't be read with the token, or is public (agents/src/tools/backup.ts check);
 # - the world dir (WORLD_CHECK_DIR) holds a game world while no run of this RUN_ID is being resumed, or its terrain seed
 #   differs from MAP_SEED;
 # - LLM_THINK_CUT is sentence or paragraph (THINK_CUT=...) and the cut's two steps fail against the configured pods
@@ -74,10 +76,34 @@ if [ -n "${WORLD_CHECK_DIR:-}" ]; then
     fi
   fi
 fi
-# a pod id left as the placeholder (CONTROL_POD_1, MIXED_POD_1 in the arm files: filled at staging) refuses the start
-if printf '%s %s' "${CUT_BASE:-}" "${CUT_PODS:-}" | grep -Eq '(CONTROL|MIXED)_POD_[0-9]+'; then
-  echo "the arm file still has a placeholder pod id (CONTROL_POD_n / MIXED_POD_n in LLM_BASE_URL or LLM_PODS): fill in the serving pod's id first" >&2
+# a pod id left as the placeholder (CONTROL_POD_1, MIXED_POD_1 in the arm files, PILOT_POD_1 in pilot.env: filled at
+# staging) refuses the start
+if printf '%s %s' "${CUT_BASE:-}" "${CUT_PODS:-}" | grep -Eq '(CONTROL|MIXED|PILOT)_POD_[0-9]+'; then
+  echo "the settings still have a placeholder pod id (CONTROL_POD_n / MIXED_POD_n / PILOT_POD_n in LLM_BASE_URL or LLM_PODS): fill in the serving pod's id first" >&2
   exit 1
+fi
+# the off-site backup (BACKUP=hf; run-world.sh passes BACKUP, BACKUP_HF_OWNER, BACKUP_HF_REPO, BACKUP_HF_ENDPOINT,
+# HF_TOKEN_FILE): the owner filled in, the token file there, and the repo existing and private (tools/backup.ts check).
+# BACKUP=off without ALLOW_NO_BACKUP=1 is refused earlier, by study-diff
+if [ "${BACKUP:-off}" = hf ]; then
+  own="${BACKUP_HF_OWNER:-}"; rp="${BACKUP_HF_REPO:-}"
+  case "$rp" in */*) own="${rp%%/*}" ;; esac
+  if [ -z "$own" ] || [ "$own" = FILL_AT_STAGING ]; then
+    echo "BACKUP=hf but BACKUP_HF_OWNER is not filled in (FILL_AT_STAGING in shared.env): set the Hub account that owns the backup repo (deploy/README.md, staging checklist)" >&2
+    exit 1
+  fi
+  tf="${HF_TOKEN_FILE:-}"; tf="${tf/#\~/$HOME}"
+  if [ -z "$tf" ] || [ ! -s "$tf" ]; then
+    echo "BACKUP=hf but HF_TOKEN_FILE (${HF_TOKEN_FILE:-unset}) is missing or empty (on Fly: set the secret HF_TOKEN_B64; locally: write the file)" >&2
+    exit 1
+  fi
+  if ! out="$(cd "${CUT_PROBE_DIR:-$repo/agents}" && BACKUP="$BACKUP" BACKUP_HF_OWNER="${BACKUP_HF_OWNER:-}" BACKUP_HF_REPO="${BACKUP_HF_REPO:-}" \
+      BACKUP_HF_ENDPOINT="${BACKUP_HF_ENDPOINT:-}" HF_TOKEN_FILE="$tf" OHOL_NO_DOTENV=1 npx tsx src/tools/backup.ts check 2>&1)"; then
+    printf '%s\n' "$out" | sed 's/^/[backup-check] /' >&2
+    echo "the backup repo can't be used (backup-check above): refusing to start" >&2
+    exit 1
+  fi
+  printf '%s\n' "$out" | tail -1 | sed 's/^/[backup-check] /' >&2
 fi
 sha() { (sha256sum 2>/dev/null || shasum -a 256) | cut -d' ' -f1; }
 

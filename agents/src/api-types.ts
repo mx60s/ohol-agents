@@ -216,7 +216,19 @@ export interface Stats {
   thinkTurns?: {
     started: number; kept: number; interrupted: number; "interrupted-kept": number; deadline: number; unreadable: number; error: number; dropped: number;
     refusedFull: number; refusedAdapter: number; running: number; returnWaits: number; returnWaitMs: number; calls: number; callFailures: number;
+    /** the thinking nudge (THINK_NUDGE=1): nudges shown, thinking turns started on a nudge's decision, nudges skipped */
+    nudgesShown: number; nudgesFollowed: number; nudgesSkipped: number;
   };
+  /**
+   * The off-site backup (BACKUP=hf; docs/backup.md): the uploader's status (backup/backup.ts BackupStatus): last success,
+   * files and bytes backed up, bytes not yet backed up, consecutive failures, the last verification. null before its first
+   * cycle; absent with BACKUP=off.
+   */
+  backup?: {
+    lastSuccessAt: number | null; lastAttemptAt: number | null; lastError: string | null; consecutiveFailures: number; filesBackedUp: number;
+    bytesBackedUp: number; remoteBytes: number; unbackedBytes: number; unbackedFiles: number; lastVerify: { at: number; checked: number; missing: number } | null;
+    lastWorldAt: number | null; repo: string; runId: string | null;
+  } | null;
   /** the thinking cut's own steps (sentence/paragraph modes; null in mode hard): totals, the recent window, failing */
   thinkCut?: {
     step2Calls: number; step2Failures: number; streamFailures: number; recentCalls: number; recentFailures: number;

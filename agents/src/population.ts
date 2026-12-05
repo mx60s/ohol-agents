@@ -27,6 +27,7 @@ import { servedIdentityProblem } from "./agent/served-adapter.ts";
 import { mixedServedCheck } from "./agent/mixed-identity.ts";
 import { runAlert } from "./runalert.ts";
 import { ThinkGate } from "./agent/thinkturn.ts";
+import { readBackupStatus } from "./backup/backup.ts";
 
 /** positions.jsonl without the turn clock: one snapshot this often */
 export const POSITIONS_INTERVAL_MS = 10_000;
@@ -1337,6 +1338,8 @@ export class Population implements SpeechSink {
         thinkCut: this.cfg.llmThinkCut !== "hard" ? this.llm.cutHealth.status() : null,
         replies: this.llm.replyHealth.status(),
         ...(this.thinkGate ? { thinkTurns: { ...this.thinkGate.counts(), calls: this.llm.isolatedCalls, callFailures: this.llm.isolatedFailures } } : {}),
+        // the off-site backup (BACKUP=hf): the uploader's own status file (backup/backup.ts), null before its first cycle
+        ...(this.cfg.backup?.mode === "hf" ? { backup: readBackupStatus(this.cfg.logDir) } : {}),
       },
     };
   }

@@ -84,6 +84,14 @@ export class EventLog extends EventEmitter {
   /** maxTotalBytes: last-resort cap on all run dirs under logDir together, enforced by deleting the oldest rotated files older than PRUNE_MIN_AGE_MS (0 = none) */
   /** told about every pruning that deleted rotated files (which, how many bytes, the total left) */
   onPrune?: (deleted: { path: string; bytes: number }[], totalBytes: number) => void;
+  /**
+   * BACKUP=hf (backup/backup.ts backedUpChecker): is this rotated file backed up and verified off-site? When set, the cap
+   * deletes only files it says yes to; one it would have to delete but may not is kept and reported (onPruneBlocked)
+   */
+  backedUp?: (absPath: string) => boolean;
+  /** told (at most hourly) when the cap needs files deleted that are not backed up: they are kept */
+  onPruneBlocked?: (kept: { path: string; bytes: number }[], totalBytes: number) => void;
+  private lastBlockedWarn = 0;
 
   constructor(private logDir: string, runId: string, private maxFileBytes = LOG_MAX_FILE_BYTES, startSeq = 0, private maxTotalBytes = LOG_MAX_TOTAL_BYTES) {
     super();
@@ -219,9 +227,15 @@ export class EventLog extends EventEmitter {
     rotated.sort((a, b) => a.mtime - b.mtime);
     const cutoff = Date.now() - PRUNE_MIN_AGE_MS;
     const deleted: { path: string; bytes: number }[] = [];
+    const notBackedUp: { path: string; bytes: number }[] = [];
     for (const r of rotated) {
       if (total <= this.maxTotalBytes) break;
       if (r.mtime > cutoff) break; // sorted: everything after is younger too
+      // with the off-site backup on, only a file it has verified may go
+      if (this.backedUp && !this.backedUp(r.p)) {
+        notBackedUp.push({ path: r.p, bytes: r.size });
+        continue;
+      }
       console.warn(`WARNING: log cap LOG_MAX_TOTAL_MB reached: deleting ${r.p} (${(r.size / 1e6).toFixed(1)} MB)`);
       unlinkSync(r.p);
       deleted.push({ path: r.p, bytes: r.size });
@@ -229,6 +243,11 @@ export class EventLog extends EventEmitter {
     }
     // the deletion itself is an alert (runs.ts sets onPrune: the owner's mail chain and interventions.jsonl)
     if (deleted.length) this.onPrune?.(deleted, total);
+    if (notBackedUp.length && total > this.maxTotalBytes && Date.now() - this.lastBlockedWarn > 3600_000) {
+      this.lastBlockedWarn = Date.now();
+      console.warn(`WARNING: logs exceed LOG_MAX_TOTAL_MB but ${notBackedUp.length} old rotated file(s) are not backed up yet: kept`);
+      this.onPruneBlocked?.(notBackedUp, total);
+    }
     if (total > this.maxTotalBytes && Date.now() - this.lastCapWarn > 3600_000) {
       this.lastCapWarn = Date.now();
       console.warn(`WARNING: logs exceed LOG_MAX_TOTAL_MB (${(total / 1e6).toFixed(0)} MB) but nothing older than 24 h is left to prune; keeping everything`);

@@ -12,6 +12,7 @@
 #   SMTP_USER_B64            the alert mailbox (SMTP account) -> /run/secrets/smtp_user
 #   SMTP_PASS_B64            its app password -> /run/secrets/smtp_pass
 #   ALERT_EMAIL_TO_B64       the address the alerts go to -> /run/secrets/alert_email_to
+#   HF_TOKEN_B64             the off-site backup's Hugging Face token (write, limited to the backup repo) -> /run/secrets/hf_token
 # The keys never appear in [env], on a command line or in a recorded setting (settings.json records *_FILE as "file").
 
 app = "artificial-selection"
@@ -57,6 +58,10 @@ kill_timeout = "60s"
 [[files]]
   guest_path = "/run/secrets/alert_email_to"
   secret_name = "ALERT_EMAIL_TO_B64"
+
+[[files]]
+  guest_path = "/run/secrets/hf_token"
+  secret_name = "HF_TOKEN_B64"
 
 [[mounts]]
   source = "as_data"

@@ -1,8 +1,9 @@
 # Data format: what the always-on run writes, for later analysis
 
-Everything lives on the Fly volume (`/data`, app `artificial-selection`) and is
-copied off-site every 3 hours by `deploy/backup-logs.sh` (see `deploy/README.md`,
-"Log backups"). Nothing is deleted on purpose: rotated files keep their names
+Everything lives on the Fly volume (`/data`, app `artificial-selection`). With
+`BACKUP=hf` (the study) the world uploads it to a private Hugging Face dataset repo
+every 30 minutes by itself ([backup.md](backup.md)); the laptop job
+`deploy/backup-logs.sh` (`deploy/README.md`, "Log backups") is a second copy. Nothing is deleted on purpose: rotated files keep their names
 forever, and the size cap (`LOG_MAX_TOTAL_MB`, 8192) is a last-resort safety.
 
 All `.jsonl` files are one JSON object per line, UTF-8, appended. `t` is always

@@ -5,6 +5,7 @@
 // restarted service logs back into its still-living characters.
 
 import { runAlert } from "./runalert.ts";
+import { backedUpChecker } from "./backup/backup.ts";
 import { EventEmitter } from "node:events";
 import { writeRunSettings } from "./runsettings.ts";
 import type { Config } from "./config.ts";
@@ -186,6 +187,14 @@ export class RunController extends EventEmitter {
       void runAlert(cfg.logDir, runId, `log files deleted: LOG_MAX_TOTAL_MB (${cfg.logMaxTotalMb}) reached`,
         `${deleted.length} rotated log file(s) older than 24 h were deleted to stay under LOG_MAX_TOTAL_MB (${cfg.logMaxTotalMb} MB); ${(total / 1e6).toFixed(0)} MB remain. Back the logs up (deploy/backup-logs.sh) and check the volume.`,
         { deleted: deleted.map((d) => ({ file: path.basename(d.path), mb: +(d.bytes / 1e6).toFixed(1) })) });
+    // the off-site backup (BACKUP=hf, docs/backup.md): the cap deletes only files the backup has verified on the Hub
+    if (cfg.backup?.mode === "hf") {
+      this.log.backedUp = backedUpChecker(cfg.logDir);
+      this.log.onPruneBlocked = (kept, total) =>
+        void runAlert(cfg.logDir, runId, "log cap reached, but the old files are not backed up",
+          `LOG_MAX_TOTAL_MB (${cfg.logMaxTotalMb} MB) is reached (${(total / 1e6).toFixed(0)} MB), but ${kept.length} rotated file(s) older than 24 h are not yet verified on the backup repo, so none was deleted. Check the backup (/api/state stats.backup, LOG_DIR/backup.out) and the volume.`,
+          { kept: kept.slice(0, 20).map((d) => ({ file: path.basename(d.path), mb: +(d.bytes / 1e6).toFixed(1) })) });
+    }
     // what serves the agents' model (host, model ids, /v1/models), for replaying llm.jsonl; fire and forget
     void writeServing(this.log.dir, cfg);
     // the run's effective settings as launched (runsettings.ts; compared across worlds by study-config.ts runs)

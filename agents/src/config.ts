@@ -10,6 +10,7 @@ import { parseTesterGoals } from "./agent/tester.ts";
 import { thinkCutProblems } from "./agent/thinkcut.ts";
 import { ordinaryThinkingProblems, thinkTurnProblems } from "./agent/thinkturn.ts";
 import { THINK_NUDGE_TEXT, thinkNudgeProblems } from "./agent/thinknudge.ts";
+import { backupSettings } from "./backup/settings.ts";
 
 // load repo-root .env for local dev (Railway injects env directly)
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -414,6 +415,13 @@ export const config = {
   /** mixed arm with a pin: how often the run checks each pod's mixer /health during play (MIXED_HEALTH_POLL_S, 60) */
   /** 1 = a study start whose alerts reach only the outbox (MONITOR_EMAIL=file) is accepted (study-diff refuses it otherwise) */
   allowFileOnlyAlerts: env.ALLOW_FILE_ONLY_ALERTS === "1",
+  /**
+   * The off-site backup of the run's files (backup/settings.ts, docs/backup.md): BACKUP=off|hf, the Hub repo
+   * (BACKUP_HF_OWNER + BACKUP_HF_REPO), cycle and world-snapshot intervals, alert thresholds, ALLOW_NO_BACKUP. The
+   * uploader is its own process (tools/backup.ts, started by run-world.sh); here only for the record, study-diff and
+   * the log retention (only backed-up files are ever deleted with BACKUP=hf)
+   */
+  backup: backupSettings(env),
   mixedHealthPollMs: Math.max(5, num("MIXED_HEALTH_POLL_S", 60)) * 1000,
   /** ... and how long pods may be not ok (vLLM down, canary failing, worker not attached) before the world pauses (MIXED_HEALTH_GRACE_S, 120); a mismatch pauses at once */
   mixedHealthGraceMs: Math.max(0, num("MIXED_HEALTH_GRACE_S", 120)) * 1000,

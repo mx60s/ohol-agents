@@ -511,3 +511,69 @@ test("fly-deploy.sh refuses an image whose control world still has the placehold
   assert.equal(r.status, 1);
   assert.match(r.stderr, /placeholder pod id \(CONTROL_POD_n\)/);
 });
+
+test("the pilot overlay (EXTRA_ENV_FILE=pilot.env): on both arms the check passes; the control world gets the nudge for half the lives, outbox alerts, no backup, pilot- ids", () => {
+  const pilot = path.join(study, "pilot.env");
+  const d = diffArms(files.shared, files.mixed, files.control, pilot);
+  assert.deepEqual(d.unexpected, []);
+  assert.deepEqual(d.inconsistent, []);
+  const c = (effective([files.shared, files.control, pilot]) as any).config;
+  assert.deepEqual([c.thinkTurn, c.thinkHint, c.thinkNudge, c.thinkNudgeShare, c.thinkNudgeEveryTurns, c.llmOrdinaryThinking], [true, true, true, 0.5, 50, "off"]);
+  assert.equal(c.thinkHintText, (effective([files.shared, files.control]) as any).config.thinkHintText, "the study's hint words");
+  assert.match(c.runId, /^pilot-/);
+  assert.deepEqual([c.backup.mode, c.backup.allowNoBackup, c.allowFileOnlyAlerts], ["off", true, true]);
+  assert.match(c.logDir, /^~\/ohol-pilot\//);
+  // the study's own files: nudge off, backup on
+  const s = (effective([files.shared, files.control]) as any).config;
+  assert.deepEqual([s.thinkNudge, s.backup.mode, s.backup.repo], [false, "hf", "FILL_AT_STAGING/ohol-study-logs"]);
+});
+
+test("BACKUP=off is refused by the check unless ALLOW_NO_BACKUP=1", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "nobackup-"));
+  try {
+    const off = path.join(dir, "off.env");
+    writeFileSync(off, "BACKUP=off\n");
+    assert.match(diffArms(files.shared, files.mixed, files.control, off).inconsistent.join(), /backup: BACKUP=off.*ALLOW_NO_BACKUP=1/);
+    writeFileSync(off, "BACKUP=off\nALLOW_NO_BACKUP=1\n");
+    assert.deepEqual(diffArms(files.shared, files.mixed, files.control, off).inconsistent, []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("run-world.sh EXTRA_ENV_FILE: loaded last, recorded, ~/ paths expanded; a file outside the checkout is refused", () => {
+  const env = { PATH: process.env.PATH ?? "", HOME: "/home/someone", EXTRA_ENV_FILE: path.join(study, "pilot.env") };
+  const r = spawnSync("bash", [path.join(study, "run-world.sh"), "control", "--print-env"], { env, encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  const last = (k: string) => r.stdout.split("\n").filter((l) => l.startsWith(`${k}=`)).at(-1);
+  assert.equal(last("EXTRA_ENV_FILE"), `EXTRA_ENV_FILE=${path.join(study, "pilot.env")}`);
+  assert.equal(last("RUN_ID"), "RUN_ID=pilot-nudge");
+  assert.equal(last("LOG_DIR"), "LOG_DIR=/home/someone/ohol-pilot/data/logs");
+  assert.equal(last("THINK_NUDGE_SHARE"), "THINK_NUDGE_SHARE=0.5");
+  const outside = mkdtempSync(path.join(tmpdir(), "extra-"));
+  try {
+    writeFileSync(path.join(outside, "x.env"), "RUN_ID=x\n");
+    const o = spawnSync("bash", [path.join(study, "run-world.sh"), "control", "--print-env"], { env: { ...env, EXTRA_ENV_FILE: path.join(outside, "x.env") }, encoding: "utf8" });
+    assert.equal(o.status, 2);
+    assert.match(o.stderr, /outside .*commit it/);
+  } finally {
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test("launch checks with BACKUP=hf: the staging placeholder and a missing token file refuse the start", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "backupcheck-"));
+  try {
+    const run = (env: Record<string, string>) => spawnSync("bash", [path.join(study, "launch-checks.sh"), "/nonexistent", "/n", "/n"], { env: { ...process.env, BACKUP: "hf", BACKUP_HF_REPO: "ohol-study-logs", ...env }, encoding: "utf8" });
+    const ph = run({ BACKUP_HF_OWNER: "FILL_AT_STAGING", HF_TOKEN_FILE: path.join(dir, "t") });
+    assert.equal(ph.status, 1);
+    assert.match(ph.stderr, /BACKUP_HF_OWNER is not filled in/);
+    const noTok = run({ BACKUP_HF_OWNER: "someone", HF_TOKEN_FILE: path.join(dir, "missing") });
+    assert.equal(noTok.status, 1);
+    assert.match(noTok.stderr, /HF_TOKEN_FILE .* is missing or empty/);
+    // BACKUP=off: no backup check here (study-diff decides)
+    assert.doesNotMatch(run({ BACKUP: "off" }).stderr, /BACKUP/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
