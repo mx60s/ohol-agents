@@ -14,6 +14,8 @@ import { capOptions } from "./agent.ts";
 import type { Config } from "../config.ts";
 
 const url = process.env.MIXER_TEST_URL;
+// the pole set the server serves (the study: raw, MIXER_SET)
+const set = process.env.MIXER_TEST_SET ?? "raw";
 const keyFile = process.env.MIXER_TEST_KEY_FILE?.replace(/^~(?=\/)/, os.homedir());
 const key = process.env.MIXER_TEST_KEY ?? (keyFile && existsSync(keyFile) ? readFileSync(keyFile, "utf8").trim() : "");
 
@@ -27,9 +29,11 @@ test("live mixer: register, call with the adapter, idempotent re-POST, refusals,
   assert.equal(coefficientProblem(coefficients), null);
   const id = `harness-test:${Date.now()}`;
   try {
-    const r = await m.register(id, coefficients, "cleaned");
+    const r = await m.register(id, coefficients, set);
     assert.match(r.model, /^agent-/);
-    const again = await m.register(id, coefficients, "cleaned");
+    // a scaling spec in force: the reply says so (weights, cap, spec version and hash)
+    if (r.scaling) assert.ok(typeof (r.scaling as any).sha256 === "string" && r.weights, JSON.stringify(r));
+    const again = await m.register(id, coefficients, set);
     assert.equal(again.model, r.model);
     assert.equal(again.created, false);
     const listed = (await m.list()).agents.find((a) => a.id === id);
@@ -37,7 +41,7 @@ test("live mixer: register, call with the adapter, idempotent re-POST, refusals,
     // refusals: both poles of a trait, a value above 1 (400, not transient)
     const bads: Record<string, number>[] = [{ O_high: 0.2, O_low: 0.1 }, { O_high: 1.5 }];
     for (const bad of bads) {
-      await assert.rejects(m.register(`${id}-bad`, bad, "cleaned"), (e: any) => e.status === 400 && e.transient === false);
+      await assert.rejects(m.register(`${id}-bad`, bad, set), (e: any) => e.status === 400 && e.transient === false);
     }
     const llmUrl = process.env.MIXER_TEST_LLM_URL;
     if (llmUrl) {
