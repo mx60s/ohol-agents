@@ -146,7 +146,7 @@ export interface TurnClockOptions {
    * paused) and try again after holdMs. Wired to "the model is failing and nobody got a reply",
    * so the world never runs on with nobody thinking (r9: a dead endpoint let everyone starve).
    */
-  holdWhen?: (plans: unknown[]) => boolean;
+  holdWhen?: (plans: unknown[], deciding: number) => boolean;
   /** wait before the next decide phase after a held turn (default 5 s) */
   holdMs?: number;
   /** problems worth a system event (server clock silent, act window timed out) */
@@ -359,7 +359,7 @@ export class TurnCoordinator {
     await this.wakeWaiters();
     const plans = await this.decide();
     if (this.stopped) return;
-    if (this.o.holdWhen?.([...plans.values()])) {
+    if (this.o.holdWhen?.([...plans.values()], this.deciding)) {
       this.held++;
       this.phase = "idle";
       this.warnOnce("held", "turn clock: no agent got a reply from the model this turn; the clock stays paused until one does");

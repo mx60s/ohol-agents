@@ -69,6 +69,20 @@ export function freeTextProblem(content: string | null | undefined): string | nu
  * settings.json yet (`note` says which).
  */
 export function resumedRunProblems(logDir: string, want: { name: string; source: string; bSha256: string; scale: number } | null, newRun: boolean): { note: string; problems: string[] } {
+  const r = resumedSettingsProblems(logDir, { controlAdapter: want }, newRun);
+  return { note: r.note, problems: r.problems.map((p) => p.replace(/^run (\S+) \((\S+)\) was started with (controlAdapter) (.*); the settings now say (.*)$/, "run $1 ($2) was started with control adapter $4; the settings now pin $5: resuming it would change the arm mid-run (start a new run, or restore the run's adapter)")) };
+}
+
+/** a control adapter as compared (its pins only), or any other value as is */
+const comparable = (k: string, v: unknown) =>
+  JSON.stringify(k === "controlAdapter" ? (v == null ? null : (({ name, source, bSha256, scale }: any) => ({ name, source, bSha256, scale }))(v)) : v ?? null);
+
+/**
+ * The run a start would resume (LOG_DIR/research/current-run.json, not halted, unless NEW_RUN=1), and what it recorded:
+ * one problem per settings.json (LOG_DIR/<runId>-*\/settings.json) whose effective config differs from `want` in any of
+ * its fields (a field the run did not record counts as a difference), naming the fields.
+ */
+export function resumedSettingsProblems(logDir: string, want: Record<string, unknown>, newRun: boolean): { note: string; problems: string[] } {
   const cur = path.join(logDir, "research", "current-run.json");
   if (newRun) return { note: "NEW_RUN=1: a new run starts, nothing to compare", problems: [] };
   if (!existsSync(cur)) return { note: `no ${cur}: a new run starts`, problems: [] };
@@ -82,16 +96,17 @@ export function resumedRunProblems(logDir: string, want: { name: string; source:
   const dirs = readdirSync(logDir).filter((d) => d.startsWith(`${rec.runId}-`) && existsSync(path.join(logDir, d, "settings.json")));
   if (!dirs.length) return { note: `run ${rec.runId} has no settings.json yet: nothing recorded to compare`, problems: [] };
   const problems: string[] = [];
-  const key = (a: unknown) => JSON.stringify(a == null ? null : (({ name, source, bSha256, scale }: any) => ({ name, source, bSha256, scale }))(a));
   for (const d of dirs.sort((a, b) => statSync(path.join(logDir, a)).mtimeMs - statSync(path.join(logDir, b)).mtimeMs)) {
-    let got: unknown;
+    let got: Record<string, unknown>;
     try {
-      got = JSON.parse(readFileSync(path.join(logDir, d, "settings.json"), "utf8"))?.effective?.config?.controlAdapter ?? null;
+      got = JSON.parse(readFileSync(path.join(logDir, d, "settings.json"), "utf8"))?.effective?.config ?? {};
     } catch (e) {
       problems.push(`${d}/settings.json is unreadable (${(e as Error).message})`);
       continue;
     }
-    if (key(got) !== key(want)) problems.push(`run ${rec.runId} (${d}/settings.json) was started with control adapter ${key(got)}; the settings now pin ${key(want)}: resuming it would change the arm mid-run (start a new run, or restore the run's adapter)`);
+    const diff = Object.keys(want).filter((k) => comparable(k, got[k]) !== comparable(k, want[k]));
+    if (diff.length === 1) problems.push(`run ${rec.runId} (${d}/settings.json) was started with ${diff[0]} ${comparable(diff[0], got[diff[0]])}; the settings now say ${comparable(diff[0], want[diff[0]])}`);
+    else if (diff.length) problems.push(`run ${rec.runId} (${d}/settings.json) was started with other settings: ${diff.map((k) => `${k} ${comparable(k, got[k])} -> ${comparable(k, want[k])}`).join(", ")}; resuming it would change the run mid-way (start a new run with NEW_RUN=1, or restore its settings)`);
   }
   return { note: `run ${rec.runId} would resume: ${dirs.length} settings.json compared`, problems };
 }

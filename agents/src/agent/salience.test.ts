@@ -410,10 +410,16 @@ test("other repeating urgent events can't pin an agent either: a baby crying aga
   const { A } = chased();
   A.noteSalient({ reason: 'your baby #2 says "F" (hungry; holding it nurses it)', urgent: true, t: 1, key: "cry:2" });
   A.noteSalient({ reason: "#4 is coming to kill you", urgent: true, t: 1, key: "posse:4" });
+  // known = in the observation the decision was made from
+  A.observed(A.world, A.pending.splice(0));
   A.startAction();
   assert.equal(A.interrupts({ reason: "again", urgent: true, t: 2, key: "cry:2" }), false);
   assert.equal(A.interrupts({ reason: "again", urgent: true, t: 2, key: "posse:4" }), false);
   assert.equal(A.interrupts({ reason: "another baby", urgent: true, t: 2, key: "cry:3" }), true);
   assert.equal(A.interrupts({ reason: "a new attacker", urgent: true, t: 2, key: "posse:5" }), true);
   assert.equal(A.interrupts({ reason: "you are STARVING", urgent: true, t: 2 }), true, "events without a key always stop");
+  // seen before but not in the observation the decision was made from: not known, a repeat stops
+  A.noteSalient({ reason: 'your baby #7 says "F"', urgent: true, t: 3, key: "cry:7" });
+  A.startAction();
+  assert.equal(A.interrupts({ reason: "again", urgent: true, t: 4, key: "cry:7" }), true);
 });

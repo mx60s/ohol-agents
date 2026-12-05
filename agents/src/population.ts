@@ -90,7 +90,7 @@ export interface OutagePause {
   pausedAt: number;
   reason: string;
   /** "cut": the thinking cut's own steps kept failing (thinkcut.ts CutHealth), not the provider as a whole */
-  kind?: "provider" | "cut";
+  kind?: "provider" | "cut" | "replies";
   /** cut: the first failed cut call of the alarm window (turns were lost from there until the pause) */
   failingSince?: number;
   /** cut: lives alive in [failingSince, pausedAt] were flagged invalid (the stretch lasted >= LLM_OUTAGE_PAUSE_S) */
@@ -343,7 +343,7 @@ export class Population implements SpeechSink {
         paused: () => !this.playing,
         // the model failing for everyone: hold the world instead of letting it run unplayed
         // (starving reflexes alone don't count as playing)
-        holdWhen: (plans) => !this.llm.health.status().ok && !plans.some((p) => (p as { kind?: string } | null)?.kind === "reply"),
+        holdWhen: holdRule(() => this.llm.health.status().ok),
         onActEnd: (n, gameTime) => this.logPositions(n, gameTime),
         warn: (text) => {
           this.log.emitEvent("system", { text });
@@ -568,29 +568,32 @@ export class Population implements SpeechSink {
   checkOutage(now = Date.now()) {
     if (this.halted || !this.started) return;
     const health = this.llm.health;
-    const cut = this.llm.cutHealth;
-    if (this.outage?.kind === "cut") {
-      // ends only when a probe decision has worked (cutHealth.recover); probes back off and give up after a cap
-      if (!cut.failing) return this.resumeIfServed(now);
+    if (this.outage?.kind === "cut" || this.outage?.kind === "replies") {
+      // ends only when a probe decision has worked (recover); probes back off and give up after a cap
+      if (!this.alarmHealth(this.outage.kind).failing) return this.resumeIfServed(now);
       const o = this.outage;
       if (!o.gaveUp && !this.probing && now >= (o.nextProbeAt ?? 0)) void this.probeCut();
       return;
     }
-    if (!this.outage && cut.failing && this.cfg.llmOutagePauseMs > 0) {
-      const f = cut.failing;
+    // the cut's alarm (thinkcut.ts CutHealth) and the ordinary replies' alarm (unreadable or cut-off replies,
+    // LLM_REPLY_ALARM_*): the same pause, its own kind
+    const kind = this.llm.cutHealth.failing ? "cut" : this.llm.replyHealth.failing ? "replies" : null;
+    if (!this.outage && kind && this.cfg.llmOutagePauseMs > 0) {
+      const cut = this.alarmHealth(kind);
+      const f = cut.failing!;
       // the rule (docs/data-format.md "outages.jsonl"): while paused the turn clock holds and nobody plays, so no
       // turns are lost; they were lost only in the failing stretch before the pause. Lives alive in that stretch are
       // flagged invalid only if it lasted at least LLM_OUTAGE_PAUSE_S, the allowance a provider outage gets too
       const stretch = now - f.firstFailureAt;
       const flagged = stretch >= this.cfg.llmOutagePauseMs;
-      const reason = `thinking cut failing: ${f.reason}; agents disconnected until a probe decision works`;
-      this.outage = { since: f.since, pausedAt: now, reason, kind: "cut", failingSince: f.firstFailureAt, flagged, probes: 0, nextProbeAt: now + CUT_PROBE_FIRST_MS };
-      this.log.emitEvent("system", { text: `paused: ${reason}`, data: { pauseKind: "cut", failingSince: f.firstFailureAt, flagged } });
+      const reason = `${kind === "cut" ? "thinking cut failing" : "ordinary replies failing"}: ${f.reason}; agents disconnected until a probe decision works`;
+      this.outage = { since: f.since, pausedAt: now, reason, kind, failingSince: f.firstFailureAt, flagged, probes: 0, nextProbeAt: now + CUT_PROBE_FIRST_MS };
+      this.log.emitEvent("system", { text: `paused: ${reason}`, data: { pauseKind: kind, failingSince: f.firstFailureAt, flagged } });
       console.error(`run paused: ${reason}`);
       for (const a of this.agents) a.conn?.close();
       if (flagged) this.extras.onOutage?.(f.firstFailureAt, now);
-      this.log.write("outages.jsonl", { t: now, event: "paused", kind: "cut", since: f.since, failingSince: f.firstFailureAt, pausedAt: now, stretchMs: stretch, flagged, reason, calls: f.calls, failures: f.failures });
-      this.cutAlert(`paused: the thinking cut is failing`, `${reason}\n\nFailing stretch ${Math.round(stretch / 1000)} s; lives alive in it ${flagged ? "were" : "were not"} flagged invalid (threshold LLM_OUTAGE_PAUSE_S = ${Math.round(this.cfg.llmOutagePauseMs / 1000)} s). The run resumes when a probe decision works.`, cut.status());
+      this.log.write("outages.jsonl", { t: now, event: "paused", kind, since: f.since, failingSince: f.firstFailureAt, pausedAt: now, stretchMs: stretch, flagged, reason, calls: f.calls, failures: f.failures });
+      this.cutAlert(kind === "cut" ? `paused: the thinking cut is failing` : `paused: ordinary replies are failing (unreadable or cut off)`, `${reason}\n\nFailing stretch ${Math.round(stretch / 1000)} s; lives alive in it ${flagged ? "were" : "were not"} flagged invalid (threshold LLM_OUTAGE_PAUSE_S = ${Math.round(this.cfg.llmOutagePauseMs / 1000)} s). The run resumes when a probe decision works.`, cut.status());
       return;
     }
     if (this.outage) {
@@ -676,10 +679,10 @@ export class Population implements SpeechSink {
   private endOutage(now: number) {
     const o = this.outage!;
     this.outage = null;
-    if (o.kind === "cut") {
+    if (o.kind === "cut" || o.kind === "replies") {
       // no flags here: the pause itself lost no turns (see checkOutage)
-      this.log.emitEvent("system", { text: `resumed: the thinking cut works again (probe ${o.probes ?? 0}) after a ${Math.round((now - o.pausedAt) / 1000)}s pause; agents logging back in`, data: { pauseKind: "cut" } });
-      this.log.write("outages.jsonl", { t: now, event: "resumed", kind: "cut", since: o.since, failingSince: o.failingSince, pausedAt: o.pausedAt, resumedAt: now, probes: o.probes ?? 0, flagged: o.flagged ?? false });
+      this.log.emitEvent("system", { text: `resumed: ${o.kind === "cut" ? "the thinking cut works" : "ordinary replies work"} again (probe ${o.probes ?? 0}) after a ${Math.round((now - o.pausedAt) / 1000)}s pause; agents logging back in`, data: { pauseKind: o.kind } });
+      this.log.write("outages.jsonl", { t: now, event: "resumed", kind: o.kind, since: o.since, failingSince: o.failingSince, pausedAt: o.pausedAt, resumedAt: now, probes: o.probes ?? 0, flagged: o.flagged ?? false });
       return;
     }
     this.extras.onOutage?.(o.since, now);
@@ -699,7 +702,7 @@ export class Population implements SpeechSink {
     this.probing = true;
     let ok = false, detail = "";
     try {
-      const sample = this.llm.cutHealth.sample;
+      const sample = this.llm.cutHealth.sample ?? this.llm.replyHealth.sample;
       const messages = sample ?? [
         { role: "system" as const, content: "You are a person in a game. Reply with JSON only, like {\"thought\":\"...\",\"action\":{\"type\":\"wait\"}}." },
         { role: "user" as const, content: "You are hungry and a berry bush is two tiles away. Think it through, then reply with JSON only." },
@@ -712,8 +715,9 @@ export class Population implements SpeechSink {
       const p = parseReply(r.text);
       const valid = p.ok && !("error" in checkActions(p.value as Record<string, unknown>, this.cfg.craftMacro, this.cfg.actionListMax ?? 4));
       const end = r.thinkCut?.end ?? null;
-      ok = valid && (end === "boundary" || end === "natural");
-      detail = `${route?.model ?? "base"}: thought ended ${end}, ${valid ? "valid action" : "no valid action"}`;
+      // the replies' alarm: a valid action that wasn't cut off is enough (there may be no thought at all)
+      ok = valid && (o.kind === "replies" ? r.finishReason !== "length" : end === "boundary" || end === "natural");
+      detail = `${route?.model ?? "base"}: ${o.kind === "replies" ? `finish ${r.finishReason}` : `thought ended ${end}`}, ${valid ? "valid action" : "no valid action"}`;
     } catch (e) {
       detail = String((e as Error)?.message ?? e).slice(0, 200);
     } finally {
@@ -721,14 +725,15 @@ export class Population implements SpeechSink {
     }
     if (this.outage !== o) return;
     o.probes = (o.probes ?? 0) + 1;
-    this.log.write("outages.jsonl", { t: Date.now(), event: "probe", kind: "cut", n: o.probes, ok, detail });
-    if (ok) return this.llm.cutHealth.recover();
+    this.log.write("outages.jsonl", { t: Date.now(), event: "probe", kind: o.kind, n: o.probes, ok, detail });
+    if (ok) return this.alarmHealth(o.kind === "replies" ? "replies" : "cut").recover();
     const max = this.cfg.llmThinkCutProbeMax ?? 8;
     if (o.probes >= max) {
       o.gaveUp = true;
-      this.log.write("outages.jsonl", { t: Date.now(), event: "probe-gave-up", kind: "cut", probes: o.probes, detail });
-      this.log.emitEvent("system", { text: `the thinking cut still fails after ${o.probes} probes (${detail}); the run stays paused until POST /api/resume`, data: { pauseKind: "cut" } });
-      this.cutAlert("still paused: the thinking cut's probes gave up", `${o.probes} probe decisions failed (last: ${detail}). The run stays paused. Fix the pod (or switch LLM_THINK_CUT=hard and restart), then POST /api/resume to probe again.`, this.llm.cutHealth.status());
+      const what = o.kind === "replies" ? "ordinary replies" : "the thinking cut";
+      this.log.write("outages.jsonl", { t: Date.now(), event: "probe-gave-up", kind: o.kind, probes: o.probes, detail });
+      this.log.emitEvent("system", { text: `${what} still fail after ${o.probes} probes (${detail}); the run stays paused until POST /api/resume`, data: { pauseKind: o.kind } });
+      this.cutAlert(`still paused: ${what}' probes gave up`, `${o.probes} probe decisions failed (last: ${detail}). The run stays paused. Fix the pod${o.kind === "replies" ? "" : " (or switch LLM_THINK_CUT=hard and restart)"}, then POST /api/resume to probe again.`, this.alarmHealth(o.kind === "replies" ? "replies" : "cut").status());
     } else o.nextProbeAt = Date.now() + Math.min(CUT_PROBE_MAX_GAP_MS, CUT_PROBE_FIRST_MS * 2 ** o.probes);
   }
 
@@ -738,11 +743,16 @@ export class Population implements SpeechSink {
       this.outage.servedRefused = undefined;
       this.log.write("outages.jsonl", { t: Date.now(), event: "served-recheck", kind: this.outage.kind ?? "provider" });
     }
-    if (this.outage?.kind !== "cut") return;
+    if (this.outage?.kind !== "cut" && this.outage?.kind !== "replies") return;
     this.outage.gaveUp = false;
     this.outage.probes = 0;
     this.outage.nextProbeAt = 0;
-    this.log.write("outages.jsonl", { t: Date.now(), event: "probe-rearmed", kind: "cut" });
+    this.log.write("outages.jsonl", { t: Date.now(), event: "probe-rearmed", kind: this.outage.kind });
+  }
+
+  /** the alarm behind a pause of this kind */
+  private alarmHealth(kind: "cut" | "replies") {
+    return kind === "cut" ? this.llm.cutHealth : this.llm.replyHealth;
   }
 
   /** the control arm's fixed adapter (CONTROL_ADAPTER), or null */
@@ -1132,6 +1142,7 @@ export class Population implements SpeechSink {
         llmStreamStalls: this.llm.streamStalls,
         llmStreamEndedEarly: this.llm.streamEndedEarly,
         thinkCut: this.cfg.llmThinkCut !== "hard" ? this.llm.cutHealth.status() : null,
+        replies: this.llm.replyHealth.status(),
         ...(this.thinkGate ? { thinkTurns: { ...this.thinkGate.counts(), calls: this.llm.isolatedCalls, callFailures: this.llm.isolatedFailures } } : {}),
       },
     };
@@ -1149,4 +1160,14 @@ export function thinkHooks(c: Pick<Config, "thinkTurn" | "thinkMaxConcurrent">, 
     thinkGate: new ThinkGate(c.thinkMaxConcurrent),
     thinkingNow: (pid: number) => agents().some((x) => x.thinkingNow && x.world?.selfId === pid),
   };
+}
+
+/**
+ * The turn clock's hold (TurnClockOptions.holdWhen): the model is failing and agents asked it this turn, but nobody got a
+ * reply: the world waits instead of running on unplayed. A turn where nobody was asked (everyone thinking, walking or
+ * waiting) is never held: those agents need act windows to come back, and a returning thinker's decision is the call
+ * that can show the provider works again.
+ */
+export function holdRule(healthOk: () => boolean): (plans: unknown[], deciding: number) => boolean {
+  return (plans, deciding) => deciding > 0 && !healthOk() && !plans.some((p) => (p as { kind?: string } | null)?.kind === "reply");
 }

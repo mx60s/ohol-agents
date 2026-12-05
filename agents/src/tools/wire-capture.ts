@@ -58,8 +58,10 @@ Object.assign(process.env, {
   PERSONALITIES: "", TESTER_GOALS: "", OBS_LEGACY: "0", RUN_ID: "wire", LOG_DIR: logDir,
   // the study arm's own settings (ignored by code without arms)
   STUDY_ARM: arm === "none" ? "" : arm, TRAIT_MODEL: "study", TRAIT_SEED: "20261204", LLM_PODS: "", MIXER_URL: "",
-  CONTROL_ADAPTER: variant === "control-adapter" ? "concise" : "", CONTROL_ADAPTER_SOURCE: "concise/entry_a",
-  CONTROL_ADAPTER_EXPECT_B_SHA256: "ab".repeat(32), CONTROL_ADAPTER_EXPECT_SCALE: "2.2",
+  // the pins only with the adapter (an empty CONTROL_ADAPTER with leftover pins stops the start)
+  ...(variant === "control-adapter"
+    ? { CONTROL_ADAPTER: "concise", CONTROL_ADAPTER_SOURCE: "concise/entry_a", CONTROL_ADAPTER_EXPECT_B_SHA256: "ab".repeat(32), CONTROL_ADAPTER_EXPECT_SCALE: "2.2" }
+    : { CONTROL_ADAPTER: "" }),
 });
 
 const { config } = await import("../config.ts");

@@ -16,7 +16,7 @@
 // agents and the game server disagree on a shared rule (consistency(): founders, grace, early cap, clock).
 
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { thinkCutProblems } from "../agent/thinkcut.ts";
@@ -55,6 +55,17 @@ export const ALLOWED: RegExp[] = [
   /^config\.controlAdapter(\.|$)/,
   // the monitor's own pause/resume commands, log links, outbox and mail recipients/credentials follow each world's paths
   /^monitor\.(pauseCommand|resumeCommand|logLink|outboxDir|emailTo|emailFrom|smtpHost|smtpPort|smtpSecurity|smtpUser|smtpPass|githubRepo|githubIssue|githubToken)$/,
+];
+
+/**
+ * Play settings a resumed run must have been started with (resume-check, launch-checks.sh): the model mode of ordinary
+ * turns, the cut, every thinking-turn setting with the hint and its words, the reply size, the danger alerts, the control
+ * adapter. A run recorded before one of them existed counts as different: start a new run (NEW_RUN=1).
+ */
+export const RESUME_FIELDS = [
+  "llmOrdinaryThinking", "llmThinkCut", "llmReplyMaxTokens", "thinkTurn", "thinkTurns", "thinkTokens", "thinkAnswerTokens", "thinkCooldownTurns",
+  "thinkMaxConcurrent", "thinkDeadlineMs", "thinkModel", "thinkRememberMax", "thinkHint", "thinkHintText", "dangerAlertTiles", "dangerAlertCooldownRounds",
+  "controlAdapter",
 ];
 
 /** KEY=value lines; # comments and blank lines skipped; values literal (one pair of surrounding quotes removed). */
@@ -279,7 +290,22 @@ async function main() {
     console.log("OK: the arms differ only in the arm switch, endpoints, keys, ports, paths and run id");
     return;
   }
-  throw new Error("usage: study-config.ts [diff [shared a b] | dump files...]");
+  if (cmd === "resume-check") {
+    // the run a start of this world would resume must have been started with the same play settings (launch-checks.sh)
+    const files = args.flatMap((a) => a.split(":")).filter(Boolean);
+    const e = effective(files) as { config: Record<string, unknown> };
+    const c = e.config;
+    const logDir = String(c.logDir ?? "").replace(/^~(?=\/)/, process.env.HOME ?? "~");
+    const want = Object.fromEntries(RESUME_FIELDS.map((k) => [k, c[k]]));
+    const { resumedSettingsProblems } = await import("./adapter-probe.ts");
+    const r = existsSync(logDir) ? resumedSettingsProblems(logDir, want, c.newRun === true) : { note: `no ${logDir}: a new run starts`, problems: [] };
+    if (r.note) console.log(`RESUME CHECK ${r.note}`);
+    for (const p of r.problems) console.log(`FAIL ${p}`);
+    if (r.problems.length) process.exit(1);
+    console.log(`RESUME CHECK OK (${RESUME_FIELDS.length} settings)`);
+    return;
+  }
+  throw new Error("usage: study-config.ts [diff [shared a b] | dump files... | resume-check shared.env:arm.env]");
 }
 
 if (process.argv[1]?.endsWith("study-config.ts")) await main();

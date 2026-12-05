@@ -396,7 +396,7 @@ test("think-replay: a recorded prompt gets exactly the line THINK_TURN=1 adds; c
   assert.equal(repetition("one two three four five six seven eight nine ten").rep5, 0);
 });
 
-test("while thinking, a dangerous animal one tile closer warns again (it would take 2 tiles otherwise)", async () => {
+test("while thinking, a dangerous animal within the radius always warns (a thinker can't start with one there)", async () => {
   const { dangerEvents } = await import("./salience.ts");
   const BEAR = gd.idByName("Grizzly Bear")!;
   const at = (x: number) => {
@@ -411,6 +411,7 @@ test("while thinking, a dangerous animal one tile closer warns again (it would t
   assert.equal(dangerEvents(at(4), gd, a1, 2, { radius: 5, cooldownRounds: 5 }).length, 0);
   assert.equal(dangerEvents(at(5), gd, a2, 1, { radius: 5, cooldownRounds: 5, thinking: true }).length, 1);
   assert.equal(dangerEvents(at(4), gd, a2, 2, { radius: 5, cooldownRounds: 5, thinking: true }).length, 1);
+  assert.equal(dangerEvents(at(4), gd, a2, 2, { radius: 5, cooldownRounds: 5, thinking: true }).length, 1, "the same distance, the same round");
 });
 
 test("the coordinator waits for a returning thinker's call before the decide phase: the slow ordinary decision after it still gets the whole timeout", async () => {
@@ -506,23 +507,49 @@ test("THINK_TURN=0: the decision request (messages and options) is the one witho
   assert.equal(await first({ thinkTurn: false }, false), await first({}, true));
 });
 
-test("a repeat of a danger known when the think started doesn't end it; the same animal closer does", async () => {
+test("no thinking turn while it is not safe or a baby needs her; once thinking, every urgent event but her held baby's cry ends it", async () => {
+  // an urgent event in the decision's observation: not safe (line and refusal)
+  const U = rig(1, [[THINK, '{"action":{"type":"jump"}}']], [[]]);
+  U.agents[0].noteSalient({ reason: "a wolf is 4 tiles away to the east, at (4, 0)", urgent: true, t: Date.now(), key: "danger:wolf", d: 4 });
+  try {
+    await until(U, () => U.calls.length >= 2);
+  } finally {
+    await U.coord.stop();
+  }
+  assert.match(U.calls[0].obs, /Thinking at length \("think"\): not now: it is not safe here\./);
+  assert.match(U.calls[1].obs, /think -> it is not safe here to settle into thought/);
+  assert.equal(U.thinkCalls.length, 0);
+  // her baby (not in her arms) cried 1 round before: your baby needs you
+  const B = rig(1, [['{"action":{"type":"jump"}}', THINK, '{"action":{"type":"jump"}}']], [[]]);
+  B.agents[0].noteSalient({ reason: 'your baby #9 says "F"', urgent: true, t: Date.now(), key: "cry:9" });
+  try {
+    await until(B, () => B.calls.length >= 3);
+  } finally {
+    await B.coord.stop();
+  }
+  assert.match(B.calls[1].obs, /not now: your baby needs you\./);
+  assert.match(B.calls[2].obs, /think -> your baby needs you; you can't settle into thought now/);
+  // thinking: a cry of her unheld baby ends it, also a repeat of a key seen before
   const R = rig(1, [[THINK, '{"action":{"type":"jump"}}']], [[{ hang: true, text: "" }]]);
-  const a = R.agents[0];
-  a.noteSalient({ reason: "a wolf is 4 tiles away to the east, at (4, 0)", urgent: true, t: Date.now(), key: "danger:wolf", d: 4 });
   R.coord.start();
   const end = Date.now() + 5000;
   while (!R.thinkCalls.length && Date.now() < end) await sleep(2);
-  a.noteSalient({ reason: "a wolf is 4 tiles away to the east, at (4, 0)", urgent: true, t: Date.now(), key: "danger:wolf", d: 4 });
-  assert.ok(a.thinkingNow, "the same wolf, no closer: still thinking");
-  a.noteSalient({ reason: "a wolf is 3 tiles away to the east, at (3, 0)", urgent: true, t: Date.now(), key: "danger:wolf", d: 3 });
-  assert.equal(a.thinkingNow, false, "closer: out");
+  R.agents[0].noteSalient({ reason: 'your baby #9 says "F"', urgent: true, t: Date.now(), key: "cry:9", notWhileThinking: true });
+  assert.ok(R.agents[0].thinkingNow, "held: no");
+  R.agents[0].noteSalient({ reason: 'your baby #9 says "F"', urgent: true, t: Date.now(), key: "cry:9" });
+  assert.equal(R.agents[0].thinkingNow, false, "not held: out");
   while (R.calls.length < 2 && Date.now() < end) await sleep(5);
   await R.coord.stop();
-  assert.match(R.calls[1].obs, /think -> interrupted after 1 turn: a wolf is 3 tiles away/);
+  assert.match(R.calls[1].obs, /think -> interrupted after 1 turn: your baby #9 says "F"/);
+  // a dangerous animal within DANGER_ALERT_TILES now: not safe
+  const { dangerKeysNear } = await import("./salience.ts");
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
+  g.setTile(3, 0, gd.idByName("Wolf")!);
+  g.start();
+  assert.deepEqual([...dangerKeysNear(g.world, gd, 5)], [["danger:wolf", 3]]);
+  assert.equal(dangerKeysNear(g.world, gd, 2).size, 0);
 });
-
-// --- ordinary turns without thinking (LLM_ORDINARY_THINKING=off), the hint, children
 
 test("LLM_ORDINARY_THINKING: on/off only; off refuses the cut, the budget line and non-vLLM styles, and a reply-less max_tokens", async () => {
   const { ordinaryThinkingProblems } = await import("./thinkturn.ts");
@@ -618,4 +645,57 @@ test("THINK_TURNS and THINK_TOKENS are free settings: the text states the config
   assert.equal(R.calls[1].turn, 2, "1 turn out: back at the next decide phase");
   assert.equal(R.thinkCalls[0].opts.maxTokens, 1700);
   assert.equal((R.thinkCalls[0].opts.extra as { thinking_token_budget?: number } | undefined)?.thinking_token_budget ?? (R.thinkCalls[0].opts.extra as { reasoning?: { max_tokens: number } }).reasoning?.max_tokens, 1200);
+});
+
+test("the model failing while everyone thinks: turns where nobody was asked are not held, so thinkers come back and their decision can show it works again", async () => {
+  const { holdRule } = await import("../population.ts");
+  const failing = holdRule(() => false);
+  assert.equal(failing([], 0), false, "nobody asked: not held");
+  assert.equal(failing([null], 1), true, "asked, no reply: held");
+  assert.equal(failing([{ kind: "reply" }], 1), false);
+  assert.equal(holdRule(() => true)([], 3), false);
+  const R = rig(1, [[THINK, '{"action":{"type":"jump"}}']], [['{"thought":"ok"}']], {}, 3000, { holdWhen: failing, holdMs: 10 });
+  await until(R, () => R.calls.length >= 2);
+  assert.equal(R.calls[1].turn, 4, "back at turn 4: turns 2 and 3 (nobody asked) ran their act windows");
+  assert.equal(R.coord.held, 0);
+});
+
+test("an unreadable or cut-off ordinary reply counts against the replies' alarm; a readable one for it", async () => {
+  const records: boolean[] = [];
+  const R = rig(1, [["no json here", '{"action":{"type":"jump"}}']], [[]]);
+  const A = R.agents[0] as unknown as { llm: Record<string, unknown> };
+  A.llm.replyHealth = { record: (_s: string, ok: boolean) => void records.push(ok), sample: null };
+  await until(R, () => R.calls.length >= 2);
+  await sleep(50);
+  assert.deepEqual(records.slice(0, 2), [false, true]);
+  assert.match(R.calls[1].obs, /\(unreadable reply\) -> wasted turn: your reply had no JSON object/);
+});
+
+test("a resumed run must have been started with the same thinking, reply and danger settings: the fields are named", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const path = await import("node:path");
+  const { resumedSettingsProblems } = await import("../tools/adapter-probe.ts");
+  const { RESUME_FIELDS } = await import("../tools/study-config.ts");
+  const dir = mkdtempSync(path.join(tmpdir(), "resume-"));
+  mkdirSync(path.join(dir, "research"), { recursive: true });
+  mkdirSync(path.join(dir, "r1-a-1"), { recursive: true });
+  writeFileSync(path.join(dir, "research", "current-run.json"), JSON.stringify({ runId: "r1-a", halted: false }));
+  const was = { llmOrdinaryThinking: "on", thinkTurns: 3, thinkHintText: "", controlAdapter: null };
+  writeFileSync(path.join(dir, "r1-a-1", "settings.json"), JSON.stringify({ effective: { config: was } }));
+  assert.deepEqual(resumedSettingsProblems(dir, was, false).problems, []);
+  const now = { ...was, llmOrdinaryThinking: "off", thinkTurns: 6 };
+  const p = resumedSettingsProblems(dir, now, false).problems;
+  assert.equal(p.length, 1);
+  assert.match(p[0], /started with other settings: llmOrdinaryThinking "on" -> "off", thinkTurns 3 -> 6; .*NEW_RUN=1/);
+  assert.deepEqual(resumedSettingsProblems(dir, now, true).problems, [], "a new run compares nothing");
+  assert.match(resumedSettingsProblems(dir, { ...was, thinkHint: true }, false).problems[0], /started with thinkHint null; the settings now say true/, "not recorded = different");
+  for (const k of ["llmOrdinaryThinking", "llmThinkCut", "thinkTurns", "thinkTokens", "thinkHint", "thinkHintText", "llmReplyMaxTokens", "dangerAlertTiles", "dangerAlertCooldownRounds", "controlAdapter"]) assert.ok(RESUME_FIELDS.includes(k), k);
+});
+
+test("THINK_HINT=1 without THINK_TURN is refused; THINK_HINT_TEXT sets the hint's words", async () => {
+  assert.match(thinkTurnProblems({ thinkTurn: false, thinkHint: true }).join(), /THINK_HINT=1 with THINK_TURN=0/);
+  const H = rig(1, [['{"action":{"type":"jump"}}']], [[]], { thinkHint: true, thinkHintText: "You could take a turn to think." });
+  await until(H, () => H.calls.length >= 1);
+  assert.match(H.calls[0].obs, /\n\nYou could take a turn to think\.\n\nWhat do you do next\?/);
 });

@@ -83,7 +83,7 @@ export function thinkFoodLine(t: ThinkPromptOptions): string {
 
 /** The "think" line of the action list. */
 export function thinkActionLine(t: ThinkPromptOptions): string {
-  return `{"type":"think"}  spend this turn thinking. Your body stands still for ${plural(t.turns, "turn")} while the world goes on around you, and you can think far longer than usual. Urgent things pull you out at once (${thinkUrgentList(t)}); then nothing from the thinking is kept. It is good to end it by setting a goal and/or remembering something for later. ${thinkFoodLine(t)}. At most once every ${plural(t.cooldownTurns, "turn")}, and not when your food is at a quarter or less or you are wounded or sick`;
+  return `{"type":"think"}  spend this turn thinking. Your body stands still for ${plural(t.turns, "turn")} while the world goes on around you, and you can think far longer than usual. Urgent things pull you out at once (${thinkUrgentList(t)}); then nothing from the thinking is kept. It is good to end it by setting a goal and/or remembering something for later. ${thinkFoodLine(t)}. At most once every ${plural(t.cooldownTurns, "turn")}, and not when your food is at a quarter or less, you are wounded or sick, your baby needs you, or it is not safe`;
 }
 
 /** The end of the thinking call's user message (after the observation). */
@@ -97,6 +97,8 @@ Reply with JSON only: {"thought":"one short sentence","goal":"optional: what you
 export const THINK_TEXT = {
   refusedYoung: "you are too young to think at length (from age 3)",
   refusedHurt: "you are wounded or sick; you can't settle into thought now",
+  refusedUnsafe: "it is not safe here to settle into thought",
+  refusedBaby: "your baby needs you; you can't settle into thought now",
   refusedHungry: "you are too hungry to settle into thought (your food is at a quarter or less); eat first",
   refusedFull: "you can't settle into thought right now; try again later",
   refusedCooldown: (n: number) => `you thought deeply not long ago; possible again in ${plural(n, "turn")}`,
@@ -114,6 +116,8 @@ export const THINK_TEXT = {
   /** the observation's line when "think" is not possible this turn (absent when it is, and for children under 3) */
   notNowCooldown: (ago: number, left: number) => `Thinking at length ("think"): not now: you thought deeply ${plural(ago, "turn")} ago; possible again in ${plural(left, "turn")}.`,
   notNowHurt: `Thinking at length ("think"): not now: you are wounded or sick.`,
+  notNowUnsafe: `Thinking at length ("think"): not now: it is not safe here.`,
+  notNowBaby: `Thinking at length ("think"): not now: your baby needs you.`,
   notNowHungry: `Thinking at length ("think"): not now: you are too hungry (your food is at a quarter or less).`,
 };
 

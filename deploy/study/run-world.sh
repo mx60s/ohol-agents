@@ -56,7 +56,7 @@ if [ "$mode" = --print-env ]; then
   commit="$(git -C "$REPO" rev-parse HEAD 2>/dev/null || tr -d '[:space:]' < "$REPO/STUDY_COMMIT" 2>/dev/null || echo unknown)"
   patches="(not checked with --print-env)"
 else
-  checks="$(THINK_CUT="$(envval LLM_THINK_CUT)" CUT_BASE="$(envval LLM_BASE_URL)" CUT_PODS="$(envval LLM_PODS)" \
+  checks="$(STUDY_ENV_FILES="$HERE/shared.env:$HERE/$arm.env" THINK_CUT="$(envval LLM_THINK_CUT)" CUT_BASE="$(envval LLM_BASE_URL)" CUT_PODS="$(envval LLM_PODS)" \
     CUT_KEY_FILE="$(envval LLM_API_KEY_FILE)" CUT_IDLE_S="$(envval LLM_THINK_CUT_IDLE_S)" CUT_ARM="$(envval STUDY_ARM)" \
     CUT_MIXER_KEY_FILE="$(envval MIXER_API_KEY_FILE)" CUT_MIXER_SET="$(envval MIXER_SET)" \
     ADAPTER_NAME="$(envval CONTROL_ADAPTER)" ADAPTER_SOURCE="$(envval CONTROL_ADAPTER_SOURCE)" \

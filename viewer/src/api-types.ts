@@ -692,6 +692,11 @@ export interface AgentSpecSettings {
   turnsPerYear: number;
   reasoningCap: boolean;
   reasoningMaxTokens: number;
+  /** LLM_ORDINARY_THINKING: "off" = ordinary turns answer directly, without reasoning (absent = "on") */
+  ordinaryThinking?: "on" | "off";
+  /** thinking turns (THINK_TURN=1): turns an agent stands still while thinking at length, and the reasoning budget; null = off */
+  thinkTurns?: number | null;
+  thinkTokens?: number | null;
   decisionMaxTokens: number;
   /** the full token budget (uncapped calls and retries) */
   maxTokens: number;

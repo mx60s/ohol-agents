@@ -1,0 +1,173 @@
+// Before a launch (deploy/study/launch-checks.sh): do the model calls the agents make work as configured against every
+// pod? Through the agents' own client code (Llm, decisionCall, the thinking turn's and the life summary's request
+// options), with the world's effective settings (the env files, as study-config.ts computes them) and a short real
+// game prompt (the agents' system prompt and an observation built by observe.ts from a small FakeGame world).
+//
+//   npx tsx src/tools/mode-probe.ts --env-files deploy/study/shared.env:deploy/study/control.env [--deadline-s 120]
+//
+// Per pod (LLM_BASE_URL and every LLM_PODS "llm"), on the model the agents use there (the control arm: CONTROL_ADAPTER,
+// else LLM_MODEL; the mixed arm: a probe agent registered on the pod's mixer, released afterwards):
+// 1. an ordinary decision (decisionCall). LLM_ORDINARY_THINKING=off: the reply parses as an action (parseReply +
+//    checkActions), no reasoning text came back, the finish reason is "stop", and it used at most half of
+//    LLM_REPLY_MAX_TOKENS. "on": the reply parses as an action.
+// 2. THINK_TURN=1: a thinking turn's request (thinkRequestOptions, the thinking suffix): reasoning text came back, its
+//    tokens are at most THINK_TOKENS + 64 (or, when the server doesn't report them, all tokens at most THINK_TOKENS +
+//    THINK_ANSWER_TOKENS), and the reply reads as a thinking reply (readThinkReply).
+// 3. year lines or the note-taker on (MEMORY_SUMMARY): a life-summary call (summaryCallOptions) returns text that does
+//    not begin with "{".
+// Exit 0 when all pass; else 1, with what was seen. Keys are read from the files named in the env files, never printed.
+
+import { readFileSync } from "node:fs";
+import { Llm, type ChatMessage, type LlmResult } from "../agent/llm.ts";
+import { decisionCall, summaryCallOptions, thinkRequestOptions } from "../agent/agent.ts";
+import { parseReply, checkActions } from "../agent/reply.ts";
+import { systemPromptFor, thinkPromptOptions, thinkSuffix } from "../agent/prompt.ts";
+import { readThinkReply } from "../agent/thinkturn.ts";
+import { buildObservation } from "../agent/observe.ts";
+import { turnClock } from "../agent/turns.ts";
+import { YEAR_LINE_SYSTEM, isJsonReply, yearLineInput } from "../agent/memory.ts";
+import { GameData } from "../game/gameData.ts";
+import { FakeGame } from "../game/fakeGame.ts";
+import { effective, parseEnvFile } from "./study-config.ts";
+import { SAMPLE_YEAR } from "./adapter-probe.ts";
+import type { Config } from "../config.ts";
+
+/** reasoning tokens a thinking turn may use past THINK_TOKENS (the server's budget ends the thought within a few) */
+export const THINK_MARGIN_TOKENS = 64;
+
+/** the checks on one ordinary decision; [] = fine */
+export function ordinaryProblems(r: LlmResult, c: Pick<Config, "llmOrdinaryThinking" | "llmReplyMaxTokens" | "craftMacro" | "actionListMax">): string[] {
+  const out: string[] = [];
+  const p = parseReply(r.text);
+  if (!p.ok) out.push(`the reply is not an action (${p.reason}): ${JSON.stringify(r.text.slice(0, 160))}`);
+  else {
+    const c2 = checkActions(p.value as Record<string, unknown>, c.craftMacro, c.actionListMax ?? 4, true);
+    if ("error" in c2) out.push(`the reply's action is not valid (${c2.error}): ${JSON.stringify(r.text.slice(0, 160))}`);
+  }
+  if (c.llmOrdinaryThinking === "off") {
+    if ((r.reasoningText ?? "").trim() || (r.reasoningTokens ?? 0) > 0) out.push(`thinking is off but reasoning came back (${r.reasoningTokens ?? 0} tokens): ${JSON.stringify((r.reasoningText ?? "").slice(0, 120))}`);
+    if (r.finishReason !== "stop") out.push(`finish reason ${r.finishReason}, not stop`);
+    if (r.completionTokens > c.llmReplyMaxTokens / 2) out.push(`${r.completionTokens} completion tokens: more than half of LLM_REPLY_MAX_TOKENS ${c.llmReplyMaxTokens}`);
+  }
+  return out;
+}
+
+/** the checks on one thinking-turn reply; [] = fine */
+export function thinkingProblems(r: LlmResult, c: Pick<Config, "thinkTokens" | "thinkAnswerTokens" | "thinkRememberMax">): string[] {
+  const out: string[] = [];
+  if (!(r.reasoningText ?? "").trim()) out.push("no reasoning text came back: the thinking turn did not think");
+  const rt = r.reasoningTokens ?? 0;
+  if (rt > 0 ? rt > c.thinkTokens + THINK_MARGIN_TOKENS : r.completionTokens > c.thinkTokens + c.thinkAnswerTokens)
+    out.push(rt > 0 ? `${rt} reasoning tokens: more than THINK_TOKENS ${c.thinkTokens} + ${THINK_MARGIN_TOKENS}` : `${r.completionTokens} completion tokens: more than THINK_TOKENS + THINK_ANSWER_TOKENS (${c.thinkTokens + c.thinkAnswerTokens})`);
+  const t = readThinkReply(r.text, c.thinkRememberMax);
+  if (!t.ok) out.push(`the reply is not a thinking reply (${t.reason}): ${JSON.stringify(r.text.slice(0, 160))}`);
+  return out;
+}
+
+/** the check on one life-summary reply; [] = fine */
+export function summaryProblems(r: LlmResult): string[] {
+  if (!r.text.trim()) return ["the life summary came back empty"];
+  if (isJsonReply(r.text)) return [`the life summary begins with "{": ${JSON.stringify(r.text.slice(0, 120))}`];
+  return [];
+}
+
+/** the agents' prompt for a small real situation: their system prompt and an observation built by observe.ts */
+export function probePrompt(cfg: Config): ChatMessage[] {
+  const gd = new GameData();
+  const g = new FakeGame(gd, 1, 0);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 21, held: 0, female: true });
+  g.addPlayer({ id: 2, x: 1, y: 0, age: 0.5, held: 0, female: false, motherId: 1 });
+  const bush = gd.idByName("Wild Gooseberry Bush");
+  if (bush) g.setTile(2, 1, bush);
+  const rock = gd.idByName("Big Hard Rock");
+  if (rock) g.setTile(-1, 3, rock);
+  g.food = 4;
+  g.start();
+  const w = g.world;
+  const obs = buildObservation(w, gd, { recipeHints: cfg.recipeHints, history: [], pastLifeNotes: [], goal: null, clock: turnClock(cfg), now: w.now(), foodBonusS: cfg.foodBonusS });
+  return [
+    { role: "system", content: systemPromptFor(cfg) },
+    { role: "user", content: `${obs}\n\nWhat do you do next? Reply with JSON only.` },
+  ];
+}
+
+async function main() {
+  const arg = (k: string, d?: string) => {
+    const i = process.argv.indexOf(`--${k}`);
+    return i > 0 ? process.argv[i + 1] : d;
+  };
+  const files = (arg("env-files") ?? "").split(":").filter(Boolean);
+  if (!files.length) {
+    console.error("usage: mode-probe.ts --env-files shared.env:arm.env [--deadline-s 120]");
+    process.exit(2);
+  }
+  const deadlineS = Number(arg("deadline-s", "120"));
+  const vars: Record<string, string> = {};
+  for (const f of files) Object.assign(vars, parseEnvFile(f));
+  const home = (f: string) => f.replace(/^~(?=\/)/, process.env.HOME ?? "~");
+  const readKey = (f: string | undefined) => (f ? readFileSync(home(f), "utf8").trim() : "");
+  const key = vars.LLM_API_KEY ?? readKey(vars.LLM_API_KEY_FILE);
+  const mixerKey = vars.MIXER_API_KEY ?? (vars.MIXER_API_KEY_FILE ? readKey(vars.MIXER_API_KEY_FILE) : key);
+  const cfg = { ...((effective(files) as { config: Config }).config), llmApiKey: key } as Config;
+  const trim = (u: string) => u.replace(/\/+$/, "");
+  const pods = cfg.pods?.pods ?? [];
+  const bases = [...new Set([cfg.llmBaseUrl, ...pods.map((p) => p.llm)].filter(Boolean).map(trim))];
+  const messages = probePrompt(cfg);
+  const t = thinkPromptOptions(cfg);
+  const summaries = !!cfg.memorySummary || !!cfg.memoryYears;
+  console.log(`settings: ordinary thinking ${cfg.llmOrdinaryThinking}${cfg.llmOrdinaryThinking === "off" ? ` (max_tokens ${cfg.llmReplyMaxTokens})` : ` (cut ${cfg.llmThinkCut})`}; thinking turns ${t ? `on (${cfg.thinkTokens} + ${cfg.thinkAnswerTokens} tokens)` : "off"}; life summaries ${summaries ? (cfg.memoryYears && !cfg.memorySummary ? "year lines" : "notes") : "off"}`);
+  let failed = 0;
+  const fail = (m: string) => {
+    failed++;
+    console.log(`FAIL ${m}`);
+  };
+  for (const base of bases) {
+    let model = cfg.studyArm === "control" && cfg.controlAdapter ? cfg.controlAdapter.name : cfg.llmModel;
+    let release: (() => Promise<void>) | null = null;
+    if (cfg.studyArm === "mixed") {
+      const mixer = pods.find((p) => trim(p.llm) === base)?.mixer;
+      if (!mixer) {
+        fail(`${base}: mixed arm without a mixer: the agents' adapter models can't be probed`);
+        continue;
+      }
+      const { MixerClient } = await import("../agent/router.ts");
+      const mc = new MixerClient(trim(mixer), mixerKey, 300_000);
+      const id = `mode-probe-${Date.now()}`;
+      try {
+        model = (await mc.register(id, { O_high: 0.5 }, cfg.mixerSet)).model;
+        release = async () => void (await mc.release(id).catch((e) => fail(`releasing the probe agent ${id}: ${String(e).slice(0, 120)}`)));
+      } catch (e) {
+        fail(`${base}: registering a probe agent on ${mixer} failed: ${String(e).slice(0, 200)}`);
+        continue;
+      }
+    }
+    console.log(`== ${base} (model ${model})`);
+    const run = async (what: string, f: (llm: Llm, deadline: number) => Promise<LlmResult>, check: (r: LlmResult) => string[]) => {
+      const llm = new Llm({ ...cfg, llmBaseUrl: base, llmModel: model } as Config);
+      const t0 = Date.now();
+      try {
+        const r = await f(llm, Date.now() + deadlineS * 1000);
+        const problems = check(r);
+        console.log(`${what}: ${Date.now() - t0} ms, finish ${r.finishReason}, ${r.completionTokens} completion tokens, ${r.reasoningTokens ?? 0} reasoning tokens, reasoning ${(r.reasoningText ?? "").length} chars; reply ${JSON.stringify(r.text.slice(0, 120))}`);
+        for (const p of problems) fail(`${base} ${what}: ${p}`);
+      } catch (e) {
+        fail(`${base} ${what}: ${String(e).slice(0, 200)}`);
+      }
+    };
+    await run("ordinary decision", (llm, deadline) => decisionCall({ chat: (m, o = {}) => llm.chat(m, { ...o, deadline }) }, messages, { ...cfg, llmModel: model }, { uncapped: new Set(), strikes: new Map() }), (r) => ordinaryProblems(r, cfg));
+    if (t) {
+      const think = [messages[0], { role: "user" as const, content: messages[1].content.replace(/\n\nWhat do you do next\? Reply with JSON only\.$/, `\n\n${thinkSuffix(t)}`) }];
+      await run("thinking turn", (llm, deadline) => llm.chat(think, { ...thinkRequestOptions(cfg), deadline }), (r) => thinkingProblems(r, cfg));
+    }
+    if (summaries) {
+      const years = !!cfg.memoryYears && !cfg.memorySummary;
+      const sum: ChatMessage[] = [{ role: "system", content: YEAR_LINE_SYSTEM }, { role: "user", content: yearLineInput(20, 21, SAMPLE_YEAR) }];
+      await run("life summary", (llm, deadline) => llm.chat(sum, { ...summaryCallOptions(cfg, years), deadline }), summaryProblems);
+    }
+    await release?.();
+  }
+  console.log(failed ? `MODE PROBE FAILED (${failed})` : `MODE PROBE OK (${bases.length} endpoint${bases.length > 1 ? "s" : ""})`);
+  process.exit(failed ? 1 : 0);
+}
+
+if (process.argv[1]?.endsWith("mode-probe.ts")) await main();

@@ -318,6 +318,12 @@ export class Llm {
   readonly health: LlmHealth;
   /** the thinking cut's own steps (second requests, broken streams), for the cut's failure alarm (thinkcut.ts) */
   readonly cutHealth: CutHealth;
+  /**
+   * The ordinary replies' alarm (LLM_REPLY_ALARM_*): every ordinary decision that came back counts, failed = unreadable
+   * (no JSON) or cut off (finish reason length); too large a share in the window pauses the run like the cut's alarm.
+   * The same class as the cut's: record("single", ok).
+   */
+  readonly replyHealth: CutHealth;
   private timeoutMs: number;
   /** retries after an attempt timed out (LLM_TIMEOUT_RETRIES); errors (5xx, network) keep up to 2 */
   private timeoutRetries: number;
@@ -327,6 +333,7 @@ export class Llm {
     this.timeoutMs = timeoutMs ?? cfg.llmAttemptTimeoutMs ?? 45000;
     this.timeoutRetries = cfg.llmTimeoutRetries ?? 2;
     this.cutHealth = new CutHealth({ windowMs: cfg.llmThinkCutAlarmWindowMs ?? 120_000, minCalls: cfg.llmThinkCutAlarmMinCalls ?? 10, maxFailShare: cfg.llmThinkCutAlarmFailShare ?? 0.3 });
+    this.replyHealth = new CutHealth({ windowMs: cfg.llmReplyAlarmWindowMs ?? 300_000, minCalls: cfg.llmReplyAlarmMinCalls ?? 30, maxFailShare: cfg.llmReplyAlarmFailShare ?? 0.2 }, Date.now, "ordinary replies were unreadable or cut off");
   }
 
   /** per-run cap (MAX_COST_USD) reached; 0 = no cap */
@@ -392,6 +399,8 @@ export class Llm {
     const retries: NonNullable<LlmResult["retries"]> = [];
     let timeouts = 0;
     let attempt = 0;
+    /** an attempt was aborted by the deadline's own timer (it can fire a moment before the wall clock reaches it) */
+    let deadlineHit = false;
     for (; attempt < 3; attempt++) {
       const left = deadline - Date.now();
       if (left <= 0) break;
@@ -472,7 +481,10 @@ export class Llm {
         if (timedOut && !iso) this.attemptTimeouts++;
         if (streamBreak && !iso) e.kind === "stalled" ? this.streamStalls++ : this.streamEndedEarly++;
         // the deadline aborted it: no retry
-        if (timedOut && byDeadline) break;
+        if (timedOut && byDeadline) {
+          deadlineHit = true;
+          break;
+        }
         // a broken stream (streamIdleMs): a missed turn, never re-sent
         if (e instanceof LlmStreamError) break;
         // only transient errors are worth retrying right away; 4xx (bad key, no credits, rate limit) are not
@@ -489,7 +501,7 @@ export class Llm {
       }
     }
     if (signal?.aborted) throw aborted();
-    if (Date.now() >= deadline) {
+    if (deadlineHit || Date.now() >= deadline) {
       if (!iso) this.deadlineAborts++;
       lastErr = new LlmDeadlineError(Date.now() - t0, Math.min(attempt + 1, 3));
     }

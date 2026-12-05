@@ -212,7 +212,7 @@ export class CutHealth {
   /** the latest decision prompt sent under the cut (Agent.decide), for the recovery probe: a real one, not a toy */
   sample: ChatMessage[] | null = null;
   private recent: { t: number; ok: boolean }[] = [];
-  constructor(readonly o: { windowMs: number; minCalls: number; maxFailShare: number } = { windowMs: 120_000, minCalls: 10, maxFailShare: 0.3 }, private now: () => number = Date.now) {}
+  constructor(readonly o: { windowMs: number; minCalls: number; maxFailShare: number } = { windowMs: 120_000, minCalls: 10, maxFailShare: 0.3 }, private now: () => number = Date.now, private what = "the thinking cut's steps failed") {}
 
   /**
    * a cut decision's outcome: step "2" = the second request; "stream" = the first step's stream broke (stall / early
@@ -231,7 +231,7 @@ export class CutHealth {
     const n = this.recent.length, fails = this.recent.filter((r) => !r.ok).length;
     if (!this.failing && n >= this.o.minCalls && fails / n >= this.o.maxFailShare) {
       const firstFailureAt = this.recent.find((r) => !r.ok)!.t;
-      this.failing = { since: t, firstFailureAt, calls: n, failures: fails, reason: `the thinking cut's steps failed ${fails} of ${n} times in the last ${Math.round(this.o.windowMs / 1000)} s (last: ${this.lastError})` };
+      this.failing = { since: t, firstFailureAt, calls: n, failures: fails, reason: `${this.what} ${fails} of ${n} times in the last ${Math.round(this.o.windowMs / 1000)} s (last: ${this.lastError})` };
     }
   }
 

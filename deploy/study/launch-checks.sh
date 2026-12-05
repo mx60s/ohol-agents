@@ -17,6 +17,9 @@
 #   when it exists) disagrees with the pins or its entry is not "final" (a candidate only with ADAPTER_ALLOW_CANDIDATE=1),
 #   the name does not change the model's output, a year-line reply through it begins with "{", or the run a start would
 #   resume (ADAPTER_LOG_DIR, ADAPTER_NEW_RUN) recorded another adapter (agents/src/tools/adapter-probe.ts);
+# - STUDY_ENV_FILES is given (run-world.sh) and the run a start would resume was started with other play settings
+#   (study-config.ts resume-check), or an ordinary decision, a thinking turn or a life summary does not work as
+#   configured against a pod (mode-probe.ts);
 # - the control arm has no fixed adapter (CONTROL_ADAPTER unset: plain base; the output says the adapter probe was
 #   skipped) and the run a start would resume was started with one (adapter-probe.ts --none);
 # - LLM_THINK_CUT is sentence or paragraph (THINK_CUT=...) and the cut's two steps fail against the configured pods
@@ -90,6 +93,25 @@ elif [ "${CUT_ARM:-}" = control ]; then
     exit 1
   fi
   printf '%s\n' "$out" | sed 's/^/[adapter-probe] /' >&2
+fi
+# the world's play settings (STUDY_ENV_FILES, "shared.env:arm.env" from run-world.sh): the run a start would resume must
+# have been started with the same thinking, reply and danger settings and control adapter (study-config.ts
+# resume-check), and the model modes the agents use must work against every pod through the agents' own client code
+# (mode-probe.ts: an ordinary decision, a thinking turn, a life summary)
+if [ -n "${STUDY_ENV_FILES:-}" ]; then
+  probe_dir="${CUT_PROBE_DIR:-$repo/agents}"
+  if ! out="$(cd "$probe_dir" && OHOL_NO_DOTENV=1 npx tsx src/tools/study-config.ts resume-check "$STUDY_ENV_FILES" 2>&1)"; then
+    printf '%s\n' "$out" | sed 's/^/[resume-check] /' >&2
+    echo "the run being resumed was started with other settings (resume-check above): refusing to start" >&2
+    exit 1
+  fi
+  printf '%s\n' "$out" | grep -E '^RESUME CHECK' | sed 's/^/[resume-check] /' >&2
+  if ! out="$(cd "$probe_dir" && OHOL_NO_DOTENV=1 npx tsx src/tools/mode-probe.ts --env-files "$STUDY_ENV_FILES" 2>&1)"; then
+    printf '%s\n' "$out" | sed 's/^/[mode-probe] /' >&2
+    echo "the agents' model calls don't work as configured against the pods (mode-probe above): refusing to start" >&2
+    exit 1
+  fi
+  printf '%s\n' "$out" | sed 's/^/[mode-probe] /' >&2
 fi
 # the sentence / paragraph thinking cut: both of its steps must work against the configured pods (through whatever
 # proxy the world uses) before a world starts. run-world.sh passes the arm's settings: THINK_CUT (LLM_THINK_CUT),

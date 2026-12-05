@@ -359,7 +359,13 @@ every decision answered in one request because the thought ended by itself or at
 the hard stop (a success). A call that passed its deadline, or one never made
 because the client was backing off or over budget, is not counted.
 
-Control arm with `CONTROL_ADAPTER` (both kinds of pause): when the pause's cause is
+Ordinary-reply pauses (`kind: "replies"`, `LLM_REPLY_ALARM_*`): ordinary decisions kept coming back unreadable (no
+JSON) or cut off (finish reason length): at least `LLM_REPLY_ALARM_MIN_CALLS` in `LLM_REPLY_ALARM_WINDOW_S` with a
+share of `LLM_REPLY_ALARM_FAIL_SHARE` or more. The same records as a cut pause with `kind: "replies"` (paused, probe,
+probe-gave-up, probe-rearmed, resumed); a probe works when it returns a readable action that was not cut off. Counts:
+`stats.replies` (`singleCalls` = ordinary replies counted, `recentCalls` / `recentFailures` in the window, `failing`).
+
+Control arm with `CONTROL_ADAPTER` (every kind of pause): when the pause's cause is
 gone, the run resumes only after every pod is seen to serve the run's pinned
 adapter build (GET `/v1/models`): `{t, event: "served-ok", kind, controlAdapter}`.
 If a pod serves another build, or it can't be read, `{t, event: "served-refused",

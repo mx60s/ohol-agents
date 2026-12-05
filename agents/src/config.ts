@@ -462,6 +462,14 @@ export const config = {
    * LLM_REASONING_STYLE=vllm, LLM_THINK_CUT=hard (or unset) and PROMPT_THINKING_LIMIT=0 (ordinaryThinkingProblems).
    */
   llmOrdinaryThinking: (env.LLM_ORDINARY_THINKING ?? "").trim() || "on",
+  /**
+   * The ordinary replies' alarm (agent/llm.ts replyHealth): when at least LLM_REPLY_ALARM_MIN_CALLS ordinary decisions in
+   * LLM_REPLY_ALARM_WINDOW_S include a share > LLM_REPLY_ALARM_FAIL_SHARE that were unreadable or cut off, the run pauses
+   * like the cut's alarm (outages.jsonl kind "replies", an alert in the monitor outbox) until a probe decision works
+   */
+  llmReplyAlarmWindowMs: num("LLM_REPLY_ALARM_WINDOW_S", 300) * 1000,
+  llmReplyAlarmMinCalls: num("LLM_REPLY_ALARM_MIN_CALLS", 30),
+  llmReplyAlarmFailShare: num("LLM_REPLY_ALARM_FAIL_SHARE", 0.2),
   /** max_tokens of an ordinary decision with LLM_ORDINARY_THINKING=off: a reply alone (measured replies: ~74 tokens median) */
   llmReplyMaxTokens: Math.floor(num("LLM_REPLY_MAX_TOKENS", 400)),
   /** thinking tokens past the limit at which a sentence/paragraph cut stops the thought anyway (no boundary came) */
@@ -490,7 +498,7 @@ export const config = {
   /**
    * A dangerous animal (agent/salience.ts dangerEvents: wolf, bear, boar, snake, mosquito swarm, ...) within
    * DANGER_ALERT_TILES (default 5; 0 = off) is an urgent event: it cuts a walk short and ends the rest of an action
-   * list. Per kind it is repeated after DANGER_ALERT_COOLDOWN_ROUNDS rounds of the run (default 5; turn-clock rounds, or
+   * list. Per kind it is repeated after DANGER_ALERT_COOLDOWN_ROUNDS rounds of the run (default 5; act windows of the turn clock, or
    * decision cycles), at once when that kind comes 2 tiles closer than when the agent was last warned, and every round
    * for an animal that chases people within its jump
    */
@@ -518,6 +526,8 @@ export const config = {
   thinkRememberMax: Math.max(0, Math.floor(num("THINK_REMEMBER_MAX", 2))),
   /** THINK_HINT=1: when thinking is possible this turn, one line before "What do you do next?" says so (off by default) */
   thinkHint: env.THINK_HINT === "1",
+  /** THINK_HINT_TEXT: the hint's words (empty = the default in prompt.ts THINK_TEXT.hint) */
+  thinkHintText: (env.THINK_HINT_TEXT ?? "").trim(),
   // --- turn-based clock (lockstep; docs/turn-clock.md). Needs the game server's mtsTurnClock=1.
   /** 1 = the game clock runs only in act windows the agents service opens (TurnCoordinator, turnclock.ts) */
   turnClock: env.TURN_CLOCK === "1",

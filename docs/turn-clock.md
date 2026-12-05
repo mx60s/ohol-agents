@@ -176,15 +176,20 @@ time-scale.patch); local check: `server/tools/turn-clock-test.sh` (use a fresh r
   remember, thought; a "think -> ..." history line). Only then do the decision calls and the decide timeout start, for
   everyone: slow thinking costs every agent wall time (recorded per think as `returnWaitMs` in llm.jsonl and per turn as
   `returnWaitMs` in positions.jsonl), never game time or a decision. In the rounds in between nobody waits for it (the
-  call is not a decide-phase call). Every urgent salient event (`Salient.urgent`, except its own baby crying in its
-  arms: holding nurses it), until the reply is applied, aborts the call at once (vLLM frees the sequence when the
-  connection closes), nothing is kept, and the agent decides at the next decide phase with the event under JUST
-  HAPPENED. Death, a dropped connection or a new life drops it. The calls are `isolated` (`ChatOptions.isolated` in
+  call is not a decide-phase call). It can't start while anything urgent is around (an urgent event in the decision's
+  observation or since, a dangerous animal within `DANGER_ALERT_TILES`, its own unheld baby crying in the last 3
+  rounds; also wounded, sick, hungry or on cooldown: docs/study-config.md). Once started, every urgent salient event
+  (`Salient.urgent`, except its own baby crying in its arms: holding nurses it), until the reply is applied, aborts the
+  call at once (vLLM frees the sequence when the connection closes), nothing is kept, and the agent decides at the next
+  decide phase with the event under JUST HAPPENED. A dangerous animal within the radius alerts a thinker every time
+  (no cooldown, no repeat rule: it can't have been there at the start). Death, a dropped connection or a new life drops it. The calls are `isolated` (`ChatOptions.isolated` in
   `agent/llm.ts`): they never claim the probe slot or report success or failure to `LlmHealth`, so they cannot start a
   backoff, the outage clock, a held turn or the outage pause, nor hide a failing pod; a caller abort
   (`ChatOptions.signal`) is never a failure for any call. Cooldown: `THINK_COOLDOWN_TURNS` rounds from the start, as
   game seconds / `TURN_GAME_S` (held turns move no game time), saved per agent under `LOG_DIR/research/think-cooldown/`
-  (restored for the same life after a restart). The danger alert's cooldown also counts act windows. `/api/state`
+  (restored for the same life after a restart). The danger alert's cooldown counts act windows too. A turn where no agent
+  was asked to decide (everyone thinking, walking or waiting) is never held, even while the model fails: the thinkers
+  need act windows to come back, and a returning thinker's decision is the call that can show the model works again. `/api/state`
   `stats.thinkTurns` counts them; `positions.jsonl` `states` marks thinkers. Measure on a GPU with
   `tools/cut-replay.ts --thinkers k` (round time with k thinking calls running) and `tools/think-replay.ts` (how often
   think is chosen, thinking tokens, repetition).

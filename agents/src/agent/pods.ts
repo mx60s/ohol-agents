@@ -76,7 +76,12 @@ export interface ControlAdapter {
 /** CONTROL_ADAPTER, CONTROL_ADAPTER_SOURCE, CONTROL_ADAPTER_EXPECT_B_SHA256, CONTROL_ADAPTER_EXPECT_SCALE; null when CONTROL_ADAPTER is empty */
 export function parseControlAdapter(env: Record<string, string | undefined>): ControlAdapter | null {
   const name = env.CONTROL_ADAPTER?.trim() ?? "";
-  if (!name) return null;
+  if (!name) {
+    // no adapter: leftover pins would be recorded as if they meant something (and hide a half-done switch)
+    const left = ["CONTROL_ADAPTER_SOURCE", "CONTROL_ADAPTER_EXPECT_B_SHA256", "CONTROL_ADAPTER_EXPECT_SCALE", "CONTROL_ADAPTER_ALLOW_CANDIDATE"].filter((k) => env[k]?.trim());
+    if (left.length) throw new Error(`CONTROL_ADAPTER is empty (plain base) but ${left.join(", ")} ${left.length > 1 ? "are" : "is"} set: clear ${left.length > 1 ? "them" : "it"}, or set CONTROL_ADAPTER`);
+    return null;
+  }
   const source = env.CONTROL_ADAPTER_SOURCE?.trim() ?? "";
   const bSha256 = env.CONTROL_ADAPTER_EXPECT_B_SHA256?.trim().toLowerCase() ?? "";
   const scaleRaw = env.CONTROL_ADAPTER_EXPECT_SCALE?.trim() ?? "";

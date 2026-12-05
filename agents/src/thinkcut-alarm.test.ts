@@ -415,3 +415,34 @@ test("launch-checks.sh: with LLM_THINK_CUT=sentence refuses when the cut's secon
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("ordinary replies unreadable or cut off (LLM_REPLY_ALARM_*): the run pauses with kind replies, an alert, and resumes when a probe decision reads", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "replyalarm-"));
+  const p = await fakeVllm();
+  try {
+    const { pop, flags, llm, outages } = cutRun(dir, p.base, {
+      llmThinkCut: "hard", llmOrdinaryThinking: "off", llmReplyMaxTokens: 400, llmReplyAlarmWindowMs: 60_000, llmReplyAlarmMinCalls: 4, llmReplyAlarmFailShare: 0.5,
+    } as Partial<Config>);
+    for (let i = 0; i < 4; i++) llm.replyHealth.record("single", i === 0, "your reply had no JSON object");
+    llm.replyHealth.sample = SAMPLE;
+    pop.checkOutage();
+    assert.equal(pop.outage?.kind, "replies");
+    assert.match(pop.outage!.reason, /ordinary replies failing: ordinary replies were unreadable or cut off 3 of 4 times/);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.ok(readdirSync(path.join(dir, "research", "monitor-outbox")).some((f) => /ordinary-replies-are-failing/.test(f)), "an alert in the monitor outbox");
+    assert.equal((pop.state() as any).stats.replies.recentFailures, 3);
+    // a probe decision (thinking off: one plain request) reads as an action: resumed
+    p.set(200);
+    pop.outage!.nextProbeAt = 0;
+    await settle(pop, () => pop.outage == null);
+    assert.equal(pop.outage, null);
+    assert.deepEqual(flags, []);
+    const o = outages();
+    assert.deepEqual(o.map((r) => [r.event, r.kind]), [["paused", "replies"], ["probe", "replies"], ["resumed", "replies"]]);
+    const probe = p.bodies.at(-1);
+    assert.deepEqual(probe.chat_template_kwargs, { enable_thinking: false });
+  } finally {
+    p.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -203,6 +203,11 @@ export interface Stats {
   llmStreamStalls?: number;
   /** streamed calls whose stream ended without a finish reason */
   llmStreamEndedEarly?: number;
+  /** the ordinary replies' alarm (LLM_REPLY_ALARM_*): replies counted, unreadable or cut off, the recent window, failing */
+  replies?: {
+    step2Calls: number; step2Failures: number; streamFailures: number; singleCalls: number; recentCalls: number; recentFailures: number;
+    failing: { since: number; firstFailureAt: number; reason: string; calls: number; failures: number } | null; lastError: string | null;
+  };
   /**
    * Thinking turns (THINK_TURN=1; agent/thinkturn.ts), this process: started, how they ended (kept, interrupted,
    * deadline, unreadable, error, dropped), refused for the cap, running now, returns that waited for an unfinished
@@ -804,6 +809,11 @@ export interface AgentSpecSettings {
   turnsPerYear: number;
   reasoningCap: boolean;
   reasoningMaxTokens: number;
+  /** LLM_ORDINARY_THINKING: "off" = ordinary turns answer directly, without reasoning (absent = "on") */
+  ordinaryThinking?: "on" | "off";
+  /** thinking turns (THINK_TURN=1): turns an agent stands still while thinking at length, and the reasoning budget; null = off */
+  thinkTurns?: number | null;
+  thinkTokens?: number | null;
   decisionMaxTokens: number;
   /** the full token budget (uncapped calls and retries) */
   maxTokens: number;

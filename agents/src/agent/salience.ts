@@ -240,8 +240,8 @@ export function dangerEvents(w: World, gd: GameData, alerts: DangerAlerts, round
   const out: Salient[] = [];
   for (const [kind, n] of nearest) {
     const prev = alerts.get(kind);
-    // in a thinking turn (thinkturn.ts) any step closer warns: it stands still and must be pulled out in time
-    const due = !prev || round - prev.round >= o.cooldownRounds || n.d <= prev.d - (o.thinking ? 1 : 2) || (n.chase && n.d <= ANIMAL_JUMP_TILES && round !== prev.round);
+    // a thinker (thinkturn.ts) can't start with one within the radius, so any there now is news: always due
+    const due = o.thinking || !prev || round - prev.round >= o.cooldownRounds || n.d <= prev.d - 2 || (n.chase && n.d <= ANIMAL_JUMP_TILES && round !== prev.round);
     if (!due) continue;
     alerts.set(kind, { round, d: n.d });
     const where = n.d === 0 ? "right here" : `${n.d} tile${n.d === 1 ? "" : "s"} away to the ${COMPASS[compass(n.x - mx, n.y - my)]}`;
@@ -255,4 +255,21 @@ function compass(dx: number, dy: number): string {
   const ns = Math.abs(dy) * 2 >= Math.abs(dx) ? (dy > 0 ? "N" : dy < 0 ? "S" : "") : "";
   const ew = Math.abs(dx) * 2 >= Math.abs(dy) ? (dx > 0 ? "E" : dx < 0 ? "W" : "") : "";
   return ns + ew;
+}
+
+/** dangerous animals within `radius` tiles now: "danger:<kind>" (the dangerEvents key) -> the nearest one's distance */
+export function dangerKeysNear(w: World, gd: GameData, radius: number): Map<string, number> {
+  const out = new Map<string, number>();
+  const me = w.self;
+  if (!me || radius <= 0) return out;
+  const [mx, my] = w.posOf(me).map(Math.round) as [number, number];
+  for (let dy = -radius; dy <= radius; dy++)
+    for (let dx = -radius; dx <= radius; dx++) {
+      const id = w.objAt(mx + dx, my + dy).id;
+      if (!(id > 0) || !(gd.dangerRadius(id) > 0)) continue;
+      const k = `danger:${gd.name(id).toLowerCase()}`;
+      const d = Math.max(Math.abs(dx), Math.abs(dy));
+      if (!out.has(k) || d < out.get(k)!) out.set(k, d);
+    }
+  return out;
 }

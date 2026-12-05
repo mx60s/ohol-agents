@@ -22,7 +22,7 @@ import { parseReply, parseRemember, parseForget, checkActions, sanitizeAction, t
 import { parseIssue } from "./tester.ts";
 import { cutDecision, type CutHealth } from "./thinkcut.ts";
 import { stepFailed, stepLabel, seenSnapshot, staleness, type Seen } from "./steps.ts";
-import { snapshot, bodyEvents, speechEvent, deathEvent, birthEvent, dangerEvents, posseEvent, fightNoticeEvent, othersWoundEvents, type DangerAlerts, type Salient, type BodySnapshot } from "./salience.ts";
+import { dangerKeysNear, snapshot, bodyEvents, speechEvent, deathEvent, birthEvent, dangerEvents, posseEvent, fightNoticeEvent, othersWoundEvents, type DangerAlerts, type Salient, type BodySnapshot } from "./salience.ts";
 import { turnClock, realMs } from "./turns.ts";
 import { CraftPlanner, craftBudgetMs, runCraft } from "../game/craft.ts";
 import { search, searchSection, searchSummary, type SearchResult } from "../game/search.ts";
@@ -234,6 +234,26 @@ export async function cappedDecision(
   return { ...r2, costUsd: r.costUsd + r2.costUsd, latencyMs: r.latencyMs + r2.latencyMs };
 }
 
+/** A life summary's request options (the note-taker or a year line): the decisions' reasoning cap, plain text. */
+export function summaryCallOptions(cfg: Parameters<typeof capOptions>[0] & Pick<Config, "llmDecisionMaxTokens" | "llmReasoningMaxTokens">, years: boolean): ChatOptions {
+  const cap = capOptions(cfg);
+  const reply = years ? YEAR_LINE_REPLY_TOKENS : undefined;
+  return { ...(cap ? { ...cap, maxTokens: summaryMaxTokens(cfg.llmDecisionMaxTokens, cfg.llmReasoningMaxTokens, reply) } : {}), json: false };
+}
+
+/**
+ * A thinking turn's request options (thinkturn.ts), less the deadline, abort signal and route: thinking on with budget
+ * THINK_TOKENS, max_tokens THINK_TOKENS + THINK_ANSWER_TOKENS, streamed, no cut; a timed-out attempt is never re-sent (the
+ * attempt timeout is the deadline), a 5xx or network error is retried within it; a 400 is a failure (noFallback: the
+ * budget is never stripped); isolated: never touches the shared provider health.
+ */
+export function thinkRequestOptions(cfg: Pick<Config, "llmReasoningStyle" | "thinkTokens" | "thinkAnswerTokens" | "llmThinkCutIdleMs" | "thinkDeadlineMs">): ChatOptions {
+  const extra = cfg.llmReasoningStyle === "vllm"
+    ? { chat_template_kwargs: { enable_thinking: true }, thinking_token_budget: cfg.thinkTokens }
+    : { reasoning: { max_tokens: cfg.thinkTokens } };
+  return { maxTokens: cfg.thinkTokens + cfg.thinkAnswerTokens, extra, stream: true, streamIdleMs: cfg.llmThinkCutIdleMs, attemptTimeoutMs: cfg.thinkDeadlineMs, isolated: true, noFallback: true };
+}
+
 /** The request options of an ordinary decision with LLM_ORDINARY_THINKING=off. */
 export function ordinaryNoThinkingOptions(cfg: Partial<Pick<Config, "llmReplyMaxTokens">>): ChatOptions {
   return { maxTokens: cfg.llmReplyMaxTokens ?? 400, extra: { chat_template_kwargs: { enable_thinking: false } }, noFallback: true };
@@ -309,7 +329,12 @@ export class Agent implements TurnAgent<TurnPlan> {
   /** repeatable events (Salient.key) the agent knew of when the current action started: key -> distance then */
   private knownAtStart = new Map<string, number | null>();
   /** repeatable events seen this life: key -> the round and distance of the latest */
-  private keysSeen = new Map<string, { round: number; d: number | null }>();
+  /** the repeatable events (Salient.key) in the observation the current decision was made from: key -> distance then */
+  private obsKeys = new Map<string, number | null>();
+  /** that observation showed an urgent event (no thinking turn may start from it) */
+  private obsUrgent = false;
+  /** the round our own baby, not in our arms, last cried (no thinking turn for a few rounds after) */
+  private babyCryRound: number | null = null;
   /** tiles and people as the model last saw them (built with the observation) */
   private seen: Seen | null = null;
   /** the thinking turn in progress (THINK_TURN=1), and when this life last started one (kept across restarts) */
@@ -370,12 +395,10 @@ export class Agent implements TurnAgent<TurnPlan> {
       // the agents' own model, under the same reasoning cap as decisions; plain text, not JSON
       // max_tokens leaves room for the 8 lines after the reasoning budget
       call: (messages) => {
-        const cap = capOptions(this.cfg);
-        const reply = years ? YEAR_LINE_REPLY_TOKENS : undefined;
         // the life's own model (its adapter in the mixed arm); never another model while it isn't ready
         const route = this.route ? this.route.route() : null;
         if (this.route && !route) return Promise.reject(new Error("adapter not ready"));
-        return this.lifeLlm(route, this.callDeadline()).chat(messages, { ...(cap ? { ...cap, maxTokens: summaryMaxTokens(this.cfg.llmDecisionMaxTokens, this.cfg.llmReasoningMaxTokens, reply) } : {}), json: false });
+        return this.lifeLlm(route, this.callDeadline()).chat(messages, summaryCallOptions(this.cfg, years));
       },
       onDone: (r) =>
         this.log.write("llm.jsonl", {
@@ -518,7 +541,9 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.knownKids = new Set();
     this.dangerAlerts = new Map();
     this.posseSeen = new Map();
-    this.keysSeen = new Map();
+    this.obsKeys = new Map();
+    this.obsUrgent = false;
+    this.babyCryRound = null;
     this.woundsSeen = new Map();
     const conn = new Connection({ host: this.cfg.oholHost, port: this.cfg.oholPort, email: this.email });
     conn.on("message", (raw) => {
@@ -687,12 +712,13 @@ export class Agent implements TurnAgent<TurnPlan> {
   /** Queue a salient event; it wakes an idle agent (the minimum interval still applies). */
   noteSalient(s: Salient | null | undefined) {
     if (!s) return;
-    if (s.key) this.keysSeen.set(s.key, { round: this.round(), d: s.d ?? null });
+    if (s.key?.startsWith("cry:") && !s.notWhileThinking) this.babyCryRound = this.round();
     this.pending.push(s);
     if (this.pending.length > 12) this.pending.shift();
-    // an urgent event pulls the agent out of a thinking turn at once (it stays in pending: JUST HAPPENED on return); a
-    // repeat of something it knew of when it started thinking only if it came closer, as for any action (interrupts)
-    if (s.urgent && !s.notWhileThinking && this.thinkJob && !this.thinkJob.ended && this.interrupts(s)) this.interruptThinking(this.thinkJob, s.reason);
+    // an urgent event pulls the agent out of a thinking turn at once (it stays in pending: JUST HAPPENED on return), except
+    // its own baby crying in its arms (holding nurses it). No repeat exemption: a think can't start while an urgent event,
+    // a dangerous animal close by or an unheld crying baby is around (thinkBlock), so anything urgent now is news
+    if (s.urgent && !s.notWhileThinking && this.thinkJob && !this.thinkJob.ended) this.interruptThinking(this.thinkJob, s.reason);
     this.poke();
   }
 
@@ -728,12 +754,12 @@ export class Agent implements TurnAgent<TurnPlan> {
   }
 
   /**
-   * Mark the start of an action: the repeatable events (Salient.key) seen in the last 3 rounds are "known" for it. A
-   * repeat of one of them stops the action only if it came closer than it was then; a new one always does.
+   * Mark the start of an action: the repeatable events (Salient.key) in the observation its decision was made from (under
+   * JUST HAPPENED, or a dangerous animal within DANGER_ALERT_TILES then) are "known" for it. A repeat of one of them
+   * stops the action only if it came closer than it was then; anything else always does.
    */
   private startAction(): number {
-    const r = this.round();
-    this.knownAtStart = new Map([...this.keysSeen].filter(([, v]) => v.round >= r - 3).map(([k, v]) => [k, v.d]));
+    this.knownAtStart = new Map(this.obsKeys);
     return (this.actionStartedAt = Date.now());
   }
 
@@ -858,7 +884,7 @@ export class Agent implements TurnAgent<TurnPlan> {
       route = await this.route.wait(this.cfg.adapterWaitMs ?? 15_000);
       if (!route) {
         this.route?.held();
-        this.log.write("llm.jsonl", { t: Date.now(), agentId: this.id, playerId: this.world?.selfId ?? null, lifeIndex: this.lifeIndex, held: "adapter not ready", ...this.callTags(null) });
+        this.log.write("llm.jsonl", { t: Date.now(), agentId: this.id, playerId: this.world?.selfId ?? null, lifeIndex: this.lifeIndex, held: "adapter not ready", ...this.thinkingField(), ...this.callTags(null) });
         return null;
       }
       if (!this.alive || !this.body || !this.world?.self) return null;
@@ -866,7 +892,9 @@ export class Agent implements TurnAgent<TurnPlan> {
     const world = this.world!;
     const me = world.self!;
     // what woke us / happened since the last decision
-    const alerts = this.pending.splice(0).map((s) => s.reason);
+    const consumed = this.pending.splice(0);
+    const alerts = consumed.map((s) => s.reason);
+    this.observed(world, consumed);
     // a year's summary in the background (fire and forget: never awaited here)
     if ((this.cfg.memorySummary || this.yearsOn) && !this.llm.overBudget) this.mem.tick(world.now(), world.currentAge(me));
     const obsWorldT = world.now();
@@ -886,17 +914,35 @@ export class Agent implements TurnAgent<TurnPlan> {
     } catch (e) {
       // a passed deadline (the reply never came) is a missed turn like any other: nothing reaches the agent;
       // with the turn clock the decide phase ends at the same time and the agent is told it was too slow
-      this.log.write("llm.jsonl", { t: Date.now(), agentId: this.id, playerId: world.selfId, lifeIndex: this.lifeIndex, ...this.roundField(), error: String(e), ...(e instanceof LlmDeadlineError ? { deadline: true } : {}), ...this.callTags(route) });
+      this.log.write("llm.jsonl", { t: Date.now(), agentId: this.id, playerId: world.selfId, lifeIndex: this.lifeIndex, ...this.roundField(), ...this.thinkingField(), error: String(e), ...(e instanceof LlmDeadlineError ? { deadline: true } : {}), ...this.callTags(route) });
       return null;
     }
     this.log.write("llm.jsonl", {
       t: Date.now(), agentId: this.id, playerId: world.selfId, lifeIndex: this.lifeIndex, ...this.roundField(),
-      ...(this.cfg.llmOrdinaryThinking === "off" ? { thinking: "off" } : {}),
+      ...this.thinkingField(),
       observation: obs, reply: llmRes.text, ...llmLogFields(llmRes, this.log.dir ?? null), finishReason: llmRes.finishReason,
     });
     const parsed = parseReply(llmRes.text);
+    // the ordinary replies' alarm: unreadable or cut off counts as failed (a parser or grammar fault can't run unnoticed)
+    const cutOff = llmRes.finishReason === "length" || llmRes.finishReason === "max_tokens";
+    this.llm.replyHealth?.record("single", parsed.ok && !cutOff, parsed.ok ? "reply cut off (finish reason length)" : parsed.reason);
+    if (this.llm.replyHealth) this.llm.replyHealth.sample = messages;
     if (!parsed.ok) return { kind: "unparseable", reason: parsed.reason, cut: llmRes.finishReason === "length" };
     return { kind: "reply", reply: parsed.value as Record<string, any>, obsBuiltAt, obsWorldT };
+  }
+
+  /** decision lines (replies, errors, held turns) made with LLM_ORDINARY_THINKING=off say so */
+  private thinkingField(): { thinking?: "off" } {
+    return this.cfg.llmOrdinaryThinking === "off" ? { thinking: "off" } : {};
+  }
+
+  /**
+   * What the observation a decision is made from shows: its repeatable events (known for the decision's actions:
+   * startAction) and whether any of its events is urgent (no thinking turn starts from it).
+   */
+  private observed(world: World, consumed: Salient[]) {
+    this.obsKeys = new Map<string, number | null>([...dangerKeysNear(world, this.gd, this.cfg.dangerAlertTiles ?? 5), ...consumed.filter((c) => c.key).map((c) => [c.key!, c.d ?? null] as [string, number | null])]);
+    this.obsUrgent = consumed.some((c) => c.urgent && !c.notWhileThinking);
   }
 
   /** the turn clock's round now, for llm.jsonl lines ({} without the turn clock) */
@@ -1129,16 +1175,30 @@ export class Agent implements TurnAgent<TurnPlan> {
     return me.dying || c === "wound" || c === "sickness";
   }
 
+  /**
+   * Why a thinking turn can't start now (null = it can): wounded or sick, hungry, not safe (an urgent event in the
+   * observation the decision is made from or since, or a dangerous animal within DANGER_ALERT_TILES), its own baby not in
+   * its arms cried within the last 3 rounds, or the cooldown. `urgentNow`: the decision's observation showed an urgent
+   * event.
+   */
+  private thinkBlock(urgentNow: boolean): { note: string; refusal: string } | null {
+    const w = this.world!;
+    if (this.tooHurtToThink()) return { note: THINK_TEXT.notNowHurt, refusal: THINK_TEXT.refusedHurt };
+    if (this.tooHungryToThink()) return { note: THINK_TEXT.notNowHungry, refusal: THINK_TEXT.refusedHungry };
+    const unsafe = urgentNow || this.pending.some((p) => p.urgent && !p.notWhileThinking) || dangerKeysNear(w, this.gd, this.cfg.dangerAlertTiles ?? 5).size > 0;
+    if (unsafe) return { note: THINK_TEXT.notNowUnsafe, refusal: THINK_TEXT.refusedUnsafe };
+    if (this.babyCryRound != null && this.round() - this.babyCryRound <= 3) return { note: THINK_TEXT.notNowBaby, refusal: THINK_TEXT.refusedBaby };
+    const left = this.thinkRoundsLeft();
+    if (left > 0) return { note: THINK_TEXT.notNowCooldown(Math.max(1, this.cfg.thinkCooldownTurns - left), left), refusal: THINK_TEXT.refusedCooldown(left) };
+    return null;
+  }
+
   /** the observation's "not now" line when "think" is offered but not possible this turn (null: possible, or a child under 3) */
   private thinkCooldownNote(): string | null {
     const w = this.world;
     const me = w?.self;
     if (!this.thinkOn || !w || !me || w.currentAge(me) < BABY_AGE) return null;
-    const left = this.thinkRoundsLeft();
-    if (this.tooHurtToThink()) return THINK_TEXT.notNowHurt;
-    if (this.tooHungryToThink()) return THINK_TEXT.notNowHungry;
-    if (left > 0) return THINK_TEXT.notNowCooldown(Math.max(1, this.cfg.thinkCooldownTurns - left), left);
-    return null;
+    return this.thinkBlock(this.obsUrgent)?.note ?? null;
   }
 
   /** THINK_HINT=1: the line saying thinking is possible this turn (null: off, not possible, a child under 3) */
@@ -1146,7 +1206,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     const w = this.world;
     const me = w?.self;
     if (!this.cfg.thinkHint || !this.thinkOn || !w || !me || w.currentAge(me) < BABY_AGE || this.thinkCooldownNote()) return null;
-    return THINK_TEXT.hint;
+    return this.cfg.thinkHintText || THINK_TEXT.hint;
   }
 
   /**
@@ -1161,10 +1221,8 @@ export class Agent implements TurnAgent<TurnPlan> {
     const w = this.world!;
     const me = w.self!;
     if (w.currentAge(me) < BABY_AGE) return THINK_TEXT.refusedYoung;
-    if (this.tooHurtToThink()) return THINK_TEXT.refusedHurt;
-    if (this.tooHungryToThink()) return THINK_TEXT.refusedHungry;
-    const left = this.thinkRoundsLeft();
-    if (left > 0) return THINK_TEXT.refusedCooldown(left);
+    const block = this.thinkBlock(this.obsUrgent);
+    if (block) return block.refusal;
     // the life's own model, as its ordinary turns: wait a little for its adapter as a decision does (never another model)
     let route: LifeRoute | null = null;
     if (this.route) {
@@ -1191,19 +1249,13 @@ export class Agent implements TurnAgent<TurnPlan> {
       abort: new AbortController(), release: slot.release, callStartedAt: now, deadline: now + this.cfg.thinkDeadlineMs,
       promise: Promise.resolve(), done: false, ended: false,
     };
-    const extra = this.cfg.llmReasoningStyle === "vllm"
-      ? { chat_template_kwargs: { enable_thinking: true }, thinking_token_budget: this.cfg.thinkTokens }
-      : { reasoning: { max_tokens: this.cfg.thinkTokens } };
     const model = this.cfg.thinkModel;
     const routeOpt = route ? { route: model === "route" ? route : { model, baseUrl: route.baseUrl, pod: route.pod ?? null } } : model !== "route" ? { model } : {};
     // one streamed request, no cut; a timed-out attempt is never re-sent (the attempt timeout is the deadline), a 5xx or
     // network error is retried within the deadline; a 400 is a failure (noFallback: the budget is never stripped);
     // isolated: never touches the shared provider health
     job.promise = this.llm
-      .chat(messages, {
-        maxTokens: this.cfg.thinkTokens + this.cfg.thinkAnswerTokens, extra, stream: true, streamIdleMs: this.cfg.llmThinkCutIdleMs,
-        deadline: job.deadline, attemptTimeoutMs: this.cfg.thinkDeadlineMs, signal: job.abort.signal, isolated: true, noFallback: true, ...routeOpt,
-      })
+      .chat(messages, { ...thinkRequestOptions(this.cfg), deadline: job.deadline, signal: job.abort.signal, ...routeOpt })
       .then((r) => void (job.result = r), (e) => void (job.error = e))
       .finally(() => void (job.done = true));
     this.thinkJob = job;

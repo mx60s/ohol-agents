@@ -168,12 +168,12 @@ export function readThinkReply(text: string, rememberMax: number): ThinkReply {
 
 type ThinkCfg = {
   thinkTurn?: boolean; turnClock?: boolean; thinkTurns?: number; turnGameS?: number; foodBonusS?: number; thinkDeadlineMs?: number;
-  turnDecideTimeoutMs?: number; thinkModel?: string; thinkTokens?: number; thinkAnswerTokens?: number;
+  turnDecideTimeoutMs?: number; thinkModel?: string; thinkTokens?: number; thinkAnswerTokens?: number; thinkHint?: boolean;
 };
 
 /** Settings that don't fit together (empty = fine; only checked with THINK_TURN=1). Stops the start; study-diff reports them. */
 export function thinkTurnProblems(c: ThinkCfg): string[] {
-  if (!c.thinkTurn) return [];
+  if (!c.thinkTurn) return c.thinkHint ? ["THINK_HINT=1 with THINK_TURN=0: the hint would offer an action that doesn't exist"] : [];
   const out: string[] = [];
   if (!c.turnClock) out.push("THINK_TURN=1 needs TURN_CLOCK=1 (a thinking turn is counted in the coordinator's rounds)");
   const gameS = (c.thinkTurns ?? 3) * (c.turnGameS ?? 2.4);

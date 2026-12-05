@@ -221,7 +221,9 @@ test("CONTROL_ADAPTER settings: name, manifest key and the pinned B hash and sca
   const sha = "a".repeat(64);
   const ok = { CONTROL_ADAPTER: "concise", CONTROL_ADAPTER_SOURCE: "concise/entry_a", CONTROL_ADAPTER_EXPECT_B_SHA256: sha.toUpperCase(), CONTROL_ADAPTER_EXPECT_SCALE: "2.2" };
   assert.equal(parseControlAdapter({}), null);
-  assert.equal(parseControlAdapter({ ...ok, CONTROL_ADAPTER: "" }), null);
+  assert.equal(parseControlAdapter({ CONTROL_ADAPTER: "" }), null);
+  assert.throws(() => parseControlAdapter({ ...ok, CONTROL_ADAPTER: "" }), /CONTROL_ADAPTER is empty \(plain base\) but CONTROL_ADAPTER_SOURCE, CONTROL_ADAPTER_EXPECT_B_SHA256, CONTROL_ADAPTER_EXPECT_SCALE are set/);
+  assert.throws(() => parseControlAdapter({ CONTROL_ADAPTER_ALLOW_CANDIDATE: "1" }), /CONTROL_ADAPTER_ALLOW_CANDIDATE is set/);
   assert.deepEqual(parseControlAdapter(ok), { name: "concise", source: "concise/entry_a", bSha256: sha, scale: 2.2 });
   assert.throws(() => parseControlAdapter({ ...ok, CONTROL_ADAPTER_SOURCE: "" }), /CONTROL_ADAPTER_SOURCE/);
   assert.throws(() => parseControlAdapter({ ...ok, CONTROL_ADAPTER_SOURCE: "entry_a" }), /<kind>\/<entry>/);
