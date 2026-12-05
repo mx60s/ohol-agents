@@ -253,6 +253,31 @@ export class Monitor {
     }
   }
 
+  /**
+   * An adapter problem from the run's adapters.jsonl / outages.jsonl (watch.ts): a life whose adapter failed for good
+   * ("failed"), a pod-level mismatch at a registration ("pod-problem"), or the world paused because the mixed arm's pods
+   * don't serve the pinned adapters (outages "paused", kind "serving"). Raised at once as flag "adapter"; one per pod or
+   * life per cooldown (the router's per-slot limit, the slot being the pod or the life).
+   */
+  adapterProblem(rec: Record<string, unknown>, runId: string) {
+    const kind = String(rec.kind ?? rec.event ?? "");
+    const lifeId = typeof rec.lifeId === "string" && rec.lifeId ? rec.lifeId : null;
+    const slot = kind === "failed" ? lifeId ?? "adapter" : `serving${rec.pod ? `:${rec.pod}` : ""}`;
+    const detail = kind === "failed" ? `the adapter for ${lifeId} failed for good; the life is held and will starve: ${String(rec.error ?? "")}`
+      : kind === "pod-problem" ? `pod ${String(rec.pod ?? "?")} does not serve the pinned adapters: ${String(rec.problem ?? "")}`
+        : `the world is paused: ${String(rec.reason ?? "")}`;
+    const f: Flag = {
+      id: `adapter-${slot}-${Number(rec.t ?? Date.now()).toString(36)}-${(++seq).toString(36)}`, t: Number(rec.t ?? Date.now()), flag: "adapter",
+      runId, agentId: slot, playerId: null, lifeId, name: null, family: null, age: null, detail: detail.slice(0, 600), evidence: [], confirmed: null, logPath: null,
+    };
+    const p = this.d.router.raise(f).then((routed) => {
+      inc(this.stats.flags, `adapter -> ${routed}`);
+      this.d.onFlag?.(f, routed);
+    }).catch((e) => this.fault(e));
+    this.pending.add(p);
+    void p.finally(() => this.pending.delete(p));
+  }
+
   /** wait for every queued model call and alert */
   async settle() {
     while (this.pending.size) await Promise.allSettled([...this.pending]);

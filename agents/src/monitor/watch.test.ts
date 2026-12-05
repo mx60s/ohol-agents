@@ -45,3 +45,35 @@ test("tailer: skips history at the first start, follows new lines across a rotat
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("tailer: adapter problems in adapters.jsonl and outages.jsonl reach the monitor (failed, pod-problem, a serving pause), nothing else", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "monitor-adapters-"));
+  try {
+    const dir = path.join(root, "run1-2026-12-05T01-00-00-000Z");
+    mkdirSync(dir);
+    appendFileSync(path.join(dir, "adapters.jsonl"), JSON.stringify({ t: 1, kind: "failed", lifeId: "run1:3", error: "old" }) + "\n");
+    const got: Record<string, unknown>[] = [];
+    const m = { turn() {}, year() {}, adapterProblem: (d: Record<string, unknown>) => got.push(d) } as unknown as Monitor;
+    const t = new Tailer(root, m, null);
+    t.poll();
+    assert.equal(got.length, 0, "history is not replayed");
+    appendFileSync(path.join(dir, "adapters.jsonl"), [{ t: 2, kind: "registered", lifeId: "run1:4" }, { t: 3, kind: "failed", lifeId: "run1:5", error: "x" }, { t: 4, kind: "pod-problem", lifeId: "run1:6", pod: "p1", problem: "base adapters" }].map((x) => JSON.stringify(x)).join("\n") + "\n");
+    appendFileSync(path.join(dir, "outages.jsonl"), [{ t: 5, event: "paused", kind: "serving", reason: "canary" }, { t: 6, event: "paused", kind: "cut" }].map((x) => JSON.stringify(x)).join("\n") + "\n");
+    t.poll();
+    assert.deepEqual(got.map((d) => d.t), [3, 4, 5]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("monitor: an adapter problem is raised at once as flag adapter, one slot per pod or life", async () => {
+  const { Monitor } = await import("./monitor.ts");
+  const { monitorSettings } = await import("./settings.ts");
+  const raised: any[] = [];
+  const mon = new Monitor(monitorSettings({}), { router: { raise: async (f: any) => (raised.push(f), "immediate"), fault: async () => {} } } as any);
+  mon.adapterProblem({ t: 1, kind: "pod-problem", pod: "p1", problem: "base adapters must be none" }, "run1");
+  mon.adapterProblem({ t: 2, kind: "failed", lifeId: "run1:5", error: "x" }, "run1");
+  await mon.settle();
+  assert.deepEqual(raised.map((f) => [f.flag, f.agentId]), [["adapter", "serving:p1"], ["adapter", "run1:5"]]);
+  assert.match(raised[0].detail, /pod p1 does not serve the pinned adapters: base adapters/);
+});

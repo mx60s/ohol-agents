@@ -188,18 +188,23 @@ resume check and `mode-probe.ts`, and refuses the start when any check fails; it
    config; `VLLM_LORA_ENABLE_DUAL_STREAM` off; the pole files unchanged since the server started; the scaling spec's
    version and sha256 (recomputed from its text) the pinned ones.
 3. Behaviour through the real request path (probe agents registered with the pod's mixer, then `/v1/completions` by
-   their model names; the `adapter-probe.ts` method: greedy, 16 tokens, the sampled tokens' log-probs, seed 0):
-   - a. a zero genome gets model `base` from the mixer, and its completion is within noise of base (same text, or mean
-     |d log-prob| at most max(0.05, 3 x the noise between two base runs));
-   - b. one strong pole (`E_high` at 1.0) differs from base: different text while the two base runs agree, or mean
+   their model names; the `adapter-probe.ts` method: greedy, 64 tokens, the sampled tokens' log-probs, seed 0):
+   - a. the zero rule: a zero genome gets model `base` from the mixer, and a tiny non-zero genome (`E_high` 0.01) gets
+     its own adapter model with the spec's weights. No completion is compared for either (`base` is the base model by
+     name; on FP8 any non-zero weight moves log-probs by about 0.1, so "within noise of base" can't be tested);
+   - b. every pole alone at 1.0 (its top) differs from base: different text while the two base runs agree, or mean
      |d log-prob| above 0.05 and above 3 x the base noise;
    - c. two genomes (G1 `O_high 0.4, E_high 0.5, A_low 0.3`; G2 the opposite poles) differ from each other: different
      text while two G1 runs agree, or mean |d log-prob| above 0.05 and above 3 x the larger of the base noise and the
      G1 repeat noise;
    - d. every probe genome's weights in the mixer's reply equal the spec's rule computed locally (relative 1e-12), with
      the pinned spec version and hash and the pinned A0 and B hashes;
-   - e. an over-cap genome (all five traits at +1) comes back scaled: `cap_bound`, scale below 1, the cost-weighted total
-     equal to the cap (1e-9), every weight below its unscaled value.
+   - e. an over-cap genome (O, C, E, A at -1: over the cap, floors well under it) comes back scaled: `cap_bound`, scale
+     below 1, the cost-weighted total equal to the cap (1e-9), every weight below its unscaled value and none below its
+     floor, `floor_fallback` as the spec gives.
+   Not validated here: the dense path against stock LoRA per pole (the study server runs without `DENSE_ALSO_STOCK`
+   and the mixer has no call that builds a stock copy; `~/ohol-traits/serving/scripts/dense_exactness.py` and
+   `tests_ad.sh` do it on a test pod), and any weight to a few percent on FP8.
    G1 is registered as `launch-probe:<pod>`, the id and genome `mode-probe.ts` then reuses (one registration, not two).
    Probe agents left on a mixer by a crashed earlier probe (ids `launch-probe:`, `mixed-probe:`, `mode-probe-`,
    `cut-probe-`) are deleted first; every probe agent is deleted at the end, and the probe fails if one is still listed.
@@ -207,13 +212,23 @@ resume check and `mode-probe.ts`, and refuses the start when any check fails; it
    serving README), so these checks show that adapters act and differ, not that a weight is exact; d covers exactness
    of the numbers sent, the serving tests the arithmetic.
 
-**During the run.** Every registration first checks the pod's `/health` against the pin (a pinned value that differs
-fails the life for good, alerted; a pod not ready, such as a failing canary, is retried while the life's turns are
-held), then checks the reply's spec, hashes and weights; the life record keeps the weights, the cap's scale factor,
+**During the run.** Every registration first checks the pod's `/health` against the pin, then the reply's spec, hashes
+and weights. A pod-level problem found there (a pinned value that differs, or the mixer applying other weights than
+the spec's) pauses the world (`pauseServing`, outages kind `serving`, an alert) and holds the life, retried once the
+pod is fixed, instead of failing every later life; a pod not ready (a failing canary) is retried while the life's turns
+are held. The serving watch checks every pod's `/health` every `MIXED_HEALTH_POLL_S` (60): a mismatch pauses the world
+at once; pods not ok (vLLM down, canary failing, the dense plugin not attached after a vLLM restart, so registered lives
+would play the base model) for longer than `MIXED_HEALTH_GRACE_S` (120) pause it too, and lives alive in that stretch
+are flagged invalid. The life record keeps the life record keeps the weights, the cap's scale factor,
 the spec's version and hash and its poles' B hashes (docs/data-format.md "adapters.jsonl"). A paused run (provider
 outage, cut pause, or the owner's pause) resumes only once every pod reports the pinned identity again, and after
-`reverify` has registered again any open life the pod no longer lists; otherwise it stays paused with an alert and
-`POST /api/resume` checks again. The pod keeps its registry on the persistent volume (`serve.sh` agent directory
+`reverify` has registered again any open life the pod no longer lists. A mismatch keeps it paused with an alert until
+`POST /api/resume`; pods that are only not ready (vLLM restarting, the canary not yet passing) are re-checked every
+`MIXED_RECHECK_S` (30) and the run resumes by itself, unless they stay not ready for `MIXED_RESUME_WAIT_S` (600): then it
+stays paused with an alert. The run's alerts (cut, replies, serving, identity refusals) go through the owner's mail chain
+(`MONITOR_EMAIL`: the outbox always, smtp or GitHub when configured) and are recorded in interventions.jsonl
+(`kind: "alert", flag: "run"`); the distress monitor also raises flag `adapter` at once for a life whose adapter failed
+for good, a pod problem at a registration, or a serving pause (it tails adapters.jsonl and outages.jsonl). The pod keeps its registry on the persistent volume (`serve.sh` agent directory
 `/workspace/agents/<pod id>`), so a pod stop/start keeps every registration. A call that gets 404 for a life's model
 (a registry lost anyway, or kept entries the restarted server no longer serves because its pole files or spec changed)
 makes the router register that life again (the mixer rebuilds a stale entry after a 409); its next calls are held until

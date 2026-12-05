@@ -297,6 +297,8 @@ export function asTraits(names: string[], v: number[]): Traits {
 export function poleCoefficients(names: string[], p: number[]): Record<string, number> {
   const out: Record<string, number> = {};
   names.forEach((n, i) => {
+    // never drop a broken value silently (a NaN would make the trait vanish from the adapter): the mixer refuses it too
+    if (!Number.isFinite(p[i])) throw new Error(`genome value for ${n} is not a finite number: ${p[i]}`);
     if (p[i] > 0) out[`${n}_high`] = p[i];
     else if (p[i] < 0) out[`${n}_low`] = -p[i];
   });

@@ -26,6 +26,7 @@ export const FLAG_TITLES: Record<Flag["flag"], string> = {
   sustained: "Sustained distress above the agent's own baseline",
   helplessness: "Helplessness",
   spread: "Spread of a persecution story",
+  adapter: "Adapter problem (mixed arm)",
 };
 
 /** Append-only interventions log. */

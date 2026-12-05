@@ -18,17 +18,24 @@
 //    alive, written for this config, dual stream off; the pole files unchanged since the server started; the scaling
 //    spec's version and sha256 (of its text, recomputed here) the pinned ones. What was found is printed;
 // 2. behaviour, per pod, through the real path (POST /agents on its mixer, then /v1/completions by the returned model
-//    name; the adapter-probe.ts method: greedy, 16 tokens, the sampled tokens' log-probs, seed 0), thresholds below:
-//    a. zero genome: the mixer must answer model "base" (the zero rule: an exactly zero genome plays the base model;
-//       with no base adapters the mixer agrees), and that model's completion must be within noise of base;
-//    b. one strong pole (E_high at 1.0) must differ from base beyond the noise between two base runs;
+//    name; the adapter-probe.ts method: greedy, PROBE_TOKENS (64) tokens, the sampled tokens' log-probs, seed 0):
+//    a. the zero rule: a zero genome gets model "base" from the mixer (with no base adapters); a tiny but non-zero
+//       genome (E_high 0.01) gets its own adapter model with the spec's weights. No completion is compared for either:
+//       "base" is the base model by name, and on FP8 any non-zero weight moves log-probs by about 0.1, so "within noise
+//       of base" can't be tested for a tiny genome;
+//    b. every pole alone at 1.0 (its top) must differ from base: different text while two base runs agree, or mean
+//       |d log-prob| above 0.05 and above 3 x the noise between the two base runs;
 //    c. two different genomes (G1, G2 below) must differ from each other beyond the larger of the base noise and the
-//       noise between two runs of G1;
+//       noise between two runs of G1 (same thresholds);
 //    d. the weights the mixer returns for every probe genome equal the scaling spec's rule computed here
 //       (agent/scaling.ts, relative 1e-12), with the spec's version and hash, and the A0 and B hashes, the pinned ones;
 //    e. an over-cap genome (O, C, E, A at -1: over the cap, floors well under it) comes back scaled: cap_bound,
 //       scale < 1, the cost-weighted total equal to the cap (1e-9), every weight below its unscaled value and none
 //       below its floor (the cap shrinks only the part above floors), floor_fallback as the spec gives.
+//    Not done here: comparing the dense path against stock LoRA per pole (the study server runs without
+//    DENSE_ALSO_STOCK and the mixer has no call that builds a stock copy; serving/scripts dense_exactness.py and
+//    tests_ad.sh do it on a test pod). On FP8 these checks show that each pole acts and genomes differ, not that a
+//    weight is exact to a few percent.
 //    G1 is registered as "launch-probe:<pod>", the id and genome mode-probe.ts uses next (the mixer's registration is
 //    idempotent). Probe agents left by a crashed earlier probe are deleted first; every probe agent is deleted at the
 //    end, and the probe fails if any is still listed.
@@ -39,15 +46,17 @@ import { fetchMixerHealth, mixedIdentityProblems, parseMixedIdentity, type Mixed
 import { scaleWeights, weightDifferences, type ScalingSpec } from "../agent/scaling.ts";
 import { adapterEffect, resumedSettingsProblems, type Completion } from "./adapter-probe.ts";
 
-/** within noise: mean |d log-prob| at most this, or at most NOISE_FACTOR x the base-repeat noise */
-export const ZERO_MAX_ABS = 0.05;
 /** an effect: mean |d log-prob| above EFFECT_MIN_ABS and above NOISE_FACTOR x the relevant noise (adapter-probe.ts) */
 export const EFFECT_MIN_ABS = 0.05;
 export const NOISE_FACTOR = 3;
 export const WEIGHT_REL_TOL = 1e-12;
 export const CAP_ABS_TOL = 1e-9;
 
-export const STRONG: Record<string, number> = { E_high: 1.0 };
+/** a tiny but non-zero genome: through the mixer, never the base model (the zero rule) */
+export const TINY: Record<string, number> = { E_high: 0.01 };
+export const POLES = ["O_high", "O_low", "C_high", "C_low", "E_high", "E_low", "A_high", "A_low", "N_high", "N_low"];
+/** greedy tokens per behavioural completion: enough that a weight of 1.5 changes some of them (16 often did not) */
+export const PROBE_TOKENS = 64;
 export const G1: Record<string, number> = { O_high: 0.4, E_high: 0.5, A_low: 0.3 };
 export const G2: Record<string, number> = { O_low: 0.4, E_low: 0.5, A_high: 0.3 };
 /** four low poles at 1: over the cap, with floors (3.17) well under it, so the floor-protecting scale-down is exercised */
@@ -63,13 +72,6 @@ const meanAbsDiff = (a: number[], b: number[]) => {
   for (let i = 0; i < n; i++) s += Math.abs(a[i] - b[i]);
   return s / n;
 };
-
-/** a. the zero genome's completion against base: identical text, or within noise */
-export function zeroWithinNoise(base1: Completion, base2: Completion, zero: Completion): { ok: boolean; detail: string } {
-  const d = meanAbsDiff(zero.logprobs, base1.logprobs), noise = meanAbsDiff(base2.logprobs, base1.logprobs);
-  const ok = zero.text === base1.text || d <= Math.max(ZERO_MAX_ABS, NOISE_FACTOR * noise);
-  return { ok, detail: `${zero.text === base1.text ? "same text as base" : "text differs from base"}; mean |d log-prob| ${d.toFixed(4)} vs base repeat ${noise.toFixed(4)}` };
-}
 
 /** c. two genomes differ: different text while G1's repeat agrees with itself, or log-probs beyond the larger noise */
 export function genomesDiffer(base1: Completion, base2: Completion, g1a: Completion, g1b: Completion, g2: Completion): { ok: boolean; detail: string } {
@@ -201,14 +203,15 @@ export async function runMixedProbe(o: ProbeOptions): Promise<{ lines: string[];
       return call(`${pod.mixer}/agents`, o.mixerKey, "POST", { id, coefficients, set: pin.set });
     };
     const complete = async (m: string): Promise<Completion> => {
-      const j = await call(`${pod.llm}/completions`, o.llmKey, "POST", { model: m, prompt: PROMPT, max_tokens: 16, temperature: 0, logprobs: 1, seed: 0 });
+      const j = await call(`${pod.llm}/completions`, o.llmKey, "POST", { model: m, prompt: PROMPT, max_tokens: PROBE_TOKENS, temperature: 0, logprobs: 1, seed: 0 });
       const ch = j?.choices?.[0] ?? {};
       return { text: String(ch.text ?? ""), logprobs: (ch.logprobs?.token_logprobs ?? []).map(Number) };
     };
     try {
       const zero = await register("zero", {});
       if (zero?.model !== "base") fail(`${tag} the zero genome got model ${JSON.stringify(zero?.model)} from the mixer, not "base" (base adapters configured?)`);
-      const regs: [string, Record<string, number>, boolean][] = [["strong", STRONG, false], ["g1", G1, false], ["g2", G2, false], ["overcap", OVER_CAP, true]];
+      // a tiny but non-zero genome goes through the mixer (the zero rule): an adapter model with the spec's small weights
+      const regs: [string, Record<string, number>, boolean][] = [["tiny", TINY, false], ...POLES.map((p): [string, Record<string, number>, boolean] => [`pole-${p}`, { [p]: 1 }, false]), ["g1", G1, false], ["g2", G2, false], ["overcap", OVER_CAP, true]];
       const models: Record<string, string> = {};
       for (const [name, coefs, over] of regs) {
         const r = await register(name, coefs);
@@ -218,13 +221,12 @@ export async function runMixedProbe(o: ProbeOptions): Promise<{ lines: string[];
         if (typeof r?.model !== "string" || !r.model || r.model === "base") fail(`${tag} ${name}: the mixer answered model ${JSON.stringify(r?.model)} for a non-zero genome`);
         models[name] = r?.model;
       }
+      lines.push(`${tag} a. zero genome: model "base" (no completion compared: it is the base model by name); the tiny genome ${JSON.stringify(TINY)} got its own adapter model with the spec's weights`);
       const b1 = await complete(model), b2 = await complete(model);
-      const z = await complete(zero?.model ?? model);
-      const zr = zeroWithinNoise(b1, b2, z);
-      (zr.ok ? lines.push.bind(lines) : fail)(`${tag} a. zero genome vs base: ${zr.detail}`);
-      const s = await complete(models.strong);
-      const sr = adapterEffect(b1, b2, s);
-      (sr.ok ? lines.push.bind(lines) : fail)(`${tag} b. strong pole E_high 1.0 vs base: ${sr.detail}`);
+      for (const p of POLES) {
+        const sr = adapterEffect(b1, b2, await complete(models[`pole-${p}`]));
+        (sr.ok ? lines.push.bind(lines) : fail)(`${tag} b. ${p} at 1.0 vs base: ${sr.detail}`);
+      }
       const g1a = await complete(models.g1), g1b = await complete(models.g1), g2 = await complete(models.g2);
       const gr = genomesDiffer(b1, b2, g1a, g1b, g2);
       (gr.ok ? lines.push.bind(lines) : fail)(`${tag} c. G1 vs G2: ${gr.detail}`);

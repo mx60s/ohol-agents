@@ -9,7 +9,7 @@ import type { AddressInfo } from "node:net";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { G1, OVER_CAP, genomesDiffer, launchProbeId, registrationProblems, resumedIdentityProblems, runMixedProbe, zeroWithinNoise } from "./mixed-probe.ts";
+import { G1, OVER_CAP, POLES, genomesDiffer, launchProbeId, registrationProblems, resumedIdentityProblems, runMixedProbe } from "./mixed-probe.ts";
 import { startFakeMixer } from "./fake-mixer.ts";
 import { parseScalingSpec, scaleWeights } from "../agent/scaling.ts";
 import { FAKE_PIN, HEX, PIN, SPEC_TEXT } from "../agent/mixed-fixture.ts";
@@ -50,13 +50,14 @@ test("a pod that serves the pinned identity passes: found lines printed, every b
     const text = out.lines.join("\n");
     assert.match(text, /p1: found base adapters \{\}/);
     assert.match(text, /p1: identity matches the pin/);
-    assert.match(text, /a\. zero genome vs base: same text as base/);
-    assert.match(text, /b\. strong pole E_high 1\.0 vs base: text differs from base/);
+    assert.match(text, /a\. zero genome: model "base"/);
+    for (const p of POLES) assert.match(text, new RegExp(`b\\. ${p} at 1\\.0 vs base: text differs from base`));
+    assert.ok(r.mixer.calls.some((c) => c.method === "POST" && JSON.stringify(c.body?.coefficients) === '{"E_high":0.01}'), "the tiny genome went through the mixer");
     assert.match(text, /c\. G1 vs G2: text differs/);
     assert.match(text, /overcap: weights .* = the spec's; cap bound, scale 0\.\d+/);
     assert.match(text, /MIXED PROBE OK/);
     assert.equal(r.mixer.registry.size, 0, "every probe agent deleted");
-    assert.ok(r.vllm.models.some((m) => /^agent-t_p1_strong-/.test(m)), "requests by the agents' model names (the real path)");
+    assert.ok(r.vllm.models.some((m) => /^agent-t_p1_pole-E_high-/.test(m)), "requests by the agents' model names (the real path)");
   } finally {
     await r.close();
   }
@@ -80,18 +81,16 @@ test("refused: a base adapter, a failing canary, dual stream, another scaling sp
     r.mixer.setHealth({});
     r.vllm.setInert(true);
     const inert = await r.run();
-    assert.ok(inert.lines.some((l) => /FAIL p1: b\. strong pole .*behaves like the base model/.test(l)), inert.lines.join("\n"));
+    assert.equal(inert.lines.filter((l) => /FAIL p1: b\. \w+ at 1\.0 vs base: .*behaves like the base model/.test(l)).length, 10, inert.lines.join("\n"));
     assert.ok(inert.lines.some((l) => /FAIL p1: c\. G1 vs G2: .*behave alike/.test(l)), inert.lines.join("\n"));
   } finally {
     await r.close();
   }
 });
 
-test("the checks' thresholds: within noise, an effect beyond 3x noise and 0.05, genomes apart", () => {
+test("the checks' thresholds: genomes apart beyond 3x the larger noise and 0.05", () => {
   const c = (text: string, lp: number[]) => ({ text, logprobs: lp });
   const b1 = c("a", [-1, -1]), b2 = c("a", [-1.01, -1]);
-  assert.equal(zeroWithinNoise(b1, b2, c("b", [-1.04, -1])).ok, true, "0.02 <= 0.05");
-  assert.equal(zeroWithinNoise(b1, b2, c("b", [-1.3, -1])).ok, false, "0.15 > max(0.05, 3 x 0.005)");
   assert.equal(genomesDiffer(b1, b2, c("x", [-2, -2]), c("x", [-2, -2]), c("y", [-2, -2])).ok, true, "texts differ, G1 repeat agrees");
   assert.equal(genomesDiffer(b1, b2, c("x", [-2, -2]), c("z", [-2.2, -2]), c("y", [-2.2, -2])).ok, false, "0.1 < 3 x G1 noise 0.1");
   assert.equal(genomesDiffer(b1, b2, c("x", [-2, -2]), c("x", [-2.01, -2]), c("x", [-2.5, -2])).ok, true, "0.25 > 0.05 and > 3 x 0.005");

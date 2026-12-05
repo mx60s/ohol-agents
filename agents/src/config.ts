@@ -410,6 +410,13 @@ export const config = {
    * start): the launch probe, every registration and every resume check the pods against it. null outside the mixed arm
    */
   mixedIdentity: ((m) => (studyArm === "mixed" ? m : null))(parseMixedIdentity(env)),
+  /** mixed arm with a pin: how often the run checks each pod's mixer /health during play (MIXED_HEALTH_POLL_S, 60) */
+  mixedHealthPollMs: Math.max(5, num("MIXED_HEALTH_POLL_S", 60)) * 1000,
+  /** ... and how long pods may be not ok (vLLM down, canary failing, worker not attached) before the world pauses (MIXED_HEALTH_GRACE_S, 120); a mismatch pauses at once */
+  mixedHealthGraceMs: Math.max(0, num("MIXED_HEALTH_GRACE_S", 120)) * 1000,
+  /** a resume re-checks pods that are only not ready every MIXED_RECHECK_S (30) up to MIXED_RESUME_WAIT_S (600), then refuses with an alert */
+  mixedRecheckMs: Math.max(1, num("MIXED_RECHECK_S", 30)) * 1000,
+  mixedResumeWaitMs: Math.max(0, num("MIXED_RESUME_WAIT_S", 600)) * 1000,
   /**
    * LLM_PODS: serving pods as JSON, [{"name": "p1", "llm": "<vLLM base url>/v1", "mixer": "<mixer url>"}, ...]; each life
    * is pinned to one for its whole life. Unset: one pod, LLM_BASE_URL with MIXER_URL (calls go out exactly as without pods)

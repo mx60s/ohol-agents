@@ -656,3 +656,36 @@ test("a lost registration (a pod restarted without its registry): a 404 on the l
     s.cleanup();
   }
 });
+
+test("with the world's pause hook: a pod-level mismatch reports the pod and holds the life (retried), not a permanent failure; registered once the pod is fixed", async () => {
+  const s = setup();
+  const mixer = await startFakeMixer({ scalingText: SPEC_TEXT, pin: FAKE_PIN });
+  const problems: string[] = [];
+  try {
+    const r = new LifeRouter(
+      { studyArm: "mixed", llmModel: "base-model", pods: parsePods(undefined, "http://llm/v1", mixer.url), mixerApiKey: "", mixerSet: "raw", mixedIdentity: PIN, mixerTimeoutMs: 2000, mixerRetryMaxMs: 20, motherWaitMs: 200, mixerRetryBaseMs: 5 },
+      { lives: s.lives, write: (x) => s.written.push(x), event: (t) => s.events.push(t), now: () => s.f.t, podProblem: (pod, p) => void problems.push(`${pod}: ${p}`) },
+    );
+    mixer.setHealth({ base_adapters: { concise: 1 }, identity: { base_adapters: { concise: 1 } } });
+    s.lives.handle("run1", s.runDir, s.f.eve("a01", 10));
+    const h = r.open("run1:10")!;
+    assert.equal(await h.wait(150), null);
+    assert.equal(s.lives.get("run1:10")!.adapter!.status, "pending", "held, not failed");
+    assert.ok(problems.length >= 1 && /default: .*base adapters must be none/.test(problems[0]));
+    assert.ok(!s.events.some((e) => /FAILED permanently/.test(e)));
+    mixer.setHealth({});
+    assert.ok(await h.wait(2000));
+    // the mixer applying other weights: also the pod's problem
+    mixer.setReplyPatch((x) => ({ ...x, weights: Object.fromEntries(Object.entries(x.weights ?? {}).map(([p, w]) => [p, Number(w) * 1.5])) }));
+    const n = problems.length;
+    s.lives.handle("run1", s.runDir, s.f.eve("a02", 11));
+    assert.equal(await r.open("run1:11")!.wait(150), null);
+    assert.ok(problems.length > n && /weights differ/.test(problems.at(-1)!));
+    assert.equal(s.lives.get("run1:11")!.adapter!.status, "pending");
+    assert.ok(s.written.some((w) => w.kind === "pod-problem"));
+    r.stop();
+  } finally {
+    await mixer.close();
+    s.cleanup();
+  }
+});

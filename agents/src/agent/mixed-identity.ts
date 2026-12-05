@@ -131,6 +131,27 @@ export async function fetchMixerHealth(mixer: string, fetchFn: typeof fetch = fe
 }
 
 /**
+ * Every mixed pod against the pin: hard problems (a pinned value differs, or something the study forbids) and soft ones
+ * (not ready or not confirmable now: vLLM down, canary not passing, worker restarting, /health unreachable), each
+ * prefixed with the pod's name. Both empty = every pod serves exactly the pinned build.
+ */
+export async function mixedServedCheck(pods: { name: string; mixer: string | null }[], pin: MixedIdentity, fetchFn: typeof fetch = fetch, timeoutMs = 30_000): Promise<{ hard: string[]; soft: string[] }> {
+  const hard: string[] = [], soft: string[] = [];
+  const mixers = pods.filter((p) => p.mixer);
+  if (!mixers.length) hard.push("no pod with a mixer is configured");
+  for (const pod of mixers) {
+    try {
+      const c = mixedIdentityProblems(await fetchMixerHealth(pod.mixer!, fetchFn, timeoutMs), pin);
+      hard.push(...c.hard.map((x) => `${pod.name}: ${x}`));
+      soft.push(...c.soft.map((x) => `${pod.name}: ${x}`));
+    } catch (e) {
+      soft.push(`${pod.name}: GET /health failed (${String((e as Error)?.message ?? e).slice(0, 120)}): the served adapters can't be confirmed`);
+    }
+  }
+  return { hard, soft };
+}
+
+/**
  * Does every mixed pod still serve the pinned build? null = yes; else what differs or could not be confirmed. Used before
  * a paused run resumes (population.ts), so a pod restarted with other files, another spec or a base adapter can't take
  * over a run.

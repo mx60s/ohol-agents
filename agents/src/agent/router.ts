@@ -91,6 +91,12 @@ export interface RouterDeps {
   now?: () => number;
   /** where the run's pole-set signatures are kept ({pod: {set: signature}}), so a restart keeps checking against the run's start */
   poleFile?: string | null;
+  /**
+   * a pod-level problem found at a registration (the pod does not serve the pinned identity, or its mixer applies other
+   * weights than the pinned spec's): the world pauses (population.ts pauseServing) and the life is held and retried,
+   * instead of failing each life for good. Without it such a problem fails the life.
+   */
+  podProblem?(pod: string, problem: string): void;
 }
 
 /** A live life's routing: the route once known, and a way to wait for it. */
@@ -461,7 +467,13 @@ export class LifeRouter {
     }
     const life = await this.genomeOf(e.lifeId);
     if (!life?.genome || e.closed) return e.resolve(null);
-    const coefficients = poleCoefficients(life.genome.traits, life.genome.p);
+    let coefficients: Record<string, number>;
+    try {
+      coefficients = poleCoefficients(life.genome.traits, life.genome.p);
+    } catch (err) {
+      // a broken genome (a NaN): never played on a guess; held for good and alerted like any permanent refusal
+      return this.fail(e, null, 0, `not sent: ${(err as Error).message}`);
+    }
     const set = this.cfg.mixerSet;
     if (!Object.keys(coefficients).length) {
       // the zero rule: only an exactly all-zero genome skips the mixer (with no base adapters, which the launch probe
@@ -488,6 +500,11 @@ export class LifeRouter {
       const t0 = this.now();
       try {
         const drift = await this.poleDrift(pod, set);
+        if (drift && this.cfg.mixedIdentity && this.deps.podProblem) {
+          this.log("pod-problem", e.lifeId, { pod: pod.name, problem: drift });
+          this.deps.podProblem(pod.name, drift);
+          throw new MixerError(503, drift, true);
+        }
         if (drift) return this.fail(e, podName, attempt, drift);
         const r = await this.client(pod).register(e.lifeId, coefficients, set);
         const model = typeof r?.model === "string" ? r.model : "";
@@ -502,6 +519,12 @@ export class LifeRouter {
         const checked = this.checkRegistration(pod, coefficients, r);
         if (checked.problem) {
           void this.client(pod).release(e.lifeId).catch(() => {});
+          if (this.deps.podProblem) {
+            // the pod's mixer, not this life: pause the world, hold the life, retry once the pod is fixed
+            this.log("pod-problem", e.lifeId, { pod: pod.name, problem: checked.problem });
+            this.deps.podProblem(pod.name, checked.problem);
+            throw new MixerError(503, checked.problem, true);
+          }
           return this.fail(e, podName, attempt, checked.problem);
         }
         const route = this.routeOn(pod, model);
@@ -525,6 +548,12 @@ export class LifeRouter {
             drift409 = await this.poleDrift(pod, set);
           } catch {
             // the pod not ready: checked again before the next POST
+          }
+          if (drift409 && this.cfg.mixedIdentity && this.deps.podProblem) {
+            this.log("pod-problem", e.lifeId, { pod: pod.name, problem: drift409 });
+            this.deps.podProblem(pod.name, drift409);
+            await sleep(Math.min(this.cfg.mixerRetryMaxMs, base * 2 ** Math.min(n, 16)));
+            continue;
           }
           if (drift409) return this.fail(e, podName, attempt, `409 not rebuilt: ${drift409}`);
           // the mixer holds this id with another genome, or its pole files changed since ("stale"): rebuild it

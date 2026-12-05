@@ -329,6 +329,10 @@ One line per routing event of a life (`agents/src/agent/router.ts`),
   new `registered` line.
 - `reverify`: after a pause, before resuming (`lifeId` empty): `{checked,
   reregistered[], problems[]}`.
+- `pod-problem`: a registration found the pod off the pin, or its mixer applying
+  other weights than the spec's: `pod`, `problem`. The world pauses (outages
+  kind `serving`) and the life is held and retried; with the pause hook absent
+  (tests) the life fails instead.
 - `held`: a model call was held because the adapter was not ready
   (`heldTurns` so far).
 - `released` / `release-failed`: the registration was deleted (at death, or by
@@ -345,9 +349,11 @@ calls took: `"mixer"` (its own adapter), `"base-zero-genome"` (an exactly zero
 genome: the base model, the mixer not asked) or `"control"`. In the mixed arm
 it also has `weights` (`{pole: weight}` the mixer applies to each pole's B;
 `{}` for a zero genome), `scaling` (`{version, sha256, capBound, scale,
-totalCost, totalCostApplied, clipped}`: the scaling spec that produced the
-weights, whether the cost-weighted total cap bound, the factor every weight
-was multiplied by, the totals before and after; null for a zero genome),
+floorFallback, totalCost, totalCostApplied, clipped}`: the scaling spec that
+produced the weights, whether the cost-weighted total cap bound, the factor s
+(spec v2: applied to each weight's part above its floor; with `floorFallback`,
+the floors alone exceeded the cap and every weight was multiplied by s), the
+totals before and after; null for a zero genome),
 `identity` (`{set, a0Sha256, bSha256: {pole: sha256}}` for the poles used) and
 `reregistrations`. The genome itself is `LifeRecord.genome` (`p` is the
 expressed value per trait; the coefficients are `|p|` on the high pole for
@@ -409,7 +415,19 @@ pod's mixer `/health` against the pin (pole set and poles, the manifest's and
 the vLLM worker's B and A0 hashes, the scaling spec's version and hash, no base
 adapters, dense mode, canary passing, dual stream off), then `reverify`
 re-registers open lives the pod no longer lists; only then `served-ok` and
-`resumed`.
+`resumed`. Pods that are only not ready (vLLM down, canary not passing, worker
+restarting) are re-checked every `MIXED_RECHECK_S`: `{t, event: "served-wait",
+kind, detail, since}` each time, refused with an alert only after
+`MIXED_RESUME_WAIT_S`; a mismatch is refused at once.
+
+Serving pauses (mixed arm with the pin; `kind: "serving"`): `{t, event: "paused",
+kind: "serving", since, pausedAt, flagged, reason}` when the serving watch found a
+pod off the pin (at once) or not ok for `MIXED_HEALTH_GRACE_S` (`flagged: true`:
+lives alive from `since` to the pause are flagged `outage`), or a registration
+found a pod-level problem (`flagged: false`). `{t, event: "serving-not-ok",
+detail, since, graceMs}` per watch check while within the grace. It resumes like
+any pause (the identity check above): `{t, event: "resumed", kind: "serving",
+since, pausedAt, resumedAt, flagged}`.
 
 The rule for lives: during a cut pause the turn clock holds and nobody plays, so
 the pause itself loses no turns; turns were lost only in the failing stretch
@@ -459,6 +477,13 @@ server reused a player id.
   - `pause` / `resume`: the owner paused or resumed the run (pause.flag;
     written by the agents service) `{runId, by: "owner", reason, alive?,
     pausedAt?}`.
+  - `alert` with `flag: "run"`: an alert of the run itself (cut, replies,
+    serving, identity refusals) `{flag, recipient: "owner", via, detail,
+    errors?}`; `alert` with `flag: "adapter"`: the monitor's alert for an
+    adapter problem (a life's adapter failed for good, a pod problem, a serving
+    pause).
+  - `resume-wait`: lifting the owner pause found the pods only not ready; looked
+    at again every `MIXED_RECHECK_S` up to `MIXED_RESUME_WAIT_S`.
   - `resume-served-ok` / `resume-refused` / `resume-recheck`: with a pinned
     adapter build (the control arm's `CONTROL_ADAPTER`, or the mixed arm's
     `MIXED_*`), lifting the owner pause first checks the pods like an outage's

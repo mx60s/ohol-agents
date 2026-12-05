@@ -54,6 +54,12 @@ export class Tailer {
     const first = !this.started;
     for (const dir of this.dirs()) {
       const runId = runIdOfDir(dir);
+      // adapter problems (the mixed arm): adapters.jsonl "failed" / "pod-problem", outages.jsonl paused kind "serving"
+      for (const name of ["adapters.jsonl", "outages.jsonl"]) {
+        n += this.readNew(path.join(dir, name), first, (d) => {
+          if (d.kind === "failed" || d.kind === "pod-problem" || (d.event === "paused" && d.kind === "serving")) this.m.adapterProblem(d, runId);
+        });
+      }
       for (const f of llmFiles(dir)) {
         let st;
         try {
@@ -98,6 +104,45 @@ export class Tailer {
     }
     this.started = true;
     this.save();
+    return n;
+  }
+
+  /** new complete JSON lines of one file since the last read (positions by inode, as for llm.jsonl) */
+  private readNew(f: string, first: boolean, onLine: (d: Record<string, any>) => void): number {
+    let st;
+    try {
+      st = statSync(f);
+    } catch {
+      return 0;
+    }
+    let p = this.pos.get(st.ino);
+    if (!p) {
+      p = { pos: first ? st.size : 0, rest: "" };
+      this.pos.set(st.ino, p);
+    }
+    if (st.size < p.pos) p.pos = 0;
+    if (st.size === p.pos) return 0;
+    const fd = openSync(f, "r");
+    let n = 0;
+    try {
+      const len = Math.min(st.size - p.pos, 16 * 1024 * 1024);
+      const buf = Buffer.alloc(len);
+      readSync(fd, buf, 0, len, p.pos);
+      p.pos += len;
+      const lines = (p.rest + buf.toString("utf8")).split("\n");
+      p.rest = lines.pop() ?? "";
+      for (const line of lines) {
+        if (!line) continue;
+        try {
+          onLine(JSON.parse(line));
+          n++;
+        } catch {
+          // not JSON
+        }
+      }
+    } finally {
+      closeSync(fd);
+    }
     return n;
   }
 

@@ -19,3 +19,10 @@ test("seededRng is reproducible and uniform on [0, 1)", () => {
   assert.ok(xs.every((x) => x >= 0 && x < 1));
   assert.ok(Math.abs(xs.reduce((s, x) => s + x, 0) / xs.length - 0.5) < 0.02);
 });
+
+test("poleCoefficients: a non-finite genome value throws instead of dropping the trait", async () => {
+  const { poleCoefficients } = await import("./traits.ts");
+  assert.throws(() => poleCoefficients(["O", "C"], [0.2, Number.NaN]), /genome value for C is not a finite number/);
+  assert.throws(() => poleCoefficients(["O"], [Infinity]), /not a finite/);
+  assert.deepEqual(poleCoefficients(["O", "C"], [0.2, -0.1]), { O_high: 0.2, C_low: 0.1 });
+});

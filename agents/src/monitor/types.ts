@@ -37,10 +37,10 @@ export interface YearMark {
   input: string;
 }
 
-export type FlagKind = "repetition" | "situation" | "thrashing" | "sustained" | "helplessness" | "spread";
+export type FlagKind = "repetition" | "situation" | "thrashing" | "sustained" | "helplessness" | "spread" | "adapter";
 
-/** flags that email at once (§6.9 table); the others go to the daily digest */
-export const IMMEDIATE_FLAGS: ReadonlySet<FlagKind> = new Set(["repetition", "situation", "thrashing"]);
+/** flags that email at once (§6.9 table, plus adapter problems: a life held for good, or the mixed arm's pods off the pin); the others go to the daily digest */
+export const IMMEDIATE_FLAGS: ReadonlySet<FlagKind> = new Set(["repetition", "situation", "thrashing", "adapter"]);
 
 /** A free check tripped on one turn. */
 export interface Trip {

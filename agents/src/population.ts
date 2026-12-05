@@ -24,7 +24,9 @@ import { FileClockPort, TurnCoordinator, type ClockPort } from "./turnclock.ts";
 import { LiveTesterGoals, taskFor } from "./agent/tester.ts";
 import { LifeRouter, type LifeRoute } from "./agent/router.ts";
 import { servedIdentityProblem } from "./agent/served-adapter.ts";
-import { mixedServedProblem } from "./agent/mixed-identity.ts";
+import { mixedServedCheck } from "./agent/mixed-identity.ts";
+import { mailChain } from "./monitor/mailer.ts";
+import { monitorSettings } from "./monitor/settings.ts";
 import { ThinkGate } from "./agent/thinkturn.ts";
 
 /** positions.jsonl without the turn clock: one snapshot this often */
@@ -91,7 +93,8 @@ export interface OutagePause {
   pausedAt: number;
   reason: string;
   /** "cut": the thinking cut's own steps kept failing (thinkcut.ts CutHealth), not the provider as a whole */
-  kind?: "provider" | "cut" | "replies";
+  /** "serving": the mixed arm's pods stopped serving the pinned build, or stayed not ready past MIXED_HEALTH_GRACE_S */
+  kind?: "provider" | "cut" | "replies" | "serving";
   /** cut: the first failed cut call of the alarm window (turns were lost from there until the pause) */
   failingSince?: number;
   /** cut: lives alive in [failingSince, pausedAt] were flagged invalid (the stretch lasted >= LLM_OUTAGE_PAUSE_S) */
@@ -104,6 +107,9 @@ export interface OutagePause {
   servedOk?: boolean;
   /** ... or they serve another build (or it couldn't be read): the run stays paused; POST /api/resume checks again */
   servedRefused?: string;
+  /** not ready yet (soft problems only): since when, and when to look again (every MIXED_RECHECK_MS, up to MIXED_RESUME_WAIT_S) */
+  servedSoftSince?: number;
+  servedNextAt?: number;
 }
 
 /** An owner pause (see checkOwnerPause): set by the flag file LOG_DIR/research/pause.flag. */
@@ -114,7 +120,12 @@ export interface OwnerPause {
   checking?: boolean;
   servedOk?: boolean;
   servedRefused?: string;
+  servedSoftSince?: number;
+  servedNextAt?: number;
 }
+
+/** how often a resume re-checks pods that are only not ready yet */
+export const MIXED_RECHECK_MS = 30_000;
 
 /** the owner's pause switch: while this file exists the run is paused (docs/monitor.md) */
 export function pauseFlagPath(logDir: string): string {
@@ -269,6 +280,8 @@ export class Population implements SpeechSink {
         {
           lives,
           poleFile: cfg.logDir ? path.join(cfg.logDir, "research", `pole-sets-${cfg.runId}.json`) : null,
+          // a pod-level mismatch found at a registration: pause the world (nobody played on it), not one failure per life
+          podProblem: (pod, problem) => this.pauseServing(`${pod}: ${problem}`, Date.now(), false),
           write: (rec) => log.write("adapters.jsonl", rec),
           event: (text, data) => {
             log.emitEvent("system", { text, data });
@@ -460,6 +473,7 @@ export class Population implements SpeechSink {
     this.pausedFor = paused;
     this.checkOwnerPause();
     this.checkOutage();
+    this.checkServing();
     const h = this.llm.health.status();
     if (!h.ok && h.consecutiveFailures >= 2 && !this.llmDownAnnounced) {
       this.llmDownAnnounced = true;
@@ -575,6 +589,7 @@ export class Population implements SpeechSink {
   checkOutage(now = Date.now()) {
     if (this.halted || !this.started) return;
     const health = this.llm.health;
+    if (this.outage?.kind === "serving") return this.resumeIfServed(now);
     if (this.outage?.kind === "cut" || this.outage?.kind === "replies") {
       // ends only when a probe decision has worked (recover); probes back off and give up after a cap
       if (!this.alarmHealth(this.outage.kind).failing) return this.resumeIfServed(now);
@@ -656,16 +671,24 @@ export class Population implements SpeechSink {
       // restarted with other files during the pause must not take over the run
       const check = this.resumeIdentity();
       if (check && !p.servedOk) {
-        if (p.checking || p.servedRefused) return;
+        if (p.checking || p.servedRefused || (p.servedNextAt && now < p.servedNextAt)) return;
         p.checking = true;
         void check.run()
-          .then((problem) => {
+          .then(({ problem, soft }) => {
             if (this.ownerPause !== p) return;
             if (!problem) {
               p.servedOk = true;
               this.intervention({ kind: "resume-served-ok", by: "owner", ...check.record });
               return this.checkOwnerPause();
             }
+            // not ready yet: look again every MIXED_RECHECK_MS, up to MIXED_RESUME_WAIT_S, before refusing
+            const t = Date.now();
+            if (soft && t - (p.servedSoftSince ??= t) < this.resumeWaitMs()) {
+              p.servedNextAt = t + (this.cfg.mixedRecheckMs ?? MIXED_RECHECK_MS);
+              this.intervention({ kind: "resume-wait", by: "owner", detail: problem, ...check.record });
+              return;
+            }
+            if (soft) problem = `${problem} (still not ready after ${Math.round((t - p.servedSoftSince!) / 1000)} s)`;
             p.servedRefused = problem;
             this.intervention({ kind: "resume-refused", by: "owner", detail: problem, ...check.record });
             this.log.emitEvent("system", { text: `not resuming after the owner pause: the pods don't serve the run's ${check.label} (${problem}); the run stays paused until POST /api/resume`, data: { pauseKind: "owner", servedRefused: true } });
@@ -709,6 +732,11 @@ export class Population implements SpeechSink {
   private endOutage(now: number) {
     const o = this.outage!;
     this.outage = null;
+    if (o.kind === "serving") {
+      this.log.emitEvent("system", { text: `resumed: the mixed arm's pods serve the pinned adapters again after a ${Math.round((now - o.pausedAt) / 1000)}s pause; agents logging back in`, data: { pauseKind: "serving" } });
+      this.log.write("outages.jsonl", { t: now, event: "resumed", kind: "serving", since: o.since, pausedAt: o.pausedAt, resumedAt: now, flagged: o.flagged ?? false });
+      return;
+    }
     if (o.kind === "cut" || o.kind === "replies") {
       // no flags here: the pause itself lost no turns (see checkOutage)
       this.log.emitEvent("system", { text: `resumed: ${o.kind === "cut" ? "the thinking cut works" : "ordinary replies work"} again (probe ${o.probes ?? 0}) after a ${Math.round((now - o.pausedAt) / 1000)}s pause; agents logging back in`, data: { pauseKind: o.kind } });
@@ -771,10 +799,12 @@ export class Population implements SpeechSink {
   private rearmCutProbe() {
     if (this.ownerPause?.servedRefused) {
       this.ownerPause.servedRefused = undefined;
+      this.ownerPause.servedSoftSince = this.ownerPause.servedNextAt = undefined;
       this.intervention({ kind: "resume-recheck", by: "owner" });
     }
     if (this.outage?.servedRefused) {
       this.outage.servedRefused = undefined;
+      this.outage.servedSoftSince = this.outage.servedNextAt = undefined;
       this.log.write("outages.jsonl", { t: Date.now(), event: "served-recheck", kind: this.outage.kind ?? "provider" });
     }
     if (this.outage?.kind !== "cut" && this.outage?.kind !== "replies") return;
@@ -806,13 +836,17 @@ export class Population implements SpeechSink {
    * /health against MIXED_*, agent/mixed-identity.ts; then LifeRouter.reverify: open lives the pod no longer lists are
    * registered again before their next call).
    */
-  private resumeIdentity(): { label: string; describe: string; record: Record<string, unknown>; run: () => Promise<string | null> } | null {
+  private resumeIdentity(): { label: string; describe: string; record: Record<string, unknown>; run: () => Promise<{ problem: string | null; soft: boolean }> } | null {
     const fixed = this.fixedAdapter();
     if (fixed) {
       const bases = [...new Set([this.cfg.llmBaseUrl, ...(this.cfg.pods?.pods ?? []).map((p) => p.llm)])];
       return {
         label: "control adapter", describe: `${fixed.name} = ${fixed.source}, B ${fixed.bSha256}, scale ${fixed.scale}`, record: { controlAdapter: fixed },
-        run: () => servedIdentityProblem(bases, this.cfg.llmApiKey, fixed, this.cfg.llmModel),
+        run: async () => {
+          const problem = await servedIdentityProblem(bases, this.cfg.llmApiKey, fixed, this.cfg.llmModel);
+          // a pod that can't be read is not ready; one that serves another build is a mismatch
+          return { problem, soft: !!problem && /can't be confirmed/.test(problem) };
+        },
       };
     }
     const pin = this.cfg.studyArm === "mixed" ? this.cfg.mixedIdentity ?? null : null;
@@ -821,11 +855,12 @@ export class Population implements SpeechSink {
       return {
         label: "mixed adapters", describe: `pole set ${pin.set}, A0 ${pin.a0Sha256}, B ${JSON.stringify(pin.poles)}, scaling spec ${pin.scalingVersion} (${pin.scalingSha256})`, record: { mixedIdentity: pin },
         run: async () => {
-          const problem = await mixedServedProblem(pods, pin);
-          if (problem) return problem;
+          const c = await mixedServedCheck(pods, pin);
+          if (c.hard.length) return { problem: [...c.hard, ...c.soft].join("; "), soft: false };
+          if (c.soft.length) return { problem: c.soft.join("; "), soft: true };
           const r = await this.router?.reverify();
-          if (r?.problems.length) return `registrations could not be checked: ${r.problems.join("; ")}`;
-          return null;
+          if (r?.problems.length) return { problem: `registrations could not be checked: ${r.problems.join("; ")}`, soft: true };
+          return { problem: null, soft: false };
         },
       };
     }
@@ -841,16 +876,25 @@ export class Population implements SpeechSink {
     const o = this.outage!;
     const check = this.resumeIdentity();
     if (!check || o.servedOk) return this.endOutage(now);
-    if (o.servedRefused || this.probing) return;
+    if (o.servedRefused || this.probing || (o.servedNextAt && now < o.servedNextAt)) return;
     this.probing = true;
     void check.run()
-      .then((problem) => {
+      .then(({ problem, soft }) => {
         if (this.outage !== o) return;
         if (!problem) {
           o.servedOk = true;
           this.log.write("outages.jsonl", { t: Date.now(), event: "served-ok", kind: o.kind ?? "provider", ...check.record });
           return;
         }
+        // only a mismatch refuses at once; pods not ready yet are looked at again every MIXED_RECHECK_MS, up to
+        // MIXED_RESUME_WAIT_S (then refused with an alert)
+        const t = Date.now();
+        if (soft && t - (o.servedSoftSince ??= t) < this.resumeWaitMs()) {
+          o.servedNextAt = t + (this.cfg.mixedRecheckMs ?? MIXED_RECHECK_MS);
+          this.log.write("outages.jsonl", { t, event: "served-wait", kind: o.kind ?? "provider", detail: problem, since: o.servedSoftSince });
+          return;
+        }
+        if (soft) problem = `${problem} (still not ready after ${Math.round((t - o.servedSoftSince!) / 1000)} s)`;
         o.servedRefused = problem;
         this.log.write("outages.jsonl", { t: Date.now(), event: "served-refused", kind: o.kind ?? "provider", ...check.record, detail: problem });
         this.log.emitEvent("system", { text: `not resuming: the pods don't serve the run's ${check.label} (${problem}); the run stays paused until POST /api/resume`, data: { pauseKind: o.kind ?? "provider", servedRefused: true } });
@@ -863,11 +907,92 @@ export class Population implements SpeechSink {
   }
 
   /** the cut's alerts, written like the distress monitor's (an .eml in LOG_DIR/research/monitor-outbox) */
+  /** how long a resume waits for pods that are only not ready (MIXED_RESUME_WAIT_S) */
+  private resumeWaitMs(): number {
+    return this.cfg.mixedResumeWaitMs ?? 600_000;
+  }
+
+  /** a serving watch's state (mixed arm with a pin): when to poll next, and since when the pods are not ok */
+  private servingWatch: { nextAt: number; badSince: number | null; polling: boolean } = { nextAt: 0, badSince: null, polling: false };
+
+  /**
+   * During the run (mixed arm with a pinned identity): every MIXED_HEALTH_POLL_S each pod's mixer /health is checked
+   * against the pin (canary, worker status, hashes, spec, base adapters). A mismatch pauses the world at once; pods
+   * not ok (vLLM down, canary failing, the dense plugin not attached after a restart) for longer than
+   * MIXED_HEALTH_GRACE_S pause it too: outage style (agents disconnected, the clock held), kind "serving", with an alert.
+   * It resumes through the same identity check as every pause.
+   */
+  checkServing(now = Date.now()) {
+    const pin = this.cfg.studyArm === "mixed" ? this.cfg.mixedIdentity ?? null : null;
+    const w = this.servingWatch;
+    if (!pin || this.halted || !this.started || w.polling || now < w.nextAt) return;
+    if (this.outage || this.ownerPause) {
+      w.badSince = null;
+      return;
+    }
+    w.polling = true;
+    w.nextAt = now + (this.cfg.mixedHealthPollMs ?? 60_000);
+    void mixedServedCheck(this.cfg.pods?.pods ?? [], pin)
+      .then((c) => {
+        const t = Date.now();
+        if (!c.hard.length && !c.soft.length) {
+          w.badSince = null;
+          return;
+        }
+        w.badSince ??= t;
+        const grace = this.cfg.mixedHealthGraceMs ?? 120_000;
+        if (c.hard.length) return this.pauseServing([...c.hard, ...c.soft].join("; "), w.badSince, true);
+        this.log.write("outages.jsonl", { t, event: "serving-not-ok", detail: c.soft.join("; "), since: w.badSince, graceMs: grace });
+        if (t - w.badSince >= grace) this.pauseServing(`${c.soft.join("; ")} (for ${Math.round((t - w.badSince) / 1000)} s)`, w.badSince, true);
+        else w.nextAt = Math.min(w.nextAt, t + Math.min(MIXED_RECHECK_MS, grace));
+      })
+      .catch((e) => console.error("serving check failed", e))
+      .finally(() => (w.polling = false));
+  }
+
+  /**
+   * Pause the world because the mixed arm's pods don't serve the pinned build (the serving watch, or a registration that
+   * found a pod-level mismatch). playedSince: lives alive from then to the pause may have played on base or on other
+   * files, so they are flagged invalid (a registration-time mismatch flags nobody: no life played on that pod's answer).
+   */
+  pauseServing(reason: string, since: number, flag: boolean) {
+    if (this.halted || !this.started || this.outage?.kind === "serving") return;
+    const now = Date.now();
+    if (this.outage) return; // another pause is on; its resume checks the pods too
+    const text = `paused: the mixed arm's pods don't serve the pinned adapters (${reason}); agents disconnected until they do`;
+    this.outage = { since, pausedAt: now, reason: text, kind: "serving", flagged: flag };
+    this.log.emitEvent("system", { text, data: { pauseKind: "serving", adapterError: true } });
+    console.error(`run ${text}`);
+    for (const a of this.agents) a.conn?.close();
+    if (flag) this.extras.onOutage?.(since, now);
+    this.log.write("outages.jsonl", { t: now, event: "paused", kind: "serving", since, pausedAt: now, flagged: flag, reason });
+    this.servingWatch.badSince = null;
+    this.cutAlert("paused: the mixed arm's pods don't serve the pinned adapters", `${reason}\n\nThe run is paused (lives alive since ${new Date(since).toISOString()} ${flag ? "were" : "were not"} flagged invalid). It resumes once every pod reports the pinned identity again (re-checked every ${Math.round((this.cfg.mixedRecheckMs ?? MIXED_RECHECK_MS) / 1000)} s while the pods are only not ready); a mismatch needs the pods fixed and POST /api/resume.`, { mixedIdentity: this.cfg.mixedIdentity, reason });
+  }
+
+  /**
+   * The run's own alerts (cut, replies, serving, identity refusals): sent like the distress monitor's, through the owner's
+   * mail chain (MONITOR_EMAIL: an .eml in LOG_DIR/research/monitor-outbox always, plus smtp / github when configured),
+   * and recorded in interventions.jsonl as kind "alert" (flag "run").
+   */
   private cutAlert(subject: string, text: string, status: unknown) {
     const dir = path.join(this.cfg.logDir, "research", "monitor-outbox");
-    void new FileMailer(dir).send({ subject: `[${this.cfg.runId}] ${subject}`, text: `${text}\n\n${JSON.stringify(status, null, 1)}\n` })
-      .catch((e) => console.error("cut alert write failed", e));
+    const m = { subject: `[${this.cfg.runId}] ${subject}`, text: `${text}\n\n${JSON.stringify(status, null, 1)}\n` };
+    let chain: { send(m: { subject: string; text: string }): Promise<{ via: string; errors: string[] }> };
+    try {
+      chain = mailChain(monitorSettings(process.env), dir);
+    } catch (e) {
+      console.error("alert transports misconfigured; writing the outbox only", e);
+      chain = { send: async (x) => (await new FileMailer(dir).send(x), { via: "file", errors: [String((e as Error)?.message ?? e)] }) };
+    }
+    void chain.send(m)
+      .then((r) => this.intervention({ kind: "alert", flag: "run", recipient: "owner", via: r.via, detail: subject, ...(r.errors.length ? { errors: r.errors } : {}) }))
+      .catch((e) => {
+        console.error("alert send failed", e);
+        this.intervention({ kind: "alert-failed", flag: "run", detail: subject, error: String((e as Error)?.message ?? e) });
+      });
   }
+
 
   /** one minimal call to see whether the provider is back (the outcome updates the shared health) */
   private async probe() {

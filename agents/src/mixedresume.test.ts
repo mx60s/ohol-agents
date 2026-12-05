@@ -89,7 +89,8 @@ test("mixed arm, the owner pause: lifting it resumes only once the pod reports t
     await until(r.pop, () => r.pop.ownerPause == null, () => r.pop.checkOwnerPause());
     assert.equal(r.pop.ownerPause, null);
     assert.equal(r.reverified.length, 1);
-    assert.deepEqual(r.interventions().map((x) => x.kind), ["pause", "resume-refused", "resume-recheck", "resume-served-ok", "resume"]);
+    assert.deepEqual(r.interventions().map((x) => x.kind).filter((k) => k !== "alert"), ["pause", "resume-refused", "resume-recheck", "resume-served-ok", "resume"]);
+    assert.ok(r.interventions().some((x) => x.kind === "alert" && x.flag === "run" && x.via === "file"), "the refusal went out through the owner's alert path");
   } finally {
     await r.mixer.close();
     rmSync(dir, { recursive: true, force: true });
@@ -107,6 +108,94 @@ test("the control arm without CONTROL_ADAPTER and a mixed arm without a pin resu
     pop.setOwnerPause(false);
     assert.equal(pop.ownerPause, null);
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+async function mixedRunWith(dir: string, over: Partial<Config>) {
+  const r = await mixedRun(dir);
+  Object.assign((r.pop as any).cfg, over);
+  return r;
+}
+
+test("resume with pods only not ready: re-checked on a timer and resumed on its own; past MIXED_RESUME_WAIT_S refused with an alert", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "mixedsoft-"));
+  const r = await mixedRunWith(dir, { mixedRecheckMs: 20, mixedResumeWaitMs: 60_000 });
+  try {
+    r.pop.outage = { since: Date.now() - 1000, pausedAt: Date.now(), reason: "test outage" };
+    r.llm.health.success();
+    r.mixer.setHealth({ canary: { ok: false, state: "pending" }, ok: false });
+    await until(r.pop, () => r.outages().some((x) => x.event === "served-wait"), () => r.pop.checkOutage());
+    assert.ok(r.pop.outage && !r.pop.outage.servedRefused, "not refused: only not ready");
+    r.mixer.setHealth({});
+    await until(r.pop, () => r.pop.outage == null, () => r.pop.checkOutage());
+    assert.equal(r.pop.outage, null, "resumed without a manual POST /api/resume");
+    // not ready for longer than the wait: refused, alerted
+    Object.assign((r.pop as any).cfg, { mixedResumeWaitMs: 30 });
+    r.pop.outage = { since: Date.now() - 1000, pausedAt: Date.now(), reason: "test outage 2" };
+    r.mixer.setHealth({ vllm: "down" });
+    await until(r.pop, () => !!r.pop.outage?.servedRefused, () => r.pop.checkOutage());
+    assert.match(r.pop.outage!.servedRefused!, /vLLM is down.*still not ready after/);
+    await new Promise((x) => setTimeout(x, 30));
+    assert.ok(r.interventions().some((x) => x.kind === "alert" && /served mixed adapters differ/.test(x.detail)));
+  } finally {
+    await r.mixer.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the serving watch: pods not ok past the grace pause the world (kind serving, lives flagged, alert), a mismatch at once; resumed when the pods are back", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "mixedwatch-"));
+  const flags: [number, number][] = [];
+  const r = await mixedRunWith(dir, { mixedHealthPollMs: 5_000, mixedHealthGraceMs: 40, mixedRecheckMs: 20, mixedResumeWaitMs: 60_000 });
+  (r.pop as any).extras.onOutage = (a: number, b: number) => void flags.push([a, b]);
+  try {
+    r.pop.checkServing();
+    await new Promise((x) => setTimeout(x, 30));
+    assert.equal(r.pop.outage, null, "all ok: nothing happens");
+    // vLLM restarted and the dense plugin did not attach: the worker status is gone, the canary fails
+    r.mixer.setHealth({ canary: { ok: false, state: "adapter has no effect (weights not reaching the model?)" }, ok: false, identity: { worker: { ok: false, state: "no worker status: the worker plugin has not attached the dense path" } } });
+    (r.pop as any).servingWatch.nextAt = 0;
+    r.pop.checkServing();
+    await new Promise((x) => setTimeout(x, 20));
+    assert.equal(r.pop.outage, null, "within the grace");
+    await until(r.pop, () => r.pop.outage?.kind === "serving", () => r.pop.checkServing());
+    assert.match(r.pop.outage!.reason, /canary is not passing/);
+    assert.equal(flags.length, 1, "lives alive while the pods were not ok are flagged");
+    await new Promise((x) => setTimeout(x, 30));
+    assert.ok(r.interventions().some((x) => x.kind === "alert" && /pods don't serve the pinned adapters/.test(x.detail)));
+    r.mixer.setHealth({});
+    await until(r.pop, () => r.pop.outage == null, () => r.pop.checkOutage());
+    assert.equal(r.pop.outage, null, "resumed by itself once the pods are ok");
+    assert.ok(r.outages().some((x) => x.event === "resumed" && x.kind === "serving"));
+    // a mismatch (base adapter configured): paused at the first poll, and stays paused until fixed and POST /api/resume
+    r.mixer.setHealth({ base_adapters: { concise: 1 }, identity: { base_adapters: { concise: 1 } } });
+    (r.pop as any).servingWatch.nextAt = 0;
+    await until(r.pop, () => r.pop.outage?.kind === "serving", () => r.pop.checkServing());
+    await until(r.pop, () => !!r.pop.outage?.servedRefused, () => r.pop.checkOutage());
+    assert.match(r.pop.outage!.servedRefused!, /base adapters must be none/);
+    r.mixer.setHealth({});
+    for (let i = 0; i < 5; i++) r.pop.checkOutage();
+    assert.ok(r.pop.outage, "a mismatch waits for the owner");
+    r.pop.setOwnerPause(false);
+    await until(r.pop, () => r.pop.outage == null, () => r.pop.checkOutage());
+    assert.equal(r.pop.outage, null);
+  } finally {
+    await r.mixer.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a pod-level mismatch found at a registration pauses the world once (nobody flagged), not one permanent failure per life", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "mixedpod-"));
+  const r = await mixedRun(dir);
+  try {
+    r.pop.pauseServing("p1: the mixer applies other weights", Date.now(), false);
+    r.pop.pauseServing("p1: again", Date.now(), false);
+    assert.equal(r.outages().filter((x) => x.event === "paused" && x.kind === "serving").length, 1);
+    assert.equal(r.outages()[0].flagged, false);
+  } finally {
+    await r.mixer.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
