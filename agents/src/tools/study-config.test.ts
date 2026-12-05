@@ -24,17 +24,13 @@ test("the study's settings files: mixed and control differ only in the arm switc
   assert.ok(d.compared > 150);
 });
 
-test("the shared settings are the study's: the sentence cut at 600 thinking tokens in 4,000, the control's concision adapter by its manifest key, six founders together, no new Eves, no regeneration, study genome", () => {
+test("the shared settings are the study's: ordinary turns without thinking (no cut), thinking turns, the control on plain base, six founders together, no new Eves, no regeneration, study genome", () => {
   const e = effective([files.shared, files.mixed]) as any;
   const c = e.config;
   assert.deepEqual([c.llmReasoningStyle, c.llmReasoningCap, c.llmReasoningMaxTokens, c.llmDecisionMaxTokens, c.llmMaxTokens], ["vllm", true, 600, 4000, 4000]);
-  assert.deepEqual([c.llmThinkCut, c.llmThinkCutAllowanceTokens, c.llmThinkCutAnswerTokens], ["sentence", 150, 400]);
+  assert.deepEqual([c.llmThinkCut, c.llmOrdinaryThinking, c.llmReplyMaxTokens], ["hard", "off", 400]);
   assert.equal(c.controlAdapter, null, "the mixed world records no control adapter");
-  const ca = (effective([files.shared, files.control]) as any).config.controlAdapter;
-  assert.equal(ca.name, "concise");
-  assert.match(ca.source, /^concise\/[\w.-]+$/, "a manifest key");
-  assert.match(ca.bSha256, /^[0-9a-f]{64}$/, "the pinned B hash");
-  assert.ok(ca.scale > 0, "the pinned scale");
+  assert.equal((effective([files.shared, files.control]) as any).config.controlAdapter, null, "the control runs plain base");
   assert.equal(c.promptThinkingLimit, false);
   assert.deepEqual([c.initialEves, c.noNewEves, c.turnClock, c.promptBaseline, c.personalities], [6, true, true, "new", []]);
   assert.equal(c.studyArm, "mixed");
@@ -158,7 +154,8 @@ test("the thinking-limit line: off by default; on, one factual line from the bud
     assert.equal(off[0], off[1]);
     assert.doesNotMatch(off[0], /thinking before each reply/);
     const shared = path.join(dir, "shared.env");
-    writeFileSync(shared, readFileSync(files.shared, "utf8").replace("PROMPT_THINKING_LIMIT=0", "PROMPT_THINKING_LIMIT=1"));
+    // the thinking-limit line needs thinking ordinary turns (the start refuses it with LLM_ORDINARY_THINKING=off)
+    writeFileSync(shared, readFileSync(files.shared, "utf8").replace("PROMPT_THINKING_LIMIT=0", "PROMPT_THINKING_LIMIT=1").replace("LLM_ORDINARY_THINKING=off", "LLM_ORDINARY_THINKING=on"));
     const on = [effective([shared, files.mixed]), effective([shared, files.control])].map((e: any) => systemPromptFor(e.config));
     assert.equal(on[0], on[1], "both arms get identical text");
     assert.equal(thinkingLimitLine(600), "Your thinking before each reply is limited to 600 tokens.");
@@ -323,19 +320,19 @@ test("thinking turns: on in both arms with the same settings; a THINK_* in one a
   const c = (effective([files.shared, files.control]) as any).config;
   assert.deepEqual(
     [c.thinkTurn, c.thinkTurns, c.thinkTokens, c.thinkAnswerTokens, c.thinkCooldownTurns, c.thinkMaxConcurrent, c.thinkDeadlineMs, c.thinkModel, c.thinkRememberMax],
-    [true, 3, 1800, 500, 25, 0, 120_000, "route", 2],
+    [true, 6, 1400, 500, 25, 0, 120_000, "route", 2],
   );
-  assert.deepEqual([c.llmOrdinaryThinking, c.llmReplyMaxTokens, c.thinkHint], ["on", 400, false]);
+  assert.deepEqual([c.llmOrdinaryThinking, c.llmReplyMaxTokens, c.thinkHint, c.thinkHintText], ["off", 400, true, 'You could spend this turn thinking at length ("think").']);
   const dir = mkdtempSync(path.join(tmpdir(), "study-"));
   try {
     const bad = path.join(dir, "control.env");
-    writeFileSync(bad, readFileSync(files.control, "utf8") + "\nTHINK_TOKENS=900\nTHINK_TURNS=4\nLLM_ORDINARY_THINKING=off\nLLM_THINK_CUT=hard\nTHINK_HINT=1\n");
+    writeFileSync(bad, readFileSync(files.control, "utf8") + "\nTHINK_TOKENS=900\nTHINK_TURNS=4\nLLM_ORDINARY_THINKING=on\nTHINK_HINT=0\n");
     const d = diffArms(files.shared, files.mixed, bad);
     const paths = d.unexpected.map((x) => x.path);
     for (const p of ["config.thinkTokens", "config.thinkTurns", "config.llmOrdinaryThinking", "config.thinkHint"]) assert.ok(paths.includes(p), p);
     // off with the sentence cut still in shared.env: refused, not silently ignored
     const cut = path.join(dir, "mixed.env");
-    writeFileSync(cut, readFileSync(files.mixed, "utf8") + "\nLLM_ORDINARY_THINKING=off\n");
+    writeFileSync(cut, readFileSync(files.mixed, "utf8") + "\nLLM_THINK_CUT=sentence\n");
     assert.throws(() => effective([files.shared, cut]), /no thought to cut/);
   } finally {
     rmSync(dir, { recursive: true, force: true });

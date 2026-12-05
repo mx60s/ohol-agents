@@ -39,6 +39,12 @@ one world's effective configuration.
 
 ## What the shared file sets (and why)
 
+**Current study values (2026-12-04, one commit marked STUDY VALUES in `shared.env`):** ordinary turns answer without
+thinking (`LLM_ORDINARY_THINKING=off`, `LLM_THINK_CUT=hard`, `LLM_REPLY_MAX_TOKENS=400`); thinking turns on with
+`THINK_TURNS=6`, `THINK_TOKENS=1400` and the hint (`THINK_HINT=1`); the control arm on plain base (`CONTROL_ADAPTER`
+and its pins empty). The items below describe each setting; where they mention the sentence cut or the concision adapter
+as the study's choice, that was the earlier design.
+
 - **Model**: Qwen3-32B FP8 served by vLLM as `base`; thinking on with a 600-token limit (one line in `shared.env`), ended by
   the sentence cut below, inside 4,000 tokens per
   reply (`LLM_REASONING_STYLE=vllm`, `LLM_REASONING_MAX_TOKENS=600`, `LLM_DECISION_MAX_TOKENS=4000`; the out-of-tokens
@@ -50,7 +56,8 @@ one world's effective configuration.
   ends the thought there, mid-sentence. `sentence` / `paragraph`: the decision is streamed with the server budget set
   to the limit + `LLM_THINK_CUT_ALLOWANCE_TOKENS`; after the limit the client closes the stream at the next sentence
   end (paragraph: blank line) and a second request continues the same assistant turn after the closed thought
-  (`continue_final_message`) with the JSON constraint and `LLM_THINK_CUT_ANSWER_TOKENS`. The study runs `sentence` at 600 (`shared.env`). A thought that ends by
+  (`continue_final_message`) with the JSON constraint and `LLM_THINK_CUT_ANSWER_TOKENS`. The study ran `sentence` at 600 until the thinking-turn design (2026-12-04); `shared.env` now sets `hard` with
+  `LLM_ORDINARY_THINKING=off` (see "Ordinary turns without thinking"). A thought that ends by
   itself, or reaches the stop, gets its answer in the first request. A reply is at most limit + allowance + answer
   tokens (no out-of-tokens retry in these modes); both steps share the decision's deadline (`LLM_CALL_DEADLINE_S`);
   a failed second step is a missed turn. The streamed first step is aborted when no data comes for
