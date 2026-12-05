@@ -351,10 +351,11 @@ calls took: `"mixer"` (its own adapter), `"base-zero-genome"` (an exactly zero
 genome: the base model, the mixer not asked) or `"control"`. In the mixed arm
 it also has `weights` (`{pole: weight}` the mixer applies to each pole's B;
 `{}` for a zero genome), `scaling` (`{version, sha256, capBound, scale,
-floorFallback, totalCost, totalCostApplied, clipped}`: the scaling spec that
-produced the weights, whether the cost-weighted total cap bound, the factor s
-(spec v2: applied to each weight's part above its floor; with `floorFallback`,
-the floors alone exceeded the cap and every weight was multiplied by s), the
+floorFallback, floorScale, totalCost, totalCostApplied, clipped}`: the scaling
+spec that produced the weights, whether the cost-weighted total cap bound, the
+factor s (spec v2/v3: applied to each weight's part above its floor; with
+`floorFallback` the floors alone exceeded the cap: v3 drops every excess, s = 0,
+and multiplies the floors by `floorScale`; v2 multiplied every weight by s), the
 totals before and after; null for a zero genome),
 `identity` (`{set, a0Sha256, bSha256: {pole: sha256}}` for the poles used) and
 `reregistrations`. The genome itself is `LifeRecord.genome` (`p` is the
@@ -426,8 +427,12 @@ Serving pauses (mixed arm with the pin; `kind: "serving"`): `{t, event: "paused"
 kind: "serving", since, pausedAt, flagged, reason}` when the serving watch found a
 pod off the pin (at once) or not ok for `MIXED_HEALTH_GRACE_S` (`flagged: true`:
 lives alive from `since` to the pause are flagged `outage`), or a registration
-found a pod-level problem (`flagged: false`). `{t, event: "serving-not-ok",
-detail, since, graceMs}` per watch check while within the grace. It resumes like
+found a pod-level problem (`flagged: false`). `flagged` is true only when the
+problem shows lives could have played wrongly (a mismatch, a failing canary or
+worker). `{t, event: "serving-not-ok", detail, since, fails, unreachableOnly,
+graceMs}` per failed watch check before the pause (`fails`: consecutive failed
+checks; a soft pause needs `MIXED_HEALTH_FAILS` of them, one not only
+unreachable, and `graceMs`, which doubles after each recent serving pause). It resumes like
 any pause (the identity check above): `{t, event: "resumed", kind: "serving",
 since, pausedAt, resumedAt, flagged}`.
 

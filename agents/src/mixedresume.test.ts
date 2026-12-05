@@ -218,3 +218,47 @@ test("serving.json records each mixed pod's switches, serve iteration and isolat
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("the serving watch doesn't flap: /health unreachable alone never pauses; vLLM down pauses after 3 failed checks without flagging lives; the grace doubles after a pause; invalid requests pause at once", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "mixedflap-"));
+  const flags: [number, number][] = [];
+  const r = await mixedRunWith(dir, { mixedHealthPollMs: 5_000, mixedHealthGraceMs: 0, mixedHealthGraceMaxMs: 60_000, mixedRecheckMs: 5, mixedResumeWaitMs: 60_000, mixedHealthFails: 3 });
+  (r.pop as any).extras.onOutage = (a: number, b: number) => void flags.push([a, b]);
+  const pods = (r.pop as any).cfg.pods;
+  try {
+    // unreachable only (a proxy blip): many failed checks, no pause
+    (r.pop as any).cfg.pods = { pods: [{ name: "p1", llm: "http://x/v1", mixer: "http://127.0.0.1:9" }], explicit: true };
+    for (let i = 0; i < 6; i++) {
+      (r.pop as any).servingWatch.nextAt = 0;
+      r.pop.checkServing();
+      await until(r.pop, () => !(r.pop as any).servingWatch.polling, () => {});
+    }
+    assert.equal(r.pop.outage, null, "only unreachable: never paused");
+    assert.ok((r.pop as any).servingWatch.fails >= 6);
+    // vLLM down (a real not-ok, but nobody could have played wrongly): paused on the third failed check, nobody flagged
+    (r.pop as any).cfg.pods = pods;
+    (r.pop as any).servingWatch.fails = 0;
+    r.mixer.setHealth({ vllm: "down" });
+    await until(r.pop, () => r.pop.outage?.kind === "serving", () => r.pop.checkServing());
+    const o1 = r.pop.outage as any;
+    assert.equal(o1?.kind, "serving");
+    assert.equal(o1?.flagged, false);
+    assert.equal(flags.length, 0, "vLLM down: no life flagged");
+    assert.equal(r.pop.servingGraceMs(), 0, "base grace 0 doubled is still 0");
+    Object.assign((r.pop as any).cfg, { mixedHealthGraceMs: 1000 });
+    assert.equal(r.pop.servingGraceMs(), 2000, "one serving pause in the last 2 hours: the grace doubles");
+    r.mixer.setHealth({});
+    await until(r.pop, () => r.pop.outage == null, () => r.pop.checkOutage());
+    assert.equal(r.pop.outage, null);
+    // a request that ran without its adapter: a hard problem, paused at the next check, lives flagged
+    r.mixer.setHealth({ identity: { worker: { ok: false, alive: true, state: "1 request(s) reached the worker with invalid weights", invalid_requests: 1, last_invalid: { error: "bad" }, verified: { a0_sha256: "a".repeat(64), b_sha256: {} }, flags: { test_knobs: false, debug_dump: false, dual_stream: false, also_stock: false, batch_invariant: false }, serve_iter: "1" } } });
+    (r.pop as any).servingWatch.nextAt = 0;
+    await until(r.pop, () => r.pop.outage?.kind === "serving", () => r.pop.checkServing());
+    const o2 = r.pop.outage as any;
+    assert.match(o2.reason, /ran WITHOUT their adapter/);
+    assert.equal(o2.flagged, true);
+  } finally {
+    await r.mixer.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

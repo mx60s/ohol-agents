@@ -912,39 +912,52 @@ export class Population implements SpeechSink {
     return this.cfg.mixedResumeWaitMs ?? 600_000;
   }
 
-  /** a serving watch's state (mixed arm with a pin): when to poll next, and since when the pods are not ok */
-  private servingWatch: { nextAt: number; badSince: number | null; polling: boolean } = { nextAt: 0, badSince: null, polling: false };
+  /** the serving watch's state (mixed arm with a pin): when to poll next, the current streak of failed polls, past pauses */
+  private servingWatch: { nextAt: number; badSince: number | null; polling: boolean; fails: number; real: boolean; wrong: boolean; pauses: number[] } =
+    { nextAt: 0, badSince: null, polling: false, fails: 0, real: false, wrong: false, pauses: [] };
+
+  /** the grace before a pause on soft problems: MIXED_HEALTH_GRACE_S, doubled for each serving pause in the last 2 hours, up to MIXED_HEALTH_GRACE_MAX_S */
+  servingGraceMs(now = Date.now()): number {
+    const w = this.servingWatch;
+    w.pauses = w.pauses.filter((t) => now - t < 2 * 3600_000);
+    const base = this.cfg.mixedHealthGraceMs ?? 120_000;
+    return Math.min(this.cfg.mixedHealthGraceMaxMs ?? 1_800_000, base * 2 ** w.pauses.length);
+  }
 
   /**
    * During the run (mixed arm with a pinned identity): every MIXED_HEALTH_POLL_S each pod's mixer /health is checked
-   * against the pin (canary, worker status, hashes, spec, base adapters). A mismatch pauses the world at once; pods
-   * not ok (vLLM down, canary failing, the dense plugin not attached after a restart) for longer than
-   * MIXED_HEALTH_GRACE_S pause it too: outage style (agents disconnected, the clock held), kind "serving", with an alert.
-   * It resumes through the same identity check as every pause.
+   * against the pin (canary, worker status and switches, hashes, spec, base adapters, the isolation audit). A mismatch
+   * pauses the world at once. Soft problems pause it only after MIXED_HEALTH_FAILS consecutive failed polls (re-polled
+   * every MIXED_RECHECK_S while failing), at least one of them a real not-ok from /health rather than only /health
+   * unreachable, and after the grace (servingGraceMs: doubled after each recent serving pause, so a slow but healthy pod
+   * can't make the world flap). Lives are flagged invalid only when the problem shows they could have played wrongly
+   * (a pin mismatch, a failing canary or worker), not for vLLM down or /health unreachable. Outage style, kind "serving",
+   * with an alert; it resumes through the same identity check as every pause.
    */
   checkServing(now = Date.now()) {
     const pin = this.cfg.studyArm === "mixed" ? this.cfg.mixedIdentity ?? null : null;
     const w = this.servingWatch;
     if (!pin || this.halted || !this.started || w.polling || now < w.nextAt) return;
-    if (this.outage || this.ownerPause) {
-      w.badSince = null;
-      return;
-    }
+    const reset = () => Object.assign(w, { badSince: null, fails: 0, real: false, wrong: false });
+    if (this.outage || this.ownerPause) return void reset();
     w.polling = true;
     w.nextAt = now + (this.cfg.mixedHealthPollMs ?? 60_000);
     void mixedServedCheck(this.cfg.pods?.pods ?? [], pin)
       .then((c) => {
         const t = Date.now();
-        if (!c.hard.length && !c.soft.length) {
-          w.badSince = null;
-          return;
-        }
+        if (!c.hard.length && !c.soft.length) return void reset();
+        if (c.hard.length) return this.pauseServing([...c.hard, ...c.soft].join("; "), w.badSince ?? t, true);
         w.badSince ??= t;
-        const grace = this.cfg.mixedHealthGraceMs ?? 120_000;
-        if (c.hard.length) return this.pauseServing([...c.hard, ...c.soft].join("; "), w.badSince, true);
-        this.log.write("outages.jsonl", { t, event: "serving-not-ok", detail: c.soft.join("; "), since: w.badSince, graceMs: grace });
-        if (t - w.badSince >= grace) this.pauseServing(`${c.soft.join("; ")} (for ${Math.round((t - w.badSince) / 1000)} s)`, w.badSince, true);
-        else w.nextAt = Math.min(w.nextAt, t + Math.min(MIXED_RECHECK_MS, grace));
+        w.fails++;
+        const real = c.soft.filter((x) => !c.unreachable.includes(x));
+        w.real ||= real.length > 0;
+        w.wrong ||= real.some((x) => /canary|worker/i.test(x));
+        const grace = this.servingGraceMs(t), need = this.cfg.mixedHealthFails ?? 3;
+        this.log.write("outages.jsonl", { t, event: "serving-not-ok", detail: c.soft.join("; "), since: w.badSince, fails: w.fails, unreachableOnly: !real.length, graceMs: grace });
+        if (w.fails >= need && w.real && t - w.badSince >= grace) {
+          const backoff = w.pauses.length ? ` (grace ${Math.round(grace / 1000)} s, doubled after ${w.pauses.length} serving pause(s) in the last 2 hours)` : "";
+          this.pauseServing(`${c.soft.join("; ")} (${w.fails} failed checks over ${Math.round((t - w.badSince) / 1000)} s${backoff})`, w.badSince, w.wrong);
+        } else w.nextAt = Math.min(w.nextAt, t + (this.cfg.mixedRecheckMs ?? MIXED_RECHECK_MS));
       })
       .catch((e) => console.error("serving check failed", e))
       .finally(() => (w.polling = false));
@@ -966,8 +979,9 @@ export class Population implements SpeechSink {
     for (const a of this.agents) a.conn?.close();
     if (flag) this.extras.onOutage?.(since, now);
     this.log.write("outages.jsonl", { t: now, event: "paused", kind: "serving", since, pausedAt: now, flagged: flag, reason });
-    this.servingWatch.badSince = null;
-    this.cutAlert("paused: the mixed arm's pods don't serve the pinned adapters", `${reason}\n\nThe run is paused (lives alive since ${new Date(since).toISOString()} ${flag ? "were" : "were not"} flagged invalid). It resumes once every pod reports the pinned identity again (re-checked every ${Math.round((this.cfg.mixedRecheckMs ?? MIXED_RECHECK_MS) / 1000)} s while the pods are only not ready); a mismatch needs the pods fixed and POST /api/resume.`, { mixedIdentity: this.cfg.mixedIdentity, reason });
+    Object.assign(this.servingWatch, { badSince: null, fails: 0, real: false, wrong: false });
+    this.servingWatch.pauses.push(now);
+    this.cutAlert("paused: the mixed arm's pods don't serve the pinned adapters", `${reason}\n\nThe run is paused (lives alive since ${new Date(since).toISOString()} ${flag ? "were" : "were not"} flagged invalid: ${flag ? "the problem shows they could have played without their adapters" : "nothing shows they played wrongly"}). The next soft pause waits ${Math.round(this.servingGraceMs(now) / 1000)} s of failed checks (the grace doubles after each serving pause, up to MIXED_HEALTH_GRACE_MAX_S). It resumes once every pod reports the pinned identity again (re-checked every ${Math.round((this.cfg.mixedRecheckMs ?? MIXED_RECHECK_MS) / 1000)} s while the pods are only not ready); a mismatch needs the pods fixed and POST /api/resume.`, { mixedIdentity: this.cfg.mixedIdentity, reason });
   }
 
   /**

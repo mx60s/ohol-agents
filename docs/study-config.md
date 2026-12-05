@@ -217,13 +217,15 @@ resume check and `mode-probe.ts`, and refuses the start when any check fails; it
    of the numbers sent, the serving tests the arithmetic.
 
 **Isolation audit.** The pods run `serve.sh AUDIT=1` (`~/ohol-traits/serving/SERVING.md`): before every vLLM start for
-play the pod starts vLLM once with `VLLM_BATCH_INVARIANT=1` and runs `scripts/isolation_audit.py`, the procedure the
+play the pod starts vLLM with `VLLM_BATCH_INVARIANT=1` on port 8001 (never the play port, so no live call reaches it and
+the play port is down meanwhile) and runs `scripts/isolation_audit.py`, up to 3 attempts, each on a fresh start, the procedure the
 dense path's validation used (`decode_bi.py`, `isolation_controls.py`): seven probe agents with distinct genomes (one
 with O_low) and one base request, distinct prompts, greedy 64 tokens, each alone and all eight together, two rounds;
 tokens, log-probs and top-5 log-probs must be identical (exactly zero difference). Only on a pass does vLLM for play
 start, with the same serve iteration. The harness reads the result from each pod's `/health` (`identity.audit`): a
-failed audit refuses (launch, registrations, resumes, the serving watch); a missing one, or one for an earlier vLLM
-start, counts as not ready. The audit runs on the pod, not from `launch-checks.sh`: it needs vLLM restarted with
+failed audit (after its last attempt) refuses (launch, registrations, resumes, the serving watch), and so does one
+that failed to run; a missing one, one for an earlier vLLM start, or a failed attempt with another to follow counts as
+not ready. The audit runs on the pod, not from `launch-checks.sh`: it needs vLLM restarted with
 another environment, which only the pod's own loop can do; so it costs the launch nothing beyond a pod start that is
 about 3-4 minutes longer (the validation's step took 3 min 11 s for a batch-invariant start plus the audit, then the
 play server starts as usual). It also runs before every vLLM restart during the study, so a resume after a vLLM restart
@@ -234,10 +236,15 @@ the end; leftovers are removed by the launch probe.
 and weights. A pod-level problem found there (a pinned value that differs, or the mixer applying other weights than
 the spec's) pauses the world (`pauseServing`, outages kind `serving`, an alert) and holds the life, retried once the
 pod is fixed, instead of failing every later life; a pod not ready (a failing canary) is retried while the life's turns
-are held. The serving watch checks every pod's `/health` every `MIXED_HEALTH_POLL_S` (60): a mismatch pauses the world
-at once; pods not ok (vLLM down, canary failing, the dense plugin not attached after a vLLM restart, so registered lives
-would play the base model) for longer than `MIXED_HEALTH_GRACE_S` (120) pause it too, and lives alive in that stretch
-are flagged invalid. The life record keeps the life record keeps the weights, the cap's scale factor,
+are held. The serving watch checks every pod's `/health` every `MIXED_HEALTH_POLL_S` (60): a mismatch (including test
+switches on, or a request that ran without its adapter: worker `invalid_requests` > 0) pauses the world at once. Soft
+problems (vLLM down, canary failing, the dense plugin not attached after a vLLM restart, the audit's batch-invariant
+server running) pause it only after `MIXED_HEALTH_FAILS` (3) consecutive failed checks, re-checked every
+`MIXED_RECHECK_S`, at least one of them a real not-ok rather than `/health` merely unreachable, and after the grace
+(`MIXED_HEALTH_GRACE_S`, 120, doubled for each serving pause in the last 2 hours up to `MIXED_HEALTH_GRACE_MAX_S`, 1800,
+and said so in the alert), so a slow but healthy pod can't make the world flap. Lives alive in the stretch are flagged
+invalid only when the problem shows they could have played wrongly (a mismatch, a failing canary or worker), not for
+vLLM down or `/health` unreachable. The life record keeps the life record keeps the weights, the cap's scale factor,
 the spec's version and hash and its poles' B hashes (docs/data-format.md "adapters.jsonl"). A paused run (provider
 outage, cut pause, or the owner's pause) resumes only once every pod reports the pinned identity again, and after
 `reverify` has registered again any open life the pod no longer lists. A mismatch keeps it paused with an alert until

@@ -549,7 +549,7 @@ test("pinned identity: a registration is checked against the pod's /health and t
     const a = life.adapter!;
     assert.equal(a.routeKind, "mixer");
     assert.deepEqual(a.weights, want.weights);
-    assert.deepEqual(a.scaling, { version: PIN.scalingVersion, sha256: PIN.scalingSha256, capBound: want.cap_bound, scale: want.scale, floorFallback: want.floor_fallback, totalCost: want.total_cost, totalCostApplied: want.total_cost_applied, clipped: [] });
+    assert.deepEqual(a.scaling, { version: PIN.scalingVersion, sha256: PIN.scalingSha256, capBound: want.cap_bound, scale: want.scale, floorFallback: want.floor_fallback, floorScale: want.floor_scale, totalCost: want.total_cost, totalCostApplied: want.total_cost_applied, clipped: [] });
     assert.deepEqual(a.identity, { set: "raw", a0Sha256: PIN.a0Sha256, bSha256: Object.fromEntries(Object.keys(coef).map((p) => [p, PIN.poles[p]])) });
     assert.ok(mixer.calls.some((c) => c.method === "GET" && c.path === "/health"), "the pod's identity was read before the POST");
     r.stop();

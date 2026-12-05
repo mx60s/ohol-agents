@@ -48,12 +48,16 @@ export interface ScalingResult {
   scale: number;
   /** format 2: the floors alone exceeded the cap, so every weight was scaled */
   floor_fallback: boolean;
+  /** format 3's floor fallback: the factor the floors were scaled by (1 otherwise) */
+  floor_scale: number;
   version: string;
   sha256: string;
 }
 
 export const SCALING_FORMAT = "ohol-scaling/1";
 export const SCALING_FORMAT_V2 = "ohol-scaling/2";
+/** format 2 with a continuous floor fallback (scaling.py: excess dropped, floors scaled by cap / cost-weighted floors) */
+export const SCALING_FORMAT_V3 = "ohol-scaling/3";
 
 export const sha256Text = (text: string) => createHash("sha256").update(Buffer.from(text, "utf8")).digest("hex");
 
@@ -62,8 +66,8 @@ const num = (x: unknown): x is number => typeof x === "number" && Number.isFinit
 /** Parse and check a spec from its text (as the mixer reports it, GET /health scaling.text). Throws on anything off. */
 export function parseScalingSpec(text: string): ScalingSpec {
   const s = JSON.parse(text);
-  if (!s || (s.format !== SCALING_FORMAT && s.format !== SCALING_FORMAT_V2)) throw new Error(`scaling spec must have "format" ${SCALING_FORMAT} or ${SCALING_FORMAT_V2}`);
-  const v2 = s.format === SCALING_FORMAT_V2;
+  if (!s || ![SCALING_FORMAT, SCALING_FORMAT_V2, SCALING_FORMAT_V3].includes(s.format)) throw new Error(`scaling spec must have "format" ${SCALING_FORMAT}, ${SCALING_FORMAT_V2} or ${SCALING_FORMAT_V3}`);
+  const v2 = s.format === SCALING_FORMAT_V2 || s.format === SCALING_FORMAT_V3;
   if (v2 && !(num(s.floor_at) && s.floor_at > 0 && s.floor_at < 1)) throw new Error("an ohol-scaling/2 spec needs floor_at in (0, 1)");
   if (typeof s.version !== "string" || !s.version) throw new Error("scaling spec needs a version string");
   if (s.total_cap != null && !(num(s.total_cap) && s.total_cap > 0)) throw new Error("total_cap must be null or > 0");
@@ -82,7 +86,7 @@ export function parseScalingSpec(text: string): ScalingSpec {
 
 /** Pole coefficients {pole: c >= 0} -> the applied weights (the same arithmetic, in the same order, as scaling.py). */
 export function scaleWeights(coefficients: Record<string, number>, spec: ScalingSpec): ScalingResult {
-  if (spec.format === SCALING_FORMAT_V2) return scaleV2(coefficients, spec);
+  if (spec.format === SCALING_FORMAT_V2 || spec.format === SCALING_FORMAT_V3) return scaleV2(coefficients, spec);
   const unscaled: Record<string, number> = {};
   const clipped: string[] = [];
   const coefs: Record<string, number> = {};
@@ -112,7 +116,7 @@ export function scaleWeights(coefficients: Record<string, number>, spec: Scaling
     applied += spec.poles[p].cost * weights[p];
     wsum += weights[p];
   }
-  return { coefficients: coefs, weights, unscaled, clipped, total_cost: total, total_cost_applied: applied, total_weight: wsum, cap, cap_bound: bound, scale: s, floor_fallback: false, version: spec.version, sha256: spec.sha256 };
+  return { coefficients: coefs, weights, unscaled, clipped, total_cost: total, total_cost_applied: applied, total_weight: wsum, cap, cap_bound: bound, scale: s, floor_fallback: false, floor_scale: 1, version: spec.version, sha256: spec.sha256 };
 }
 
 function scaleV2(coefficients: Record<string, number>, spec: ScalingSpec): ScalingResult {
@@ -139,12 +143,17 @@ function scaleV2(coefficients: Record<string, number>, spec: ScalingSpec): Scali
   }
   const cap = spec.total_cap;
   const bound = cap !== null && total > cap;
-  let fallback = false, s = 1;
+  let fallback = false, s = 1, floorScale = 1;
   const weights: Record<string, number> = {};
   if (!bound) Object.assign(weights, unscaled);
   else if (bases <= cap! && excess > 0) {
     s = (cap! - bases) / excess;
     for (const p of Object.keys(unscaled)) weights[p] = base[p] + s * (unscaled[p] - base[p]);
+  } else if (spec.format === SCALING_FORMAT_V3) {
+    fallback = true;
+    s = 0;
+    floorScale = cap! / bases;
+    for (const p of Object.keys(unscaled)) weights[p] = base[p] * floorScale;
   } else {
     fallback = true;
     s = cap! / total;
@@ -155,7 +164,7 @@ function scaleV2(coefficients: Record<string, number>, spec: ScalingSpec): Scali
     applied += spec.poles[p].cost * weights[p];
     wsum += weights[p];
   }
-  return { coefficients: coefs, weights, unscaled, clipped: [], total_cost: total, total_cost_applied: applied, total_weight: wsum, cap, cap_bound: bound, scale: s, floor_fallback: fallback, version: spec.version, sha256: spec.sha256 };
+  return { coefficients: coefs, weights, unscaled, clipped: [], total_cost: total, total_cost_applied: applied, total_weight: wsum, cap, cap_bound: bound, scale: s, floor_fallback: fallback, floor_scale: floorScale, version: spec.version, sha256: spec.sha256 };
 }
 
 /** Differences between two weight maps beyond a relative tolerance (1e-12 by default; the two sides do the same arithmetic) */

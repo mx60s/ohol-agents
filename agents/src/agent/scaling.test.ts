@@ -28,6 +28,7 @@ test("the port gives the Python implementation's results exactly, on the reposit
     assert.ok(Math.abs(r.scale - c.result.scale) <= 1e-15 && Math.abs(r.total_cost - c.result.total_cost) <= 1e-12);
     assert.deepEqual(r.clipped, c.result.clipped);
     assert.equal(r.floor_fallback, c.result.floor_fallback);
+    assert.ok(Math.abs(r.floor_scale - c.result.floor_scale) <= 1e-12);
   }
 });
 
@@ -100,6 +101,10 @@ test("a mixer's /health against the pin: every field that must match, hard vs no
       [{ identity: { worker: { ...{ ok: true, alive: true, verified: { a0_sha256: HEX("a"), b_sha256: POLES }, serve_iter: "1", flags: { test_knobs: false, debug_dump: false, dual_stream: false, also_stock: false, batch_invariant: false } }, flags: { dual_stream: true } } } }, /DUAL_STREAM is on/, "hard"],
       [{ identity: { worker: { ok: true, alive: true, verified: { a0_sha256: HEX("a"), b_sha256: POLES } } } }, /reports no switches/, "soft"],
       [{ identity: { audit: null } }, /no isolation audit on the pod/, "soft"],
+      [{ identity: { worker: { ...{ ok: true, alive: true, verified: { a0_sha256: HEX("a"), b_sha256: POLES }, serve_iter: "1", flags: { test_knobs: false, debug_dump: false, dual_stream: false, also_stock: false, batch_invariant: false } }, flags: { batch_invariant: true } } } }, /VLLM_BATCH_INVARIANT on/, "soft"],
+      [{ identity: { worker: { ...{ ok: true, alive: true, verified: { a0_sha256: HEX("a"), b_sha256: POLES }, serve_iter: "1", flags: { test_knobs: false, debug_dump: false, dual_stream: false, also_stock: false, batch_invariant: false } }, invalid_requests: 2, last_invalid: { error: "x" } } } }, /2 request\(s\) .* WITHOUT their adapter/, "hard"],
+      [{ identity: { audit: { ok: false, iter: "1", attempt: 1, attempts: 3, final: false, summary: { token_mismatch: 1, logprob_mismatch: 1 } } } }, /attempt 1 of 3.*another attempt is running/, "soft"],
+      [{ identity: { audit: { ok: false, iter: "1", attempt: 3, attempts: 3, final: true, failed_to_run: true, error: "exited 2" } } }, /isolation audit failed to run \(attempt 3 of 3\): exited 2/, "hard"],
       [{ identity: { audit: { ok: false, iter: "1", summary: { token_mismatch: 3, logprob_mismatch: 5 } } } }, /isolation audit failed: 3 token and 5 log-prob/, "hard"],
       [{ identity: { audit: { ok: true, iter: "1", signature: "other" } } }, /audit was made on other pole files/, "hard"],
       [{ identity: { audit: { ok: true, iter: "1", signature: "s1" }, worker: { ...{ ok: true, alive: true, verified: { a0_sha256: HEX("a"), b_sha256: POLES }, serve_iter: "1", flags: { test_knobs: false, debug_dump: false, dual_stream: false, also_stock: false, batch_invariant: false } }, serve_iter: "2" } } }, /audit is for serve iteration 1, the running vLLM is iteration 2/, "soft"],
@@ -128,4 +133,18 @@ test("without MIXED_ISOLATION_AUDIT a pod without an audit is fine; the pin reco
   } finally {
     await m.close();
   }
+});
+
+test("v3: walking a genome across the point where the floors alone reach the cap moves no weight by more than 0.02 per 0.001 step", () => {
+  const spec = parseScalingSpec(SPEC_TEXT);
+  let prev: Record<string, number> | null = null, worst = 0, crossed = false;
+  for (let i = 0; i <= 170; i++) {
+    const a = 0.15 + 0.001 * i;
+    const r = scaleWeights(poleCoefficients(["O", "C", "E", "A", "N"], [0.5, 0.3, 0.3, a, 0.3]), spec);
+    crossed ||= r.floor_fallback;
+    if (prev) for (const [p, w] of Object.entries(r.weights)) worst = Math.max(worst, Math.abs(w - prev[p]));
+    prev = r.weights;
+  }
+  assert.ok(crossed);
+  assert.ok(worst < 0.02, String(worst));
 });

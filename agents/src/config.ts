@@ -414,6 +414,10 @@ export const config = {
   mixedHealthPollMs: Math.max(5, num("MIXED_HEALTH_POLL_S", 60)) * 1000,
   /** ... and how long pods may be not ok (vLLM down, canary failing, worker not attached) before the world pauses (MIXED_HEALTH_GRACE_S, 120); a mismatch pauses at once */
   mixedHealthGraceMs: Math.max(0, num("MIXED_HEALTH_GRACE_S", 120)) * 1000,
+  /** ... doubled after each serving pause in the last 2 hours, up to MIXED_HEALTH_GRACE_MAX_S (1800) */
+  mixedHealthGraceMaxMs: Math.max(0, num("MIXED_HEALTH_GRACE_MAX_S", 1800)) * 1000,
+  /** consecutive failed health checks needed before a pause on soft problems, at least one a real not-ok (MIXED_HEALTH_FAILS, 3) */
+  mixedHealthFails: Math.max(1, num("MIXED_HEALTH_FAILS", 3)),
   /** a resume re-checks pods that are only not ready every MIXED_RECHECK_S (30) up to MIXED_RESUME_WAIT_S (600), then refuses with an alert */
   mixedRecheckMs: Math.max(1, num("MIXED_RECHECK_S", 30)) * 1000,
   mixedResumeWaitMs: Math.max(0, num("MIXED_RESUME_WAIT_S", 600)) * 1000,

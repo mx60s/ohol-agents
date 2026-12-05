@@ -98,7 +98,9 @@ export function mixedIdentityProblems(health: any, pin: MixedIdentity): Identity
       if (fl.test_knobs) hard.push("the server runs with LORA_MIX_TEST_KNOBS=1 (clients could send internal weight fields)");
       if (fl.debug_dump) hard.push("the server runs with the debug dump on (LORA_MIX_DEBUG_DUMP)");
       if (fl.also_stock) hard.push("the server runs the stock LoRA path too (LORA_MIX_DENSE_ALSO_STOCK=1)");
+      if (fl.batch_invariant) soft.push("the running vLLM has VLLM_BATCH_INVARIANT on (the isolation audit's server, not the play server)");
     }
+    if (Number(w.invalid_requests) > 0) hard.push(`${w.invalid_requests} request(s) reached the worker with invalid weights and ran WITHOUT their adapter (last: ${w.last_invalid?.error ?? "?"})`);
     const v = w.verified ?? {};
     if (v.a0_sha256 && v.a0_sha256 !== pin.a0Sha256) hard.push(`the worker loaded A0 ${short(v.a0_sha256)}, not the pinned ${short(pin.a0Sha256)}`);
     for (const p of want) {
@@ -111,7 +113,13 @@ export function mixedIdentityProblems(health: any, pin: MixedIdentity): Identity
     const a = id.audit ?? null;
     found.push(`isolation audit ${a ? `${a.ok ? "passed" : "FAILED"} for serve iteration ${a.iter ?? "?"}${a.summary ? ` (${a.summary.requests} requests, ${a.summary.tokens} tokens, max |d log-prob| ${a.summary.max_logprob_diff})` : ""}` : "none"}`);
     if (!a) soft.push("no isolation audit on the pod (start it with serve.sh AUDIT=1; while the audit runs, vLLM for play is not up yet)");
-    else if (a.ok !== true) hard.push(`the isolation audit failed: ${a.error ?? (a.summary ? `${a.summary.token_mismatch} token and ${a.summary.logprob_mismatch} log-prob mismatches between requests alone and together` : a.state ?? "?")}`);
+    else if (a.ok !== true) {
+      const why = a.error ?? (a.summary ? `${a.summary.token_mismatch} token and ${a.summary.logprob_mismatch} log-prob mismatches between requests alone and together` : a.state ?? "?");
+      const what = a.failed_to_run ? "the isolation audit failed to run" : "the isolation audit failed";
+      // another attempt follows on the pod (serve.sh: up to 3, each on a fresh start): not ready yet; the last one refuses
+      if (a.final === false) soft.push(`${what} (attempt ${a.attempt ?? "?"} of ${a.attempts ?? "?"}): ${why}; another attempt is running`);
+      else hard.push(`${what}${a.attempt ? ` (attempt ${a.attempt} of ${a.attempts})` : ""}: ${why}`);
+    }
     else {
       if (id.signature && a.signature !== id.signature) hard.push("the isolation audit was made on other pole files (signature differs)");
       if (w && String(a.iter ?? "") !== String(w.serve_iter ?? "")) soft.push(`the isolation audit is for serve iteration ${a.iter}, the running vLLM is iteration ${w.serve_iter ?? "?"} (a new audit pending)`);
@@ -155,10 +163,10 @@ export async function fetchMixerHealth(mixer: string, fetchFn: typeof fetch = fe
 /**
  * Every mixed pod against the pin: hard problems (a pinned value differs, or something the study forbids) and soft ones
  * (not ready or not confirmable now: vLLM down, canary not passing, worker restarting, /health unreachable), each
- * prefixed with the pod's name. Both empty = every pod serves exactly the pinned build.
+ * prefixed with the pod's name; `unreachable` repeats the soft ones that are only "/health could not be read". Both empty = every pod serves exactly the pinned build.
  */
-export async function mixedServedCheck(pods: { name: string; mixer: string | null }[], pin: MixedIdentity, fetchFn: typeof fetch = fetch, timeoutMs = 30_000): Promise<{ hard: string[]; soft: string[] }> {
-  const hard: string[] = [], soft: string[] = [];
+export async function mixedServedCheck(pods: { name: string; mixer: string | null }[], pin: MixedIdentity, fetchFn: typeof fetch = fetch, timeoutMs = 30_000): Promise<{ hard: string[]; soft: string[]; unreachable: string[] }> {
+  const hard: string[] = [], soft: string[] = [], unreachable: string[] = [];
   const mixers = pods.filter((p) => p.mixer);
   if (!mixers.length) hard.push("no pod with a mixer is configured");
   for (const pod of mixers) {
@@ -167,10 +175,12 @@ export async function mixedServedCheck(pods: { name: string; mixer: string | nul
       hard.push(...c.hard.map((x) => `${pod.name}: ${x}`));
       soft.push(...c.soft.map((x) => `${pod.name}: ${x}`));
     } catch (e) {
-      soft.push(`${pod.name}: GET /health failed (${String((e as Error)?.message ?? e).slice(0, 120)}): the served adapters can't be confirmed`);
+      const m = `${pod.name}: GET /health failed (${String((e as Error)?.message ?? e).slice(0, 120)}): the served adapters can't be confirmed`;
+      soft.push(m);
+      unreachable.push(m);
     }
   }
-  return { hard, soft };
+  return { hard, soft, unreachable };
 }
 
 /**
