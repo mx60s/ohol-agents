@@ -137,3 +137,28 @@ test("a response body that stalls times out instead of hanging the caller foreve
     p.close();
   }
 });
+
+test("one life's own route errors (dense middleware 404 unknown agent model, 422 invalid weights) fail the call without a shared backoff or the outage clock", async () => {
+  const http = await import("node:http");
+  const { Llm, lifeOnlyError, LlmHttpError } = await import("./agent/llm.ts");
+  let status = 422, msg = "agent 'agent-x' has invalid weights in the registry: weight for E_high must be a finite number >= 0";
+  const srv = http.createServer((_q, r) => void r.writeHead(status).end(JSON.stringify({ error: { message: msg } })));
+  srv.listen(0, "127.0.0.1");
+  await new Promise((r) => srv.once("listening", r));
+  const base = `http://127.0.0.1:${(srv.address() as any).port}`;
+  try {
+    const llm = new Llm({ llmBaseUrl: base, llmApiKey: "k", llmModel: "base", llmMaxTokens: 10, maxCostUsd: 0 } as any);
+    await assert.rejects(llm.chat([{ role: "user", content: "x" }], { route: { model: "agent-x", baseUrl: null, pod: null } }), /HTTP 422|invalid weights/);
+    assert.equal(llm.health.status().ok, true, "no shared backoff");
+    assert.equal(llm.health.outageSince, null);
+    status = 404; msg = "unknown agent model 'agent-x' (not registered with the mixer)";
+    await assert.rejects(llm.chat([{ role: "user", content: "x" }], { route: { model: "agent-x", baseUrl: null, pod: null } }));
+    assert.equal(llm.health.status().ok, true);
+    status = 404; msg = "Not Found";
+    await assert.rejects(llm.chat([{ role: "user", content: "x" }]));
+    assert.equal(llm.health.status().ok, false, "a plain 404 (a pod gone) is still a provider failure");
+    assert.equal(lifeOnlyError(new LlmHttpError(500, "invalid weights")), false);
+  } finally {
+    srv.close();
+  }
+});

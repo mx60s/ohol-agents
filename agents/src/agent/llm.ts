@@ -510,9 +510,22 @@ export class Llm {
       throw lastErr;
     }
     this.failures++;
-    this.health.failure(lastErr);
+    // one life's own problem (its agent model unknown to the pod, or its weights refused): a failed call for that life,
+    // not a sign the provider is failing, so no shared backoff and no outage clock (the router handles the life)
+    if (lifeOnlyError(lastErr)) this.health.release();
+    else this.health.failure(lastErr);
     throw lastErr;
   }
+}
+
+/**
+ * Errors that concern one life's route, not the provider: the dense middleware's 404 for an agent model it doesn't know
+ * (the router registers the life again) and its 422 for invalid weights in the registry (the request is refused rather
+ * than answered by the base model). Repeats show up in the serving watch and the mixer's /health, which pause the world.
+ */
+export function lifeOnlyError(e: unknown): boolean {
+  if (!(e instanceof LlmHttpError)) return false;
+  return (e.status === 404 && /not registered with the mixer|unknown agent model/i.test(e.message)) || (e.status === 422 && /invalid weights/i.test(e.message));
 }
 
 /**
