@@ -169,3 +169,20 @@ test("an honest /health: ok false (503) with reasons is not ready, and its reaso
     await m.close();
   }
 });
+
+test("a pod whose vLLM will not start: the reason is a problem (not ready while it retries, refused once parked)", async () => {
+  const pin = parseMixedIdentity(PIN_ENV)!;
+  const m = await startFakeMixer({ scalingText: SPEC_TEXT, pin: { set: "raw", poles: POLES, a0Sha256: HEX("a") } });
+  try {
+    const start = { ok: false, failed_starts: 2, same_error: 2, parked: false, last_error: ["ValueError: raw/E_low: a canonical pole needs lora_alpha = r; adapter_config.json has r 64, lora_alpha 128"] };
+    m.setHealth({ vllm: "down", ok: false, identity: { start } });
+    let c = mixedIdentityProblems(await fetchMixerHealth(m.url), pin);
+    assert.ok(c.soft.some((x) => /vLLM failed to start \(2 in a row\): .*lora_alpha 128/.test(x)));
+    m.setHealth({ vllm: "down", ok: false, identity: { start: { ...start, failed_starts: 3, parked: true } } });
+    c = mixedIdentityProblems(await fetchMixerHealth(m.url), pin);
+    assert.ok(c.hard.some((x) => /vLLM will not start on this pod \(3 failed starts .*\): .*lora_alpha 128/.test(x)));
+    assert.match((await mixedServedProblem([{ name: "p1", mixer: m.url }], pin))!, /will not start.*lora_alpha 128/, "the alert text carries the reason");
+  } finally {
+    await m.close();
+  }
+});

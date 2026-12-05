@@ -71,6 +71,13 @@ export function mixedIdentityProblems(health: any, pin: MixedIdentity): Identity
   const id = h.identity ?? {};
   const want = Object.keys(pin.poles).sort();
   found.push(`vLLM ${h.vllm ?? "?"}, mode ${h.mode ?? id.mode ?? "?"}, health ok ${h.ok ?? "?"}, canary ${h.canary?.ok ? "ok" : `not ok (${h.canary?.state ?? "no canary"})`}`);
+  // a vLLM that does not start: the reason from the pod's start record (serve.sh, lora_mix/start_status.py)
+  const st = (h.identity ?? {}).start ?? null;
+  if (st && st.ok === false) {
+    const why = (Array.isArray(st.last_error) && st.last_error.length ? st.last_error.join(" | ") : `exit ${st.exit_code ?? "?"}`).slice(0, 500);
+    if (st.parked) hard.push(`vLLM will not start on this pod (${st.failed_starts} failed starts with the same error; the loop stopped retrying): ${why}`);
+    else soft.push(`vLLM failed to start (${st.failed_starts} in a row): ${why}`);
+  }
   if (h.vllm !== "up") soft.push(`vLLM is ${h.vllm ?? "not reported"}`);
   if (h.canary?.ok !== true) soft.push(`the mixer's canary is not passing (${h.canary?.state ?? "not reported"}): weights may not reach the model`);
   else if (h.ok !== true) soft.push(`the mixer's /health is not ok${Array.isArray(h.reasons) && h.reasons.length ? `: ${h.reasons.join("; ")}` : ""}`);
