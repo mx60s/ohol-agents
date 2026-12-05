@@ -1,0 +1,131 @@
+# Pilot: does a thinking turn change what an agent does afterwards?
+
+In replays of old game turns, agents chose a thinking turn on only 3-6% of the turns where the hint offered one, and it is
+not known whether thinking changes what they do next. The pilot tests both in a real game on the laptop: the study's
+control world (plain base Qwen3-32B, ordinary turns without thinking, thinking turns with the hint) plus the thinking
+nudge for half the lives (`THINK_NUDGE=1`, `THINK_NUDGE_SHARE=0.5`; docs/turn-clock.md "The thinking nudge"). Nudged
+and un-nudged lives share one world, so they can be compared directly.
+
+The settings are `deploy/study/pilot.env`, an overlay on `shared.env` + `control.env` (docs/study-config.md "A third
+file: EXTRA_ENV_FILE"). It changes only: the nudge (on, every 50 rounds, half the lives), alerts to the outbox only
+(`MONITOR_EMAIL=file`, `ALLOW_FILE_ONLY_ALERTS=1`), no off-site backup (`BACKUP=off`, `ALLOW_NO_BACKUP=1`), run id
+`pilot-nudge` with label "Pilot · thinking nudge · Qwen3-32B", the pod, ports 8015 (game) and 8799 (API, viewer), and
+folders under `~/ohol-pilot/`. Everything else is the study's control arm.
+
+## Before the first start (once)
+
+```sh
+cd ~/ohol-stream-traits                       # the checkout on branch traits; must be clean
+(cd agents && npm ci)
+(cd viewer && npm ci && npm run build)        # the viewer at http://localhost:8799/ (optional)
+server/build.sh                               # the game server from this checkout's patches, into .ohol-build
+mkdir -p ~/ohol-pilot ~/.config/ohol
+```
+
+Key files (never in the repo): `~/.config/ohol/serving_api_key` (the pod's vLLM key), `~/.config/ohol/openrouter_api_key`
+(the stream's narrator, director, story and field notes and the distress monitor's judge; capped at `MONITOR_DAILY_USD`),
+`~/.config/ohol/study_control_token` (any long random string: the password for `/api/pause`, `/resume`, `/halt`), e.g.
+`openssl rand -hex 24 > ~/.config/ohol/study_control_token`.
+
+A serving pod: a RunPod pod running `~/ohol-traits/serving` `launch/serve.sh MODE=control` (vLLM serving the base model as
+"base"), the same as the study's control pod.
+
+## Start
+
+Put the pod id into `pilot.env` and commit it (the start refuses uncommitted changes and the placeholder), then start:
+
+```sh
+cd ~/ohol-stream-traits
+POD=<pod id>                                  # e.g. abc123xyz from https://abc123xyz-8000.proxy.runpod.net
+sed -i '' "s/PILOT_POD_1/$POD/g" deploy/study/pilot.env
+git commit -qm "pilot: serving pod $POD" deploy/study/pilot.env
+EXTRA_ENV_FILE=deploy/study/pilot.env deploy/study/run-world.sh control 2>&1 | tee -a ~/ohol-pilot/run.out
+```
+
+The start runs the study's checks: study-diff with the overlay on both arms, the clean tree, the game server's patches,
+the resume check, and the mode probe (an ordinary decision, a thinking turn and a life summary against the pod). The
+first start in an empty `~/ohol-pilot/` makes a fresh world and a new run (`pilot-nudge-r1-<id>`); a later start with the
+same command resumes that run. To use another pod later, replace the old id in `pilot.env` the same way, commit, and
+start again (the run resumes; the play settings are unchanged).
+
+To start a second, separate pilot: move the folder aside (`mv ~/ohol-pilot ~/ohol-pilot.1`) or change `RUN_ID`,
+`DATA_DIR`, `WORLD_DIR` and `LOG_DIR` in `pilot.env`, and commit.
+
+## Watch
+
+```sh
+open http://localhost:8799/                                   # the viewer (when built)
+curl -s localhost:8799/api/state | jq '{status: .run.status, alive: .stats.alive, births: .stats.totalBirths, deaths: .stats.totalDeaths, think: .stats.thinkTurns}'
+tail -f ~/ohol-pilot/run.out                                  # the world's own output
+tail -f ~/ohol-pilot/data/logs/monitor.out                    # the distress monitor
+ls ~/ohol-pilot/data/logs/research/monitor-outbox/            # alerts (a pilot sends no mail)
+```
+
+`stats.thinkTurns` counts thinking turns and their outcomes, and `nudgesShown`, `nudgesFollowed`, `nudgesSkipped`. A game
+year is 25 rounds; rounds took 4-10 s at 36 agents in earlier measurements, so a year is 2-4 minutes and a 60-year life
+2-4 hours. A nudged life aged 3 or more falls due for a nudge every 50 rounds (2 game years), when thinking is available.
+A day of play gives a few generations and, with about 18 nudged lives alive at a time, a few thousand nudges.
+
+## Pause, resume, stop
+
+- **Pause** (the world holds; agents keep their lives): `touch ~/ohol-pilot/data/logs/research/pause.flag`
+  (resume: `rm ~/ohol-pilot/data/logs/research/pause.flag`). The same with the API:
+  `curl -s -X POST -H @<(printf 'Authorization: Bearer %s\n' "$(cat ~/.config/ohol/study_control_token)") localhost:8799/api/pause`
+  (and `/api/resume`).
+- **Stop, resumable**: Ctrl-C in the terminal running `run-world.sh` (start.sh stops the agents, then the game server,
+  cleanly). Start again with the same command to resume.
+- **End the run**: `curl -s -X POST -H @<(printf 'Authorization: Bearer %s\n' "$(cat ~/.config/ohol/study_control_token)") localhost:8799/api/halt`,
+  then Ctrl-C. A halted run is not resumed.
+
+Stop the pod when the pilot is over.
+
+## Where the data lands
+
+```
+~/ohol-pilot/data/world/                         the game world (map, players)
+~/ohol-pilot/data/logs/pilot-nudge-r1-<id>-<stamp>/
+    settings.json                                every setting as launched, incl. EXTRA_ENV_FILE and the commit
+    llm.jsonl (+ rotated llm.<stamp>.jsonl)      every model call: decisions (nudge: true|false), kind "think"
+                                                 (trigger nudge|voluntary, nudgeGroup), kind "nudge" (skipped)
+    events.jsonl, positions.jsonl, lives.jsonl   actions, deaths; positions; births (thinkNudge: group, offset)
+~/ohol-pilot/data/logs/research/                 life records (lives.snapshot.json), monitor state and outbox
+~/ohol-pilot/data/logs/inventions.jsonl          first technology items per run
+~/ohol-pilot/run.out                             the start's output
+```
+
+The format is docs/data-format.md. Nothing is copied off the laptop (`BACKUP=off`); copy `~/ohol-pilot/` yourself if
+it matters.
+
+## Report
+
+```sh
+cd ~/ohol-stream-traits/agents
+npx tsx src/tools/pilot-report.ts --log-dir ~/ohol-pilot/data/logs --notes ~/ohol-pilot/think-notes.txt | tee ~/ohol-pilot/report.txt
+```
+
+(`--run <runId>` for a run other than the current one, `--json <file>` for the numbers, `--boot 2000` bootstrap
+resamples, `--seed 1`.) It prints:
+
+- **Survival**: lives started (founders, born), deaths by cause, age at death (median, quartiles, bins), population
+  hourly.
+- **Births**: babies, mothers, children per mother, births per hour, the highest generation.
+- **Food**: food at decisions (share of capacity; at a quarter or less; at zero), starvation deaths, eats and forages
+  (the starving reflex separately).
+- **Technology**: the run's first technology items (inventions.jsonl) cumulative by hour, distinct things held after an
+  action cumulative by hour, and the life records' count of uses that changed something.
+- **Thinking turns**: voluntary and after a nudge, per life-year at ages 3 or more (and for each group), outcomes, share
+  of nudges followed, skipped nudges, interrupted share, thinking tokens.
+- **Effect (a)**, within each life: the 10 decisions before against the 10 after each completed thinking turn (outcome
+  "kept"): share of decisions that changed the goal (and whether the turn itself set one), share of failed actions,
+  repeated identical failed actions, multi-step replies, distinct action types, tiles moved, new things held; for all
+  turns, voluntary, after a nudge, and a placebo (the same windows around ordinary decisions with no thinking turn
+  within 15 decisions).
+- **Effect (b)**, nudged against un-nudged lives over whole lives: reaching 14 (babies that reached 3 with a known
+  outcome), age at death, uses that changed something, children, failed-action share, thinking turns per life-year.
+- **Effect (c)**: every goal, remember note and thought a thinking turn produced, with the life id, its age, the trigger
+  and the outcome (in `--notes`, or printed).
+
+Intervals are 95% percentile bootstraps over lives. The report ends by saying what a pilot of this size can and cannot
+show: it can show whether agents take the nudge, how often they think on their own, what they write, and large shifts;
+before/after is not causal (compare it with the placebo rows); the group comparison is randomised but lives in one world
+are not independent, and it cannot tell thinking apart from the extra prompt line.
