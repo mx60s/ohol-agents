@@ -47,7 +47,7 @@ export interface LlmResult {
   /** the model the server reports (the response's `model`), null if absent */
   servedModel?: string | null;
   /** the life's route the call used (STUDY_ARM; agent/router.ts): the model name sent and the pod */
-  route?: { model: string; pod: string | null; adapter?: import("./pods.ts").ControlAdapter };
+  route?: { model: string; pod: string | null; adapter?: import("./pods.ts").ControlAdapter; kind?: "mixer" | "base-zero-genome" | "control"; via?: "dense" | "mixer" };
   /** earlier attempts of this call that failed and were retried: a timeout (the attempt timed out) or an error */
   retries?: { outcome: "timeout" | "error"; status: number; ms: number; error: string }[];
   /** ChatOptions.onReasoning closed the stream (the thinking cut, thinkcut.ts): text and finishReason are partial */
@@ -74,6 +74,10 @@ export function llmLogFields(r: LlmResult, runDir: string | null = null) {
     cachedTokens: r.cachedTokens ?? 0, cacheWriteTokens: r.cacheWriteTokens ?? 0, reasoningTokens: r.reasoningTokens ?? 0,
     costUsd: r.costUsd, model: r.model, provider: r.provider ?? null, ttftMs: r.ttftMs ?? null,
     ...(r.route ? { requestedModel: r.route.model, pod: r.route.pod } : {}),
+    // which route served the call: routeKind mixer with servedVia dense = the life's weights on the dense path (the
+    // response's model is the agent's name again: the dense middleware restores it)
+    ...(r.route?.kind ? { routeKind: r.route.kind } : {}),
+    ...(r.route?.via ? { servedVia: r.route.via } : {}),
     ...(r.route?.adapter ? { controlAdapter: r.route.adapter } : {}),
     ...(r.retries?.length ? { retries: r.retries } : {}),
     ...(r.reasoningText ? { reasoning: r.reasoningText } : {}),
@@ -469,7 +473,7 @@ export class Llm {
           request: requestForLog(body),
           servedModel: typeof j.model === "string" ? j.model : null,
           ...(retries.length ? { retries } : {}),
-          ...(route ? { route: { model: route.model, pod: route.pod ?? null, ...(route.adapter ? { adapter: route.adapter } : {}) } } : {}),
+          ...(route ? { route: { model: route.model, pod: route.pod ?? null, ...(route.adapter ? { adapter: route.adapter } : {}), ...(route.kind ? { kind: route.kind } : {}), ...(route.via ? { via: route.via } : {}) } } : {}),
           ...(stopped ? { stoppedByClient: true } : {}),
         };
       } catch (e) {
@@ -638,7 +642,7 @@ export interface ChatOptions {
    * A life's route (STUDY_ARM, agent/router.ts): this model name at this base URL (null = LLM_BASE_URL).
    * The call counts as the agents' model (request options, reported name). Absent = as before.
    */
-  route?: { model: string; baseUrl: string | null; pod?: string | null; adapter?: import("./pods.ts").ControlAdapter } | null;
+  route?: { model: string; baseUrl: string | null; pod?: string | null; adapter?: import("./pods.ts").ControlAdapter; kind?: "mixer" | "base-zero-genome" | "control"; via?: "dense" | "mixer" } | null;
   /** hard deadline (ms epoch) for the whole call, retries included: aborted then (LlmDeadlineError); never sent */
   deadline?: number;
   /** stream this call (default LLM_STREAM); never sent as such */

@@ -138,7 +138,10 @@ monitor reads them like a decision (their thought and reasoning are checked; the
 call made on a life's route also has `requestedModel` (the model name sent:
 the life's adapter in the mixed arm, the base model otherwise) and `pod` (the
 `LLM_PODS` name, null with a single pod); `request.model` is the same name
-and `servedModel` what vLLM answered. A control-arm call with `CONTROL_ADAPTER` also has
+and `servedModel` what vLLM answered (in the mixed arm the life's agent model name: the dense middleware restores it
+in every response; before that fix vLLM echoed "base"). Every call on a route also says which route served it:
+`routeKind` (`mixer`, `base-zero-genome`, `control`) and, for mixer routes, `servedVia` (`dense` = the pinned dense
+shared-A path with the life's weights applied per request; `mixer` = a mixer route without a pin). A control-arm call with `CONTROL_ADAPTER` also has
 `controlAdapter: {name, source, bSha256, scale}` (the served adapter's name, its
 manifest key, the sha256 of its published B before scaling, and the multiplier
 baked into the served B). A turn held because the life's adapter

@@ -24,9 +24,9 @@ async function fakeVllm() {
     req.on("end", () => {
       const m = String(JSON.parse(b || "{}").model);
       models.push(m);
-      if (m === "base" || inert) return res.end(JSON.stringify({ choices: [{ text: "Okay, the user", logprobs: { token_logprobs: [-0.1, -0.3, -0.2] } }] }));
+      if (m === "base" || inert) return res.end(JSON.stringify({ choices: [{ text: "Okay, the user", logprobs: { tokens: ["Okay", ",", " the"], token_logprobs: [-0.1, -0.3, -0.2] } }] }));
       const h = createHash("sha256").update(m).digest();
-      res.end(JSON.stringify({ choices: [{ text: `Berries ${h.toString("hex").slice(0, 6)}`, logprobs: { token_logprobs: [-(h[0] / 64), -(h[1] / 64), -(h[2] / 64)] } }] }));
+      res.end(JSON.stringify({ choices: [{ text: `Okay, berries ${h.toString("hex").slice(0, 6)}`, logprobs: { tokens: ["Okay", ",", ` b${h[0]}`], token_logprobs: [-0.1, -(h[1] / 64), -(h[2] / 64)] } }] }));
     });
   });
   s.listen(0, "127.0.0.1");
@@ -51,7 +51,7 @@ test("a pod that serves the pinned identity passes: found lines printed, every b
     assert.match(text, /p1: found base adapters \{\}/);
     assert.match(text, /p1: identity matches the pin/);
     assert.match(text, /a\. zero genome: model "base"/);
-    for (const p of POLES) assert.match(text, new RegExp(`b\\. ${p} at 1\\.0 vs base: text differs from base`));
+    for (const p of POLES) assert.match(text, new RegExp(`b\\. ${p} at 1\\.0 vs base: text differs from base.*; first differing token #\\d+ of \\d+, mean \\|d log-prob\\| \\d`));
     assert.ok(r.mixer.calls.some((c) => c.method === "POST" && JSON.stringify(c.body?.coefficients) === '{"E_high":0.01}'), "the tiny genome went through the mixer");
     assert.match(text, /c\. G1 vs G2: text differs/);
     assert.match(text, /overcap: weights .* = the spec's; cap bound, scale 0\.\d+/);
@@ -156,4 +156,12 @@ test("probe agents: a crashed earlier probe's leftovers are deleted first; G1 is
   } finally {
     await r.close();
   }
+});
+
+test("movement: the first differing token and the log-prob change against the noise", async () => {
+  const { movement } = await import("./mixed-probe.ts");
+  const c = (tokens: string[], lp: number[]) => ({ text: tokens.join(""), tokens, logprobs: lp });
+  assert.match(movement(c(["a", "b", "c"], [-1, -1, -1]), c(["a", "b", "c"], [-1, -1, -1]), c(["a", "b", "x"], [-1, -1, -2])), /first differing token #2 of 3, mean \|d log-prob\| 0\.3333 \(base noise 0\.0000\)/);
+  assert.match(movement(c(["a"], [-1]), c(["a"], [-1]), c(["a"], [-1])), /first differing token none/);
+  assert.match(movement({ text: "a", logprobs: [-1] }, { text: "a", logprobs: [-1] }, { text: "b", logprobs: [-2] }), /unknown \(no tokens returned\)/);
 });

@@ -82,7 +82,8 @@ test("mixed arm: an Eve's genome becomes pole coefficients, registered on the mi
     const res = await llm.chat([{ role: "user", content: "hi" }], { route });
     assert.equal(prov.calls.at(-1)!.body.model, route!.model);
     assert.equal(res.model, route!.model);
-    assert.deepEqual(res.route, { model: route!.model, pod: null });
+    assert.deepEqual(res.route, { model: route!.model, pod: null, kind: "mixer", via: "mixer" });
+    assert.deepEqual([llmLogFields(res).routeKind, llmLogFields(res).servedVia], ["mixer", "mixer"], "llm.jsonl says which route served it");
     // death: released on the mixer
     r.close("run1:10", true);
     for (let i = 0; i < 300 && (mixer.registry.size || s.lives.get("run1:10")!.adapter!.status !== "released"); i++) await new Promise((x) => setTimeout(x, 10));
@@ -153,7 +154,7 @@ test("an all-zero genome uses the base model and never calls the mixer", async (
     assert.deepEqual(s.lives.get("run1:10")!.genome!.p, [0, 0, 0, 0, 0]);
     const r = s.router({ pods: parsePods(undefined, "http://llm/v1", mixer.url) });
     const route = await r.open("run1:10")!.wait(1000);
-    assert.deepEqual(route, { model: "base-model", baseUrl: null, pod: null });
+    assert.deepEqual(route, { model: "base-model", baseUrl: null, pod: null, kind: "base-zero-genome" });
     assert.equal(mixer.calls.length, 0);
     assert.equal(s.lives.get("run1:10")!.adapter!.status, "base");
     r.close("run1:10", true);
@@ -173,7 +174,7 @@ test("control arm: base model at once, no mixer calls, genome still drawn and re
     s.lives.handle("run1", s.runDir, s.f.eve("a01", 10));
     const r = s.router({ studyArm: "control", pods: parsePods(undefined, "http://llm/v1", mixer.url) });
     const h = r.open("run1:10")!;
-    assert.deepEqual(h.route(), { model: "base-model", baseUrl: null, pod: null }, "ready without waiting");
+    assert.deepEqual(h.route(), { model: "base-model", baseUrl: null, pod: null, kind: "control" }, "ready without waiting");
     r.close("run1:10", true);
     await new Promise((x) => setTimeout(x, 30));
     assert.equal(mixer.calls.length, 0);
@@ -197,7 +198,7 @@ test("control arm with CONTROL_ADAPTER: every life requests the adapter's name, 
     s.lives.handle("run1", s.runDir, s.f.eve("a01", 10));
     const r = s.router({ studyArm: "control", controlAdapter: fixed, pods: parsePods(undefined, "http://llm/v1", mixer.url) });
     const route = r.open("run1:10")!.route()!;
-    assert.deepEqual(route, { model: "concise", baseUrl: null, pod: null, adapter: { name: "concise", source: "concise/entry_a", bSha256: sha, scale: 2.2 } });
+    assert.deepEqual(route, { model: "concise", baseUrl: null, pod: null, adapter: { name: "concise", source: "concise/entry_a", bSha256: sha, scale: 2.2 }, kind: "control" });
     assert.equal(r.registeredRoute()?.model, "concise", "the cut's recovery probe uses it too");
     const l = s.lives.get("run1:10")!;
     assert.equal(l.adapter!.model, "concise");
@@ -543,6 +544,7 @@ test("pinned identity: a registration is checked against the pod's /health and t
     const r = s.router({ pods: parsePods(undefined, "http://llm/v1", mixer.url), mixerSet: "raw", mixedIdentity: PIN });
     const route = await r.open("run1:10")!.wait(2000);
     assert.ok(route && /^agent-/.test(route.model));
+    assert.deepEqual([route!.kind, route!.via], ["mixer", "dense"], "a pinned mixer route is the dense path");
     const life = s.lives.get("run1:10")!;
     const coef = poleCoefficients(life.genome!.traits, life.genome!.p);
     const want = scaleWeights(coef, parseScalingSpec(SPEC_TEXT));
@@ -599,7 +601,7 @@ test("the zero rule: an exactly zero genome plays base without the mixer and say
   try {
     s.lives.handle("run1", s.runDir, s.f.eve("a01", 10));
     const r = s.router({ pods: parsePods(undefined, "http://llm/v1", mixer.url), mixerSet: "raw", mixedIdentity: PIN });
-    assert.deepEqual(await r.open("run1:10")!.wait(1000), { model: "base-model", baseUrl: null, pod: null });
+    assert.deepEqual(await r.open("run1:10")!.wait(1000), { model: "base-model", baseUrl: null, pod: null, kind: "base-zero-genome" });
     const a = s.lives.get("run1:10")!.adapter!;
     assert.deepEqual([a.routeKind, a.status, a.weights, a.scaling], ["base-zero-genome", "base", {}, null]);
     assert.equal(mixer.calls.length, 0);

@@ -119,6 +119,8 @@ export interface Completion {
   text: string;
   /** the sampled tokens' log-probs */
   logprobs: number[];
+  /** the sampled tokens (when the server returned them) */
+  tokens?: string[];
 }
 
 const meanAbsDiff = (a: number[], b: number[]) => {

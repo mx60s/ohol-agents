@@ -73,6 +73,19 @@ const meanAbsDiff = (a: number[], b: number[]) => {
   return s / n;
 };
 
+/** how strongly a completion moved from base: the first token that differs and the mean |d log-prob| against the noise */
+export function movement(base1: Completion, base2: Completion, c: Completion): string {
+  const a = base1.tokens?.length ? base1.tokens : null, b = c.tokens?.length ? c.tokens : null;
+  let first: number | null = null;
+  if (a && b) {
+    const n = Math.min(a.length, b.length);
+    for (let i = 0; i < n; i++) if (a[i] !== b[i]) { first = i; break; }
+    if (first == null && a.length !== b.length) first = n;
+  }
+  const d = meanAbsDiff(c.logprobs, base1.logprobs), noise = meanAbsDiff(base2.logprobs, base1.logprobs);
+  return `first differing token ${a && b ? (first == null ? "none" : `#${first}`) : "unknown (no tokens returned)"} of ${b?.length ?? c.logprobs.length}, mean |d log-prob| ${d.toFixed(4)} (base noise ${noise.toFixed(4)})`;
+}
+
 /** c. two genomes differ: different text while G1's repeat agrees with itself, or log-probs beyond the larger noise */
 export function genomesDiffer(base1: Completion, base2: Completion, g1a: Completion, g1b: Completion, g2: Completion): { ok: boolean; detail: string } {
   if (g1a.text === g1b.text && g2.text !== g1a.text) return { ok: true, detail: `text differs (${JSON.stringify(g2.text.slice(0, 40))} vs ${JSON.stringify(g1a.text.slice(0, 40))})` };
@@ -205,7 +218,7 @@ export async function runMixedProbe(o: ProbeOptions): Promise<{ lines: string[];
     const complete = async (m: string): Promise<Completion> => {
       const j = await call(`${pod.llm}/completions`, o.llmKey, "POST", { model: m, prompt: PROMPT, max_tokens: PROBE_TOKENS, temperature: 0, logprobs: 1, seed: 0 });
       const ch = j?.choices?.[0] ?? {};
-      return { text: String(ch.text ?? ""), logprobs: (ch.logprobs?.token_logprobs ?? []).map(Number) };
+      return { text: String(ch.text ?? ""), logprobs: (ch.logprobs?.token_logprobs ?? []).map(Number), tokens: (ch.logprobs?.tokens ?? []).map(String) };
     };
     try {
       const zero = await register("zero", {});
@@ -224,8 +237,9 @@ export async function runMixedProbe(o: ProbeOptions): Promise<{ lines: string[];
       lines.push(`${tag} a. zero genome: model "base" (no completion compared: it is the base model by name); the tiny genome ${JSON.stringify(TINY)} got its own adapter model with the spec's weights`);
       const b1 = await complete(model), b2 = await complete(model);
       for (const p of POLES) {
-        const sr = adapterEffect(b1, b2, await complete(models[`pole-${p}`]));
-        (sr.ok ? lines.push.bind(lines) : fail)(`${tag} b. ${p} at 1.0 vs base: ${sr.detail}`);
+        const c = await complete(models[`pole-${p}`]);
+        const sr = adapterEffect(b1, b2, c);
+        (sr.ok ? lines.push.bind(lines) : fail)(`${tag} b. ${p} at 1.0 vs base: ${sr.detail}; ${movement(b1, b2, c)}`);
       }
       const g1a = await complete(models.g1), g1b = await complete(models.g1), g2 = await complete(models.g2);
       const gr = genomesDiffer(b1, b2, g1a, g1b, g2);

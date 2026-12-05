@@ -54,6 +54,11 @@ export interface LifeRoute {
   pod: string | null;
   /** the control arm's fixed adapter (CONTROL_ADAPTER*) when `model` is its name: logged with every call */
   adapter?: ControlAdapter;
+  /** which route this is (logged with every call): the life's own adapter, an exactly zero genome on base, the control arm */
+  kind?: "mixer" | "base-zero-genome" | "control";
+  /** mixer routes: "dense" = the pinned dense shared-A path (the pod's mixer was checked to be in dense mode with the pin),
+   * the life's weights applied per request; "mixer" = a mixer route without a pin (mode not checked) */
+  via?: "dense" | "mixer";
 }
 
 export interface RouterConfig {
@@ -456,7 +461,7 @@ export class LifeRouter {
       // mixer; the genome is still drawn (recorded, never applied)
       const pod = this.pick(e.lifeId, false);
       const fixed = this.cfg.controlAdapter ?? null;
-      const route: LifeRoute = fixed ? { ...this.routeOn(pod, fixed.name), adapter: fixed } : this.routeOn(pod, this.cfg.llmModel);
+      const route: LifeRoute = { ...(fixed ? { ...this.routeOn(pod, fixed.name), adapter: fixed } : this.routeOn(pod, this.cfg.llmModel)), kind: "control" };
       this.deps.lives.setAdapter(e.lifeId, { arm, coefficients: {}, set: "", pod: route.pod, model: route.model, status: "base", routeKind: "control", ...(fixed ? { controlAdapter: fixed } : {}) });
       // without CONTROL_ADAPTER the record says so: controlAdapter null (plain base)
       this.log("base", e.lifeId, { pod: route.pod, model: route.model, reason: fixed ? "control arm" : "control arm, no control adapter: plain base", controlAdapter: fixed });
@@ -479,7 +484,7 @@ export class LifeRouter {
       // the zero rule: only an exactly all-zero genome skips the mixer (with no base adapters, which the launch probe
       // checks, the mixer would answer "base" for it too)
       const pod = this.pick(e.lifeId, false);
-      const route = this.routeOn(pod, this.cfg.llmModel);
+      const route: LifeRoute = { ...this.routeOn(pod, this.cfg.llmModel), kind: "base-zero-genome" };
       this.deps.lives.setAdapter(e.lifeId, { arm, coefficients, set, pod: route.pod, model: route.model, status: "base", routeKind: "base-zero-genome", weights: {}, scaling: null });
       this.log("base", e.lifeId, { pod: route.pod, model: route.model, reason: "all-zero genome", routeKind: "base-zero-genome" });
       e.route = route;
@@ -527,7 +532,7 @@ export class LifeRouter {
           }
           return this.fail(e, podName, attempt, checked.problem);
         }
-        const route = this.routeOn(pod, model);
+        const route: LifeRoute = { ...this.routeOn(pod, model), kind: "mixer", via: this.cfg.mixedIdentity ? "dense" : "mixer" };
         this.deps.lives.setAdapter(e.lifeId, { arm, status: "ready", model, registeredAt: this.now(), attempts: attempt, lastError: null, ...checked.record });
         await this.recordPoles(pod, set, e.lifeId);
         this.deps.lives.flush?.();

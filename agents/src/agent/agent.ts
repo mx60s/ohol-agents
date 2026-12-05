@@ -425,7 +425,7 @@ export class Agent implements TurnAgent<TurnPlan> {
    * and, in the control arm, the fixed adapter (as llmLogFields does for a result)
    */
   private callTags(route: LifeRoute | null): Record<string, unknown> {
-    if (route) return { requestedModel: route.model, pod: route.pod, ...(route.adapter ? { controlAdapter: route.adapter } : {}) };
+    if (route) return { requestedModel: route.model, pod: route.pod, ...(route.adapter ? { controlAdapter: route.adapter } : {}), ...(route.kind ? { routeKind: route.kind } : {}), ...(route.via ? { servedVia: route.via } : {}) };
     if (!this.cfg.studyArm) return {};
     const fixed = this.cfg.studyArm === "control" ? this.cfg.controlAdapter ?? null : null;
     return { requestedModel: fixed ? fixed.name : null, ...(fixed ? { controlAdapter: fixed } : {}) };
