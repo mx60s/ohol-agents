@@ -115,7 +115,7 @@ if [ "${CUT_ARM:-}" = mixed ]; then
   if ! out="$(cd "$probe_dir" && OHOL_NO_DOTENV=1 npx tsx src/tools/mixed-probe.ts ${CUT_PODS:+--pods "$CUT_PODS"} \
       ${CUT_BASE:+--base "$CUT_BASE"} ${MIXER_URL:+--mixer "$MIXER_URL"} --key-file "${CUT_KEY_FILE:-}" --mixer-key-file "${CUT_MIXER_KEY_FILE:-}" \
       --set "${CUT_MIXER_SET:-}" --poles-b-sha256 "$MIXED_POLES_B_SHA256" --a0-sha256 "${MIXED_A0_SHA256:-}" \
-      --scaling-version "${MIXED_SCALING_VERSION:-}" --scaling-sha256 "${MIXED_SCALING_SHA256:-}" \
+      --scaling-version "${MIXED_SCALING_VERSION:-}" --scaling-sha256 "${MIXED_SCALING_SHA256:-}" --isolation-audit "${MIXED_ISOLATION_AUDIT:-0}" \
       ${STUDY_ENV_FILES:+--no-resume-check 1} ${ADAPTER_LOG_DIR:+--log-dir "$ADAPTER_LOG_DIR"} --new-run "${ADAPTER_NEW_RUN:-0}" 2>&1)"; then
     printf '%s\n' "$out" | sed 's/^/[mixed-probe] /' >&2
     echo "the pods don't serve the mixed arm's pinned adapter identity, or adapters don't reach the model (mixed-probe above): refusing to start the mixed arm" >&2

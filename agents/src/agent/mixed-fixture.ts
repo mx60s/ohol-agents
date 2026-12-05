@@ -16,6 +16,7 @@ export const PIN_ENV = {
   MIXED_A0_SHA256: HEX("a"),
   MIXED_SCALING_VERSION: JSON.parse(SPEC_TEXT).version as string,
   MIXED_SCALING_SHA256: sha256Text(SPEC_TEXT),
+  MIXED_ISOLATION_AUDIT: "1",
 };
 export const PIN = parseMixedIdentity(PIN_ENV)!;
 /** what the fake mixer reports for that pin (tools/fake-mixer.ts `pin`) */

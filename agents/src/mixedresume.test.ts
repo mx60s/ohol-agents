@@ -199,3 +199,22 @@ test("a pod-level mismatch found at a registration pauses the world once (nobody
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("serving.json records each mixed pod's switches, serve iteration and isolation audit", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "mixedserving-"));
+  const mixer = await startFakeMixer({ scalingText: SPEC_TEXT, pin: FAKE_PIN });
+  try {
+    const { writeServing } = await import("./agent/replaylog.ts");
+    const cfg = { ...config, llmReasoningStyle: "openrouter", llmBaseUrl: "https://openrouter.ai/api/v1", studyArm: "mixed", mixedIdentity: PIN, pods: { pods: [{ name: "p1", llm: "http://x/v1", mixer: mixer.url }], explicit: true } } as Config;
+    await writeServing(dir, cfg, {});
+    const rec = JSON.parse(readFileSync(path.join(dir, "serving.json"), "utf8"));
+    assert.deepEqual(rec.mixedIdentity, JSON.parse(JSON.stringify(PIN)));
+    assert.equal(rec.mixedPods[0].name, "p1");
+    assert.deepEqual(rec.mixedPods[0].flags, { test_knobs: false, debug_dump: false, dual_stream: false, also_stock: false, batch_invariant: false });
+    assert.equal(rec.mixedPods[0].serveIter, "1");
+    assert.equal(rec.mixedPods[0].audit.ok, true);
+  } finally {
+    await mixer.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

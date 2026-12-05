@@ -120,6 +120,27 @@ function hostOf(url: string): string | null {
  * FP8, else null) and, for a self-hosted (vLLM-style) endpoint, /v1/models.
  * Fire and forget; never throws.
  */
+/** each mixed pod's /health as recorded in serving.json (no keys: /health is open) */
+async function mixedPodState(cfg: Config): Promise<unknown[]> {
+  const out: unknown[] = [];
+  for (const p of (cfg.pods?.pods ?? []).filter((x) => x.mixer)) {
+    try {
+      const res = await fetch(`${p.mixer!.replace(/\/+$/, "")}/health`, { signal: AbortSignal.timeout(10_000) });
+      const h = (await res.json()) as any;
+      const id = h?.identity ?? {};
+      out.push({
+        name: p.name, mode: h?.mode ?? id.mode ?? null, ok: h?.ok ?? null, baseAdapters: id.base_adapters ?? h?.base_adapters ?? null,
+        scaling: h?.scaling ? { version: h.scaling.version, sha256: h.scaling.sha256 } : null,
+        flags: id.worker?.flags ?? null, serveIter: id.worker?.serve_iter ?? null, invalidRequests: id.worker?.invalid_requests ?? null,
+        audit: id.audit ? { ok: id.audit.ok, iter: id.audit.iter, seconds: id.audit.seconds, summary: id.audit.summary ?? null } : null,
+      });
+    } catch (e) {
+      out.push({ name: p.name, error: String((e as Error)?.message ?? e).slice(0, 160) });
+    }
+  }
+  return out;
+}
+
 export async function writeServing(dir: string, cfg: Config, env: NodeJS.ProcessEnv = process.env): Promise<void> {
   if (servingWritten.has(dir)) return;
   servingWritten.add(dir);
@@ -140,6 +161,9 @@ export async function writeServing(dir: string, cfg: Config, env: NodeJS.Process
       controlAdapter: cfg.studyArm === "control" ? cfg.controlAdapter ?? null : null,
       // the mixed arm's pinned adapter identity (pole set, B and A0 sha256, scaling spec version and sha256); null otherwise
       mixedIdentity: cfg.studyArm === "mixed" ? cfg.mixedIdentity ?? null : null,
+      // mixed arm: what each pod's mixer reported at the run start (the server's switches, its serve iteration, the
+      // isolation audit, base adapters, the scaling spec); null otherwise
+      mixedPods: cfg.studyArm === "mixed" ? await mixedPodState(cfg) : null,
       quantization,
       models,
     };

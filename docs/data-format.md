@@ -202,8 +202,10 @@ only), model (LLM_MODEL as sent), llmModelName (the LLM_MODEL_NAME env, or
 null), modelName, reasoningStyle, controlAdapter, mixedIdentity, quantization, models}`.
 `controlAdapter` is the control arm's fixed adapter `{name, source, bSha256,
 scale}` (null otherwise); `mixedIdentity` is the mixed arm's pinned adapter
-identity `{set, poles: {pole: B sha256}, a0Sha256, scalingVersion, scalingSha256}`
-(null otherwise); `models[]` then lists it with `root` = the served
+identity `{set, poles: {pole: B sha256}, a0Sha256, scalingVersion, scalingSha256, isolationAudit}`
+(null otherwise); `mixedPods` lists what each mixed pod's mixer reported at the run start `{name, mode, ok,
+baseAdapters, scaling: {version, sha256}, flags: {test_knobs, debug_dump, dual_stream, also_stock,
+batch_invariant}, serveIter, invalidRequests, audit: {ok, iter, seconds, summary}}` (null in the control arm); `models[]` then lists it with `root` = the served
 directory (`.../<entry>_x<scale>_<bSha256>`). `quantization` is
 `LLM_QUANTIZATION` if set, else `"fp8"` when a model name/root says FP8, else
 null. `models` is the self-hosted endpoint's `/v1/models` as

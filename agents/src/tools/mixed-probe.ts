@@ -121,7 +121,7 @@ export function resumedIdentityProblems(logDir: string, want: MixedIdentity, new
 /** the launch probe agent's id on a pod: mixed-probe.ts registers it with G1, mode-probe.ts reuses the id and genome */
 export const launchProbeId = (pod: string) => `launch-probe:${pod}`;
 /** ids of probe agents a launch registers; any left on a mixer (a probe that crashed) is deleted before probing */
-export const PROBE_ID_RE = /^(launch-probe:|mixed-probe:|mode-probe-|cut-probe-)/;
+export const PROBE_ID_RE = /^(launch-probe:|mixed-probe:|mode-probe-|cut-probe-|isolation-audit:)/;
 
 export interface ProbeOptions {
   pods: { name: string; llm: string; mixer: string | null }[];
@@ -259,7 +259,7 @@ async function main() {
   if (!pods.length && arg("base") && arg("mixer")) pods = [{ name: "default", llm: trim(arg("base")!), mixer: trim(arg("mixer")!) }];
   let pin: MixedIdentity | null;
   try {
-    pin = parseMixedIdentity({ MIXER_SET: arg("set"), MIXED_POLES_B_SHA256: arg("poles-b-sha256"), MIXED_A0_SHA256: arg("a0-sha256"), MIXED_SCALING_VERSION: arg("scaling-version"), MIXED_SCALING_SHA256: arg("scaling-sha256") });
+    pin = parseMixedIdentity({ MIXER_SET: arg("set"), MIXED_POLES_B_SHA256: arg("poles-b-sha256"), MIXED_A0_SHA256: arg("a0-sha256"), MIXED_SCALING_VERSION: arg("scaling-version"), MIXED_SCALING_SHA256: arg("scaling-sha256"), MIXED_ISOLATION_AUDIT: arg("isolation-audit", "0") });
   } catch (e) {
     console.log(`FAIL ${(e as Error).message}`);
     process.exit(1);

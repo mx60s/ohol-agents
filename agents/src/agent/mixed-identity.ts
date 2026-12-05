@@ -10,6 +10,8 @@
 //   MIXED_A0_SHA256         sha256 of the shared A0.safetensors
 //   MIXED_SCALING_VERSION   the scaling spec's version string
 //   MIXED_SCALING_SHA256    sha256 of the scaling spec file (adapters/scaling.json)
+//   MIXED_ISOLATION_AUDIT   1 = every pod must report a passed isolation audit for its current vLLM start (serve.sh
+//                           AUDIT=1, scripts/isolation_audit.py), made on the same files
 
 import { parseScalingSpec, sha256Text, type ScalingSpec } from "./scaling.ts";
 
@@ -20,6 +22,8 @@ export interface MixedIdentity {
   a0Sha256: string;
   scalingVersion: string;
   scalingSha256: string;
+  /** MIXED_ISOLATION_AUDIT=1: a passed isolation audit for each pod's current vLLM start is required */
+  isolationAudit: boolean;
 }
 
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -44,7 +48,7 @@ export function parseMixedIdentity(env: Record<string, string | undefined>): Mix
   if (!scalingVersion) throw new Error("MIXED_POLES_B_SHA256 needs MIXED_SCALING_VERSION: the scaling spec's version");
   if (!HEX64.test(scalingSha256)) throw new Error("MIXED_POLES_B_SHA256 needs MIXED_SCALING_SHA256: the sha256 of the scaling spec file (64 hex)");
   const set = env.MIXER_SET?.trim() || "cleaned";
-  return { set, poles: Object.fromEntries(Object.entries(poles).sort(([a], [b]) => (a < b ? -1 : 1))), a0Sha256, scalingVersion, scalingSha256 };
+  return { set, poles: Object.fromEntries(Object.entries(poles).sort(([a], [b]) => (a < b ? -1 : 1))), a0Sha256, scalingVersion, scalingSha256, isolationAudit: env.MIXED_ISOLATION_AUDIT?.trim() === "1" };
 }
 
 export interface IdentityCheck {
@@ -86,7 +90,15 @@ export function mixedIdentityProblems(health: any, pin: MixedIdentity): Identity
   if (!w) soft.push("the mixer reports no worker status (an older mixer, or not dense)");
   else {
     found.push(`worker pid ${w.pid ?? "?"} ${w.alive ? "alive" : "not alive"}, ${w.attached_layers ?? 0} layers attached, dual stream ${w.dual_stream ? "ON" : "off"}, state ${w.state ?? "?"}`);
-    if (w.dual_stream) hard.push("VLLM_LORA_ENABLE_DUAL_STREAM is on in the vLLM worker (it bypasses the dense path)");
+    if (w.dual_stream || w.flags?.dual_stream) hard.push("VLLM_LORA_ENABLE_DUAL_STREAM is on in the vLLM worker (it bypasses the dense path)");
+    const fl = w.flags ?? null;
+    found.push(`worker switches ${fl ? JSON.stringify(fl) : "not reported"}, serve iteration ${w.serve_iter ?? "?"}`);
+    if (!fl) soft.push("the worker reports no switches (an older plugin): test knobs and the debug dump can't be ruled out");
+    else {
+      if (fl.test_knobs) hard.push("the server runs with LORA_MIX_TEST_KNOBS=1 (clients could send internal weight fields)");
+      if (fl.debug_dump) hard.push("the server runs with the debug dump on (LORA_MIX_DEBUG_DUMP)");
+      if (fl.also_stock) hard.push("the server runs the stock LoRA path too (LORA_MIX_DENSE_ALSO_STOCK=1)");
+    }
     const v = w.verified ?? {};
     if (v.a0_sha256 && v.a0_sha256 !== pin.a0Sha256) hard.push(`the worker loaded A0 ${short(v.a0_sha256)}, not the pinned ${short(pin.a0Sha256)}`);
     for (const p of want) {
@@ -94,6 +106,16 @@ export function mixedIdentityProblems(health: any, pin: MixedIdentity): Identity
       if (got && got !== pin.poles[p]) hard.push(`the worker loaded ${p} B ${short(got)}, not the pinned ${short(pin.poles[p])}`);
     }
     if (w.ok !== true) soft.push(`the worker status is not ok: ${w.state ?? "?"}`);
+  }
+  if (pin.isolationAudit) {
+    const a = id.audit ?? null;
+    found.push(`isolation audit ${a ? `${a.ok ? "passed" : "FAILED"} for serve iteration ${a.iter ?? "?"}${a.summary ? ` (${a.summary.requests} requests, ${a.summary.tokens} tokens, max |d log-prob| ${a.summary.max_logprob_diff})` : ""}` : "none"}`);
+    if (!a) soft.push("no isolation audit on the pod (start it with serve.sh AUDIT=1; while the audit runs, vLLM for play is not up yet)");
+    else if (a.ok !== true) hard.push(`the isolation audit failed: ${a.error ?? (a.summary ? `${a.summary.token_mismatch} token and ${a.summary.logprob_mismatch} log-prob mismatches between requests alone and together` : a.state ?? "?")}`);
+    else {
+      if (id.signature && a.signature !== id.signature) hard.push("the isolation audit was made on other pole files (signature differs)");
+      if (w && String(a.iter ?? "") !== String(w.serve_iter ?? "")) soft.push(`the isolation audit is for serve iteration ${a.iter}, the running vLLM is iteration ${w.serve_iter ?? "?"} (a new audit pending)`);
+    }
   }
   let spec: ScalingSpec | null = null;
   const sc = h.scaling;

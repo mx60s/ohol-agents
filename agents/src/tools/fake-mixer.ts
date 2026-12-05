@@ -69,7 +69,11 @@ export async function startFakeMixer(o: FakeMixerOptions = {}) {
     const identity = {
       mode: "dense", base_adapters: {}, manifest_sha256: "f".repeat(64), set: pin.set, poles: Object.keys(pin.poles), signature: "s1", current_signature: "s1",
       scaling: { version: spec.version, sha256: spec.sha256 }, expected: { a0_sha256: pin.a0Sha256, b_sha256: pin.poles },
-      worker: { ok: true, state: "ok", pid: 4242, alive: true, signature: "s1", poles: Object.keys(pin.poles), attached_layers: 448, dual_stream: false, verified: { a0_sha256: pin.a0Sha256, b_sha256: pin.poles } },
+      worker: {
+        ok: true, state: "ok", pid: 4242, alive: true, signature: "s1", poles: Object.keys(pin.poles), attached_layers: 448, dual_stream: false, verified: { a0_sha256: pin.a0Sha256, b_sha256: pin.poles },
+        flags: { test_knobs: false, debug_dump: false, dual_stream: false, also_stock: false, batch_invariant: false }, serve_iter: "1",
+      },
+      audit: { ok: true, iter: "1", signature: "s1", seconds: 41, summary: { requests: 16, tokens: 1024, token_mismatch: 0, logprob_mismatch: 0, top5_mismatch: 0, max_logprob_diff: 0, ok: true } },
     };
     return {
       ok: true, mode: "dense", canary: { ok: true, state: "ok", effect_vs_base: 0.4 }, base_adapters: {},

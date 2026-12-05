@@ -94,6 +94,15 @@ test("a mixer's /health against the pin: every field that must match, hard vs no
       [{ identity: { scaling: { version: "old", sha256: HEX("0") } } }, /dense config was made with scaling spec old/, "hard"],
       [{ canary: { ok: false, state: "adapter has no effect" }, ok: false }, /canary is not passing \(adapter has no effect\)/, "soft"],
       [{ vllm: "down" }, /vLLM is down/, "soft"],
+      [{ identity: { worker: { ...{ ok: true, alive: true, verified: { a0_sha256: HEX("a"), b_sha256: POLES }, serve_iter: "1", flags: { test_knobs: false, debug_dump: false, dual_stream: false, also_stock: false, batch_invariant: false } }, flags: { test_knobs: true } } } }, /LORA_MIX_TEST_KNOBS=1/, "hard"],
+      [{ identity: { worker: { ...{ ok: true, alive: true, verified: { a0_sha256: HEX("a"), b_sha256: POLES }, serve_iter: "1", flags: { test_knobs: false, debug_dump: false, dual_stream: false, also_stock: false, batch_invariant: false } }, flags: { debug_dump: true } } } }, /debug dump on/, "hard"],
+      [{ identity: { worker: { ...{ ok: true, alive: true, verified: { a0_sha256: HEX("a"), b_sha256: POLES }, serve_iter: "1", flags: { test_knobs: false, debug_dump: false, dual_stream: false, also_stock: false, batch_invariant: false } }, flags: { also_stock: true } } } }, /stock LoRA path too/, "hard"],
+      [{ identity: { worker: { ...{ ok: true, alive: true, verified: { a0_sha256: HEX("a"), b_sha256: POLES }, serve_iter: "1", flags: { test_knobs: false, debug_dump: false, dual_stream: false, also_stock: false, batch_invariant: false } }, flags: { dual_stream: true } } } }, /DUAL_STREAM is on/, "hard"],
+      [{ identity: { worker: { ok: true, alive: true, verified: { a0_sha256: HEX("a"), b_sha256: POLES } } } }, /reports no switches/, "soft"],
+      [{ identity: { audit: null } }, /no isolation audit on the pod/, "soft"],
+      [{ identity: { audit: { ok: false, iter: "1", summary: { token_mismatch: 3, logprob_mismatch: 5 } } } }, /isolation audit failed: 3 token and 5 log-prob/, "hard"],
+      [{ identity: { audit: { ok: true, iter: "1", signature: "other" } } }, /audit was made on other pole files/, "hard"],
+      [{ identity: { audit: { ok: true, iter: "1", signature: "s1" }, worker: { ...{ ok: true, alive: true, verified: { a0_sha256: HEX("a"), b_sha256: POLES }, serve_iter: "1", flags: { test_knobs: false, debug_dump: false, dual_stream: false, also_stock: false, batch_invariant: false } }, serve_iter: "2" } } }, /audit is for serve iteration 1, the running vLLM is iteration 2/, "soft"],
     ];
     for (const [patch, re, kind] of cases) {
       m.setHealth(patch);
@@ -102,6 +111,20 @@ test("a mixer's /health against the pin: every field that must match, hard vs no
       assert.match((await mixedServedProblem([{ name: "p1", mixer: m.url }], pin))!, /^p1: /);
     }
     assert.match((await mixedServedProblem([{ name: "p1", mixer: null }], pin))!, /no pod with a mixer/);
+  } finally {
+    await m.close();
+  }
+});
+
+test("without MIXED_ISOLATION_AUDIT a pod without an audit is fine; the pin records the setting", async () => {
+  const pin = parseMixedIdentity({ ...PIN_ENV, MIXED_ISOLATION_AUDIT: "0" })!;
+  assert.equal(pin.isolationAudit, false);
+  const m = await startFakeMixer({ scalingText: SPEC_TEXT, pin: { set: "raw", poles: POLES, a0Sha256: HEX("a") } });
+  try {
+    m.setHealth({ identity: { audit: null } });
+    const c = mixedIdentityProblems(await fetchMixerHealth(m.url), pin);
+    assert.deepEqual([c.hard, c.soft], [[], []]);
+    assert.equal(parseMixedIdentity(PIN_ENV)!.isolationAudit, true);
   } finally {
     await m.close();
   }

@@ -77,7 +77,7 @@ export function resumedRunProblems(logDir: string, want: { name: string; source:
 const comparable = (k: string, v: unknown) =>
   JSON.stringify(
     k === "controlAdapter" ? (v == null ? null : (({ name, source, bSha256, scale }: any) => ({ name, source, bSha256, scale }))(v))
-      : k === "mixedIdentity" ? (v == null ? null : (({ set, poles, a0Sha256, scalingVersion, scalingSha256 }: any) => ({ set, poles, a0Sha256, scalingVersion, scalingSha256 }))(v))
+      : k === "mixedIdentity" ? (v == null ? null : (({ set, poles, a0Sha256, scalingVersion, scalingSha256, isolationAudit }: any) => ({ set, poles, a0Sha256, scalingVersion, scalingSha256, isolationAudit: !!isolationAudit }))(v))
         : v ?? null,
   );
 

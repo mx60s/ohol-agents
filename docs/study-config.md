@@ -166,6 +166,7 @@ allows):
 | `MIXED_POLES_B_SHA256` | `<pole>:<sha256 of its published B.safetensors>` for all ten poles (manifest `raw/<pole>` `B_sha256`) |
 | `MIXED_A0_SHA256` | sha256 of the shared `A0.safetensors` (manifest `A0_sha256_file`) |
 | `MIXED_SCALING_VERSION`, `MIXED_SCALING_SHA256` | the scaling spec that turns a genome into weights (`~/ohol-traits/adapters/scaling.json`, referenced by the manifest) |
+| `MIXED_ISOLATION_AUDIT` | 1 (the study): every pod must report a passed isolation audit for its running vLLM (below) |
 
 study-diff reports a mixed arm without a pin, or with other than two poles per trait. To change the adapters or the
 scaling (the final per-pole numbers replace the provisional spec), change these lines together and start a new run.
@@ -185,7 +186,10 @@ resume check and `mode-probe.ts`, and refuses the start when any check fails; it
    mixer's canary passing (a fixed agent differs from base, so weights reach the model); mode `dense`; no base
    adapters; the pinned set with exactly the ten pinned poles; the manifest on the pod and the vLLM worker's own record
    of the files it verified and attached both give the pinned B and A0 hashes; the worker alive and written for this
-   config; `VLLM_LORA_ENABLE_DUAL_STREAM` off; the pole files unchanged since the server started; the scaling spec's
+   config; `VLLM_LORA_ENABLE_DUAL_STREAM` off; none of the server's test switches on (the worker reports
+   `LORA_MIX_TEST_KNOBS`, `LORA_MIX_DEBUG_DUMP` and `LORA_MIX_DENSE_ALSO_STOCK`: any of them refuses; an older plugin that
+   reports no switches counts as not ready); with `MIXED_ISOLATION_AUDIT=1` a passed isolation audit for the running
+   vLLM, made on the same files; the pole files unchanged since the server started; the scaling spec's
    version and sha256 (recomputed from its text) the pinned ones.
 3. Behaviour through the real request path (probe agents registered with the pod's mixer, then `/v1/completions` by
    their model names; the `adapter-probe.ts` method: greedy, 64 tokens, the sampled tokens' log-probs, seed 0):
@@ -211,6 +215,20 @@ resume check and `mode-probe.ts`, and refuses the start when any check fails; it
    On FP8, any change to the weights moves log-probs by about 0.1 (the
    serving README), so these checks show that adapters act and differ, not that a weight is exact; d covers exactness
    of the numbers sent, the serving tests the arithmetic.
+
+**Isolation audit.** The pods run `serve.sh AUDIT=1` (`~/ohol-traits/serving/SERVING.md`): before every vLLM start for
+play the pod starts vLLM once with `VLLM_BATCH_INVARIANT=1` and runs `scripts/isolation_audit.py`, the procedure the
+dense path's validation used (`decode_bi.py`, `isolation_controls.py`): seven probe agents with distinct genomes (one
+with O_low) and one base request, distinct prompts, greedy 64 tokens, each alone and all eight together, two rounds;
+tokens, log-probs and top-5 log-probs must be identical (exactly zero difference). Only on a pass does vLLM for play
+start, with the same serve iteration. The harness reads the result from each pod's `/health` (`identity.audit`): a
+failed audit refuses (launch, registrations, resumes, the serving watch); a missing one, or one for an earlier vLLM
+start, counts as not ready. The audit runs on the pod, not from `launch-checks.sh`: it needs vLLM restarted with
+another environment, which only the pod's own loop can do; so it costs the launch nothing beyond a pod start that is
+about 3-4 minutes longer (the validation's step took 3 min 11 s for a batch-invariant start plus the audit, then the
+play server starts as usual). It also runs before every vLLM restart during the study, so a resume after a vLLM restart
+waits those extra minutes (within `MIXED_RESUME_WAIT_S`, 10 min). The audit agents (`isolation-audit:*`) are deleted at
+the end; leftovers are removed by the launch probe.
 
 **During the run.** Every registration first checks the pod's `/health` against the pin, then the reply's spec, hashes
 and weights. A pod-level problem found there (a pinned value that differs, or the mixer applying other weights than
