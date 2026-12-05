@@ -11,7 +11,7 @@ import type { EventLog } from "../events.ts";
 import type { AgentView } from "../api-types.ts";
 import { Llm, LlmDeadlineError, llmLogFields, type ChatMessage, type ChatOptions, type LlmResult } from "./llm.ts";
 import { ThinkCooldown, thinkCooldownPath, readThinkReply, type ThinkGate, type ThinkOutcome } from "./thinkturn.ts";
-import type { LifeRoute, LifeRouteHandle } from "./router.ts";
+import { isLostModelError, type LifeRoute, type LifeRouteHandle } from "./router.ts";
 import { YearMemory, summaryMaxTokens, yearLinesPath, YEAR_LINE_REPLY_TOKENS, type YearLine } from "./memory.ts";
 import { KEPT_MAX, KeptMemory, keptMemoryPath } from "./kept.ts";
 import { buildObservation, locationSpeaker, seenText, thingName, THOUGHTS_SHOWN } from "./observe.ts";
@@ -364,7 +364,18 @@ export class Agent implements TurnAgent<TurnPlan> {
    */
   private lifeLlm(route: LifeRoute | null, deadline?: number): Pick<Llm, "chat"> {
     if (!route && deadline == null) return this.llm;
-    return { chat: (m: ChatMessage[], o: ChatOptions = {}) => this.llm.chat(m, { ...o, ...(route ? { route } : {}), ...(deadline != null ? { deadline } : {}) }) };
+    return {
+      chat: (m: ChatMessage[], o: ChatOptions = {}) => this.llm.chat(m, { ...o, ...(route ? { route } : {}), ...(deadline != null ? { deadline } : {}) })
+        .catch((e) => {
+          this.noteLostRoute(e, route);
+          throw e;
+        }),
+    };
+  }
+
+  /** a call on the life's adapter got 404 (the pod lost its registration): the router registers it again (agent/router.ts) */
+  private noteLostRoute(e: unknown, route: LifeRoute | null) {
+    if (route && isLostModelError(e)) this.route?.lost?.(route.model);
   }
   /** the hard deadline of a decision starting now (LLM_CALL_DEADLINE_S; at most the decide phase with the turn clock) */
   private callDeadline(): number | undefined {
@@ -1256,7 +1267,10 @@ export class Agent implements TurnAgent<TurnPlan> {
     // isolated: never touches the shared provider health
     job.promise = this.llm
       .chat(messages, { ...thinkRequestOptions(this.cfg), deadline: job.deadline, signal: job.abort.signal, ...routeOpt })
-      .then((r) => void (job.result = r), (e) => void (job.error = e))
+      .then((r) => void (job.result = r), (e) => {
+        job.error = e;
+        this.noteLostRoute(e, route);
+      })
       .finally(() => void (job.done = true));
     this.thinkJob = job;
     this.thinkStartedNow = true;

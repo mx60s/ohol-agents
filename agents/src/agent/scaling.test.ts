@@ -1,0 +1,94 @@
+// The harness's port of the scaling rule (scaling.ts) against vectors written by the one implementation
+// (~/ohol-traits/serving/lora_mix/scaling.py: python -m lora_mix.scaling vectors --spec adapters/scaling.json), and the
+// pinned identity's parsing and check against a mixer's /health (mixed-identity.ts).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseScalingSpec, scaleWeights, sha256Text, weightDifferences } from "./scaling.ts";
+import { mixedIdentityProblems, parseMixedIdentity } from "./mixed-identity.ts";
+import { poleCoefficients } from "../traits.ts";
+import { startFakeMixer } from "../tools/fake-mixer.ts";
+import { fetchMixerHealth, mixedServedProblem } from "./mixed-identity.ts";
+import { HEX, PIN_ENV, POLES, SPEC_TEXT } from "./mixed-fixture.ts";
+
+const fx = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures");
+const VECTORS = JSON.parse(readFileSync(path.join(fx, "scaling-vectors.json"), "utf8"));
+
+test("the port gives the Python implementation's results exactly, on the repository's spec", () => {
+  const spec = parseScalingSpec(SPEC_TEXT);
+  assert.equal(spec.sha256, VECTORS.sha256, "the fixture is the file the vectors were written from");
+  assert.ok(VECTORS.cases.length >= 10);
+  for (const c of VECTORS.cases) {
+    const coefs = poleCoefficients(Object.keys(c.genome), Object.values(c.genome) as number[]);
+    const r = scaleWeights(coefs, spec);
+    assert.deepEqual(weightDifferences(r.weights, c.result.weights, 1e-15), [], JSON.stringify(c.genome));
+    assert.equal(r.cap_bound, c.result.cap_bound, JSON.stringify(c.genome));
+    assert.ok(Math.abs(r.scale - c.result.scale) <= 1e-15 && Math.abs(r.total_cost - c.result.total_cost) <= 1e-12);
+    assert.deepEqual(r.clipped, c.result.clipped);
+  }
+});
+
+test("the rule: sign picks the pole, the cap binds with cost factors, zero is empty, a clip holds", () => {
+  const spec = parseScalingSpec(SPEC_TEXT);
+  assert.deepEqual(scaleWeights(poleCoefficients(["E"], [-0.5]), spec).weights, { E_low: 1.1 });
+  const all = scaleWeights({ O_high: 1, C_high: 1, E_high: 1, A_high: 1, N_high: 1 }, spec);
+  assert.equal(all.cap_bound, true);
+  assert.ok(Math.abs(all.total_cost_applied - 4) < 1e-12);
+  assert.ok(Math.abs(all.total_cost - 2.2 * (1.3 + 1 + 1 + 1 + 1.2)) < 1e-12);
+  assert.deepEqual(scaleWeights({}, spec).weights, {});
+  const clipped = parseScalingSpec(JSON.stringify({ ...JSON.parse(SPEC_TEXT), poles: { E_high: { multiplier: 2.2, exponent: 1, clip: 1.3, cost: 1 } } }));
+  assert.deepEqual(scaleWeights({ E_high: 1 }, clipped).weights, { E_high: 1.3 });
+  assert.throws(() => scaleWeights({ X_high: 1 }, spec), /not in scaling spec/);
+  assert.throws(() => parseScalingSpec(JSON.stringify({ format: "x" })), /format/);
+});
+
+test("the pinned identity: parsed from the settings; all ten poles, both poles per trait, hex hashes; empty = none", () => {
+  const pin = parseMixedIdentity(PIN_ENV)!;
+  assert.equal(pin.set, "raw");
+  assert.equal(Object.keys(pin.poles).length, 10);
+  assert.equal(parseMixedIdentity({}), null);
+  assert.throws(() => parseMixedIdentity({ ...PIN_ENV, MIXED_POLES_B_SHA256: "E_high:" + HEX("1") }), /trait E needs both poles/);
+  assert.throws(() => parseMixedIdentity({ ...PIN_ENV, MIXED_POLES_B_SHA256: "E_high:xyz" }), /not <trait>_high\|low:<64 hex>/);
+  assert.throws(() => parseMixedIdentity({ ...PIN_ENV, MIXED_A0_SHA256: "" }), /MIXED_A0_SHA256/);
+  assert.throws(() => parseMixedIdentity({ ...PIN_ENV, MIXED_SCALING_SHA256: "x" }), /MIXED_SCALING_SHA256/);
+});
+
+test("a mixer's /health against the pin: every field that must match, hard vs not-ready problems, what was found", async () => {
+  const pin = parseMixedIdentity(PIN_ENV)!;
+  const m = await startFakeMixer({ scalingText: SPEC_TEXT, pin: { set: "raw", poles: POLES, a0Sha256: HEX("a") } });
+  try {
+    const ok = mixedIdentityProblems(await fetchMixerHealth(m.url), pin);
+    assert.deepEqual([ok.hard, ok.soft], [[], []]);
+    assert.ok(ok.spec && ok.found.some((l) => /worker pid 4242 alive, 448 layers attached, dual stream off/.test(l)));
+    assert.equal(await mixedServedProblem([{ name: "p1", mixer: m.url }], pin), null);
+    const cases: [Record<string, any>, RegExp, "hard" | "soft"][] = [
+      [{ base_adapters: { concise: 1 }, identity: { base_adapters: { concise: 1 } } }, /base adapters must be none/, "hard"],
+      [{ mode: "stock", identity: { mode: "stock" } }, /not "dense"/, "hard"],
+      [{ identity: { set: "cleaned" } }, /pole set "cleaned", not the pinned raw/, "hard"],
+      [{ identity: { poles: Object.keys(POLES).slice(1) } }, /poles .* not the pinned/, "hard"],
+      [{ identity: { expected: { a0_sha256: HEX("b"), b_sha256: POLES } } }, /manifest on the pod has A0/, "hard"],
+      [{ identity: { expected: { a0_sha256: HEX("a"), b_sha256: { ...POLES, O_low: HEX("f") } } } }, /manifest on the pod has O_low B/, "hard"],
+      [{ identity: { worker: { ok: true, alive: true, dual_stream: true, verified: { a0_sha256: HEX("a"), b_sha256: POLES } } } }, /DUAL_STREAM is on/, "hard"],
+      [{ identity: { worker: { ok: true, alive: true, verified: { a0_sha256: HEX("a"), b_sha256: { ...POLES, E_high: HEX("e") } } } } }, /worker loaded E_high B/, "hard"],
+      [{ identity: { worker: { ok: false, state: "the process that wrote it (pid 1) is gone", verified: {} } } }, /worker status is not ok: the process/, "soft"],
+      [{ identity: { signature: "s1", current_signature: "s2" } }, /changed after the server started/, "hard"],
+      [{ scaling: { version: "other", sha256: sha256Text(SPEC_TEXT), text: SPEC_TEXT } }, /scaling spec version "other"/, "hard"],
+      [{ scaling: { version: PIN_ENV.MIXED_SCALING_VERSION, sha256: PIN_ENV.MIXED_SCALING_SHA256, text: SPEC_TEXT + " " } }, /scaling spec sha256 .*text/, "hard"],
+      [{ scaling: null }, /no scaling spec/, "hard"],
+      [{ identity: { scaling: { version: "old", sha256: HEX("0") } } }, /dense config was made with scaling spec old/, "hard"],
+      [{ canary: { ok: false, state: "adapter has no effect" }, ok: false }, /canary is not passing \(adapter has no effect\)/, "soft"],
+      [{ vllm: "down" }, /vLLM is down/, "soft"],
+    ];
+    for (const [patch, re, kind] of cases) {
+      m.setHealth(patch);
+      const c = mixedIdentityProblems(await fetchMixerHealth(m.url), pin);
+      assert.ok(c[kind].some((p) => re.test(p)), `${JSON.stringify(patch).slice(0, 80)}: ${JSON.stringify(c)}`);
+      assert.match((await mixedServedProblem([{ name: "p1", mixer: m.url }], pin))!, /^p1: /);
+    }
+    assert.match((await mixedServedProblem([{ name: "p1", mixer: null }], pin))!, /no pod with a mixer/);
+  } finally {
+    await m.close();
+  }
+});

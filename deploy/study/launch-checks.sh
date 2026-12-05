@@ -22,6 +22,13 @@
 #   configured against a pod (mode-probe.ts);
 # - the control arm has no fixed adapter (CONTROL_ADAPTER unset: plain base; the output says the adapter probe was
 #   skipped) and the run a start would resume was started with one (adapter-probe.ts --none);
+# - the mixed arm (CUT_ARM=mixed) has no pinned adapter identity (MIXED_POLES_B_SHA256, MIXED_A0_SHA256,
+#   MIXED_SCALING_VERSION, MIXED_SCALING_SHA256, with MIXER_SET as CUT_MIXER_SET), or a pod's mixer and vLLM worker don't
+#   report exactly that identity (all poles attached with the pinned B hashes, the pinned A0, the dense path on with its
+#   canary passing, no base adapters, dual stream off, the pinned scaling spec), or the behavioural probes through the
+#   real request path fail (zero genome = base, a strong pole differs from base, two genomes differ, the returned weights
+#   equal the spec's rule, an over-cap genome comes back scaled), or the run a start would resume recorded another
+#   identity (agents/src/tools/mixed-probe.ts);
 # - LLM_THINK_CUT is sentence or paragraph (THINK_CUT=...) and the cut's two steps fail against the configured pods
 #   (agents/src/tools/cut-probe.ts; in the control arm on the adapter's model name).
 set -euo pipefail
@@ -94,10 +101,34 @@ elif [ "${CUT_ARM:-}" = control ]; then
   fi
   printf '%s\n' "$out" | sed 's/^/[adapter-probe] /' >&2
 fi
+# the mixed arm's pinned adapter identity and behaviour (run-world.sh passes shared.env's MIXED_* settings): every pod must
+# serve exactly the pinned build, and personality adapters must reach the model through the mixer; see mixed-probe.ts.
+# It runs before the resume check and mode-probe, so a pod that serves other files is refused before anything plays on it.
+# The run a start would resume is compared here only without STUDY_ENV_FILES (with them, resume-check below compares
+# mixedIdentity with the same rule). MIXED_PROBE_DIR: the agents dir to run the probe from (default <repo>/agents).
+if [ "${CUT_ARM:-}" = mixed ]; then
+  probe_dir="${MIXED_PROBE_DIR:-${CUT_PROBE_DIR:-$repo/agents}}"
+  if [ -z "${MIXED_POLES_B_SHA256:-}" ]; then
+    echo "STUDY_ARM=mixed without a pinned adapter identity (MIXED_POLES_B_SHA256 and the other MIXED_* settings in shared.env): refusing to start the mixed arm" >&2
+    exit 1
+  fi
+  if ! out="$(cd "$probe_dir" && OHOL_NO_DOTENV=1 npx tsx src/tools/mixed-probe.ts ${CUT_PODS:+--pods "$CUT_PODS"} \
+      ${CUT_BASE:+--base "$CUT_BASE"} ${MIXER_URL:+--mixer "$MIXER_URL"} --key-file "${CUT_KEY_FILE:-}" --mixer-key-file "${CUT_MIXER_KEY_FILE:-}" \
+      --set "${CUT_MIXER_SET:-}" --poles-b-sha256 "$MIXED_POLES_B_SHA256" --a0-sha256 "${MIXED_A0_SHA256:-}" \
+      --scaling-version "${MIXED_SCALING_VERSION:-}" --scaling-sha256 "${MIXED_SCALING_SHA256:-}" \
+      ${STUDY_ENV_FILES:+--no-resume-check 1} ${ADAPTER_LOG_DIR:+--log-dir "$ADAPTER_LOG_DIR"} --new-run "${ADAPTER_NEW_RUN:-0}" 2>&1)"; then
+    printf '%s\n' "$out" | sed 's/^/[mixed-probe] /' >&2
+    echo "the pods don't serve the mixed arm's pinned adapter identity, or adapters don't reach the model (mixed-probe above): refusing to start the mixed arm" >&2
+    exit 1
+  fi
+  printf '%s\n' "$out" | sed 's/^/[mixed-probe] /' >&2
+fi
 # the world's play settings (STUDY_ENV_FILES, "shared.env:arm.env" from run-world.sh): the run a start would resume must
 # have been started with the same thinking, reply and danger settings and control adapter (study-config.ts
 # resume-check), and the model modes the agents use must work against every pod through the agents' own client code
-# (mode-probe.ts: an ordinary decision, a thinking turn, a life summary)
+# (mode-probe.ts: an ordinary decision, a thinking turn, a life summary; in the mixed arm on the launch probe agent
+# "launch-probe:<pod>", the mixed probe's G1 genome, deleted again afterwards). resume-check covers the mixed arm's
+# pinned identity too (mixedIdentity in RESUME_FIELDS)
 if [ -n "${STUDY_ENV_FILES:-}" ]; then
   probe_dir="${CUT_PROBE_DIR:-$repo/agents}"
   if ! out="$(cd "$probe_dir" && OHOL_NO_DOTENV=1 npx tsx src/tools/study-config.ts resume-check "$STUDY_ENV_FILES" 2>&1)"; then

@@ -53,6 +53,8 @@ export const ALLOWED: RegExp[] = [
   /^server\.port$/,
   // the control arm's fixed adapter: the same CONTROL_ADAPTER* settings, in force (and recorded) only with STUDY_ARM=control
   /^config\.controlAdapter(\.|$)/,
+  // the mixed arm's pinned adapter identity: the same MIXED_* / MIXER_SET settings, in force (and recorded) only with STUDY_ARM=mixed
+  /^config\.mixedIdentity(\.|$)/,
   // the monitor's own pause/resume commands, log links, outbox and mail recipients/credentials follow each world's paths
   /^monitor\.(pauseCommand|resumeCommand|logLink|outboxDir|emailTo|emailFrom|smtpHost|smtpPort|smtpSecurity|smtpUser|smtpPass|githubRepo|githubIssue|githubToken)$/,
 ];
@@ -153,6 +155,15 @@ export function consistency(e: any): string[] {
   // carry it as a file. settings files: secrets.* (the child never sees keys); a launched run: config.controlToken
   const tokenSet = e.secrets ? e.secrets.CONTROL_TOKEN_FILE === "file" || e.secrets.CONTROL_TOKEN === "set" : c.controlToken === "<set>";
   if (!c.openControl && !tokenSet) out.push("no control token (CONTROL_TOKEN_FILE): POST /api/pause, /api/resume, /api/start and /api/halt would refuse everyone");
+  // the mixed arm plays only on a pinned adapter build (MIXED_* in shared.env), of the pole set it asks the mixer for
+  if (c.studyArm === "mixed") {
+    if (!c.mixedIdentity) out.push("STUDY_ARM=mixed without a pinned adapter identity (MIXED_POLES_B_SHA256, MIXED_A0_SHA256, MIXED_SCALING_VERSION, MIXED_SCALING_SHA256)");
+    else {
+      const n = Object.keys(c.mixedIdentity.poles ?? {}).length;
+      if (n !== 2 * (c.traitDims?.length ?? 5)) out.push(`MIXED_POLES_B_SHA256 pins ${n} poles; the genome has ${c.traitDims?.length ?? "?"} traits (two poles each)`);
+      for (const t of c.traitDims ?? []) for (const p of ["high", "low"]) if (!c.mixedIdentity.poles?.[`${t}_${p}`]) out.push(`MIXED_POLES_B_SHA256 has no ${t}_${p}`);
+    }
+  }
   eq("TIME_SCALE vs server timeScale", c.timeScale, sv.timeScale ?? 1);
   if (sv.mtsNewPlayerFoodBonus === "1") eq("FOOD_BONUS_S vs server newPlayerFoodDecrementSecondsBonus", c.foodBonusS, sv.newPlayerFoodDecrementSecondsBonus);
   if ((c.founderGraceYears ?? 0) > 0 && sv.mtsNoCooldownBypass !== "1") out.push("FOUNDER_GRACE_YEARS needs server mtsNoCooldownBypass=1 (else a mother on cooldown still gets the baby)");

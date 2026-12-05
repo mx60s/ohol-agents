@@ -3,8 +3,18 @@
 // STUDY_ARM=mixed   at birth the life's genome becomes pole-adapter coefficients (traits.ts poleCoefficients);
 //                   the life is pinned to one serving pod and registered with that pod's mixer service
 //                   (POST /agents), and every model call of the life uses the model name the mixer returns,
-//                   on that pod. At death the registration is deleted (DELETE /agents/<id>). An all-zero
-//                   genome uses the base model and never calls the mixer.
+//                   on that pod. At death the registration is deleted (DELETE /agents/<id>). The zero rule:
+//                   only an exactly all-zero genome (every trait value 0, so no pole coefficient at all) uses the base
+//                   model without asking the mixer; any non-zero value, however small, goes through the mixer. The
+//                   life record says which (adapter.routeKind "base-zero-genome" | "mixer").
+//                   With a pinned identity (config.mixedIdentity, MIXED_* in shared.env; agent/mixed-identity.ts)
+//                   every registration first checks the pod's mixer /health against the pin (a pinned value that
+//                   differs fails the life for good with an alert; a pod not ready is retried), then checks the
+//                   reply: its scaling spec and hashes must be the pinned ones and its weights must equal the spec's
+//                   rule computed here (agent/scaling.ts) for the life's coefficients. The life record carries the
+//                   weights, the cap's scale factor, the spec's version and hash and the B hashes of its poles.
+//                   A registration the pod has lost (a 404 for the life's model on a call, or reverify() after a pause
+//                   finding it missing from GET /agents) is made again before the life's next call.
 // STUDY_ARM=control the base model for everyone; the life is only pinned to a pod (when LLM_PODS lists
 //                   several). Never calls a mixer.
 // no arm            no routing at all: calls go out exactly as before this file existed.
@@ -31,6 +41,8 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import type { LifeAdapter, LifeRecord } from "../api-types.ts";
 import { poleCoefficients } from "../traits.ts";
 import type { ControlAdapter, Pod, StudyArm } from "./pods.ts";
+import { fetchMixerHealth, mixedIdentityProblems, type MixedIdentity } from "./mixed-identity.ts";
+import { scaleWeights, weightDifferences, type ScalingSpec } from "./scaling.ts";
 
 /** Where one life's model calls go. */
 export interface LifeRoute {
@@ -49,6 +61,8 @@ export interface RouterConfig {
   llmModel: string;
   /** control arm: every life requests this adapter's model name instead of llmModel (null/absent = llmModel) */
   controlAdapter?: ControlAdapter | null;
+  /** mixed arm: the pinned adapter identity every registration is checked against (null/absent = the pole-file signature only) */
+  mixedIdentity?: MixedIdentity | null;
   pods: { pods: Pod[]; explicit: boolean };
   mixerApiKey: string;
   mixerSet: string;
@@ -88,6 +102,14 @@ export interface LifeRouteHandle {
   wait(ms: number): Promise<LifeRoute | null>;
   /** a model call was held because the route was not ready */
   held(): void;
+  /** a call on `model` got 404 from the pod (the pod no longer knows it, e.g. after a restart): register the life again */
+  lost?(model: string): void;
+}
+
+/** A vLLM error that means the pod no longer knows an agent model (the dense middleware's 404 text) */
+export function isLostModelError(e: unknown): boolean {
+  const err = e as { status?: number; message?: string } | null;
+  return err?.status === 404 && /not registered with the mixer|unknown agent model|does not exist/i.test(String(err?.message ?? ""));
 }
 
 class MixerError extends Error {
@@ -178,6 +200,8 @@ interface Entry {
   closed: boolean;
   /** a permanent failure: held for good */
   failed?: string;
+  /** a registration being made again (lost on the pod) */
+  reregistering?: boolean;
 }
 
 export class LifeRouter {
@@ -211,8 +235,29 @@ export class LifeRouter {
     }
   }
 
-  /** null = fine; else why the pod's pole set is not the one this run started with */
+  /** the scaling spec each pod reported, its text checked against the pin (by pod name) */
+  private specs = new Map<string, ScalingSpec>();
+
+  /**
+   * null = fine; else why the pod's pole set is not the one this run started with. With a pinned identity: the pod's
+   * mixer /health against the pin (a differing pinned value = this string, a permanent failure; a pod not ready = a
+   * transient MixerError, retried). Without one: the pole files' signature recorded at the run's first registration.
+   */
   private async poleDrift(pod: Pod, set: string): Promise<string | null> {
+    const pin = this.cfg.mixedIdentity;
+    if (pin) {
+      let h: unknown;
+      try {
+        h = await fetchMixerHealth(pod.mixer!, this.deps.fetch ?? fetch, this.cfg.mixerTimeoutMs);
+      } catch (e) {
+        throw new MixerError(0, `mixer /health: ${(e as Error).message}`);
+      }
+      const c = mixedIdentityProblems(h, pin);
+      if (c.hard.length) return `${pod.name} does not serve the pinned adapter identity: ${c.hard.join("; ")}`;
+      if (c.soft.length) throw new MixerError(503, `${pod.name} not ready: ${c.soft.join("; ")}`, true);
+      if (c.spec) this.specs.set(pod.name, c.spec);
+      return null;
+    }
     const want = this.poles[pod.name]?.[set];
     if (!want) return null;
     const now = await this.poleSignature(pod, set);
@@ -299,7 +344,62 @@ export class LifeRouter {
         this.deps.lives.setAdapter(e.lifeId, { arm: this.cfg.studyArm!, heldTurns: n });
         this.log("held", e.lifeId, { heldTurns: n, status: l?.adapter?.status ?? null, lastError: l?.adapter?.lastError ?? null });
       },
+      lost: (model: string) => {
+        if (e.route?.model === model) this.reregister(e, `the pod answered 404 for its model ${model}`);
+      },
     };
+  }
+
+  /**
+   * The pod lost this life's registration (a pod or mixer restart without its registry): hold the life's calls and
+   * register it again (the same id and genome; the mixer may give it a new model name). Only for a ready mixer route.
+   */
+  private reregister(e: Entry, why: string): boolean {
+    if (this.cfg.studyArm !== "mixed" || e.closed || this.stopped || e.reregistering || !e.route || e.failed) return false;
+    if (this.deps.lives.get(e.lifeId)?.adapter?.routeKind === "base-zero-genome") return false;
+    e.reregistering = true;
+    const old = e.route;
+    e.route = null;
+    e.ready = new Promise<LifeRoute | null>((r) => (e.resolve = r));
+    const n = (this.deps.lives.get(e.lifeId)?.adapter?.reregistrations ?? 0) + 1;
+    this.deps.lives.setAdapter(e.lifeId, { arm: "mixed", status: "pending", reregistrations: n, lastError: why });
+    this.log("re-register", e.lifeId, { reason: why, model: old.model, reregistrations: n });
+    this.deps.event?.(`adapter for ${e.lifeId} is registered again (${why}); its turns are held until it is back`, { lifeId: e.lifeId, adapterReregister: true });
+    void this.prepare(e)
+      .catch((err) => this.deps.event?.(`adapter routing for ${e.lifeId} failed: ${(err as Error).message}`, { lifeId: e.lifeId, adapterError: true }))
+      .finally(() => (e.reregistering = false));
+    return true;
+  }
+
+  /**
+   * After a pause (population.ts, before resuming): every open life with a mixer route must still be registered on its
+   * pod under the same model; one the pod does not list (or lists under another model) is registered again before its
+   * next call. Returns what was found.
+   */
+  async reverify(): Promise<{ checked: number; reregistered: string[]; problems: string[] }> {
+    const out = { checked: 0, reregistered: [] as string[], problems: [] as string[] };
+    if (this.cfg.studyArm !== "mixed") return out;
+    for (const pod of this.cfg.pods.pods.filter((p) => p.mixer)) {
+      let rows: Map<string, { model: string }>;
+      try {
+        rows = new Map(((await this.client(pod).list())?.agents ?? []).map((a) => [a.id, a]));
+      } catch (err) {
+        out.problems.push(`${pod.name}: GET /agents failed: ${(err as Error).message}`);
+        continue;
+      }
+      for (const e of this.entries.values()) {
+        if (e.closed || !e.route || e.failed) continue;
+        const a = this.deps.lives.get(e.lifeId)?.adapter;
+        if (!a || a.routeKind === "base-zero-genome" || a.status !== "ready") continue;
+        if (this.cfg.pods.explicit && a.pod !== pod.name) continue;
+        out.checked++;
+        const row = rows.get(e.lifeId);
+        if (row && row.model === e.route.model) continue;
+        if (this.reregister(e, row ? `the mixer lists it as ${row.model}, not ${e.route.model}` : "the mixer no longer lists it (pod or mixer restarted?)")) out.reregistered.push(e.lifeId);
+      }
+    }
+    this.log("reverify", "", out);
+    return out;
   }
 
   /** the life's genome: waits for a late mother's record, then draws without her */
@@ -351,7 +451,7 @@ export class LifeRouter {
       const pod = this.pick(e.lifeId, false);
       const fixed = this.cfg.controlAdapter ?? null;
       const route: LifeRoute = fixed ? { ...this.routeOn(pod, fixed.name), adapter: fixed } : this.routeOn(pod, this.cfg.llmModel);
-      this.deps.lives.setAdapter(e.lifeId, { arm, coefficients: {}, set: "", pod: route.pod, model: route.model, status: "base", ...(fixed ? { controlAdapter: fixed } : {}) });
+      this.deps.lives.setAdapter(e.lifeId, { arm, coefficients: {}, set: "", pod: route.pod, model: route.model, status: "base", routeKind: "control", ...(fixed ? { controlAdapter: fixed } : {}) });
       // without CONTROL_ADAPTER the record says so: controlAdapter null (plain base)
       this.log("base", e.lifeId, { pod: route.pod, model: route.model, reason: fixed ? "control arm" : "control arm, no control adapter: plain base", controlAdapter: fixed });
       e.route = route;
@@ -364,16 +464,18 @@ export class LifeRouter {
     const coefficients = poleCoefficients(life.genome.traits, life.genome.p);
     const set = this.cfg.mixerSet;
     if (!Object.keys(coefficients).length) {
+      // the zero rule: only an exactly all-zero genome skips the mixer (with no base adapters, which the launch probe
+      // checks, the mixer would answer "base" for it too)
       const pod = this.pick(e.lifeId, false);
       const route = this.routeOn(pod, this.cfg.llmModel);
-      this.deps.lives.setAdapter(e.lifeId, { arm, coefficients, set, pod: route.pod, model: route.model, status: "base" });
-      this.log("base", e.lifeId, { pod: route.pod, model: route.model, reason: "all-zero genome" });
+      this.deps.lives.setAdapter(e.lifeId, { arm, coefficients, set, pod: route.pod, model: route.model, status: "base", routeKind: "base-zero-genome", weights: {}, scaling: null });
+      this.log("base", e.lifeId, { pod: route.pod, model: route.model, reason: "all-zero genome", routeKind: "base-zero-genome" });
       e.route = route;
       return e.resolve(route);
     }
     const pod = this.pick(e.lifeId, true);
     const podName = this.cfg.pods.explicit ? pod.name : null;
-    this.deps.lives.setAdapter(e.lifeId, { arm, coefficients, set, pod: podName, model: null, status: "pending" });
+    this.deps.lives.setAdapter(e.lifeId, { arm, coefficients, set, pod: podName, model: null, status: "pending", routeKind: "mixer" });
     this.deps.lives.flush?.();
     const bad = coefficientProblem(coefficients);
     if (bad) return this.fail(e, podName, 0, `not sent: ${bad}`);
@@ -397,8 +499,13 @@ export class LifeRouter {
           void this.release(e.lifeId);
           return;
         }
+        const checked = this.checkRegistration(pod, coefficients, r);
+        if (checked.problem) {
+          void this.client(pod).release(e.lifeId).catch(() => {});
+          return this.fail(e, podName, attempt, checked.problem);
+        }
         const route = this.routeOn(pod, model);
-        this.deps.lives.setAdapter(e.lifeId, { arm, status: "ready", model, registeredAt: this.now(), attempts: attempt, lastError: null });
+        this.deps.lives.setAdapter(e.lifeId, { arm, status: "ready", model, registeredAt: this.now(), attempts: attempt, lastError: null, ...checked.record });
         await this.recordPoles(pod, set, e.lifeId);
         this.deps.lives.flush?.();
         this.log("registered", e.lifeId, { pod: podName, model, coefficients, set, attempts: attempt, ms: this.now() - t0, response: r });
@@ -413,7 +520,12 @@ export class LifeRouter {
         this.log("register-failed", e.lifeId, { pod: podName, attempts: attempt, status: me.status, transient: me.transient, error: msg, ms: this.now() - t0 });
         console.error(`router: registering ${e.lifeId} on ${pod.name} failed (attempt ${attempt}): ${msg}`);
         if (me.status === 409 && rebuilds < MAX_REBUILDS) {
-          const drift409 = await this.poleDrift(pod, set);
+          let drift409: string | null = null;
+          try {
+            drift409 = await this.poleDrift(pod, set);
+          } catch {
+            // the pod not ready: checked again before the next POST
+          }
           if (drift409) return this.fail(e, podName, attempt, `409 not rebuilt: ${drift409}`);
           // the mixer holds this id with another genome, or its pole files changed since ("stale"): rebuild it
           rebuilds++;
@@ -435,6 +547,38 @@ export class LifeRouter {
         await sleep(Math.min(this.cfg.mixerRetryMaxMs, base * 2 ** Math.min(n, 16)));
       }
     }
+  }
+
+  /**
+   * A registration reply against the pin: its scaling spec version and hash, the A0 and B hashes of its poles, and its
+   * weights against the spec's rule computed here for the same coefficients (agent/scaling.ts). Returns what the life
+   * record keeps, or the problem (a permanent failure: never play on weights other than the pinned rule's).
+   */
+  private checkRegistration(pod: Pod, coefficients: Record<string, number>, r: any): { problem: string | null; record: Partial<LifeAdapter> } {
+    const sc = r?.scaling ?? null;
+    const record: Partial<LifeAdapter> = {
+      weights: r?.weights && typeof r.weights === "object" ? r.weights : undefined,
+      scaling: sc ? { version: sc.version, sha256: sc.sha256, capBound: !!sc.cap_bound, scale: Number(sc.scale), totalCost: Number(sc.total_cost), totalCostApplied: Number(sc.total_cost_applied), clipped: sc.clipped ?? [] } : null,
+      identity: r?.identity ? { set: r.identity.set, a0Sha256: r.identity.a0_sha256 ?? null, bSha256: r.identity.b_sha256 ?? {} } : undefined,
+    };
+    const pin = this.cfg.mixedIdentity;
+    if (!pin) return { problem: null, record };
+    const problems: string[] = [];
+    if (!sc) problems.push("the reply carries no scaling block (a mixer without the scaling spec)");
+    else if (sc.version !== pin.scalingVersion || sc.sha256 !== pin.scalingSha256) problems.push(`the reply's scaling spec is ${sc.version} (${String(sc.sha256).slice(0, 12)}...), not the pinned ${pin.scalingVersion}`);
+    const id = r?.identity ?? {};
+    if (id.set !== pin.set) problems.push(`the reply's pole set is ${JSON.stringify(id.set ?? null)}, not ${pin.set}`);
+    if (id.a0_sha256 !== pin.a0Sha256) problems.push(`the reply's A0 hash ${String(id.a0_sha256).slice(0, 12)}... is not the pinned one`);
+    for (const p of Object.keys(coefficients)) if ((id.b_sha256 ?? {})[p] !== pin.poles[p]) problems.push(`the reply's ${p} B hash is not the pinned one`);
+    const spec = this.specs.get(pod.name);
+    if (!spec) problems.push("no checked scaling spec for this pod to verify the weights with");
+    else {
+      const want = scaleWeights(coefficients, spec);
+      const d = weightDifferences(r?.weights ?? {}, want.weights);
+      if (d.length) problems.push(`the applied weights differ from the scaling spec's: ${d.join("; ")}`);
+      if (sc && (!!sc.cap_bound !== want.cap_bound || Math.abs(Number(sc.scale) - want.scale) > 1e-12)) problems.push(`the reply's cap (bound ${sc.cap_bound}, scale ${sc.scale}) differs from the spec's (bound ${want.cap_bound}, scale ${want.scale})`);
+    }
+    return { problem: problems.length ? `registration refused: ${problems.join("; ")}` : null, record };
   }
 
   /** a permanent failure (400 / 422, or coefficients the mixer would refuse): no retries; the life stays held */

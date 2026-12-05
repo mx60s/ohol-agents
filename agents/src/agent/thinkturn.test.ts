@@ -699,3 +699,19 @@ test("THINK_HINT=1 without THINK_TURN is refused; THINK_HINT_TEXT sets the hint'
   await until(H, () => H.calls.length >= 1);
   assert.match(H.calls[0].obs, /\n\nYou could take a turn to think\.\n\nWhat do you do next\?/);
 });
+
+test("a mixed life: its ordinary turns (thinking off) and its thinking call both go to its own agent model on its pod", async () => {
+  const R = rig(1, [[THINK, '{"action":{"type":"wait","turns":1}}']], [['{"thought":"ok","goal":"rest"}']], { studyArm: "mixed", llmOrdinaryThinking: "off", llmReasoningStyle: "vllm", llmReplyMaxTokens: 400 });
+  const route = { model: "agent-t_1-0123456789", baseUrl: "http://p1/v1", pod: "p1" };
+  const A = R.agents[0] as unknown as Record<string, any>;
+  A.route = { lifeId: "t:1", route: () => route, wait: async () => route, held: () => {} };
+  await until(R, () => R.calls.length >= 2);
+  assert.equal(R.thinkCalls.length, 1);
+  assert.deepEqual(R.thinkCalls[0].opts.route, route, "the thinking call carries the life's route: its agent model name and pod");
+  assert.equal(R.thinkCalls[0].opts.model, undefined, "no other model name");
+  assert.deepEqual(R.thinkCalls[0].opts.extra, { chat_template_kwargs: { enable_thinking: true }, thinking_token_budget: 1800 }, "the thinking call thinks");
+  for (const c of R.calls) {
+    assert.deepEqual(c.opts.route, route, "ordinary turns on the same route");
+    assert.deepEqual(c.opts.extra?.chat_template_kwargs, { enable_thinking: false }, "ordinary turns without thinking");
+  }
+});

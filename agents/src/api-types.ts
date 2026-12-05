@@ -495,6 +495,19 @@ export interface LifeAdapter {
   heldTurns: number;
   /** control arm with CONTROL_ADAPTER: the fixed adapter `model` names (served name, manifest key, source B sha256, baked scale) */
   controlAdapter?: { name: string; source: string; bSha256: string; scale: number };
+  /**
+   * which route the life's calls took: "mixer" (its own adapter, registered with its pod's mixer), "base-zero-genome" (an
+   * exactly all-zero genome: the base model, the mixer not asked), "control" (the control arm). Absent in older records
+   */
+  routeKind?: "mixer" | "base-zero-genome" | "control";
+  /** mixed arm: the weights the mixer applies to each pole's B (from its reply; {} for a zero genome) */
+  weights?: Record<string, number>;
+  /** mixed arm: the scaling spec that produced `weights` and what it did (null: no spec, or a zero genome) */
+  scaling?: { version: string; sha256: string; capBound: boolean; scale: number; totalCost: number; totalCostApplied: number; clipped: string[] } | null;
+  /** mixed arm: the pole set, the A0 sha256 and the B sha256 of each pole used, as the mixer reported them */
+  identity?: { set: string; a0Sha256: string | null; bSha256: Record<string, string> };
+  /** registrations made again after the pod lost one (a 404 on a call, or missing after a pause) */
+  reregistrations?: number;
 }
 
 /**

@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { genomeParamsFromEnv } from "./traits.ts";
 import { parseControlAdapter, parsePods, parseStudyArm } from "./agent/pods.ts";
+import { parseMixedIdentity } from "./agent/mixed-identity.ts";
 import { parseTesterGoals } from "./agent/tester.ts";
 import { thinkCutProblems } from "./agent/thinkcut.ts";
 import { ordinaryThinkingProblems, thinkTurnProblems } from "./agent/thinkturn.ts";
@@ -399,10 +400,16 @@ export const config = {
   studyArm,
   /**
    * The control arm's fixed adapter (agent/pods.ts parseControlAdapter; CONTROL_ADAPTER* in shared.env, checked in both
-   * arms): control lives request this model name instead of LLM_MODEL. null outside the control arm (the mixed arm gets
-   * its concision adapter from the mixer's base adapters), so the mixed world records none
+   * arms): control lives request this model name instead of LLM_MODEL. null outside the control arm, so the mixed world
+   * records none (the mixed arm has no concision adapter; its launch probe refuses base adapters on the mixer)
    */
   controlAdapter: ((c) => (studyArm === "control" ? c : null))(parseControlAdapter(env)),
+  /**
+   * The mixed arm's pinned adapter identity (agent/mixed-identity.ts; MIXER_SET, MIXED_POLES_B_SHA256, MIXED_A0_SHA256,
+   * MIXED_SCALING_VERSION, MIXED_SCALING_SHA256 in shared.env, parsed in both arms so a malformed pin stops either
+   * start): the launch probe, every registration and every resume check the pods against it. null outside the mixed arm
+   */
+  mixedIdentity: ((m) => (studyArm === "mixed" ? m : null))(parseMixedIdentity(env)),
   /**
    * LLM_PODS: serving pods as JSON, [{"name": "p1", "llm": "<vLLM base url>/v1", "mixer": "<mixer url>"}, ...]; each life
    * is pinned to one for its whole life. Unset: one pod, LLM_BASE_URL with MIXER_URL (calls go out exactly as without pods)

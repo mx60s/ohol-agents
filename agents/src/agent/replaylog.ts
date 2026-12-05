@@ -138,6 +138,8 @@ export async function writeServing(dir: string, cfg: Config, env: NodeJS.Process
       reasoningStyle: cfg.llmReasoningStyle ?? null,
       // the control arm's fixed adapter (served name, manifest key, source B sha256, baked scale); null otherwise
       controlAdapter: cfg.studyArm === "control" ? cfg.controlAdapter ?? null : null,
+      // the mixed arm's pinned adapter identity (pole set, B and A0 sha256, scaling spec version and sha256); null otherwise
+      mixedIdentity: cfg.studyArm === "mixed" ? cfg.mixedIdentity ?? null : null,
       quantization,
       models,
     };

@@ -13,6 +13,8 @@ import { fileURLToPath } from "node:url";
 import { config, type Config } from "./config.ts";
 import { EventLog } from "./events.ts";
 import { Population } from "./population.ts";
+import { startFakeMixer } from "./tools/fake-mixer.ts";
+import { FAKE_PIN, PIN_ENV, SPEC_TEXT } from "./agent/mixed-fixture.ts";
 import type { GameData } from "./game/gameData.ts";
 
 const REPLY = '{"thought":"eat","action":{"type":"wait"}}';
@@ -36,7 +38,9 @@ async function fakeVllm() {
       if (req.url?.endsWith("/completions") && !req.url.endsWith("/chat/completions")) {
         const m = JSON.parse(b).model;
         const on = m !== "base" && adapterChanges;
-        return res.end(JSON.stringify({ choices: [{ text: on ? "Berries. Go." : "Okay, the user", logprobs: { token_logprobs: on ? [-0.5, -0.2] : [-0.1, -0.3] } }] }));
+        // each adapter model its own text and log-probs (the mixed probe compares two genomes)
+        const k = [...String(m)].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) % 997, 7);
+        return res.end(JSON.stringify({ choices: [{ text: on ? `Berries. Go. ${k}` : "Okay, the user", logprobs: { token_logprobs: on ? [-0.5 - k / 2000, -0.2] : [-0.1, -0.3] } }] }));
       }
       if (req.url?.startsWith("/agents")) {
         mixer.push(`${req.method} ${req.url}`);
@@ -334,16 +338,35 @@ test("launch-checks.sh: with LLM_THINK_CUT=sentence refuses when the cut's secon
     const hard = await run("hard");
     assert.equal(hard.code, 0, "mode hard: no probe");
     assert.doesNotMatch(hard.err, /cut-probe/);
-    // the mixed arm: a probe agent is registered on the pod's mixer, both steps run on its adapter, then it is released
-    const n0 = p.bodies.length;
-    const mixed = await run("sentence", { CUT_ARM: "mixed", CUT_MIXER_SET: "cleaned", CUT_PODS: JSON.stringify([{ name: "x", llm: `${p.base}/v1`, mixer: p.base }]) });
-    assert.equal(mixed.code, 0, mixed.err);
-    const adapterCalls = p.bodies.slice(n0).filter((b) => /^agent-cut-probe-/.test(b.model));
-    assert.ok(adapterCalls.some((b) => b.stream) && adapterCalls.some((b) => b.continue_final_message), "both steps on the adapter model");
-    assert.ok(p.mixer.some((x) => x.startsWith("POST /agents")) && p.mixer.some((x) => x.startsWith("DELETE /agents/cut-probe-")), "registered and released");
-    const noMixer = await run("sentence", { CUT_ARM: "mixed" });
+    // the mixed arm: without a pinned identity it is refused; with one, the mixed probe checks the pod's mixer (identity
+    // and behaviour through the real path), then the cut probe registers a probe agent, runs both steps on its adapter,
+    // and releases it
+    const fm = await startFakeMixer({ scalingText: SPEC_TEXT, pin: FAKE_PIN });
+    try {
+      const mixedPods = JSON.stringify([{ name: "x", llm: `${p.base}/v1`, mixer: fm.url }]);
+      const unpinned = await run("sentence", { CUT_ARM: "mixed", CUT_MIXER_SET: "raw", CUT_PODS: mixedPods });
+      assert.equal(unpinned.code, 1, unpinned.err);
+      assert.match(unpinned.err, /STUDY_ARM=mixed without a pinned adapter identity/);
+      const n0 = p.bodies.length;
+      const mixed = await run("sentence", { CUT_ARM: "mixed", CUT_MIXER_SET: "raw", CUT_PODS: mixedPods, ...PIN_ENV });
+      assert.equal(mixed.code, 0, mixed.err);
+      assert.match(mixed.err, /\[mixed-probe\] x: found base adapters \{\}/, "what the pod reports is printed");
+      assert.match(mixed.err, /\[mixed-probe\] MIXED PROBE OK/);
+      const adapterCalls = p.bodies.slice(n0).filter((b) => /^agent-cut-probe-/.test(b.model));
+      assert.ok(adapterCalls.some((b) => b.stream) && adapterCalls.some((b) => b.continue_final_message), "both steps on the adapter model");
+      assert.ok(fm.calls.some((c) => c.method === "POST" && /^cut-probe-/.test(c.body?.id)) && fm.calls.some((c) => c.method === "DELETE" && /cut-probe-/.test(c.path)), "registered and released");
+      fm.setHealth({ identity: { worker: { ok: false, state: "VLLM_LORA_ENABLE_DUAL_STREAM is on in the worker", dual_stream: true, verified: {} } } });
+      const dual = await run("hard", { CUT_ARM: "mixed", CUT_MIXER_SET: "raw", CUT_PODS: mixedPods, ...PIN_ENV });
+      assert.equal(dual.code, 1, dual.err);
+      assert.match(dual.err, /DUAL_STREAM is on/);
+      assert.match(dual.err, /refusing to start the mixed arm/);
+      fm.setHealth({});
+    } finally {
+      await fm.close();
+    }
+    const noMixer = await run("sentence", { CUT_ARM: "mixed", ...PIN_ENV });
     assert.equal(noMixer.code, 1);
-    assert.match(noMixer.err, /mixed arm: no mixer/);
+    assert.match(noMixer.err, /no pod in LLM_PODS has a mixer/);
     // the control arm's fixed adapter: refused unless the pods serve exactly the pinned build, a local manifest agrees
     // (status final, or candidate when allowed), it changes the output and its year lines are text
     const bSha = "ab".repeat(32);

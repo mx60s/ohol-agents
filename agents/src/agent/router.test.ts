@@ -10,7 +10,9 @@ import path from "node:path";
 import { LifeStore } from "../lifestore.ts";
 import { FakeEvents } from "../test-helpers.ts";
 import { drawGenome, genomeParamsFromEnv, lifeSeed, poleCoefficients, simplexFounder, type GenomeParams } from "../traits.ts";
-import { LifeRouter, coefficientProblem, type RouterConfig } from "./router.ts";
+import { LifeRouter, coefficientProblem, isLostModelError, type RouterConfig } from "./router.ts";
+import { parseScalingSpec, scaleWeights } from "./scaling.ts";
+import { FAKE_PIN, PIN, SPEC_TEXT } from "./mixed-fixture.ts";
 import { parseControlAdapter, parsePods } from "./pods.ts";
 import { Llm, llmLogFields } from "./llm.ts";
 import type { Config } from "../config.ts";
@@ -529,4 +531,128 @@ test("registeredRoute (the thinking cut's recovery probe): a living life's adapt
   assert.equal(r.registeredRoute()?.model, "agent-c");
   entries.set("d", { lifeId: "d", route: null, closed: false });
   assert.equal(r.registeredRoute()?.model, "agent-c");
+});
+
+// --- the mixed arm with a pinned identity (MIXED_* in shared.env; mixed-identity.ts, scaling.ts)
+
+test("pinned identity: a registration is checked against the pod's /health and the spec; the life record carries weights, the cap, the spec and the hashes", async () => {
+  const s = setup();
+  const mixer = await startFakeMixer({ scalingText: SPEC_TEXT, pin: FAKE_PIN });
+  try {
+    s.lives.handle("run1", s.runDir, s.f.eve("a01", 10));
+    const r = s.router({ pods: parsePods(undefined, "http://llm/v1", mixer.url), mixerSet: "raw", mixedIdentity: PIN });
+    const route = await r.open("run1:10")!.wait(2000);
+    assert.ok(route && /^agent-/.test(route.model));
+    const life = s.lives.get("run1:10")!;
+    const coef = poleCoefficients(life.genome!.traits, life.genome!.p);
+    const want = scaleWeights(coef, parseScalingSpec(SPEC_TEXT));
+    const a = life.adapter!;
+    assert.equal(a.routeKind, "mixer");
+    assert.deepEqual(a.weights, want.weights);
+    assert.deepEqual(a.scaling, { version: PIN.scalingVersion, sha256: PIN.scalingSha256, capBound: want.cap_bound, scale: want.scale, totalCost: want.total_cost, totalCostApplied: want.total_cost_applied, clipped: [] });
+    assert.deepEqual(a.identity, { set: "raw", a0Sha256: PIN.a0Sha256, bSha256: Object.fromEntries(Object.keys(coef).map((p) => [p, PIN.poles[p]])) });
+    assert.ok(mixer.calls.some((c) => c.method === "GET" && c.path === "/health"), "the pod's identity was read before the POST");
+    r.stop();
+  } finally {
+    await mixer.close();
+    s.cleanup();
+  }
+});
+
+test("pinned identity: a pinned value that differs fails the life for good (alerted); a pod not ready is retried; weights off the spec are refused", async () => {
+  const s = setup();
+  const mixer = await startFakeMixer({ scalingText: SPEC_TEXT, pin: FAKE_PIN });
+  try {
+    const r = s.router({ pods: parsePods(undefined, "http://llm/v1", mixer.url), mixerSet: "raw", mixedIdentity: PIN });
+    mixer.setHealth({ base_adapters: { concise: 1 }, identity: { base_adapters: { concise: 1 } } });
+    s.lives.handle("run1", s.runDir, s.f.eve("a01", 10));
+    assert.equal(await r.open("run1:10")!.wait(500), null);
+    assert.equal(s.lives.get("run1:10")!.adapter!.status, "failed");
+    assert.ok(s.events.some((e) => /^ALERT: adapter for run1:10 FAILED permanently: .*base adapters must be none/.test(e)));
+    assert.ok(!mixer.calls.some((c) => c.method === "POST"), "never registered on a pod that is off");
+    // not ready (canary failing): held and retried, then registered once it passes
+    mixer.setHealth({ canary: { ok: false, state: "pending" }, ok: false });
+    s.lives.handle("run1", s.runDir, s.f.eve("a02", 11));
+    const h = r.open("run1:11")!;
+    assert.equal(await h.wait(150), null);
+    assert.equal(s.lives.get("run1:11")!.adapter!.status, "pending");
+    assert.match(s.lives.get("run1:11")!.adapter!.lastError!, /not ready: the mixer's canary is not passing/);
+    mixer.setHealth({});
+    assert.ok(await h.wait(2000));
+    // a mixer applying other weights than the pinned spec's rule: refused, the registration deleted again
+    mixer.setReplyPatch((x) => ({ ...x, weights: Object.fromEntries(Object.entries(x.weights ?? {}).map(([p, w]) => [p, Number(w) * 1.5])) }));
+    s.lives.handle("run1", s.runDir, s.f.eve("a03", 12));
+    assert.equal(await r.open("run1:12")!.wait(500), null);
+    assert.match(s.lives.get("run1:12")!.adapter!.lastError!, /registration refused: the applied weights differ from the scaling spec's/);
+    for (let i = 0; i < 20 && mixer.registry.has("run1:12"); i++) await new Promise((x) => setTimeout(x, 10));
+    assert.equal(mixer.registry.has("run1:12"), false);
+    r.stop();
+  } finally {
+    await mixer.close();
+    s.cleanup();
+  }
+});
+
+test("the zero rule: an exactly zero genome plays base without the mixer and says so; a tiny non-zero value goes through the mixer", async () => {
+  const s = setup(genomeParamsFromEnv({ TRAIT_FOUNDERS: "normal", TRAIT_FOUNDER_SD: "0", TRAIT_NOISE_SD: "0" }));
+  const mixer = await startFakeMixer({ scalingText: SPEC_TEXT, pin: FAKE_PIN });
+  try {
+    s.lives.handle("run1", s.runDir, s.f.eve("a01", 10));
+    const r = s.router({ pods: parsePods(undefined, "http://llm/v1", mixer.url), mixerSet: "raw", mixedIdentity: PIN });
+    assert.deepEqual(await r.open("run1:10")!.wait(1000), { model: "base-model", baseUrl: null, pod: null });
+    const a = s.lives.get("run1:10")!.adapter!;
+    assert.deepEqual([a.routeKind, a.status, a.weights, a.scaling], ["base-zero-genome", "base", {}, null]);
+    assert.equal(mixer.calls.length, 0);
+    // a tiny value (1e-9 on one trait): the mixer, never base
+    s.lives.handle("run1", s.runDir, s.f.eve("a02", 11));
+    s.lives.get("run1:11")!.genome!.p = [1e-9, 0, 0, 0, 0];
+    const route = await r.open("run1:11")!.wait(1000);
+    assert.ok(route && route.model !== "base-model");
+    assert.equal(s.lives.get("run1:11")!.adapter!.routeKind, "mixer");
+    assert.deepEqual(mixer.calls.find((c) => c.method === "POST")!.body.coefficients, { O_high: 1e-9 });
+    r.stop();
+  } finally {
+    await mixer.close();
+    s.cleanup();
+  }
+});
+
+test("a lost registration (a pod restarted without its registry): a 404 on the life's model, or reverify after a pause, registers it again before its next call", async () => {
+  const s = setup();
+  const mixer = await startFakeMixer({ scalingText: SPEC_TEXT, pin: FAKE_PIN });
+  try {
+    s.lives.handle("run1", s.runDir, s.f.eve("a01", 10));
+    s.lives.handle("run1", s.runDir, s.f.eve("a02", 11));
+    const r = s.router({ pods: parsePods(undefined, "http://llm/v1", mixer.url), mixerSet: "raw", mixedIdentity: PIN });
+    const h10 = r.open("run1:10")!, h11 = r.open("run1:11")!;
+    const m10 = (await h10.wait(2000))!.model, m11 = (await h11.wait(2000))!.model;
+    const posts = () => mixer.calls.filter((c) => c.method === "POST").length;
+    // nothing lost: reverify leaves both alone
+    assert.deepEqual((await r.reverify()).reregistered, []);
+    const p0 = posts();
+    // the pod forgets everyone; a call on run1:10's model answers 404
+    mixer.forget();
+    assert.equal(isLostModelError(Object.assign(new Error(`unknown agent model '${m10}' (not registered with the mixer)`), { status: 404 })), true);
+    h10.lost!("some-other-model");
+    assert.ok(h10.route(), "a 404 for another model name changes nothing");
+    h10.lost!(m10);
+    assert.equal(h10.route(), null, "held until registered again");
+    assert.equal((await h10.wait(2000))!.model, m10, "the same id and genome: the same model name");
+    assert.equal(posts(), p0 + 1);
+    assert.equal(s.lives.get("run1:10")!.adapter!.reregistrations, 1);
+    // after a pause: run1:11 is missing from GET /agents: registered again
+    const rv = await r.reverify();
+    assert.deepEqual([rv.checked, rv.reregistered], [2, ["run1:11"]]);
+    assert.equal((await h11.wait(2000))!.model, m11);
+    assert.ok(mixer.registry.has("run1:10") && mixer.registry.has("run1:11"));
+    assert.ok(s.written.some((w) => w.kind === "re-register" && w.lifeId === "run1:11"));
+    // a dead life is not registered again
+    r.close("run1:10", true);
+    h10.lost!(m10);
+    assert.equal(s.written.filter((w) => w.kind === "re-register" && w.lifeId === "run1:10").length, 1);
+    r.stop();
+  } finally {
+    await mixer.close();
+    s.cleanup();
+  }
 });

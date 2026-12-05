@@ -338,3 +338,32 @@ test("thinking turns: on in both arms with the same settings; a THINK_* in one a
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("the mixed arm's pinned identity: recorded only in the mixed world (allowed to differ), all ten poles, of MIXER_SET; missing or incomplete pins are caught", () => {
+  const d = diffArms(files.shared, files.mixed, files.control);
+  assert.ok(d.allowed.some((x) => x.path.startsWith("config.mixedIdentity")));
+  const m = (effective([files.shared, files.mixed]) as any).config;
+  assert.equal(m.mixerSet, "raw", "the study uses the raw adapters");
+  assert.equal(m.mixedIdentity.set, "raw");
+  assert.equal(Object.keys(m.mixedIdentity.poles).length, 10);
+  assert.match(m.mixedIdentity.a0Sha256, /^[0-9a-f]{64}$/);
+  assert.match(m.mixedIdentity.scalingSha256, /^[0-9a-f]{64}$/);
+  assert.ok(m.mixedIdentity.scalingVersion);
+  assert.equal((effective([files.shared, files.control]) as any).config.mixedIdentity, null, "the control world records none");
+  const dir = mkdtempSync(path.join(tmpdir(), "mixpin-"));
+  try {
+    const edit = (f: (l: string) => string | null) => {
+      const out = path.join(dir, `shared-${Math.random()}.env`);
+      writeFileSync(out, readFileSync(files.shared, "utf8").split("\n").map(f).filter((l): l is string => l != null).join("\n"));
+      return out;
+    };
+    const none = diffArms(edit((l) => (l.startsWith("MIXED_POLES_B_SHA256=") ? "MIXED_POLES_B_SHA256=" : l)), files.mixed, files.control);
+    assert.ok(none.inconsistent.some((x) => /mixed\.env: STUDY_ARM=mixed without a pinned adapter identity/.test(x)), JSON.stringify(none.inconsistent));
+    assert.ok(!none.inconsistent.some((x) => /control\.env/.test(x)), "the control arm doesn't need it");
+    const nine = diffArms(edit((l) => (l.startsWith("MIXED_POLES_B_SHA256=") ? l.replace(/,O_low:[0-9a-f]{64}/, "").replace(/,O_high:[0-9a-f]{64}/, "") : l)), files.mixed, files.control);
+    assert.ok(nine.inconsistent.some((x) => /MIXED_POLES_B_SHA256 pins 8 poles/.test(x)), JSON.stringify(nine.inconsistent));
+    assert.throws(() => effective([edit((l) => (l.startsWith("MIXED_A0_SHA256=") ? "MIXED_A0_SHA256=xyz" : l)), files.control]), /MIXED_A0_SHA256/, "a malformed pin stops either start");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

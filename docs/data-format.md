@@ -199,9 +199,11 @@ a config change such as recipe hints).
 
 Written once per run dir when it starts: `{writtenAt, pid, baseUrlHost (host
 only), model (LLM_MODEL as sent), llmModelName (the LLM_MODEL_NAME env, or
-null), modelName, reasoningStyle, controlAdapter, quantization, models}`.
+null), modelName, reasoningStyle, controlAdapter, mixedIdentity, quantization, models}`.
 `controlAdapter` is the control arm's fixed adapter `{name, source, bSha256,
-scale}` (null otherwise); `models[]` then lists it with `root` = the served
+scale}` (null otherwise); `mixedIdentity` is the mixed arm's pinned adapter
+identity `{set, poles: {pole: B sha256}, a0Sha256, scalingVersion, scalingSha256}`
+(null otherwise); `models[]` then lists it with `root` = the served
 directory (`.../<entry>_x<scale>_<bSha256>`). `quantization` is
 `LLM_QUANTIZATION` if set, else `"fp8"` when a model name/root says FP8, else
 null. `models` is the self-hosted endpoint's `/v1/models` as
@@ -298,19 +300,35 @@ One line per routing event of a life (`agents/src/agent/router.ts`),
 `{t, kind, lifeId, arm, ...}`:
 
 - `base`: the life uses the base model (`reason`: `control arm` or
-  `all-zero genome`), with `pod`, `model`. No mixer call. In the control arm
-  with `CONTROL_ADAPTER`, `model` is the adapter's served name (`concise`) and
-  `controlAdapter` is `{name, source, bSha256, scale}`.
-- `registered`: the mixer built the life's adapter: `pod`, `model` (the name
+  `all-zero genome`, then also `routeKind: "base-zero-genome"`), with `pod`,
+  `model`. No mixer call. The zero rule: only an exactly all-zero genome (no
+  pole coefficient at all) skips the mixer; any non-zero value, however small,
+  is registered. In the control arm with `CONTROL_ADAPTER`, `model` is the
+  adapter's served name (`concise`) and `controlAdapter` is `{name, source,
+  bSha256, scale}`.
+- `registered`: the mixer registered the life's adapter: `pod`, `model` (the name
   every call of this life uses), `coefficients` (exactly as sent), `set`,
-  `attempts`, `ms`, `response` (the mixer's answer).
+  `attempts`, `ms`, `response` (the mixer's answer: `weights`, `coefficients`,
+  `scaling` `{version, sha256, cap, cap_bound, scale, total_cost,
+  total_cost_applied, unscaled, clipped}`, `identity` `{set, a0_sha256,
+  b_sha256}`). With a pinned identity (`MIXED_*`) the pod's mixer `/health` was
+  checked against the pin first, and the reply's spec, hashes and weights (the
+  spec's rule computed in the harness) were checked before the life played.
 - `register-failed`: one failed attempt: `status` (HTTP; 0 = no answer),
   `transient`, `error`, `attempts`. Transient failures are retried with
   backoff (1 s doubling to `MIXER_RETRY_MAX_S`) for as long as the life lasts.
 - `rebuild`: a 409 (same id with another genome, or stale pole files): the
   registration was deleted and posted again.
-- `failed`: a permanent refusal (400 / 422, or a mixer answering the base
-  model for a non-zero genome): no more attempts; the life's turns stay held.
+- `failed`: a permanent refusal (400 / 422, a mixer answering the base model
+  for a non-zero genome, a pod whose pinned identity differs, or a reply whose
+  weights, spec or hashes are not the pinned ones; the registration is then
+  deleted again): no more attempts; the life's turns stay held.
+- `re-register`: the pod lost the life's registration (a call on its model
+  answered 404, or `reverify` after a pause did not find it under that model);
+  `reason`, the old `model`, `reregistrations`. Its calls are held until the
+  new `registered` line.
+- `reverify`: after a pause, before resuming (`lifeId` empty): `{checked,
+  reregistered[], problems[]}`.
 - `held`: a model call was held because the adapter was not ready
   (`heldTurns` so far).
 - `released` / `release-failed`: the registration was deleted (at death, or by
@@ -321,9 +339,21 @@ One line per routing event of a life (`agents/src/agent/router.ts`),
 
 The life record carries the summary as `LifeRecord.adapter`
 (`LifeAdapter`: `arm, coefficients, set, pod, model, status, registeredAt,
-releasedAt, attempts, lastError, heldTurns`, and `controlAdapter` in the
-control arm with a fixed adapter). For analysis, a life's model is
-`adapter.model`; its trait effect is `genome.e`; `adapter.heldTurns > 0` or a
+releasedAt, attempts, lastError, heldTurns`, `routeKind`, and `controlAdapter` in the
+control arm with a fixed adapter). `routeKind` says which route the life's
+calls took: `"mixer"` (its own adapter), `"base-zero-genome"` (an exactly zero
+genome: the base model, the mixer not asked) or `"control"`. In the mixed arm
+it also has `weights` (`{pole: weight}` the mixer applies to each pole's B;
+`{}` for a zero genome), `scaling` (`{version, sha256, capBound, scale,
+totalCost, totalCostApplied, clipped}`: the scaling spec that produced the
+weights, whether the cost-weighted total cap bound, the factor every weight
+was multiplied by, the totals before and after; null for a zero genome),
+`identity` (`{set, a0Sha256, bSha256: {pole: sha256}}` for the poles used) and
+`reregistrations`. The genome itself is `LifeRecord.genome` (`p` is the
+expressed value per trait; the coefficients are `|p|` on the high pole for
+`p > 0`, the low pole for `p < 0`). For analysis, a life's model is
+`adapter.model`; its trait effect is `genome.e`; the strength it actually got
+is `adapter.weights`; `adapter.heldTurns > 0` or a
 late `registeredAt` means it played fewer turns early in life. Note: `status`
 is `"base"` for every control life, also with `CONTROL_ADAPTER`, where the life
 did run on the fixed adapter; read `adapter.model` and `adapter.controlAdapter`,
@@ -373,6 +403,14 @@ kind, controlAdapter, detail}`, an alert, and the run stays paused;
 `POST /api/resume` checks again (`{t, event: "served-recheck", kind}`). The
 recovery probes of both kinds call the adapter's name.
 
+Mixed arm with a pinned identity (`MIXED_*`; both kinds of pause): the same
+records with `mixedIdentity` in place of `controlAdapter`. The check reads every
+pod's mixer `/health` against the pin (pole set and poles, the manifest's and
+the vLLM worker's B and A0 hashes, the scaling spec's version and hash, no base
+adapters, dense mode, canary passing, dual stream off), then `reverify`
+re-registers open lives the pod no longer lists; only then `served-ok` and
+`resumed`.
+
 The rule for lives: during a cut pause the turn clock holds and nobody plays, so
 the pause itself loses no turns; turns were lost only in the failing stretch
 before it (each failed cut call is a missed turn). Lives alive in
@@ -421,6 +459,13 @@ server reused a player id.
   - `pause` / `resume`: the owner paused or resumed the run (pause.flag;
     written by the agents service) `{runId, by: "owner", reason, alive?,
     pausedAt?}`.
+  - `resume-served-ok` / `resume-refused` / `resume-recheck`: with a pinned
+    adapter build (the control arm's `CONTROL_ADAPTER`, or the mixed arm's
+    `MIXED_*`), lifting the owner pause first checks the pods like an outage's
+    resume: `resume-served-ok` `{by: "owner", controlAdapter | mixedIdentity}`
+    then `resume`; or `resume-refused` `{by, detail, controlAdapter |
+    mixedIdentity}`, an alert, and the run stays paused until `POST
+    /api/resume` (`resume-recheck`) checks again.
   - `owner-action`: what the owner did about an alert, recorded by hand
     (`npm run monitor -- note --alert <id> --action "..."`) `{alertId, action,
     by: "owner"}`.

@@ -24,6 +24,7 @@ import { FileClockPort, TurnCoordinator, type ClockPort } from "./turnclock.ts";
 import { LiveTesterGoals, taskFor } from "./agent/tester.ts";
 import { LifeRouter, type LifeRoute } from "./agent/router.ts";
 import { servedIdentityProblem } from "./agent/served-adapter.ts";
+import { mixedServedProblem } from "./agent/mixed-identity.ts";
 import { ThinkGate } from "./agent/thinkturn.ts";
 
 /** positions.jsonl without the turn clock: one snapshot this often */
@@ -99,7 +100,7 @@ export interface OutagePause {
   probes?: number;
   nextProbeAt?: number;
   gaveUp?: boolean;
-  /** control arm with CONTROL_ADAPTER: the pods were seen to serve the pinned build again (resuming is allowed) */
+  /** control arm with CONTROL_ADAPTER, or the mixed arm with a pinned identity: the pods were seen to serve the pinned build again (resuming is allowed) */
   servedOk?: boolean;
   /** ... or they serve another build (or it couldn't be read): the run stays paused; POST /api/resume checks again */
   servedRefused?: string;
@@ -109,6 +110,10 @@ export interface OutagePause {
 export interface OwnerPause {
   pausedAt: number;
   reason: string;
+  /** the flag is gone but the pods' identity is being checked (resumeIdentity), or was confirmed, or differs */
+  checking?: boolean;
+  servedOk?: boolean;
+  servedRefused?: string;
 }
 
 /** the owner's pause switch: while this file exists the run is paused (docs/monitor.md) */
@@ -256,7 +261,8 @@ export class Population implements SpeechSink {
     this.router = lives
       ? new LifeRouter(
         {
-          studyArm: cfg.studyArm ?? null, llmModel: cfg.llmModel, controlAdapter: fixed, pods: cfg.pods ?? { pods: [{ name: "default", llm: cfg.llmBaseUrl, mixer: null }], explicit: false },
+          studyArm: cfg.studyArm ?? null, llmModel: cfg.llmModel, controlAdapter: fixed, mixedIdentity: cfg.studyArm === "mixed" ? cfg.mixedIdentity ?? null : null,
+          pods: cfg.pods ?? { pods: [{ name: "default", llm: cfg.llmBaseUrl, mixer: null }], explicit: false },
           mixerApiKey: cfg.mixerApiKey ?? "", mixerSet: cfg.mixerSet ?? "cleaned", mixerTimeoutMs: cfg.mixerTimeoutMs ?? 120_000,
           mixerRetryMaxMs: cfg.mixerRetryMaxMs ?? 60_000, motherWaitMs: cfg.motherWaitMs ?? 30_000,
         },
@@ -329,6 +335,7 @@ export class Population implements SpeechSink {
         studyArm: c.studyArm ?? null, genome: c.genome ?? null, traitSource: c.traitSource,
         pods: c.pods ? c.pods.pods.map((p) => ({ name: p.name, mixer: !!p.mixer })) : null, mixerSet: c.studyArm === "mixed" ? c.mixerSet : null,
         controlAdapter: c.studyArm === "control" ? c.controlAdapter ?? null : null,
+        mixedIdentity: c.studyArm === "mixed" ? c.mixedIdentity ?? null : null,
       },
     });
     // a pause.flag left in place across a restart holds the first logins too
@@ -645,6 +652,29 @@ export class Population implements SpeechSink {
       this.intervention({ kind: "pause", by: "owner", reason: this.ownerPause.reason, alive: this.agents.filter((a) => a.status === "alive").length });
     } else if (!on && this.ownerPause) {
       const p = this.ownerPause;
+      // the same identity check as after an outage (control adapter build, or the mixed arm's pinned adapters): a pod
+      // restarted with other files during the pause must not take over the run
+      const check = this.resumeIdentity();
+      if (check && !p.servedOk) {
+        if (p.checking || p.servedRefused) return;
+        p.checking = true;
+        void check.run()
+          .then((problem) => {
+            if (this.ownerPause !== p) return;
+            if (!problem) {
+              p.servedOk = true;
+              this.intervention({ kind: "resume-served-ok", by: "owner", ...check.record });
+              return this.checkOwnerPause();
+            }
+            p.servedRefused = problem;
+            this.intervention({ kind: "resume-refused", by: "owner", detail: problem, ...check.record });
+            this.log.emitEvent("system", { text: `not resuming after the owner pause: the pods don't serve the run's ${check.label} (${problem}); the run stays paused until POST /api/resume`, data: { pauseKind: "owner", servedRefused: true } });
+            this.cutAlert(`still paused: the served ${check.label} differ from the run's`, `The owner pause was lifted, but ${problem}. The run was started with ${check.describe}; it stays paused. Restore that build on the pods, then POST /api/resume.`, { ...check.record, detail: problem });
+          })
+          .catch((e) => (p.servedRefused = `identity check failed: ${(e as Error)?.message ?? e}`))
+          .finally(() => (p.checking = false));
+        return;
+      }
       this.ownerPause = null;
       this.log.emitEvent("system", { text: `resumed: owner pause lifted after ${Math.round((now - p.pausedAt) / 1000)}s; agents logging back in`, data: { pauseKind: "owner" } });
       this.intervention({ kind: "resume", by: "owner", pausedAt: p.pausedAt, reason: p.reason });
@@ -739,6 +769,10 @@ export class Population implements SpeechSink {
 
   /** POST /api/resume during a cut pause whose probes gave up: probe again now */
   private rearmCutProbe() {
+    if (this.ownerPause?.servedRefused) {
+      this.ownerPause.servedRefused = undefined;
+      this.intervention({ kind: "resume-recheck", by: "owner" });
+    }
     if (this.outage?.servedRefused) {
       this.outage.servedRefused = undefined;
       this.log.write("outages.jsonl", { t: Date.now(), event: "served-recheck", kind: this.outage.kind ?? "provider" });
@@ -767,29 +801,63 @@ export class Population implements SpeechSink {
   }
 
   /**
-   * The pause's cause is gone: resume, but in the control arm with CONTROL_ADAPTER only once every pod is seen to serve
-   * the run's pinned adapter build again (GET /v1/models, agent/served-adapter.ts). A pod restarted with another build,
-   * or one whose build can't be read, keeps the run paused with an alert; POST /api/resume checks again.
+   * What must be confirmed on the pods before a paused run resumes, or null (nothing pinned): the control arm's
+   * CONTROL_ADAPTER build (GET /v1/models, agent/served-adapter.ts), or the mixed arm's pinned identity (every pod's mixer
+   * /health against MIXED_*, agent/mixed-identity.ts; then LifeRouter.reverify: open lives the pod no longer lists are
+   * registered again before their next call).
+   */
+  private resumeIdentity(): { label: string; describe: string; record: Record<string, unknown>; run: () => Promise<string | null> } | null {
+    const fixed = this.fixedAdapter();
+    if (fixed) {
+      const bases = [...new Set([this.cfg.llmBaseUrl, ...(this.cfg.pods?.pods ?? []).map((p) => p.llm)])];
+      return {
+        label: "control adapter", describe: `${fixed.name} = ${fixed.source}, B ${fixed.bSha256}, scale ${fixed.scale}`, record: { controlAdapter: fixed },
+        run: () => servedIdentityProblem(bases, this.cfg.llmApiKey, fixed, this.cfg.llmModel),
+      };
+    }
+    const pin = this.cfg.studyArm === "mixed" ? this.cfg.mixedIdentity ?? null : null;
+    if (pin) {
+      const pods = this.cfg.pods?.pods ?? [];
+      return {
+        label: "mixed adapters", describe: `pole set ${pin.set}, A0 ${pin.a0Sha256}, B ${JSON.stringify(pin.poles)}, scaling spec ${pin.scalingVersion} (${pin.scalingSha256})`, record: { mixedIdentity: pin },
+        run: async () => {
+          const problem = await mixedServedProblem(pods, pin);
+          if (problem) return problem;
+          const r = await this.router?.reverify();
+          if (r?.problems.length) return `registrations could not be checked: ${r.problems.join("; ")}`;
+          return null;
+        },
+      };
+    }
+    return null;
+  }
+
+  /**
+   * The pause's cause is gone: resume, but in the control arm with CONTROL_ADAPTER, or the mixed arm with a pinned
+   * identity, only once every pod is seen to serve the run's pinned build again (resumeIdentity). A pod restarted with
+   * another build, or one whose build can't be read, keeps the run paused with an alert; POST /api/resume checks again.
    */
   private resumeIfServed(now: number) {
     const o = this.outage!;
-    const fixed = this.fixedAdapter();
-    if (!fixed || o.servedOk) return this.endOutage(now);
+    const check = this.resumeIdentity();
+    if (!check || o.servedOk) return this.endOutage(now);
     if (o.servedRefused || this.probing) return;
     this.probing = true;
-    const bases = [...new Set([this.cfg.llmBaseUrl, ...(this.cfg.pods?.pods ?? []).map((p) => p.llm)])];
-    void servedIdentityProblem(bases, this.cfg.llmApiKey, fixed, this.cfg.llmModel)
+    void check.run()
       .then((problem) => {
         if (this.outage !== o) return;
         if (!problem) {
           o.servedOk = true;
-          this.log.write("outages.jsonl", { t: Date.now(), event: "served-ok", kind: o.kind ?? "provider", controlAdapter: fixed });
+          this.log.write("outages.jsonl", { t: Date.now(), event: "served-ok", kind: o.kind ?? "provider", ...check.record });
           return;
         }
         o.servedRefused = problem;
-        this.log.write("outages.jsonl", { t: Date.now(), event: "served-refused", kind: o.kind ?? "provider", controlAdapter: fixed, detail: problem });
-        this.log.emitEvent("system", { text: `not resuming: the pods don't serve the run's control adapter (${problem}); the run stays paused until POST /api/resume`, data: { pauseKind: o.kind ?? "provider", servedRefused: true } });
-        this.cutAlert("still paused: the served control adapter differs from the run's", `The pause's cause is gone, but ${problem}. The run was started with ${fixed.name} = ${fixed.source}, B ${fixed.bSha256}, scale ${fixed.scale}; it stays paused. Restore that build on the pods, then POST /api/resume.`, { controlAdapter: fixed, detail: problem });
+        this.log.write("outages.jsonl", { t: Date.now(), event: "served-refused", kind: o.kind ?? "provider", ...check.record, detail: problem });
+        this.log.emitEvent("system", { text: `not resuming: the pods don't serve the run's ${check.label} (${problem}); the run stays paused until POST /api/resume`, data: { pauseKind: o.kind ?? "provider", servedRefused: true } });
+        this.cutAlert(`still paused: the served ${check.label === "control adapter" ? "control adapter differs" : `${check.label} differ`} from the run's`, `The pause's cause is gone, but ${problem}. The run was started with ${check.describe}; it stays paused. Restore that build on the pods, then POST /api/resume.`, { ...check.record, detail: problem });
+      })
+      .catch((e) => {
+        if (this.outage === o) o.servedRefused = `identity check failed: ${(e as Error)?.message ?? e}`;
       })
       .finally(() => (this.probing = false));
   }

@@ -106,10 +106,11 @@ as the study's choice, that was the earlier design.
   held lines included (`controlAdapter`), `serving.json`, the run-start event and settings.json; the mixed world
   records none (`config.controlAdapter` is null there, and study-diff allows that difference). The cut probe then runs
   its decisions on `concise` (and, when a model's thoughts all end before its limit, up to two more rounds at half the
-  limit each). The mixed arm gets the concision adapter from the mixer's base adapters (serving side; see "Mixed arm
-  and the concision adapter" below).
+  limit each). The mixed arm has no concision adapter: its launch probe refuses a mixer with base adapters (see "Mixed
+  arm adapter identity" below).
 - **Genomes**: the study preset (`TRAIT_MODEL=study`, every parameter spelled out) with one `TRAIT_SEED` for both
-  worlds. The control world draws genomes too and never applies them (a placebo genome per life).
+  worlds. The control world draws genomes too and never applies them (a placebo genome per life). The mixed world
+  asks its mixers for the `raw` pole set (`MIXER_SET`), pinned below.
 - **Run shape**: `AGENT_COUNT=36` slots (the population target, about 30-40 alive), `INITIAL_EVES=6` founders placed
   together (`mtsEveScatterStartCount=6`), `NO_NEW_EVES=1`, no world regeneration (`REGEN_ON_EXTINCTION=0`: a civ's
   run ends when it dies out), no spend halts, the early birth cap 3 in generations 1-5, a mother's birth
@@ -152,12 +153,70 @@ as the study's choice, that was the earlier design.
 To fill in before a start: the pod ids in `mixed.env` / `control.env` (`LLM_PODS`, `LLM_BASE_URL`), and the key
 file on the machine (`~/.config/ohol/serving_api_key`).
 
-Mixed arm and the concision adapter (not yet wired): the harness routes an all-zero genome to `LLM_MODEL` (`base`)
-without asking the mixer, so such a life would play without the concision adapter; the mixer gives zero genomes a
-shared `shared-...` model only when it is asked. The mixer and the dense config look a base adapter up in the pole set
-(`<set>/<name>`), while the concision adapter is published under its own kind (`concise/<entry>`), so the pod needs it
-under the set's directory and a manifest entry there with `calibration_multiplier` and `B_sha256` (or a mixer change). Until then the
-two arms differ in more than the personality adapters for zero-genome lives.
+## Mixed arm adapter identity
+
+The mixed arm plays only on a pinned adapter build, the counterpart of the control arm's `CONTROL_ADAPTER*`
+(`agents/src/agent/mixed-identity.ts`). In `shared.env`, read only with `STUDY_ARM=mixed` (parsed in both arms, so a
+malformed value stops either start; recorded as `config.mixedIdentity`, null in the control world, which study-diff
+allows):
+
+| setting | what |
+| --- | --- |
+| `MIXER_SET` | the pole set the mixer serves: `raw` |
+| `MIXED_POLES_B_SHA256` | `<pole>:<sha256 of its published B.safetensors>` for all ten poles (manifest `raw/<pole>` `B_sha256`) |
+| `MIXED_A0_SHA256` | sha256 of the shared `A0.safetensors` (manifest `A0_sha256_file`) |
+| `MIXED_SCALING_VERSION`, `MIXED_SCALING_SHA256` | the scaling spec that turns a genome into weights (`~/ohol-traits/adapters/scaling.json`, referenced by the manifest) |
+
+study-diff reports a mixed arm without a pin, or with other than two poles per trait. To change the adapters or the
+scaling (the final per-pole numbers replace the provisional spec), change these lines together and start a new run.
+
+**The scaling.** The mixer turns a life's coefficients (`|p|` per trait on the high or low pole) into weights with the
+spec's rule (`~/ohol-traits/serving/lora_mix/scaling.py`): per pole `min(clip, multiplier x c^exponent)`, then, when
+the cost-weighted total exceeds the spec's cap, every weight scaled down by the same factor. The harness has a
+line-for-line port (`agents/src/agent/scaling.ts`, tested against vectors written by the Python implementation) and
+uses it only to check the mixer.
+
+**At launch** `launch-checks.sh` runs `agents/src/tools/mixed-probe.ts` against every pod in `LLM_PODS` and refuses
+the start when any check fails; it prints what each pod reports.
+1. The run a start would resume recorded another identity (or none) in its `settings.json`.
+2. Identity, from each pod's mixer `GET /health` (open; `~/ohol-traits/serving/SERVING.md` "Identity"): vLLM up; the
+   mixer's canary passing (a fixed agent differs from base, so weights reach the model); mode `dense`; no base
+   adapters; the pinned set with exactly the ten pinned poles; the manifest on the pod and the vLLM worker's own record
+   of the files it verified and attached both give the pinned B and A0 hashes; the worker alive and written for this
+   config; `VLLM_LORA_ENABLE_DUAL_STREAM` off; the pole files unchanged since the server started; the scaling spec's
+   version and sha256 (recomputed from its text) the pinned ones.
+3. Behaviour through the real request path (probe agents registered with the pod's mixer, then `/v1/completions` by
+   their model names; the `adapter-probe.ts` method: greedy, 16 tokens, the sampled tokens' log-probs, seed 0):
+   - a. a zero genome gets model `base` from the mixer, and its completion is within noise of base (same text, or mean
+     |d log-prob| at most max(0.05, 3 x the noise between two base runs));
+   - b. one strong pole (`E_high` at 1.0) differs from base: different text while the two base runs agree, or mean
+     |d log-prob| above 0.05 and above 3 x the base noise;
+   - c. two genomes (G1 `O_high 0.4, E_high 0.5, A_low 0.3`; G2 the opposite poles) differ from each other: different
+     text while two G1 runs agree, or mean |d log-prob| above 0.05 and above 3 x the larger of the base noise and the
+     G1 repeat noise;
+   - d. every probe genome's weights in the mixer's reply equal the spec's rule computed locally (relative 1e-12), with
+     the pinned spec version and hash and the pinned A0 and B hashes;
+   - e. an over-cap genome (all five traits at +1) comes back scaled: `cap_bound`, scale below 1, the cost-weighted total
+     equal to the cap (1e-9), every weight below its unscaled value.
+   The probe agents are deleted at the end. On FP8, any change to the weights moves log-probs by about 0.1 (the
+   serving README), so these checks show that adapters act and differ, not that a weight is exact; d covers exactness
+   of the numbers sent, the serving tests the arithmetic.
+
+**During the run.** Every registration first checks the pod's `/health` against the pin (a pinned value that differs
+fails the life for good, alerted; a pod not ready, such as a failing canary, is retried while the life's turns are
+held), then checks the reply's spec, hashes and weights; the life record keeps the weights, the cap's scale factor,
+the spec's version and hash and its poles' B hashes (docs/data-format.md "adapters.jsonl"). A paused run (provider
+outage, cut pause, or the owner's pause) resumes only once every pod reports the pinned identity again, and after
+`reverify` has registered again any open life the pod no longer lists; otherwise it stays paused with an alert and
+`POST /api/resume` checks again. A call that gets 404 for a life's model (the pod lost its registry, e.g. a pod
+restart with the agent directory on container disk) makes the router register that life again; its next calls are
+held until then.
+
+**The zero rule.** Only an exactly all-zero genome (every trait value 0) plays the base model without asking the
+mixer; any non-zero value, however small, goes through the mixer. With no base adapters (checked at launch and on
+every resume) the mixer would answer `base` for a zero genome too, so both routes are the same model. The life record
+says which route it took (`adapter.routeKind`: `mixer` or `base-zero-genome`). Under the study's genome model an exact
+zero does not occur in practice.
 
 ## Thinking turns
 
@@ -258,10 +317,11 @@ Before every start (run-world.sh passes the world's env files to launch-checks.s
 - **A permanent adapter failure** (400/422 from the mixer, the mixer answering the base model, or a pole set that
   changed during the run) holds that life for good: it will starve. It is alerted at once (`ALERT: adapter for
   ... FAILED permanently` as a system event and on stderr) and listed in `/api/state` `study.failed`.
-- **The pole set is frozen for a run.** The mixer's pole-file signature is recorded at the run's first
-  registration (`LOG_DIR/research/pole-sets-<runId>.json`, `pole-set-recorded` in adapters.jsonl) and checked
-  before every registration and 409 rebuild; a different signature fails the registration instead of building
-  from other pole files.
+- **The pole set is frozen for a run.** With the pinned identity (the study), every registration and 409 rebuild
+  checks the pod's reported hashes and scaling spec against the pin (above); a pinned value that differs fails the
+  registration instead of building from other pole files. Without a pin, the mixer's pole-file signature (file size
+  and mtime) is recorded at the run's first registration (`LOG_DIR/research/pole-sets-<runId>.json`,
+  `pole-set-recorded` in adapters.jsonl) and a different signature fails the registration.
 - **Genomes are never drawn silently.** A child of a mother whose record has no genotype is held (no genome, so
   in the mixed arm no adapter) for `TRAIT_MOTHER_WAIT_S`, then drawn as kind `no-mother` with `fallback` saying
   why, announced (`GENOME: ...`). A check at the start, after each founder's birth and every 5 minutes announces
