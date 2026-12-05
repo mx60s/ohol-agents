@@ -237,7 +237,11 @@ export function diffRuns(fileA: string, fileB: string): StudyDiff & { notes: str
   const pick = (r: any) => {
     const env: Record<string, string> = {};
     for (const [k, v] of Object.entries(r.env ?? {})) if (!RUN_ENV_ALLOWED.has(k) && !/^npm_/.test(k)) env[k] = v as string;
-    return { effective: r.effective, env, commit: r.commit, serverBinarySha256: r.serverBinarySha256, serverPatches: r.serverPatches ?? null };
+    // the game server is compared by what it was built from (patches and pinned source commits): the two worlds' binaries
+    // are built in different places (a laptop, the Fly image), so their digests differ even from the same sources; they
+    // are listed in the notes
+    const sp = r.serverPatches ?? null;
+    return { effective: r.effective, env, commit: r.commit, serverPatches: sp ? { patches: sp.patches, sources: sp.sources ?? null, digest: sp.digest } : null };
   };
   const a = flatten(pick(A)), b = flatten(pick(B));
   const keys = [...new Set([...Object.keys(a), ...Object.keys(b)])].sort();
@@ -248,7 +252,8 @@ export function diffRuns(fileA: string, fileB: string): StudyDiff & { notes: str
   }
   for (const [label, r] of [["A", A], ["B", B]] as const) {
     if (!r.commit) res.unexpected.push({ path: "commit", a: A.commit, b: B.commit });
-    if (!r.serverBinarySha256) res.notes.push(`${label}: no server binary digest recorded`);
+    res.notes.push(`${label}: server binary ${r.serverBinarySha256 ?? "(no digest recorded)"}; sources ${JSON.stringify(r.serverPatches?.sources ?? null)}`);
+    if (r.serverPatches && !Object.keys(r.serverPatches.sources ?? {}).length) res.unexpected.push({ path: `${label}.serverPatches.sources`, a: "(none recorded: built before the source pins)", b: "server/sources.env" });
     if (r.serverPatchesMatch === false) res.unexpected.push({ path: `${label}.serverPatches`, a: r.serverPatches?.digest, b: r.env?.STUDY_PATCHES_SHA256 });
     res.inconsistent.push(...consistency(r.effective).map((x) => `${label}: ${x}`));
     res.notes.push(`${label}: pods ${JSON.stringify((r.pods ?? []).map((p: any) => ({ name: p.name, models: p.models?.body?.data?.map((m: any) => m.id) ?? p.models, poleSets: p.mixerHealth?.body?.pole_sets ? Object.fromEntries(Object.entries(p.mixerHealth.body.pole_sets).map(([k, v]: [string, any]) => [k, v?.signature])) : null })))}; launch flags: ${r.podLaunchFlags ?? "(not recorded: set POD_LAUNCH_FLAGS)"}`);

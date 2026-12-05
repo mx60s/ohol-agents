@@ -11,12 +11,13 @@ BUILD="${1:-$HERE/../.ohol-build}"
 mkdir -p "$BUILD"
 BUILD="$(cd "$BUILD" && pwd)"
 
-# Pinned upstream refs. Same combo the official install script picks:
-# code from the OneLife_liveServer tag, latest tagged minorGems and data.
-ONELIFE_REF="${ONELIFE_REF:-OneLife_liveServer}"
-MINORGEMS_REF="${MINORGEMS_REF:-OneLife_v438}"
-DATA_REF="${DATA_REF:-OneLife_v437}"
-SERVER_CODE_VERSION="${SERVER_CODE_VERSION:-438}"
+# Pinned upstream sources, by commit, in one file both builds read (server/sources.env; a moving branch or tag would
+# let two builds of "the same" server differ)
+# shellcheck source=sources.env
+. "$HERE/sources.env"
+for v in ONELIFE_COMMIT MINORGEMS_COMMIT DATA_COMMIT; do
+  [[ "${!v}" =~ ^[0-9a-f]{40}$ ]] || { echo "server/sources.env: $v must be a 40-hex commit (got '${!v}')" >&2; exit 1; }
+done
 
 case "$(uname -s)" in
   Darwin) PLATFORM=2 ;;
@@ -26,23 +27,27 @@ JOBS="$( (nproc || sysctl -n hw.ncpu) 2>/dev/null || echo 4)"
 
 cd "$BUILD"
 
-fetch() { # name ref [sparse dirs...]
-  local name="$1" ref="$2"; shift 2
+fetch() { # name commit [sparse dirs...]: the checkout ends at exactly that commit (an existing one is moved to it)
+  local name="$1" commit="$2"; shift 2
   if [ ! -d "$name/.git" ]; then
+    git init -q "$name"
+    git -C "$name" remote add origin "https://github.com/jasonrohrer/$name.git"
     if [ "$#" -gt 0 ]; then
-      git clone -q --depth 1 --branch "$ref" --filter=blob:none --sparse \
-        "https://github.com/jasonrohrer/$name.git" "$name"
+      git -C "$name" config core.sparseCheckout true
       git -C "$name" sparse-checkout set "$@"
-    else
-      git clone -q --depth 1 --branch "$ref" "https://github.com/jasonrohrer/$name.git" "$name"
     fi
   fi
+  if [ "$(git -C "$name" rev-parse HEAD 2>/dev/null)" != "$commit" ]; then
+    git -C "$name" fetch -q --depth 1 ${1:+--filter=blob:none} origin "$commit"
+    git -C "$name" checkout -q --force "$commit"
+  fi
+  [ "$(git -C "$name" rev-parse HEAD)" = "$commit" ] || { echo "$name is not at the pinned $commit" >&2; exit 1; }
 }
 
 echo "== fetching sources"
-fetch minorGems "$MINORGEMS_REF"
-fetch OneLife "$ONELIFE_REF"
-fetch OneLifeData7 "$DATA_REF" objects transitions categories tutorialMaps contentSettings
+fetch minorGems "$MINORGEMS_COMMIT"
+fetch OneLife "$ONELIFE_COMMIT"
+fetch OneLifeData7 "$DATA_COMMIT" objects transitions categories tutorialMaps contentSettings
 
 echo "== applying patches"
 git -C OneLife checkout -q -- .
@@ -54,14 +59,18 @@ for p in "$HERE"/patches/*.patch; do
 done
 
 # the patches this binary is built with, for the study launch check (deploy/study/run-world.sh): one line per
-# patch (sha256, name), a digest of them all, and the sha256 of the binary built from them ("binary <sha>");
+# patch (sha256, name), one per source repository ("source <repo> <commit>"), a digest of them all, and the sha256 of the binary built from them ("binary <sha>");
 # run.sh links it into the run dir with the binary. The list is removed before the build and written only after
 # a successful one, so a failed build can't leave an old binary beside a new list (launch-checks.sh also checks
 # the binary's digest against the list).
 LIST="$BUILD/OneLife/server/mtsPatches.txt"
 rm -f "$LIST"
 filesha() { (sha256sum "$1" 2>/dev/null || shasum -a 256 "$1") | cut -d' ' -f1; }
-( cd "$HERE/patches" && for p in *.patch; do printf '%s  %s\n' "$(filesha "$p")" "$p"; done ) > "$BUILD/mtsPatches.pending"
+{
+  ( cd "$HERE/patches" && for p in *.patch; do printf '%s  %s\n' "$(filesha "$p")" "$p"; done )
+  # the sources it was built from (the commits actually checked out), in the order launch-checks.sh expects
+  for r in minorGems OneLife OneLifeData7; do printf 'source %s %s\n' "$r" "$(git -C "$BUILD/$r" rev-parse HEAD)"; done
+} > "$BUILD/mtsPatches.pending"
 echo "== building server"
 cd "$BUILD/OneLife/server"
 cp "$HERE/tools/mtsDumpGameData.h" ./mtsDumpGameData.h

@@ -66,6 +66,7 @@ else
     MIXED_POLES_B_SHA256="$(envval MIXED_POLES_B_SHA256)" MIXED_A0_SHA256="$(envval MIXED_A0_SHA256)" \
     MIXED_SCALING_VERSION="$(envval MIXED_SCALING_VERSION)" MIXED_SCALING_SHA256="$(envval MIXED_SCALING_SHA256)" MIXER_URL="$(envval MIXER_URL)" \
     MIXED_ISOLATION_AUDIT="$(envval MIXED_ISOLATION_AUDIT)" \
+    WORLD_CHECK_DIR="$(envval WORLD_DIR)" WORLD_MAP_SEED="$(envval MAP_SEED)" WORLD_RUN_ID="$(envval RUN_ID)" \
     "$HERE/launch-checks.sh" "$REPO" "$build" "$app_root")" || exit 1
   commit="$(printf '%s\n' "$checks" | sed -n 's/^commit //p')"
   patches="$(printf '%s\n' "$checks" | sed -n 's/^patches //p')"

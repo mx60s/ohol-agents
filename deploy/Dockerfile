@@ -29,12 +29,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /repo
 COPY server/ server/
-# Pinned upstream refs (build.sh reads them from the environment; keep in
-# sync with build.sh / server/Dockerfile defaults).
-ARG ONELIFE_REF=OneLife_liveServer
-ARG MINORGEMS_REF=OneLife_v438
-ARG DATA_REF=OneLife_v437
-ARG SERVER_CODE_VERSION=438
+# The upstream sources are pinned by commit in server/sources.env (copied with server/), which build.sh reads.
 # build.sh also runs the fresh binary once to dump game-data.json (unused here:
 # the agents read the committed data/game-data.json.gz). Afterwards keep only
 # what the server needs at runtime: OneLife/server without sources/objects and

@@ -124,7 +124,8 @@ test("a run's recorded settings (settings.json): commit, server binary digest, t
       const world = path.join(dir, name, "world");
       mkdirSync(path.join(world, "settings"), { recursive: true });
       for (const [k, v] of Object.entries(ini)) writeFileSync(path.join(world, "settings", `${k}.ini`), v);
-      writeFileSync(path.join(world, "OneLifeServer"), "binary");
+      writeFileSync(path.join(world, "OneLifeServer"), `binary built on ${name}`);
+      writeFileSync(path.join(world, "mtsPatches.txt"), `aa  a.patch\nsource OneLife ${envOver.ONELIFE ?? "1".repeat(40)}\ndigest d\nbinary x\n`);
       writeFileSync(path.join(world, "biomeRandSeed.txt"), "818632245 2460700523");
       const runDir = path.join(dir, name, "run");
       mkdirSync(runDir, { recursive: true });
@@ -145,6 +146,12 @@ test("a run's recorded settings (settings.json): commit, server binary digest, t
     assert.ok(paths.includes("env.MAX_LIVES"), JSON.stringify(paths));
     assert.ok(paths.includes("effective.server.maxPlayers"));
     assert.ok(d.allowed.some((x) => x.path === "env.STUDY_ARM") === false && !paths.includes("env.STUDY_ARM"), "the arm switch may differ");
+    assert.ok(!paths.some((p) => /serverBinarySha256|binary/.test(p)), "binaries built in different places are listed, not compared");
+    assert.ok(d.notes.some((n) => /A: server binary [0-9a-f]{64}; sources \{"OneLife":"1{40}"\}/.test(n)), JSON.stringify(d.notes));
+    assert.deepEqual(rec.serverPatches.sources, { OneLife: "1".repeat(40) });
+    // a real source difference is caught
+    const c = await mk("c", { STUDY_ARM: "control", ONELIFE: "9".repeat(40) }, { maxPlayers: "50", mtsEveScatterStartCount: "6" });
+    assert.ok(diffRuns(a, c).unexpected.some((x) => x.path === "serverPatches.sources.OneLife"), JSON.stringify(diffRuns(a, c).unexpected));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -228,6 +235,7 @@ test("launch checks: uncommitted changes, a hot-update override, or a server bui
     mkdirSync(path.join(repo, "server", "patches"), { recursive: true });
     writeFileSync(path.join(repo, "server", "patches", "a.patch"), "A\n");
     writeFileSync(path.join(repo, "server", "patches", "b.patch"), "B\n");
+    writeFileSync(path.join(repo, "server", "sources.env"), "ONELIFE_COMMIT=1111111111111111111111111111111111111111\nMINORGEMS_COMMIT=2222222222222222222222222222222222222222\nDATA_COMMIT=3333333333333333333333333333333333333333\n");
     git(repo, "init", "-q");
     git(repo, "add", "-A");
     git(repo, "commit", "-qm", "x");
@@ -236,16 +244,23 @@ test("launch checks: uncommitted changes, a hot-update override, or a server bui
     writeFileSync(path.join(build, "OneLife", "server", "OneLifeServer"), "#!/bin/sh\n", { mode: 0o755 });
     // the list server/build.sh writes
     const lines = spawnSync("bash", ["-c", `cd ${repo}/server/patches && for p in *.patch; do printf '%s  %s\\n' "$( (sha256sum 2>/dev/null || shasum -a 256) < "$p" | cut -d' ' -f1)" "$p"; done`], { encoding: "utf8" }).stdout;
+    const sources = "source minorGems 2222222222222222222222222222222222222222\nsource OneLife 1111111111111111111111111111111111111111\nsource OneLifeData7 3333333333333333333333333333333333333333\n";
     const bin = path.join(build, "OneLife", "server", "OneLifeServer");
     const binSha = () => createHash("sha256").update(readFileSync(bin)).digest("hex");
     const list = path.join(build, "OneLife", "server", "mtsPatches.txt");
     const appRoot = path.join(dir, "app");
     // a list from before the binary digest: refused (can't tell the binary is the one built from it)
-    writeFileSync(list, lines + "digest x\n");
+    writeFileSync(list, lines + sources + "digest x\n");
     const old = run(repo, build, appRoot);
     assert.equal(old.status, 1);
     assert.match(old.stderr, /no binary digest/);
+    // patches only, without the sources it was built from (a build from before the source pins): refused
     writeFileSync(list, lines + `digest x\nbinary ${binSha()}\n`);
+    assert.match(run(repo, build, appRoot).stderr, /not built from this checkout's patches and pinned sources/);
+    // built from another OneLife commit: refused
+    writeFileSync(list, lines + sources.replace("source OneLife " + "1".repeat(40), "source OneLife " + "9".repeat(40)) + `digest x\nbinary ${binSha()}\n`);
+    assert.match(run(repo, build, appRoot).stderr, /not built from this checkout's patches and pinned sources/);
+    writeFileSync(list, lines + sources + `digest x\nbinary ${binSha()}\n`);
     const ok = run(repo, build, appRoot);
     assert.equal(ok.status, 0, ok.stderr);
     // an old binary beside a new list (a rebuild that failed after the list was written; or the binary replaced)
@@ -253,7 +268,7 @@ test("launch checks: uncommitted changes, a hot-update override, or a server bui
     const mismatch = run(repo, build, appRoot);
     assert.equal(mismatch.status, 1);
     assert.match(mismatch.stderr, /digest differs/);
-    writeFileSync(list, lines + `digest x\nbinary ${binSha()}\n`);
+    writeFileSync(list, lines + sources + `digest x\nbinary ${binSha()}\n`);
     assert.match(ok.stdout, /^commit [0-9a-f]{40}\npatches [0-9a-f]{64}$/m);
     // a patch the binary wasn't built with
     writeFileSync(path.join(repo, "server", "patches", "c.patch"), "C\n");
@@ -261,7 +276,12 @@ test("launch checks: uncommitted changes, a hot-update override, or a server bui
     git(repo, "commit", "-qm", "y");
     const stale = run(repo, build, appRoot);
     assert.equal(stale.status, 1);
-    assert.match(stale.stderr, /not built from this checkout's 3 patches/);
+    assert.match(stale.stderr, /not built from this checkout's patches and pinned sources/);
+    // a source pin left unfilled: refused
+    writeFileSync(path.join(repo, "server", "sources.env"), "ONELIFE_COMMIT=FILL_AT_STAGING\n");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-qm", "z");
+    assert.match(run(repo, build, appRoot).stderr, /does not pin every game server source/);
     // uncommitted changes (no bypass)
     writeFileSync(path.join(repo, "dirty.txt"), "x");
     const dirty = spawnSync("bash", [path.join(study, "launch-checks.sh"), repo, build, appRoot], { encoding: "utf8", env: { ...process.env, STUDY_ALLOW_DIRTY: "1" } });
@@ -398,5 +418,43 @@ test("launch-checks.sh refuses an arm file whose pod id is still the placeholder
     const r = spawnSync("bash", [path.join(study, "launch-checks.sh"), "/nonexistent", "/nonexistent", "/nonexistent"], { env: { ...process.env, ...env }, encoding: "utf8" });
     assert.equal(r.status, 1);
     assert.match(r.stderr, /placeholder pod id/);
+  }
+});
+
+test("launch-checks.sh refuses to play a new run on an old game world, and any world on other land", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "worldcheck-"));
+  try {
+    const world = path.join(dir, "world"), logs = path.join(dir, "logs");
+    mkdirSync(world, { recursive: true });
+    mkdirSync(path.join(logs, "research"), { recursive: true });
+    const run = (extra: Record<string, string> = {}) =>
+      spawnSync("bash", [path.join(study, "launch-checks.sh"), "/nonexistent", "/nonexistent", "/nonexistent"], {
+        env: { ...process.env, WORLD_CHECK_DIR: world, WORLD_MAP_SEED: "818632245 2460700523", WORLD_RUN_ID: "study-control", ADAPTER_LOG_DIR: logs, ...extra }, encoding: "utf8",
+      });
+    assert.doesNotMatch(run().stderr, /game world/, "an empty world dir is fine");
+    writeFileSync(path.join(world, "map.db"), "x");
+    writeFileSync(path.join(world, "eve.db"), "x");
+    const fresh = run();
+    assert.equal(fresh.status, 1);
+    assert.match(fresh.stderr, /already holds a game world \(eve\.db map\.db \) but no run of RUN_ID=study-control is being resumed.*Move the world aside/);
+    // this RUN_ID's run is being resumed: its world is expected
+    writeFileSync(path.join(logs, "research", "current-run.json"), JSON.stringify({ runId: "study-control-r1-abc", runCount: 1, halted: false }, null, 2));
+    assert.doesNotMatch(run().stderr, /game world/);
+    assert.match(run({ ADAPTER_NEW_RUN: "1" }).stderr, /already holds a game world/, "NEW_RUN=1: a new run on the old world is refused");
+    writeFileSync(path.join(logs, "research", "current-run.json"), JSON.stringify({ runId: "study-control-r1-abc", halted: true }));
+    assert.match(run().stderr, /already holds a game world/, "a halted run is not resumed");
+    writeFileSync(path.join(logs, "research", "current-run.json"), JSON.stringify({ runId: "dev-r3-x", halted: false }));
+    assert.match(run().stderr, /already holds a game world/, "another RUN_ID's world (a dev world on the volume)");
+    // other land: refused even when resuming
+    writeFileSync(path.join(logs, "research", "current-run.json"), JSON.stringify({ runId: "study-control-r1-abc", halted: false }));
+    writeFileSync(path.join(world, "biomeRandSeed.txt"), "1 2");
+    assert.match(run().stderr, /terrain seed 1 2.*not MAP_SEED=818632245 2460700523/);
+    rmSync(world, { recursive: true, force: true });
+    mkdirSync(world);
+    writeFileSync(path.join(world, "playerSaves.txt"), "x");
+    rmSync(path.join(logs, "research", "current-run.json"));
+    assert.match(run().stderr, /already holds a game world \(playerSaves\.txt \)/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -30,10 +30,38 @@
 #   equal the spec's rule, an over-cap genome comes back scaled), or the run a start would resume recorded another
 #   identity (agents/src/tools/mixed-probe.ts);
 # - LLM_BASE_URL or LLM_PODS (CUT_BASE, CUT_PODS) still carry a placeholder pod id (CONTROL_POD_n, MIXED_POD_n);
+# - the world dir (WORLD_CHECK_DIR) holds a game world while no run of this RUN_ID is being resumed, or its terrain seed
+#   differs from MAP_SEED;
 # - LLM_THINK_CUT is sentence or paragraph (THINK_CUT=...) and the cut's two steps fail against the configured pods
 #   (agents/src/tools/cut-probe.ts; in the control arm on the adapter's model name).
 set -euo pipefail
 repo="$1"; build="$2"; app_root="$3"
+# an old game world would be reused silently: with no run of this RUN_ID being resumed (LOG_DIR/research/current-run.json
+# not this RUN_ID's, halted, or NEW_RUN=1) the world dir must hold no game world (map.db, playerSaves.txt, any .db); and a
+# world whose terrain seed (biomeRandSeed.txt) differs from MAP_SEED is refused in any case. run-world.sh passes
+# WORLD_CHECK_DIR (WORLD_DIR), WORLD_MAP_SEED (MAP_SEED), WORLD_RUN_ID (RUN_ID), ADAPTER_LOG_DIR (LOG_DIR), ADAPTER_NEW_RUN.
+if [ -n "${WORLD_CHECK_DIR:-}" ]; then
+  wd="${WORLD_CHECK_DIR/#\~/$HOME}"
+  resuming=0
+  cur="${ADAPTER_LOG_DIR/#\~/$HOME}/research/current-run.json"
+  if [ "${ADAPTER_NEW_RUN:-0}" != 1 ] && [ -n "${ADAPTER_LOG_DIR:-}" ] && [ -s "$cur" ] && [ -n "${WORLD_RUN_ID:-}" ]; then
+    prev="$(tr -d '\n' < "$cur" | sed -n 's/.*"runId" *: *"\([^"]*\)".*/\1/p')"
+    if [ "${prev#"$WORLD_RUN_ID"-}" != "$prev" ] && ! tr -d '\n' < "$cur" | grep -Eq '"halted" *: *true'; then resuming=1; fi
+  fi
+  if [ -d "$wd" ]; then
+    if [ -n "${WORLD_MAP_SEED:-}" ] && [ -s "$wd/biomeRandSeed.txt" ] && [ "$(tr -s ' \n' ' ' < "$wd/biomeRandSeed.txt" | sed 's/ *$//')" != "$WORLD_MAP_SEED" ]; then
+      echo "the game world in $wd has terrain seed $(tr -s ' \n' ' ' < "$wd/biomeRandSeed.txt"), not MAP_SEED=$WORLD_MAP_SEED: refusing to play on other land. Move the world aside (mv $wd $wd.old-\$(date +%Y%m%d%H%M); on Fly: fly ssh console -a artificial-selection -C 'mv $wd $wd.old'), then start again" >&2
+      exit 1
+    fi
+    if [ "$resuming" = 0 ]; then
+      found="$( (cd "$wd" && ls -1 map.db playerSaves.txt *.db 2>/dev/null || true) | sort -u | tr '\n' ' ')"
+      if [ -n "$found" ]; then
+        echo "$wd already holds a game world ($found) but no run of RUN_ID=${WORLD_RUN_ID:-?} is being resumed: a new run would play on that old map, its graves and saved characters. Move the world aside (mv $wd $wd.old-\$(date +%Y%m%d%H%M); on Fly: fly ssh console -a artificial-selection -C 'mv $wd $wd.old'), then start again" >&2
+        exit 1
+      fi
+    fi
+  fi
+fi
 # a pod id left as the placeholder (CONTROL_POD_1, MIXED_POD_1 in the arm files: filled at staging) refuses the start
 if printf '%s %s' "${CUT_BASE:-}" "${CUT_PODS:-}" | grep -Eq '(CONTROL|MIXED)_POD_[0-9]+'; then
   echo "the arm file still has a placeholder pod id (CONTROL_POD_n / MIXED_POD_n in LLM_BASE_URL or LLM_PODS): fill in the serving pod's id first" >&2
@@ -61,6 +89,13 @@ if [ -e "$app_root/current" ] || [ -L "$app_root/current" ]; then
 fi
 
 want="$( (cd "$repo/server/patches" && for p in *.patch; do printf '%s  %s\n' "$(sha < "$p")" "$p"; done) )"
+# the pinned sources (server/sources.env): the build records the commits it checked out beside the patch list
+src_want="$( . "$repo/server/sources.env" 2>/dev/null; printf 'source minorGems %s\nsource OneLife %s\nsource OneLifeData7 %s\n' "${MINORGEMS_COMMIT:-}" "${ONELIFE_COMMIT:-}" "${DATA_COMMIT:-}")"
+if ! printf '%s\n' "$src_want" | grep -Eq '^source OneLife [0-9a-f]{40}$' || ! printf '%s\n' "$src_want" | grep -Eq '^source minorGems [0-9a-f]{40}$' || ! printf '%s\n' "$src_want" | grep -Eq '^source OneLifeData7 [0-9a-f]{40}$'; then
+  echo "server/sources.env does not pin every game server source by a 40-hex commit (FILL AT STAGING?): refusing to start" >&2
+  exit 1
+fi
+want="$(printf '%s\n%s' "$want" "$src_want")"
 n="$(printf '%s\n' "$want" | wc -l | tr -d ' ')"
 have="$build/OneLife/server/mtsPatches.txt"
 if [ ! -x "$build/OneLife/server/OneLifeServer" ]; then
@@ -68,7 +103,7 @@ if [ ! -x "$build/OneLife/server/OneLifeServer" ]; then
   exit 1
 fi
 if [ ! -s "$have" ] || [ "$(grep -v -e '^digest ' -e '^binary ' "$have")" != "$want" ]; then
-  echo "the game server at $build was not built from this checkout's $n patches (no or different $have): rebuild with server/build.sh $build" >&2
+  echo "the game server at $build was not built from this checkout's patches and pinned sources (server/patches, server/sources.env; no or different $have): rebuild with server/build.sh $build" >&2
   exit 1
 fi
 # the list is written after a successful build with the binary's digest: an old binary beside a new list

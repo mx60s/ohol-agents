@@ -90,12 +90,14 @@ function sha256File(f: string): string | null {
   }
 }
 
-function patchList(f: string): { patches: string[]; digest: string | null; binary: string | null } | null {
+function patchList(f: string): { patches: string[]; sources: Record<string, string>; digest: string | null; binary: string | null } | null {
   try {
     const lines = readFileSync(f, "utf8").trim().split("\n");
     const digest = lines.find((l) => l.startsWith("digest "))?.slice(7).trim() ?? null;
     const binary = lines.find((l) => l.startsWith("binary "))?.slice(7).trim() ?? null;
-    return { patches: lines.filter((l) => !l.startsWith("digest ") && !l.startsWith("binary ")), digest, binary };
+    // the source commits the server was built from (server/build.sh "source <repo> <commit>", pinned in server/sources.env)
+    const sources = Object.fromEntries(lines.filter((l) => l.startsWith("source ")).map((l) => l.split(/\s+/).slice(1, 3)));
+    return { patches: lines.filter((l) => !l.startsWith("digest ") && !l.startsWith("binary ") && !l.startsWith("source ")), sources, digest, binary };
   } catch {
     return null;
   }

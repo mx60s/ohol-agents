@@ -312,13 +312,14 @@ test("launch-checks.sh: with LLM_THINK_CUT=sentence refuses when the cut's secon
     const repo = path.join(dir, "repo");
     mkdirSync(path.join(repo, "server", "patches"), { recursive: true });
     writeFileSync(path.join(repo, "server", "patches", "a.patch"), "A\n");
+    writeFileSync(path.join(repo, "server", "sources.env"), "ONELIFE_COMMIT=1111111111111111111111111111111111111111\nMINORGEMS_COMMIT=2222222222222222222222222222222222222222\nDATA_COMMIT=3333333333333333333333333333333333333333\n");
     const git = (...a: string[]) => spawnSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...a], { cwd: repo });
     git("init", "-q"); git("add", "-A"); git("commit", "-qm", "x");
     const srv = path.join(dir, "build", "OneLife", "server");
     mkdirSync(srv, { recursive: true });
     writeFileSync(path.join(srv, "OneLifeServer"), "#!/bin/sh\n", { mode: 0o755 });
     const sha = (b: Buffer | string) => createHash("sha256").update(b).digest("hex");
-    writeFileSync(path.join(srv, "mtsPatches.txt"), `${sha("A\n")}  a.patch\ndigest x\nbinary ${sha("#!/bin/sh\n")}\n`);
+    writeFileSync(path.join(srv, "mtsPatches.txt"), `${sha("A\n")}  a.patch\nsource minorGems 2222222222222222222222222222222222222222\nsource OneLife 1111111111111111111111111111111111111111\nsource OneLifeData7 3333333333333333333333333333333333333333\ndigest x\nbinary ${sha("#!/bin/sh\n")}\n`);
     const run = (cut: string, extra: Record<string, string> = {}) =>
       new Promise<{ code: number; err: string }>((resolve) => {
         const c = spawn("bash", [path.join(study, "launch-checks.sh"), repo, path.join(dir, "build"), path.join(dir, "app")], {
