@@ -107,8 +107,12 @@ test("run-world.sh starts from an empty environment: a stray MAX_LIVES or OHOL_S
   for (const k of ["AGENT_COUNT", "STUDY_ARM", "MAP_SEED", "STUDY_COMMIT", "STUDY_SETTINGS_SHA256", "PATH", "OHOL_NO_DOTENV"]) assert.ok(keys.includes(k), k);
   // start.sh is pointed at this checkout, never /app, /opt/ohol or a hot-update override
   const repo = path.resolve(study, "../..");
-  for (const [k, v] of [["IMAGE_APP_DIR", repo], ["AGENTS_DIR", `${repo}/agents`], ["SERVER_DIR", `${repo}/server`], ["VIEWER_DIST", `${repo}/viewer/dist`], ["OHOL_BUILD", `${repo}/.ohol-build`]])
+  // the control world runs on Fly with the image's game server (control.env STUDY_OHOL_BUILD=/opt/ohol); the code paths are the checkout's
+  for (const [k, v] of [["IMAGE_APP_DIR", repo], ["AGENTS_DIR", `${repo}/agents`], ["SERVER_DIR", `${repo}/server`], ["VIEWER_DIST", `${repo}/viewer/dist`], ["OHOL_BUILD", "/opt/ohol"]])
     assert.ok(r.stdout.includes(`\n${k}=${v}\n`), `${k}=${v}`);
+  // without STUDY_OHOL_BUILD (the mixed arm file) the server comes from the checkout's .ohol-build
+  const m = spawnSync("bash", [path.join(study, "run-world.sh"), "mixed", "--print-env"], { env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" }, encoding: "utf8" });
+  assert.ok(m.stdout.includes(`\nOHOL_BUILD=${repo}/.ohol-build\n`), m.stderr);
   assert.doesNotMatch(r.stdout, /STUDY_ALLOW_DIRTY/);
   assert.match(r.stdout, /OPENROUTER_API_KEY_FILE=<set>/);
 });
@@ -385,5 +389,13 @@ test("deploy scripts never put a key on a command line (curl bearer headers, --a
     const t = readFileSync(f, "utf8");
     assert.doesNotMatch(t, /-H "[Aa]uthorization: Bearer \$/, f);
     assert.doesNotMatch(t, /--api-key "?\$/, f);
+  }
+});
+
+test("launch-checks.sh refuses an arm file whose pod id is still the placeholder", () => {
+  for (const env of [{ CUT_BASE: "https://CONTROL_POD_1-8000.proxy.runpod.net/v1" }, { CUT_PODS: '[{"name":"mixed1","llm":"https://MIXED_POD_1-8000.proxy.runpod.net/v1"}]' }]) {
+    const r = spawnSync("bash", [path.join(study, "launch-checks.sh"), "/nonexistent", "/nonexistent", "/nonexistent"], { env: { ...process.env, ...env }, encoding: "utf8" });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /placeholder pod id/);
   }
 });

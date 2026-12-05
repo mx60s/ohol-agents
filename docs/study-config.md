@@ -6,7 +6,7 @@ Both civilisations run the same commit with the same settings, except the arm sw
 | --- | --- |
 | `deploy/study/shared.env` | every setting that affects play, for both worlds (agents service and game server) |
 | `deploy/study/mixed.env` | `STUDY_ARM=mixed`, the mixed world's pods (vLLM + mixer), key file, ports, paths, run id |
-| `deploy/study/control.env` | `STUDY_ARM=control`, the control world's pod, key file, ports, paths, run id |
+| `deploy/study/control.env` | `STUDY_ARM=control`, the control world's pod, key files, ports, paths, run id: it runs on Fly (`fly.toml` entrypoint `deploy/study/run-world.sh control`, the same launch checks; keys as files from Fly secrets; deploy with `deploy/study/fly-deploy.sh`; deploy/README.md) |
 | `deploy/study/run-world.sh mixed\|control` | runs the arm check, loads shared + arm file literally, then `deploy/start.sh` |
 
 `cd agents && npm run study-diff` computes both worlds' effective configuration (the agents' `config.ts` in a
@@ -150,8 +150,10 @@ as the study's choice, that was the earlier design.
   `OPENROUTER_API_KEY_FILE` in the arm files), with their own client and backoff, and study-diff fails if the
   overhead endpoint is a study pod. They run in the agents' Node process (a little CPU).
 
-To fill in before a start: the pod ids in `mixed.env` / `control.env` (`LLM_PODS`, `LLM_BASE_URL`), and the key
-file on the machine (`~/.config/ohol/serving_api_key`).
+To fill in before a start: the pod ids in `mixed.env` / `control.env` (`LLM_PODS`, `LLM_BASE_URL`; `launch-checks.sh`
+refuses the placeholders `MIXED_POD_n` / `CONTROL_POD_n`), and the keys: for the mixed world the key file on the
+machine (`~/.config/ohol/serving_api_key`), for the control world on Fly the secrets `LLM_API_KEY_B64`,
+`OPENROUTER_API_KEY_B64` and `CONTROL_TOKEN_B64` (written to `/run/secrets/` by `fly.toml`).
 
 ## Mixed arm adapter identity
 

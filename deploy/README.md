@@ -258,6 +258,32 @@ fly deploy                              # remote builder, deploy/Dockerfile
 build compiles OHOL and clones OneLifeData7 twice: once for the server and once
 for the viewer's art. Expect several minutes.
 
+### The study's control world on Fly
+
+`fly.toml` now runs one civilisation of the study: its entrypoint is `deploy/study/run-world.sh control`, `[env]` is
+empty on purpose, and every setting comes from `deploy/study/shared.env` and `control.env` (docs/study-config.md). The
+start runs the same checks as a local start: study-diff, then `launch-checks.sh` (the image's commit from
+`/app/STUDY_COMMIT`, the game server at `/opt/ohol` built from the image's `server/patches`, the adapter probe's
+"no control adapter" path, the resume check and `mode-probe.ts` against the pod; a placeholder pod id refuses). Deploy
+only with `deploy/study/fly-deploy.sh` (it refuses uncommitted changes and passes the commit to the build).
+
+The keys reach the world as files (`[[files]]` in `fly.toml`, from base64 secrets), never in `[env]` or on a command
+line:
+
+| secret | file | what |
+| --- | --- | --- |
+| `LLM_API_KEY_B64` | `/run/secrets/llm_api_key` | the serving pod's vLLM key (`LLM_API_KEY_FILE`) |
+| `OPENROUTER_API_KEY_B64` | `/run/secrets/openrouter_api_key` | narrator, director, story, field notes, the monitor's judge |
+| `CONTROL_TOKEN_B64` | `/run/secrets/study_control_token` | the control token for `POST /api/pause`, `/resume`, `/start`, `/halt` |
+
+Set them without putting a key in a command's arguments, e.g.
+`printf 'LLM_API_KEY_B64=%s\n' "$(base64 < ~/.config/ohol/serving_api_key)" | fly secrets import --stage` (`printf`
+is a shell builtin; `base64` reads the file). Before the first study start fill the pod id in `control.env`
+(`CONTROL_POD_1`) and commit.
+
+The sections below describe the earlier always-on setup (settings in `[env]`); for the study they are superseded by the
+above.
+
 ### Secrets
 
 | name | required | what |

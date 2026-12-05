@@ -3,11 +3,13 @@
 # 127.0.0.1:8005 and the agents service (viewer at /, API at /api) on :8787.
 # See deploy/README.md for the commands, secrets and costs.
 #
-# Secrets (fly secrets set, never in this file):
-#   OPENROUTER_API_KEY   narrator, story, director (Jev); also the agents' key when LLM_BASE_URL is unset
-#   LLM_BASE_URL         the agents' endpoint, e.g. https://<pod>-8000.proxy.runpod.net/v1 (unset = OpenRouter)
-#   LLM_API_KEY          the agents' endpoint key (the vLLM --api-key)
-#   CONTROL_TOKEN        password for POST /api/start and /api/halt
+# Deploy with deploy/study/fly-deploy.sh (refuses uncommitted changes, records the commit in the image).
+# Secrets (fly secrets set, never in this file). run-world.sh starts the world from an empty environment, so
+# the keys reach it as files ([[files]] below; Fly wants these secrets base64-encoded):
+#   LLM_API_KEY_B64          the serving pod's vLLM key -> /run/secrets/llm_api_key (LLM_API_KEY_FILE)
+#   OPENROUTER_API_KEY_B64   narrator, story, director, monitor judge -> /run/secrets/openrouter_api_key
+#   CONTROL_TOKEN_B64        the control token for POST /api/pause, /resume, /start, /halt -> /run/secrets/study_control_token
+# The keys never appear in [env], on a command line or in a recorded setting (settings.json records *_FILE as "file").
 
 app = "artificial-selection"
 primary_region = "sjc"
@@ -20,86 +22,26 @@ kill_timeout = "60s"
 [build]
   dockerfile = "deploy/Dockerfile"
 
+# The world is one civilisation of the study (docs/study-config.md): the entrypoint runs
+# deploy/study/run-world.sh <arm>, which checks both arms (npm run study-diff), loads
+# deploy/study/shared.env then <arm>.env, and starts deploy/start.sh. Every setting that affects play is in
+# those files, so [env] is left empty on purpose: a value here would reach the world without the arm check.
+[experimental]
+  entrypoint = ["/app/deploy/study/run-world.sh", "control"]
+
 [env]
-  # always-on: no generation/lives/runtime limits, run starts at boot
-  CONTINUOUS = "1"
-  # the game server saves living characters (mtsPlayerSaves), so a server restart keeps the run and agents log back in
-  RESUME_ACROSS_SERVER_RESTART = "1"
-  AUTOSTART = "1"
-  # start/stop from the dashboard needs CONTROL_TOKEN
-  OPEN_CONTROL = "0"
-  # few starting camps that grow by births: 2 Eves, 28 slots (one H200's comfortable load); a free slot waits to be born to a
-  # mother (no forced Eves); a new Eve appears only when no woman alive can have a baby
-  # r11 (Sonnet 5.5, 3 prompted personalities): 3 Eves side by side (server mtsEveScatterStartCount=3), the other
-  # slots born as their children; never a new Eve (NO_NEW_EVES): a family that dies out stays dead
-  AGENT_COUNT = "9"
-  INITIAL_EVES = "3"
-  NO_NEW_EVES = "1"
-  # one heritable descriptor per Eve's family, in founding order, as the system prompt's second sentence
-  PERSONALITIES = "sociable and sentimental|adventurous and creative|conscientious and restless"
-  # year lines: one factual line per game year of this life, the last 2 shown (agents/src/agent/memory.ts)
-  MEMORY_SUMMARY = "years"
-  FAMILY_ROOM_MAX_HOLD_S = "0"
-  # early birth cap (server mtsEarlyMaxBabies/mtsEarlyMaxGenerations, mirrored here so free slots wait
-  # for a mother who can still have a baby): at most 3 babies per woman in generations 1-5
-  EARLY_MAX_BABIES = "3"
-  EARLY_MAX_GENERATIONS = "5"
-  # after a login unexpectedly comes out as an Eve, joins wait this long (no Eve floods)
-  EVE_MIN_GAP_S = "300"
-  # new-player prompt: controls and our rules only, no recipes or strategy (agents/src/agent/prompt.ts)
-  PROMPT_BASELINE = "new"
-  # agents: self-hosted Qwen3-32B-FP8 + EAGLE-3 on one RunPod H200 (MODEL=q3 deploy/gpu/launch-qwen.sh; GPUS=2 for more agents;
-  # docs/research/selfhost-optimize.md). LLM_BASE_URL and LLM_API_KEY are secrets (pod URL changes per pod).
-  # Narrator, story and director stay on OpenRouter (OPENROUTER_API_KEY): Gemini 3.1 Flash-Lite and Jev.
-  LLM_MODEL = "anthropic/claude-sonnet-5.5"
-  LLM_REASONING_EFFORT = "medium"
-  # mild reasoning: thinking on, 400-token thinking budget inside 800 tokens (vLLM thinking_token_budget;
-  # 400 removes Qwen3-32B's ~1% empty replies at 300, docs/research/selfhost-optimize.md)
-  # OpenRouter: 0 = reasoning effort LLM_REASONING_EFFORT (no token budget); room for thinking + the JSON reply
-  LLM_REASONING_MAX_TOKENS = "0"
-  LLM_DECISION_MAX_TOKENS = "4000"
-  RUN_LABEL = "Claude Sonnet 5.5 · 3 personalities"
-  # hard stop: the run halts past MAX_COST_USD; DAILY_COST_USD (rolling 24 h, includes r10) also survives restarts
-  MAX_COST_USD = "450"
-  # turn-based clock (docs/turn-clock.md): the world is frozen while everyone thinks, then runs
-  # TURN_GAME_S of game time per turn (2.4 s: a year is 25 turns). Server and agents read TURN_CLOCK.
-  TURN_CLOCK = "1"
-  TURN_GAME_S = "2.4"
-  TURN_DECIDE_TIMEOUT_S = "40"
-  # no slowdown needed with turns: act windows run at normal game speed
-  TIME_SCALE = "1"
-  # the craft macro (recipe planner) is off with the new-player prompt
-  CRAFT_MACRO = "0"
-  MEMORY_MODE = "per-life"
-  RECIPE_HINTS = "1"
-  # actions per reply, back to back: 4 fits the ember chain (drill, swap, leaf, tinder) in one list
-  ACTION_LIST_MAX = "4"
-  NARRATOR_INTERVAL_MS = "300000"
-  # no narration 23:00-10:00 Pacific
-  NARRATOR_QUIET_HOURS = "23-10"
-  NARRATOR_QUIET_TZ = "America/Los_Angeles"
-  # stream director + "story so far" (defaults from .env.example)
-  DIRECTOR_ENGINE = "jev"
-  DIRECTOR_INTERVAL_MS = "10000"
-  DIRECTOR_MIN_DWELL_MS = "30000"
-  DIRECTOR_DEATH_HOLD_MS = "8000"
-  DIRECTOR_CUTAWAY_MS = "10000"
-  DIRECTOR_CUTAWAY_MIN_GAP_MS = "30000"
-  DIRECTOR_CUTAWAY_MIN_SCORE = "7"
-  DIRECTOR_CUTAWAY_HEURISTIC_SCORE = "9"
-  DIRECTOR_CUTAWAY_P = "0.7"
-  STORY_INTERVAL_MS = "0"
-  # field notes on the home page (FIELD_NOTES_MODEL defaults to the story model)
-  FIELD_NOTES_INTERVAL_MS = "1200000"
-  FIELD_NOTES_MODEL = "anthropic/claude-sonnet-5.5"
-  # spend guards: 0 = off. Set e.g. DAILY_COST_USD = "5" to pause LLM calls
-  # once the rolling 24h spend reaches it (survives restarts, kept in LOG_DIR).
-  DAILY_COST_USD = "800"
-  MAX_TOTAL_COST_USD = "0"
-  # paths on the volume (start.sh defaults, spelled out for clarity)
-  DATA_DIR = "/data"
-  LOG_DIR = "/data/logs"
-  PORT = "8787"
+
+[[files]]
+  guest_path = "/run/secrets/llm_api_key"
+  secret_name = "LLM_API_KEY_B64"
+
+[[files]]
+  guest_path = "/run/secrets/openrouter_api_key"
+  secret_name = "OPENROUTER_API_KEY_B64"
+
+[[files]]
+  guest_path = "/run/secrets/study_control_token"
+  secret_name = "CONTROL_TOKEN_B64"
 
 [[mounts]]
   source = "as_data"
@@ -109,7 +51,7 @@ kill_timeout = "60s"
   # grow the volume instead of filling it (game logs + research data only grow)
   auto_extend_size_threshold = 80
   auto_extend_size_increment = "1GB"
-  auto_extend_size_limit = "10GB"
+  auto_extend_size_limit = "40GB"
 
 [http_service]
   internal_port = 8787

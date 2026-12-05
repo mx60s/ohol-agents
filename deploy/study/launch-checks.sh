@@ -29,10 +29,16 @@
 #   real request path fail (zero genome = base, a strong pole differs from base, two genomes differ, the returned weights
 #   equal the spec's rule, an over-cap genome comes back scaled), or the run a start would resume recorded another
 #   identity (agents/src/tools/mixed-probe.ts);
+# - LLM_BASE_URL or LLM_PODS (CUT_BASE, CUT_PODS) still carry a placeholder pod id (CONTROL_POD_n, MIXED_POD_n);
 # - LLM_THINK_CUT is sentence or paragraph (THINK_CUT=...) and the cut's two steps fail against the configured pods
 #   (agents/src/tools/cut-probe.ts; in the control arm on the adapter's model name).
 set -euo pipefail
 repo="$1"; build="$2"; app_root="$3"
+# a pod id left as the placeholder (CONTROL_POD_1, MIXED_POD_1 in the arm files: filled at staging) refuses the start
+if printf '%s %s' "${CUT_BASE:-}" "${CUT_PODS:-}" | grep -Eq '(CONTROL|MIXED)_POD_[0-9]+'; then
+  echo "the arm file still has a placeholder pod id (CONTROL_POD_n / MIXED_POD_n in LLM_BASE_URL or LLM_PODS): fill in the serving pod's id first" >&2
+  exit 1
+fi
 sha() { (sha256sum 2>/dev/null || shasum -a 256) | cut -d' ' -f1; }
 
 if git -C "$repo" rev-parse HEAD >/dev/null 2>&1; then
