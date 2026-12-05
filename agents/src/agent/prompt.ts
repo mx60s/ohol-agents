@@ -83,7 +83,7 @@ export function thinkFoodLine(t: ThinkPromptOptions): string {
 
 /** The "think" line of the action list. */
 export function thinkActionLine(t: ThinkPromptOptions): string {
-  return `{"type":"think"}  spend this turn thinking. Your body stands still for ${plural(t.turns, "turn")} while the world goes on around you, and you can think far longer than usual. Urgent things pull you out at once (${thinkUrgentList(t)}); then nothing from the thinking is kept. It is good to end it by setting a goal and/or remembering something for later. ${thinkFoodLine(t)}. From age 3, at most once every ${plural(t.cooldownTurns, "turn")}, and not when your food is at a quarter or less or you are wounded or sick`;
+  return `{"type":"think"}  spend this turn thinking. Your body stands still for ${plural(t.turns, "turn")} while the world goes on around you, and you can think far longer than usual. Urgent things pull you out at once (${thinkUrgentList(t)}); then nothing from the thinking is kept. It is good to end it by setting a goal and/or remembering something for later. ${thinkFoodLine(t)}. At most once every ${plural(t.cooldownTurns, "turn")}, and not when your food is at a quarter or less or you are wounded or sick`;
 }
 
 /** The end of the thinking call's user message (after the observation). */
@@ -109,6 +109,8 @@ export const THINK_TEXT = {
     return `${names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0]} in your reply ${names.length > 1 || what[0] !== "say" ? "were" : "was"} not done (you were thinking)`;
   },
   rememberCapped: (k: number, dropped: number) => `only ${plural(k, "thing")} can be kept from one thinking turn; ${dropped} more not kept`,
+  /** THINK_HINT=1: before "What do you do next?" when thinking is possible this turn */
+  hint: `You could spend this turn thinking at length ("think").`,
   /** the observation's line when "think" is not possible this turn (absent when it is, and for children under 3) */
   notNowCooldown: (ago: number, left: number) => `Thinking at length ("think"): not now: you thought deeply ${plural(ago, "turn")} ago; possible again in ${plural(left, "turn")}.`,
   notNowHurt: `Thinking at length ("think"): not now: you are wounded or sick.`,
@@ -293,7 +295,7 @@ If an action fails, read why and try something different.`;
 const cache = new Map<string, string>();
 
 /** The system prompt for this config (cached: identical on every call). */
-export function systemPromptFor(cfg: object & ThinkPromptCfg & { craftMacro?: boolean; actionListMax?: number; foodBonusS?: number; promptBaseline?: "new" | "playbook"; testerGoals?: readonly string[]; promptThinkingLimit?: boolean; llmReasoningCap?: boolean; llmReasoningMaxTokens?: number }, personality?: string | null): string {
+export function systemPromptFor(cfg: object & ThinkPromptCfg & { craftMacro?: boolean; actionListMax?: number; foodBonusS?: number; promptBaseline?: "new" | "playbook"; testerGoals?: readonly string[]; promptThinkingLimit?: boolean; llmReasoningCap?: boolean; llmReasoningMaxTokens?: number }, personality?: string | null, who: { child?: boolean } = {}): string {
   const clock = turnClock(cfg);
   const baseline = cfg.promptBaseline ?? "new";
   // the craft macro is on by default only with the playbook (config.ts does the same)
@@ -302,7 +304,8 @@ export function systemPromptFor(cfg: object & ThinkPromptCfg & { craftMacro?: bo
   if (personality) o.personality = personality;
   // the thinking budget line: only when switched on and a token budget is in force
   if (cfg.promptThinkingLimit && cfg.llmReasoningCap !== false && (cfg.llmReasoningMaxTokens ?? 0) > 0) o.thinkingLimit = cfg.llmReasoningMaxTokens;
-  const think = thinkPromptOptions(cfg);
+  // a child under 3 can't think at length: its action list has no think line (one prompt for all children, one for the rest)
+  const think = who.child ? null : thinkPromptOptions(cfg);
   if (think) o.think = think;
   const key = `${clock.cycleMs}|${clock.timeScale}|${o.craft}|${o.actionListMax}|${o.foodBonusS}|${o.baseline}|${o.tester === true}|${o.personality ?? ""}|${o.thinkingLimit ?? ""}${think ? `|think:${think.turns},${think.cooldownTurns},${think.rememberMax},${think.danger}` : ""}`;
   let p = cache.get(key);

@@ -7,7 +7,7 @@ import { genomeParamsFromEnv } from "./traits.ts";
 import { parseControlAdapter, parsePods, parseStudyArm } from "./agent/pods.ts";
 import { parseTesterGoals } from "./agent/tester.ts";
 import { thinkCutProblems } from "./agent/thinkcut.ts";
-import { thinkTurnProblems } from "./agent/thinkturn.ts";
+import { ordinaryThinkingProblems, thinkTurnProblems } from "./agent/thinkturn.ts";
 
 // load repo-root .env for local dev (Railway injects env directly)
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -454,6 +454,16 @@ export const config = {
    * start, and so do settings that don't fit together (thinkCutProblems). Memory summaries keep the hard cut.
    */
   llmThinkCut: thinkCutMode,
+  /**
+   * LLM_ORDINARY_THINKING: "on" (default, unset = as before: the decision call thinks as the cut and budget settings say)
+   * or "off": every ordinary decision call sends chat_template_kwargs {enable_thinking: false} (vLLM, Qwen3's template)
+   * and max_tokens LLM_REPLY_MAX_TOKENS, with no thinking budget, no cut and no cut-alarm sampling; thinking turns
+   * (THINK_TURN=1) keep thinking with their own budget, and the life summaries are unchanged. "off" needs
+   * LLM_REASONING_STYLE=vllm, LLM_THINK_CUT=hard (or unset) and PROMPT_THINKING_LIMIT=0 (ordinaryThinkingProblems).
+   */
+  llmOrdinaryThinking: (env.LLM_ORDINARY_THINKING ?? "").trim() || "on",
+  /** max_tokens of an ordinary decision with LLM_ORDINARY_THINKING=off: a reply alone (measured replies: ~74 tokens median) */
+  llmReplyMaxTokens: Math.floor(num("LLM_REPLY_MAX_TOKENS", 400)),
   /** thinking tokens past the limit at which a sentence/paragraph cut stops the thought anyway (no boundary came) */
   llmThinkCutAllowanceTokens: num("LLM_THINK_CUT_ALLOWANCE_TOKENS", 150),
   /** max_tokens of the visible reply after a cut thought (sentence/paragraph modes) */
@@ -506,6 +516,8 @@ export const config = {
   thinkDeadlineMs: Math.max(1, num("THINK_DEADLINE_S", 120)) * 1000,
   thinkModel: (env.THINK_MODEL ?? "").trim() || "route",
   thinkRememberMax: Math.max(0, Math.floor(num("THINK_REMEMBER_MAX", 2))),
+  /** THINK_HINT=1: when thinking is possible this turn, one line before "What do you do next?" says so (off by default) */
+  thinkHint: env.THINK_HINT === "1",
   // --- turn-based clock (lockstep; docs/turn-clock.md). Needs the game server's mtsTurnClock=1.
   /** 1 = the game clock runs only in act windows the agents service opens (TurnCoordinator, turnclock.ts) */
   turnClock: env.TURN_CLOCK === "1",
@@ -541,9 +553,9 @@ export const config = {
 
 export type Config = typeof config;
 
-// thinking turns: settings that don't fit together stop the start (agent/thinkturn.ts thinkTurnProblems)
+// thinking turns and ordinary turns without thinking: settings that don't fit together stop the start (agent/thinkturn.ts)
 {
-  const problems = thinkTurnProblems(config);
+  const problems = [...thinkTurnProblems(config), ...ordinaryThinkingProblems({ ...config, llmThinkCutRaw: env.LLM_THINK_CUT })];
   if (problems.length) throw new Error(`thinking turn settings: ${problems.join("; ")}`);
 }
 

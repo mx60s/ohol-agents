@@ -521,3 +521,101 @@ test("a repeat of a danger known when the think started doesn't end it; the same
   await R.coord.stop();
   assert.match(R.calls[1].obs, /think -> interrupted after 1 turn: a wolf is 3 tiles away/);
 });
+
+// --- ordinary turns without thinking (LLM_ORDINARY_THINKING=off), the hint, children
+
+test("LLM_ORDINARY_THINKING: on/off only; off refuses the cut, the budget line and non-vLLM styles, and a reply-less max_tokens", async () => {
+  const { ordinaryThinkingProblems } = await import("./thinkturn.ts");
+  const ok = { llmOrdinaryThinking: "off", llmReasoningStyle: "vllm", llmThinkCut: "hard", promptThinkingLimit: false, llmReplyMaxTokens: 400 };
+  assert.deepEqual(ordinaryThinkingProblems({}), []);
+  assert.deepEqual(ordinaryThinkingProblems({ ...ok, llmOrdinaryThinking: "on", llmThinkCut: "sentence" }), []);
+  assert.deepEqual(ordinaryThinkingProblems(ok), []);
+  assert.match(ordinaryThinkingProblems({ ...ok, llmOrdinaryThinking: "no" }).join(), /must be "on" or "off"/);
+  assert.match(ordinaryThinkingProblems({ ...ok, llmThinkCut: "sentence" }).join(), /no thought to cut/);
+  assert.match(ordinaryThinkingProblems({ ...ok, llmThinkCutRaw: "paragraph" }).join(), /no thought to cut/);
+  assert.match(ordinaryThinkingProblems({ ...ok, promptThinkingLimit: true }).join(), /PROMPT_THINKING_LIMIT/);
+  assert.match(ordinaryThinkingProblems({ ...ok, llmReasoningStyle: "openrouter" }).join(), /LLM_REASONING_STYLE=vllm/);
+  assert.match(ordinaryThinkingProblems({ ...ok, llmReplyMaxTokens: 10 }).join(), /at least 64/);
+});
+
+test("thinking off: the decision request sends enable_thinking false, a reply-sized max_tokens, no budget, no cut; recorded on the line", async () => {
+  const http = await import("node:http");
+  const { decisionCall } = await import("./agent.ts");
+  const { Llm } = await import("./llm.ts");
+  const bodies: any[] = [];
+  const srv = http.createServer((req, res) => {
+    let b = "";
+    req.on("data", (d) => (b += d));
+    req.on("end", () => {
+      bodies.push(JSON.parse(b));
+      res.end(JSON.stringify({ choices: [{ message: { content: '{"action":{"type":"jump"}}' }, finish_reason: "stop" }], usage: {} }));
+    });
+  });
+  srv.listen(0, "127.0.0.1");
+  await new Promise((r) => srv.once("listening", r));
+  try {
+    const cfg = {
+      llmBaseUrl: `http://127.0.0.1:${(srv.address() as { port: number }).port}`, llmApiKey: "k", llmModel: "base", llmMaxTokens: 4000, maxCostUsd: 0,
+      llmReasoningStyle: "vllm", llmReasoningCap: true, llmReasoningMaxTokens: 600, llmDecisionMaxTokens: 4000, llmThinkCut: "sentence",
+      llmThinkCutAllowanceTokens: 150, llmThinkCutAnswerTokens: 400, llmThinkCutIdleMs: 60000, llmOrdinaryThinking: "off", llmReplyMaxTokens: 400,
+    } as unknown as Config;
+    const llm = new Llm(cfg);
+    let sampled = false;
+    const health = { sample: null, set sampled(_v: unknown) { sampled = true; } } as never;
+    await decisionCall(llm, [{ role: "user", content: "hi" }], cfg as never, undefined, undefined, health);
+    const b = bodies[0];
+    assert.deepEqual(b.chat_template_kwargs, { enable_thinking: false });
+    assert.equal(b.max_tokens, 400);
+    assert.equal(b.thinking_token_budget, undefined);
+    assert.equal(b.stream, undefined, "one plain request: no streamed cut step");
+    assert.deepEqual(b.response_format, { type: "json_object" });
+    assert.equal(bodies.length, 1);
+    assert.equal(sampled, false);
+  } finally {
+    srv.close();
+  }
+  // the agent records it, and never samples the decision for the cut alarm
+  const R = rig(1, [['{"action":{"type":"jump"}}']], [[]], { llmOrdinaryThinking: "off", llmReplyMaxTokens: 400 });
+  await until(R, () => R.calls.length >= 1);
+  await sleep(50);
+  const line = R.lines.find((l) => l.observation && l.kind == null)!;
+  assert.equal(line.thinking, "off");
+  assert.equal(R.calls[0].opts.extra?.chat_template_kwargs ? (R.calls[0].opts.extra.chat_template_kwargs as { enable_thinking: boolean }).enable_thinking : null, false);
+});
+
+test("children under 3 never see the think line (one prompt for all children); the hint line only when thinking is possible", async () => {
+  const plain = systemPromptFor({ ...base });
+  assert.equal(systemPromptFor({ ...thinkCfg }, null, { child: true }), plain);
+  assert.notEqual(systemPromptFor({ ...thinkCfg }, null, { child: false }), plain);
+  // a child's decision: the child prompt, and "think" is unknown to it
+  const C = rig(1, [['{"action":{"type":"think"}}', '{"action":{"type":"jump"}}']], [[]]);
+  C.games[0].world.self!.age = 1;
+  C.games[0].world.self!.ageRate = 0;
+  await until(C, () => C.calls.length >= 2);
+  assert.doesNotMatch(String(C.calls[0].messages[0].content), /"type":"think"/);
+  assert.match(C.calls[1].obs, /unknown action type "think"/);
+  assert.equal(C.thinkCalls.length, 0);
+  // the hint (THINK_HINT=1): before the last line when possible; not with a "not now" line
+  const H = rig(1, [[THINK, '{"action":{"type":"jump"}}']], [['{"thought":"ok"}']], { thinkHint: true });
+  await until(H, () => H.calls.length >= 2);
+  assert.match(H.calls[0].obs, /\n\nYou could spend this turn thinking at length \("think"\)\.\n\nWhat do you do next\? Reply with JSON only\.$/);
+  assert.doesNotMatch(H.calls[1].obs, /You could spend this turn thinking/, "on cooldown: the not-now line instead");
+  assert.match(H.calls[1].obs, /not now: you thought deeply/);
+  const off = rig(1, [['{"action":{"type":"jump"}}']], [[]]);
+  await until(off, () => off.calls.length >= 1);
+  assert.doesNotMatch(off.calls[0].obs, /You could spend/, "THINK_HINT=0: no line");
+});
+
+test("THINK_TURNS and THINK_TOKENS are free settings: the text states the configured turns, the food check uses them", async () => {
+  const six = systemPromptFor({ ...thinkCfg, thinkTurns: 6 });
+  assert.match(six, /stands still for 6 turns/);
+  assert.match(six, /6 turns is less time than one food pip/);
+  assert.match(thinkSuffix(thinkPromptOptions({ ...thinkCfg, thinkTurns: 6 })!), /stands still for 6 turns/);
+  assert.deepEqual(thinkTurnProblems({ ...thinkCfg, thinkTurns: 6, foodBonusS: 18 }), []);
+  assert.match(thinkTurnProblems({ ...thinkCfg, thinkTurns: 10, foodBonusS: 18 }).join(), /24 game s\) is not less than the fastest food drain per pip \(22 game s\)/);
+  const R = rig(1, [[THINK, '{"action":{"type":"jump"}}']], [['{"thought":"ok"}']], { thinkTurns: 1, thinkTokens: 1200 });
+  await until(R, () => R.calls.length >= 2);
+  assert.equal(R.calls[1].turn, 2, "1 turn out: back at the next decide phase");
+  assert.equal(R.thinkCalls[0].opts.maxTokens, 1700);
+  assert.equal((R.thinkCalls[0].opts.extra as { thinking_token_budget?: number } | undefined)?.thinking_token_budget ?? (R.thinkCalls[0].opts.extra as { reasoning?: { max_tokens: number } }).reasoning?.max_tokens, 1200);
+});

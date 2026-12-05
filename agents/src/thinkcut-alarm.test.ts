@@ -400,8 +400,16 @@ test("launch-checks.sh: with LLM_THINK_CUT=sentence refuses when the cut's secon
     assert.equal(okCut.code, 0, okCut.err);
     const chats = p.bodies.slice(n1).filter((b) => b.messages);
     assert.ok(chats.length && chats.every((b) => b.model === "concise"), "every probe decision on the control adapter");
-    // no adapter configured: no adapter probe (the control on LLM_MODEL as before)
-    assert.doesNotMatch((await run("hard", { CUT_ARM: "control" })).err, /adapter-probe/);
+    // no adapter configured: the control runs plain base; the pods aren't probed for an adapter and the output says so
+    const plain = await run("hard", { CUT_ARM: "control" });
+    assert.equal(plain.code, 0, plain.err);
+    assert.match(plain.err, /\[adapter-probe\] ADAPTER PROBE skipped: no CONTROL_ADAPTER configured/);
+    // ... but a run started with an adapter is not resumed without it
+    const lost = await run("hard", { CUT_ARM: "control", ADAPTER_LOG_DIR: logDir });
+    assert.equal(lost.code, 1, lost.err);
+    assert.match(lost.err, /CONTROL_ADAPTER is unset, but the run being resumed was started with one/);
+    writeFileSync(path.join(logDir, "study-control-r1-a-1", "settings.json"), JSON.stringify({ effective: { config: { controlAdapter: null } } }));
+    assert.equal((await run("hard", { CUT_ARM: "control", ADAPTER_LOG_DIR: logDir })).code, 0, "a run started without one resumes");
   } finally {
     p.close();
     rmSync(dir, { recursive: true, force: true });

@@ -17,6 +17,8 @@
 #   when it exists) disagrees with the pins or its entry is not "final" (a candidate only with ADAPTER_ALLOW_CANDIDATE=1),
 #   the name does not change the model's output, a year-line reply through it begins with "{", or the run a start would
 #   resume (ADAPTER_LOG_DIR, ADAPTER_NEW_RUN) recorded another adapter (agents/src/tools/adapter-probe.ts);
+# - the control arm has no fixed adapter (CONTROL_ADAPTER unset: plain base; the output says the adapter probe was
+#   skipped) and the run a start would resume was started with one (adapter-probe.ts --none);
 # - LLM_THINK_CUT is sentence or paragraph (THINK_CUT=...) and the cut's two steps fail against the configured pods
 #   (agents/src/tools/cut-probe.ts; in the control arm on the adapter's model name).
 set -euo pipefail
@@ -77,6 +79,17 @@ if [ "${CUT_ARM:-}" = control ] && [ -n "${ADAPTER_NAME:-}" ]; then
   fi
   printf '%s\n' "$out" | grep -E '^(pinned|manifest|no manifest|run |NEW_RUN|ADAPTER PROBE)' | sed 's/^/[adapter-probe] /' >&2
   cut_model="$ADAPTER_NAME"
+elif [ "${CUT_ARM:-}" = control ]; then
+  # no fixed adapter: the control arm runs plain base. The pods are not probed for an adapter (said in the launch output);
+  # a run being resumed must also have been started without one
+  probe_dir="${ADAPTER_PROBE_DIR:-${CUT_PROBE_DIR:-$repo/agents}}"
+  if ! out="$(cd "$probe_dir" && OHOL_NO_DOTENV=1 npx tsx src/tools/adapter-probe.ts --none 1 ${ADAPTER_LOG_DIR:+--log-dir "$ADAPTER_LOG_DIR"} \
+      --new-run "${ADAPTER_NEW_RUN:-0}" 2>&1)"; then
+    printf '%s\n' "$out" | sed 's/^/[adapter-probe] /' >&2
+    echo "CONTROL_ADAPTER is unset, but the run being resumed was started with one (adapter-probe above): refusing to start the control" >&2
+    exit 1
+  fi
+  printf '%s\n' "$out" | sed 's/^/[adapter-probe] /' >&2
 fi
 # the sentence / paragraph thinking cut: both of its steps must work against the configured pods (through whatever
 # proxy the world uses) before a world starts. run-world.sh passes the arm's settings: THINK_CUT (LLM_THINK_CUT),

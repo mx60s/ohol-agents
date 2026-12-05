@@ -20,7 +20,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { thinkCutProblems } from "../agent/thinkcut.ts";
-import { thinkTurnProblems } from "../agent/thinkturn.ts";
+import { ordinaryThinkingProblems, thinkTurnProblems } from "../agent/thinkturn.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "../../..");
@@ -137,6 +137,7 @@ export function consistency(e: any): string[] {
   for (const p of thinkCutProblems(c)) out.push(`thinking cut: ${p}`);
   // thinking turns (agent/thinkturn.ts): the same checks that stop the start
   for (const p of thinkTurnProblems(c)) out.push(`thinking turns: ${p}`);
+  for (const p of ordinaryThinkingProblems(c)) out.push(`ordinary thinking: ${p}`);
   // the owner pause (POST /api/pause) and start/halt need a control token; the launch's empty environment can only
   // carry it as a file. settings files: secrets.* (the child never sees keys); a launched run: config.controlToken
   const tokenSet = e.secrets ? e.secrets.CONTROL_TOKEN_FILE === "file" || e.secrets.CONTROL_TOKEN === "set" : c.controlToken === "<set>";

@@ -185,3 +185,22 @@ export function thinkTurnProblems(c: ThinkCfg): string[] {
   if (!c.thinkModel) out.push("THINK_MODEL is empty (use \"route\" for the life's own model)");
   return out;
 }
+
+/**
+ * LLM_ORDINARY_THINKING (empty = fine): "on" or "off"; "off" sends enable_thinking false through vLLM's chat template, so
+ * it needs the vllm style, and the settings that only apply to a thinking decision must not ask for anything: the cut
+ * (LLM_THINK_CUT sentence/paragraph) and the prompt's thinking-budget line (PROMPT_THINKING_LIMIT=1) are refused rather
+ * than silently ignored. LLM_REPLY_MAX_TOKENS must leave room for a reply.
+ */
+export function ordinaryThinkingProblems(c: { llmOrdinaryThinking?: string; llmReasoningStyle?: string; llmThinkCut?: string; llmThinkCutRaw?: string; promptThinkingLimit?: boolean; llmReplyMaxTokens?: number }): string[] {
+  const v = c.llmOrdinaryThinking ?? "on";
+  if (v !== "on" && v !== "off") return [`LLM_ORDINARY_THINKING must be "on" or "off"; got "${v}"`];
+  if (v === "on") return [];
+  const out: string[] = [];
+  if (c.llmReasoningStyle !== "vllm") out.push("LLM_ORDINARY_THINKING=off needs LLM_REASONING_STYLE=vllm (thinking is switched off through vLLM's chat template)");
+  const cut = c.llmThinkCutRaw ?? c.llmThinkCut;
+  if (cut && cut !== "hard") out.push(`LLM_ORDINARY_THINKING=off with LLM_THINK_CUT=${cut}: there is no thought to cut; set LLM_THINK_CUT=hard`);
+  if (c.promptThinkingLimit) out.push("LLM_ORDINARY_THINKING=off with PROMPT_THINKING_LIMIT=1: the prompt would state a thinking budget that no ordinary turn has");
+  if (!(Number.isFinite(c.llmReplyMaxTokens) && (c.llmReplyMaxTokens ?? 0) >= 64)) out.push(`LLM_REPLY_MAX_TOKENS must be at least 64 (a reply alone); got ${c.llmReplyMaxTokens}`);
+  return out;
+}

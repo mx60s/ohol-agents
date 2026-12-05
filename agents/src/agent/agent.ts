@@ -234,6 +234,11 @@ export async function cappedDecision(
   return { ...r2, costUsd: r.costUsd + r2.costUsd, latencyMs: r.latencyMs + r2.latencyMs };
 }
 
+/** The request options of an ordinary decision with LLM_ORDINARY_THINKING=off. */
+export function ordinaryNoThinkingOptions(cfg: Partial<Pick<Config, "llmReplyMaxTokens">>): ChatOptions {
+  return { maxTokens: cfg.llmReplyMaxTokens ?? 400, extra: { chat_template_kwargs: { enable_thinking: false } }, noFallback: true };
+}
+
 /**
  * A decision call: the sentence / paragraph thinking cut (LLM_THINK_CUT, thinkcut.ts) when it is on and applies
  * (vLLM style, capped, a thinking budget), else cappedDecision exactly as before.
@@ -241,11 +246,14 @@ export async function cappedDecision(
 export function decisionCall(
   llm: Pick<Llm, "chat">,
   messages: ChatMessage[],
-  cfg: Parameters<typeof cappedDecision>[2] & Partial<Pick<Config, "llmThinkCut" | "llmThinkCutAllowanceTokens" | "llmThinkCutAnswerTokens" | "llmThinkCutIdleMs">>,
+  cfg: Parameters<typeof cappedDecision>[2] & Partial<Pick<Config, "llmThinkCut" | "llmThinkCutAllowanceTokens" | "llmThinkCutAnswerTokens" | "llmThinkCutIdleMs" | "llmOrdinaryThinking" | "llmReplyMaxTokens">>,
   state: CapState = capState,
   onUncapped?: (model: string) => void,
   cutHealth?: CutHealth,
 ): Promise<LlmResult> {
+  // LLM_ORDINARY_THINKING=off: no thought at all (Qwen3's template gets enable_thinking false), a reply-sized max_tokens,
+  // no budget, no cut, no retry with more; a 400 is a failure (never re-sent without the switch, which would think)
+  if (cfg.llmOrdinaryThinking === "off") return llm.chat(messages, ordinaryNoThinkingOptions(cfg));
   const mode = cfg.llmThinkCut ?? "hard";
   if (mode !== "hard" && cfg.llmReasoningStyle === "vllm" && capOptions(cfg, state) && cfg.llmReasoningMaxTokens > 0) {
     return cutDecision(llm, messages, { ...cfg, llmThinkCut: mode }, cutHealth);
@@ -866,9 +874,11 @@ export class Agent implements TurnAgent<TurnPlan> {
     const obsBuiltAt = Date.now(); // turn timing for calibration: observation built -> action dispatched
     // what the model is about to see; checked again when its action runs (staleness)
     this.seen = seenSnapshot(world, world.now());
+    const child = world.currentAge(me) < BABY_AGE;
+    const hint = this.thinkHintLine();
     const messages: ChatMessage[] = [
-      { role: "system", content: systemPromptFor(this.cfg, this.hooks.personality?.(me.id) ?? null) },
-      { role: "user", content: obs + "\n\nWhat do you do next? Reply with JSON only." },
+      { role: "system", content: systemPromptFor(this.cfg, this.hooks.personality?.(me.id) ?? null, { child }) },
+      { role: "user", content: obs + (hint ? `\n\n${hint}` : "") + "\n\nWhat do you do next? Reply with JSON only." },
     ];
     let llmRes: LlmResult | undefined;
     try {
@@ -881,6 +891,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     }
     this.log.write("llm.jsonl", {
       t: Date.now(), agentId: this.id, playerId: world.selfId, lifeIndex: this.lifeIndex, ...this.roundField(),
+      ...(this.cfg.llmOrdinaryThinking === "off" ? { thinking: "off" } : {}),
       observation: obs, reply: llmRes.text, ...llmLogFields(llmRes, this.log.dir ?? null), finishReason: llmRes.finishReason,
     });
     const parsed = parseReply(llmRes.text);
@@ -959,7 +970,8 @@ export class Agent implements TurnAgent<TurnPlan> {
     }
     this.applyRemember(parseRemember(reply), madeAt);
     const say = cleanText(reply.say, 200);
-    const checked = checkActions(reply, this.cfg.craftMacro, this.cfg.actionListMax ?? 4, this.thinkOn);
+    const me = this.world?.self;
+    const checked = checkActions(reply, this.cfg.craftMacro, this.cfg.actionListMax ?? 4, this.thinkOn && !!me && this.world!.currentAge(me) >= BABY_AGE);
     // "YOU ARE X" + pick_up_baby: spoken once the baby is in our arms (naming.ts)
     const sayAfter = say && !("error" in checked) ? namingSayAfterStep(say, checked.steps, (this.world?.self?.held.id ?? 0) < 0) : -1;
     this.spokeThisTurn = false;
@@ -1127,6 +1139,14 @@ export class Agent implements TurnAgent<TurnPlan> {
     if (this.tooHungryToThink()) return THINK_TEXT.notNowHungry;
     if (left > 0) return THINK_TEXT.notNowCooldown(Math.max(1, this.cfg.thinkCooldownTurns - left), left);
     return null;
+  }
+
+  /** THINK_HINT=1: the line saying thinking is possible this turn (null: off, not possible, a child under 3) */
+  private thinkHintLine(): string | null {
+    const w = this.world;
+    const me = w?.self;
+    if (!this.cfg.thinkHint || !this.thinkOn || !w || !me || w.currentAge(me) < BABY_AGE || this.thinkCooldownNote()) return null;
+    return THINK_TEXT.hint;
   }
 
   /**
@@ -1338,7 +1358,7 @@ export class Agent implements TurnAgent<TurnPlan> {
 
   /** One decision call, under the mild reasoning cap (see decisionCall). */
   private decide(messages: ChatMessage[], route: LifeRoute | null = null, deadline?: number): Promise<LlmResult> {
-    if ((this.cfg.llmThinkCut ?? "hard") !== "hard") this.llm.cutHealth.sample = messages;
+    if ((this.cfg.llmThinkCut ?? "hard") !== "hard" && this.cfg.llmOrdinaryThinking !== "off") this.llm.cutHealth.sample = messages;
     return decisionCall(
       this.lifeLlm(route, deadline), messages, this.cfg, capState,
       (model) => this.log.emitEvent("system", { agentId: this.id, text: `model ${model} keeps running out of tokens under the reasoning cap; using the full budget for it from now on` }),

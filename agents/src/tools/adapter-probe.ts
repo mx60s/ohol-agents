@@ -68,7 +68,7 @@ export function freeTextProblem(content: string | null | undefined): string | nu
  * name another control adapter than `want` (or none). Nothing to compare: no current run, a halted one, a new run, or no
  * settings.json yet (`note` says which).
  */
-export function resumedRunProblems(logDir: string, want: { name: string; source: string; bSha256: string; scale: number }, newRun: boolean): { note: string; problems: string[] } {
+export function resumedRunProblems(logDir: string, want: { name: string; source: string; bSha256: string; scale: number } | null, newRun: boolean): { note: string; problems: string[] } {
   const cur = path.join(logDir, "research", "current-run.json");
   if (newRun) return { note: "NEW_RUN=1: a new run starts, nothing to compare", problems: [] };
   if (!existsSync(cur)) return { note: `no ${cur}: a new run starts`, problems: [] };
@@ -152,6 +152,16 @@ async function main() {
     process.exit(1);
   }
   const bases = [...new Set([arg("base"), ...pods.map((p) => p.llm ?? "")].filter((b): b is string => !!b).map(trim))];
+  // --none 1: no CONTROL_ADAPTER (the control arm runs on LLM_MODEL): nothing to probe on the pods; only the run a start
+  // would resume must also have been started without one
+  if (arg("none") === "1") {
+    console.log("ADAPTER PROBE skipped: no CONTROL_ADAPTER configured; the control arm runs on the base model (LLM_MODEL)");
+    const logDir = arg("log-dir");
+    const r = logDir ? resumedRunProblems(home(logDir), null, arg("new-run", "0") === "1") : { note: "no --log-dir: no run to compare", problems: [] };
+    if (r.note) console.log(r.note);
+    for (const p of r.problems) console.log(`FAIL ${p}`);
+    process.exit(r.problems.length ? 1 : 0);
+  }
   const name = arg("name", "")!, source = arg("source", "")!;
   const pin: Pin = { bSha256: (arg("expect-b-sha256", "") ?? "").toLowerCase(), scale: Number(arg("expect-scale", "NaN")) };
   const model = arg("model", "base")!;

@@ -352,7 +352,8 @@ export class LifeRouter {
       const fixed = this.cfg.controlAdapter ?? null;
       const route: LifeRoute = fixed ? { ...this.routeOn(pod, fixed.name), adapter: fixed } : this.routeOn(pod, this.cfg.llmModel);
       this.deps.lives.setAdapter(e.lifeId, { arm, coefficients: {}, set: "", pod: route.pod, model: route.model, status: "base", ...(fixed ? { controlAdapter: fixed } : {}) });
-      this.log("base", e.lifeId, { pod: route.pod, model: route.model, reason: "control arm", ...(fixed ? { controlAdapter: fixed } : {}) });
+      // without CONTROL_ADAPTER the record says so: controlAdapter null (plain base)
+      this.log("base", e.lifeId, { pod: route.pod, model: route.model, reason: fixed ? "control arm" : "control arm, no control adapter: plain base", controlAdapter: fixed });
       e.route = route;
       e.resolve(route);
       void this.genomeOf(e.lifeId);

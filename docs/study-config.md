@@ -167,12 +167,35 @@ for returning thinkers' calls, each until `THINK_DEADLINE_S` (120, at most `TURN
 (then dropped), and applies them; slow thinking costs wall time only, recorded per think and per turn. Its reply sets only
 `goal`, `remember` (at most `THINK_REMEMBER_MAX`, 2) and a thought; nothing else is done. Once per
 `THINK_COOLDOWN_TURNS` (25) rounds per agent, counted in game time so it survives a restart. Not under age 3, nor with
-food at a quarter or less, nor wounded or sick; when it is not possible the observation says so in one line. Every urgent
+food at a quarter or less, nor wounded or sick (children under 3 never see the action: their system prompt has no
+think line; all children share one prompt and everyone else another, so an agent turning 3 moves to the other shared,
+already cached prompt); when it is not possible the observation says so in one line. Every urgent
 event ends it at once (the call is aborted, nothing kept). `THINK_MAX_CONCURRENT` 0 = no cap: each agent either
 decides or thinks, so there are never more streams than agents. Thinking calls never touch the shared provider health
 (no backoff, no outage clock, no hold, not in the cut alarm). Others see a thinker in their PEOPLE list as "standing
 still, deep in thought". The start refuses settings that don't fit (`thinkTurnProblems`: turn clock needed, three
 rounds must cost less than one food pip, the deadline within a decide phase); study-diff reports the same.
+
+## Ordinary turns without thinking
+
+`LLM_ORDINARY_THINKING` (`on` in `shared.env`; unset = `on`, the requests as before; the owner decides the study value).
+With `off` every ordinary decision call sends `chat_template_kwargs: {"enable_thinking": false}` (Qwen3's chat template
+on vLLM: no thought at all) and `max_tokens` `LLM_REPLY_MAX_TOKENS` (400; measured replies are about 74 tokens median),
+one plain request with the JSON constraint: no `thinking_token_budget`, no sentence cut, no out-of-tokens retry, no
+cut-alarm sampling, and a 400 is a failure (never re-sent without the switch, which would think). Thinking turns
+(`THINK_TURN=1`) keep thinking with their own budget; the life summaries (year lines) are unchanged. The start refuses
+`off` with `LLM_THINK_CUT` sentence/paragraph, with `PROMPT_THINKING_LIMIT=1`, without `LLM_REASONING_STYLE=vllm`, or
+with `LLM_REPLY_MAX_TOKENS` below 64 (`ordinaryThinkingProblems`; study-diff reports the same), so a study switching to
+`off` sets `LLM_THINK_CUT=hard` in the same change. Decision lines in llm.jsonl carry `thinking: "off"`.
+
+`THINK_HINT` (0): with 1, when thinking is possible this turn, the line `You could spend this turn thinking at length
+("think").` comes just before "What do you do next?" (never for children under 3 or with a "not now" line). Not
+approved yet.
+
+Control without the concision adapter: leave `CONTROL_ADAPTER` empty (with its `_SOURCE` / `_EXPECT_*` lines) and the
+control arm runs plain `LLM_MODEL`. launch-checks.sh then says the adapter probe was skipped and refuses to resume a run
+that was started with an adapter (`adapter-probe.ts --none`); `adapters.jsonl` ("control arm, no control adapter: plain
+base"), settings.json and serving.json carry `controlAdapter: null`, and life records have no `controlAdapter`.
 
 ## Distress monitor and the owner pause
 

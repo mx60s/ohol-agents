@@ -163,7 +163,8 @@ test("mirrored constants match observe.ts, salience.ts, agent.ts and prompt.ts",
   assert.match(m, new RegExp(`MEMORY_LINE_CHARS = ${L.memoryLineChars};`));
   assert.match(src("agent/salience.ts"), new RegExp(`const HEAR_RADIUS = ${L.wakeSpeechRadius};`));
   const a = src("agent/agent.ts");
-  assert.ok(a.includes(`obs + "\\n\\n${USER_SUFFIX}"`), "user suffix");
+  // the observation, then (THINK_HINT=1 only) the hint line, then the suffix
+  assert.ok(a.includes(`content: obs + (hint ? \`\\n\\n\${hint}\` : "") + "\\n\\n${USER_SUFFIX}"`), "user suffix");
   assert.match(a, new RegExp(`world\\.food <= ${L.reflexFood} &&`));
 });
 

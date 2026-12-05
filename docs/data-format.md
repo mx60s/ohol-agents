@@ -114,7 +114,8 @@ line, craft actors/targets, cause of death, ...).
 One line per agent model call. Decisions:
 `{t, agentId, playerId, lifeIndex, round?, observation, reply, latencyMs, promptTokens, completionTokens, cachedTokens, cacheWriteTokens, reasoningTokens, costUsd, model, provider, ttftMs, reasoning?, finishReason}`
 (`round`: the turn clock's round number in this process, as `positions.jsonl` `turn`; absent without the turn clock;
-also on failed calls).
+also on failed calls; `thinking: "off"` when the call was made with `LLM_ORDINARY_THINKING=off`: no thought, so no
+`reasoning` and `reasoningTokens` 0; `request.chat_template_kwargs` shows `{"enable_thinking": false}`).
 
 Thinking turns (`THINK_TURN=1`, `agents/src/agent/thinkturn.ts`) have `kind: "think"`, one line when the turn ends:
 `{t, kind: "think", agentId, playerId, lifeIndex, round, startRound, endRound, roundsOut, heldRounds, outcome, returnWaitMs, callMs, observation, reply?, set?, notDone?, interruptedBy?, error?, ...}`.
