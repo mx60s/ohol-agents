@@ -124,8 +124,8 @@ export function isLostModelError(e: unknown): boolean {
 }
 
 class MixerError extends Error {
-  /** the error body's "transient" flag, if it had one */
-  constructor(readonly status: number, message: string, readonly transientFlag: boolean | null = null) {
+  /** the error body's "transient" flag, if it had one; body: the parsed error body */
+  constructor(readonly status: number, message: string, readonly transientFlag: boolean | null = null, readonly body: unknown = null) {
     super(message);
   }
   /** worth retrying: no answer, a 503 / transient error, or a 5xx without an explicit "transient": false */
@@ -177,7 +177,7 @@ export class MixerClient {
       } catch {
         // not JSON
       }
-      if (!res.ok) throw new MixerError(res.status, String(j?.error ?? text).slice(0, 300), typeof j?.transient === "boolean" ? j.transient : null);
+      if (!res.ok) throw new MixerError(res.status, String(j?.error ?? (j?.reasons ? j.reasons.join("; ") : text)).slice(0, 300), typeof j?.transient === "boolean" ? j.transient : null, j);
       return j;
     } catch (e) {
       if (e instanceof MixerError) throw e;
@@ -197,8 +197,14 @@ export class MixerClient {
   list(): Promise<{ agents: { id: string; model: string; set: string; coefficients: Record<string, number>; loaded?: boolean; stale?: boolean; load_error?: string | null }[] }> {
     return this.call("GET", "/agents");
   }
-  health(): Promise<Record<string, unknown>> {
-    return this.call("GET", "/health");
+  /** GET /health, its body also when it answers 503 (not ok: the same body with "ok": false and "reasons") */
+  async health(): Promise<Record<string, unknown>> {
+    try {
+      return await this.call("GET", "/health");
+    } catch (e) {
+      if (e instanceof MixerError && e.status === 503 && e.body && typeof e.body === "object") return e.body as Record<string, unknown>;
+      throw e;
+    }
   }
 }
 

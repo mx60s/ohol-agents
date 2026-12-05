@@ -129,7 +129,7 @@ async function mixedPodState(cfg: Config): Promise<unknown[]> {
       const h = (await res.json()) as any;
       const id = h?.identity ?? {};
       out.push({
-        name: p.name, mode: h?.mode ?? id.mode ?? null, ok: h?.ok ?? null, baseAdapters: id.base_adapters ?? h?.base_adapters ?? null,
+        name: p.name, mode: h?.mode ?? id.mode ?? null, ok: h?.ok ?? null, reasons: h?.reasons ?? null, baseAdapters: id.base_adapters ?? h?.base_adapters ?? null,
         scaling: h?.scaling ? { version: h.scaling.version, sha256: h.scaling.sha256 } : null,
         flags: id.worker?.flags ?? null, serveIter: id.worker?.serve_iter ?? null, invalidRequests: id.worker?.invalid_requests ?? null,
         audit: id.audit ? { ok: id.audit.ok, iter: id.audit.iter, seconds: id.audit.seconds, summary: id.audit.summary ?? null } : null,

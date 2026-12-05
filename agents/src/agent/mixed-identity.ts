@@ -73,7 +73,8 @@ export function mixedIdentityProblems(health: any, pin: MixedIdentity): Identity
   found.push(`vLLM ${h.vllm ?? "?"}, mode ${h.mode ?? id.mode ?? "?"}, health ok ${h.ok ?? "?"}, canary ${h.canary?.ok ? "ok" : `not ok (${h.canary?.state ?? "no canary"})`}`);
   if (h.vllm !== "up") soft.push(`vLLM is ${h.vllm ?? "not reported"}`);
   if (h.canary?.ok !== true) soft.push(`the mixer's canary is not passing (${h.canary?.state ?? "not reported"}): weights may not reach the model`);
-  else if (h.ok !== true) soft.push("the mixer's /health is not ok");
+  else if (h.ok !== true) soft.push(`the mixer's /health is not ok${Array.isArray(h.reasons) && h.reasons.length ? `: ${h.reasons.join("; ")}` : ""}`);
+  if (Array.isArray(h.reasons) && h.reasons.length) found.push(`mixer reasons: ${h.reasons.join("; ")}`);
   if ((h.mode ?? id.mode) !== "dense") hard.push(`mode is ${JSON.stringify(h.mode ?? id.mode ?? null)}, not "dense" (the study's shared-A path)`);
   const base = id.base_adapters ?? h.base_adapters;
   found.push(`base adapters ${JSON.stringify(base ?? null)}`);

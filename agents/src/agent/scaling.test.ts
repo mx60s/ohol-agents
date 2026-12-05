@@ -148,3 +148,24 @@ test("v3: walking a genome across the point where the floors alone reach the cap
   assert.ok(crossed);
   assert.ok(worst < 0.02, String(worst));
 });
+
+test("an honest /health: ok false (503) with reasons is not ready, and its reasons are shown; the mixer client reads the 503 body", async () => {
+  const { MixerClient } = await import("./router.ts");
+  const pin = parseMixedIdentity(PIN_ENV)!;
+  const m = await startFakeMixer({ scalingText: SPEC_TEXT, pin: { set: "raw", poles: POLES, a0Sha256: HEX("a") } });
+  try {
+    m.setHealth({ ok: false, reasons: ["switch on in the worker: test_knobs"], identity: { worker: { ok: false, state: "LORA_MIX_TEST_KNOBS=1 (clients can send internal weight fields) in the worker", alive: true, verified: { a0_sha256: HEX("a"), b_sha256: POLES }, serve_iter: "1", flags: { test_knobs: true } } } });
+    const h = await new MixerClient(m.url, "", 5000).health();
+    assert.equal(h.ok, false, "the 503 body, not an exception");
+    const c = mixedIdentityProblems(h, pin);
+    assert.ok(c.hard.some((x) => /LORA_MIX_TEST_KNOBS=1/.test(x)), "test knobs: refused");
+    assert.ok(c.soft.some((x) => /\/health is not ok.*test_knobs/.test(x)) || c.soft.some((x) => /worker status is not ok/.test(x)));
+    assert.ok(c.found.some((x) => /mixer reasons: switch on in the worker: test_knobs/.test(x)));
+    // no worker block at all: never ok
+    m.setHealth({ ok: true, identity: { worker: null } });
+    const c2 = mixedIdentityProblems(await fetchMixerHealth(m.url), pin);
+    assert.ok(c2.soft.some((x) => /no worker status/.test(x)));
+  } finally {
+    await m.close();
+  }
+});
