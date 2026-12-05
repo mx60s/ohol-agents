@@ -53,7 +53,7 @@ test("a pod that serves the pinned identity passes: found lines printed, every b
     assert.match(text, /a\. zero genome vs base: same text as base/);
     assert.match(text, /b\. strong pole E_high 1\.0 vs base: text differs from base/);
     assert.match(text, /c\. G1 vs G2: text differs/);
-    assert.match(text, /overcap: weights .* = the spec's; cap bound, scale 0\.3\d+/);
+    assert.match(text, /overcap: weights .* = the spec's; cap bound, scale 0\.\d+/);
     assert.match(text, /MIXED PROBE OK/);
     assert.equal(r.mixer.registry.size, 0, "every probe agent deleted");
     assert.ok(r.vllm.models.some((m) => /^agent-t_p1_strong-/.test(m)), "requests by the agents' model names (the real path)");

@@ -32,11 +32,13 @@ test("the port gives the Python implementation's results exactly, on the reposit
 
 test("the rule: sign picks the pole, the cap binds with cost factors, zero is empty, a clip holds", () => {
   const spec = parseScalingSpec(SPEC_TEXT);
-  assert.deepEqual(scaleWeights(poleCoefficients(["E"], [-0.5]), spec).weights, { E_low: 1.1 });
+  const eLow = spec.poles.E_low;
+  assert.deepEqual(scaleWeights(poleCoefficients(["E"], [-0.5]), spec).weights, { E_low: eLow.multiplier * 0.5 ** eLow.exponent });
   const all = scaleWeights({ O_high: 1, C_high: 1, E_high: 1, A_high: 1, N_high: 1 }, spec);
   assert.equal(all.cap_bound, true);
-  assert.ok(Math.abs(all.total_cost_applied - 4) < 1e-12);
-  assert.ok(Math.abs(all.total_cost - 2.2 * (1.3 + 1 + 1 + 1 + 1.2)) < 1e-12);
+  assert.ok(Math.abs(all.total_cost_applied - spec.total_cap!) < 1e-12);
+  const top = (p: string) => spec.poles[p].multiplier * spec.poles[p].cost;
+  assert.ok(Math.abs(all.total_cost - (top("O_high") + top("C_high") + top("E_high") + top("A_high") + top("N_high"))) < 1e-12);
   assert.deepEqual(scaleWeights({}, spec).weights, {});
   const clipped = parseScalingSpec(JSON.stringify({ ...JSON.parse(SPEC_TEXT), poles: { E_high: { multiplier: 2.2, exponent: 1, clip: 1.3, cost: 1 } } }));
   assert.deepEqual(scaleWeights({ E_high: 1 }, clipped).weights, { E_high: 1.3 });
