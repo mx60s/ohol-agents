@@ -85,7 +85,7 @@ export async function startFakeMixer(o: FakeMixerOptions = {}) {
     const r = scaleWeights(canon, spec);
     return {
       model, rank: 16, norm: 0, ms: 1, created, weights: r.weights, coefficients: canon,
-      scaling: { version: r.version, sha256: r.sha256, cap: r.cap, cap_bound: r.cap_bound, scale: r.scale, total_cost: r.total_cost, total_cost_applied: r.total_cost_applied, unscaled: r.unscaled, clipped: r.clipped },
+      scaling: { version: r.version, sha256: r.sha256, cap: r.cap, cap_bound: r.cap_bound, scale: r.scale, floor_fallback: r.floor_fallback, total_cost: r.total_cost, total_cost_applied: r.total_cost_applied, unscaled: r.unscaled, clipped: r.clipped },
       identity: { set: o.pin.set, a0_sha256: o.pin.a0Sha256, b_sha256: Object.fromEntries(Object.keys(canon).map((p) => [p, o.pin!.poles[p]])) },
     };
   };

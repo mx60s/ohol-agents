@@ -558,7 +558,7 @@ export class LifeRouter {
     const sc = r?.scaling ?? null;
     const record: Partial<LifeAdapter> = {
       weights: r?.weights && typeof r.weights === "object" ? r.weights : undefined,
-      scaling: sc ? { version: sc.version, sha256: sc.sha256, capBound: !!sc.cap_bound, scale: Number(sc.scale), totalCost: Number(sc.total_cost), totalCostApplied: Number(sc.total_cost_applied), clipped: sc.clipped ?? [] } : null,
+      scaling: sc ? { version: sc.version, sha256: sc.sha256, capBound: !!sc.cap_bound, scale: Number(sc.scale), floorFallback: !!sc.floor_fallback, totalCost: Number(sc.total_cost), totalCostApplied: Number(sc.total_cost_applied), clipped: sc.clipped ?? [] } : null,
       identity: r?.identity ? { set: r.identity.set, a0Sha256: r.identity.a0_sha256 ?? null, bSha256: r.identity.b_sha256 ?? {} } : undefined,
     };
     const pin = this.cfg.mixedIdentity;
@@ -576,7 +576,7 @@ export class LifeRouter {
       const want = scaleWeights(coefficients, spec);
       const d = weightDifferences(r?.weights ?? {}, want.weights);
       if (d.length) problems.push(`the applied weights differ from the scaling spec's: ${d.join("; ")}`);
-      if (sc && (!!sc.cap_bound !== want.cap_bound || Math.abs(Number(sc.scale) - want.scale) > 1e-12)) problems.push(`the reply's cap (bound ${sc.cap_bound}, scale ${sc.scale}) differs from the spec's (bound ${want.cap_bound}, scale ${want.scale})`);
+      if (sc && (!!sc.cap_bound !== want.cap_bound || !!sc.floor_fallback !== want.floor_fallback || Math.abs(Number(sc.scale) - want.scale) > 1e-12)) problems.push(`the reply's cap (bound ${sc.cap_bound}, scale ${sc.scale}) differs from the spec's (bound ${want.cap_bound}, scale ${want.scale})`);
     }
     return { problem: problems.length ? `registration refused: ${problems.join("; ")}` : null, record };
   }

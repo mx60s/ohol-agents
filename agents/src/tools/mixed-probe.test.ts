@@ -102,7 +102,7 @@ test("registration replies: weights off the spec, another spec, wrong hashes, an
   const good = (coefs: Record<string, number>) => {
     const w = scaleWeights(coefs, spec);
     return {
-      weights: w.weights, scaling: { version: PIN.scalingVersion, sha256: PIN.scalingSha256, cap_bound: w.cap_bound, scale: w.scale, total_cost_applied: w.total_cost_applied },
+      weights: w.weights, scaling: { version: PIN.scalingVersion, sha256: PIN.scalingSha256, cap_bound: w.cap_bound, scale: w.scale, floor_fallback: w.floor_fallback, total_cost_applied: w.total_cost_applied },
       identity: { set: "raw", a0_sha256: PIN.a0Sha256, b_sha256: Object.fromEntries(Object.keys(coefs).map((p) => [p, PIN.poles[p]])) },
     };
   };
@@ -113,7 +113,7 @@ test("registration replies: weights off the spec, another spec, wrong hashes, an
   assert.match(registrationProblems(off, G1, spec, PIN).join(), /weights: E_high: mixer .* vs spec/);
   assert.match(registrationProblems({ ...good(G1), scaling: { ...good(G1).scaling, sha256: HEX("d") } }, G1, spec, PIN).join(), /not the pinned one/);
   assert.match(registrationProblems({ ...good(G1), identity: { ...good(G1).identity, a0_sha256: HEX("b") } }, G1, spec, PIN).join(), /A0 hash/);
-  const unscaled = Object.fromEntries(Object.keys(OVER_CAP).map((p) => [p, 2.2]));
+  const unscaled = Object.fromEntries(Object.keys(OVER_CAP).map((p) => [p, spec.poles[p].multiplier]));
   const notCapped = { ...good(OVER_CAP), weights: unscaled, scaling: { ...good(OVER_CAP).scaling, cap_bound: false, scale: 1 } };
   const ps = registrationProblems(notCapped, OVER_CAP, spec, PIN, true).join("\n");
   assert.match(ps, /came back unscaled/);

@@ -27,23 +27,35 @@ test("the port gives the Python implementation's results exactly, on the reposit
     assert.equal(r.cap_bound, c.result.cap_bound, JSON.stringify(c.genome));
     assert.ok(Math.abs(r.scale - c.result.scale) <= 1e-15 && Math.abs(r.total_cost - c.result.total_cost) <= 1e-12);
     assert.deepEqual(r.clipped, c.result.clipped);
+    assert.equal(r.floor_fallback, c.result.floor_fallback);
   }
 });
 
-test("the rule: sign picks the pole, the cap binds with cost factors, zero is empty, a clip holds", () => {
+test("the rule (v2): sign picks the pole, piecewise linear through the floor, the cap shrinks only the part above floors, zero is empty", () => {
   const spec = parseScalingSpec(SPEC_TEXT);
   const eLow = spec.poles.E_low;
-  assert.deepEqual(scaleWeights(poleCoefficients(["E"], [-0.5]), spec).weights, { E_low: eLow.multiplier * 0.5 ** eLow.exponent });
-  const all = scaleWeights({ O_high: 1, C_high: 1, E_high: 1, A_high: 1, N_high: 1 }, spec);
+  assert.ok(Math.abs(scaleWeights(poleCoefficients(["E"], [-0.5]), spec).weights.E_low - (eLow.floor! + ((eLow.multiplier - eLow.floor!) * 0.2) / 0.7)) < 1e-12);
+  assert.ok(Math.abs(scaleWeights({ C_low: 0.05 }, spec).weights.C_low - (spec.poles.C_low.floor! * 0.05) / 0.3) < 1e-12, "linear below the floor point");
+  // all five high poles at 1: their floors alone cost 0.66 x 1.47 + 1.1 + 0.66 + 0.66 + 0.9 x 1.32 = 4.58 > 4.5: the fallback
+  assert.equal(scaleWeights({ O_high: 1, C_high: 1, E_high: 1, A_high: 1, N_high: 1 }, spec).floor_fallback, true);
+  const all = scaleWeights({ O_low: 1, C_low: 1, E_low: 1, A_low: 1 }, spec);
   assert.equal(all.cap_bound, true);
+  assert.equal(all.floor_fallback, false);
   assert.ok(Math.abs(all.total_cost_applied - spec.total_cap!) < 1e-12);
-  const top = (p: string) => spec.poles[p].multiplier * spec.poles[p].cost;
-  assert.ok(Math.abs(all.total_cost - (top("O_high") + top("C_high") + top("E_high") + top("A_high") + top("N_high"))) < 1e-12);
+  for (const [p, w] of Object.entries(all.weights)) assert.ok(w >= spec.poles[p].floor! - 1e-12, `${p} kept its floor`);
   assert.deepEqual(scaleWeights({}, spec).weights, {});
-  const clipped = parseScalingSpec(JSON.stringify({ ...JSON.parse(SPEC_TEXT), poles: { E_high: { multiplier: 2.2, exponent: 1, clip: 1.3, cost: 1 } } }));
-  assert.deepEqual(scaleWeights({ E_high: 1 }, clipped).weights, { E_high: 1.3 });
+  const tight = parseScalingSpec(JSON.stringify({ ...JSON.parse(SPEC_TEXT), total_cap: 2 }));
+  const fb = scaleWeights({ C_high: 0.3, C_low: 0, N_low: 0.3, A_low: 0.3 }, tight);
+  assert.equal(fb.floor_fallback, true, "the floors alone exceed the cap");
+  assert.ok(Math.abs(fb.total_cost_applied - 2) < 1e-12);
   assert.throws(() => scaleWeights({ X_high: 1 }, spec), /not in scaling spec/);
   assert.throws(() => parseScalingSpec(JSON.stringify({ format: "x" })), /format/);
+});
+
+test("the rule (v1, still accepted): power law and clip", () => {
+  const v1 = parseScalingSpec(JSON.stringify({ format: "ohol-scaling/1", version: "t", total_cap: null, poles: { E_high: { multiplier: 2.2, exponent: 1, clip: 1.3, cost: 1 }, C_high: { multiplier: 3, exponent: 0.5, clip: null, cost: 1 } } }));
+  assert.deepEqual(scaleWeights({ E_high: 1 }, v1).weights, { E_high: 1.3 });
+  assert.ok(Math.abs(scaleWeights({ C_high: 0.25 }, v1).weights.C_high - 1.5) < 1e-12);
 });
 
 test("the pinned identity: parsed from the settings; all ten poles, both poles per trait, hex hashes; empty = none", () => {

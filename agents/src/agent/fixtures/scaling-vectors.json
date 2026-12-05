@@ -1,93 +1,83 @@
 {
  "spec": {
-  "format": "ohol-scaling/1",
-  "version": "v1-2026-12-05",
-  "status": "the owner's rule with the transfer measurements of 2026-12-05",
+  "format": "ohol-scaling/2",
+  "version": "v2-2026-12-05",
+  "status": "the owner's rule with the transfer measurements, after review (2026-12-05)",
   "set": "raw",
-  "rule": "c = |p| on the high pole for p > 0, the low pole for p < 0; w_i = min(clip_i, multiplier_i * c_i ** exponent_i); total = sum_i cost_i * w_i; if total > total_cap, every w_i is multiplied by total_cap / total. Per pole: multiplier m = the top (the largest weight still useful and safe, reached at genome 1.0); exponent e = ln(floor / m) / ln(0.3), at most 1.0, where the floor is the smallest weight at which the pole's effect is detectable (reached at genome 0.3, founder strength); clip = m. Implementation: serving/lora_mix/scaling.py (harness port: agents/src/agent/scaling.ts).",
+  "floor_at": 0.3,
+  "rule": "c = |p| on the high pole for p > 0, the low pole for p < 0. Per pole the top m (weight at c = 1) and the floor (weight at c = floor_at = 0.3, founder strength; the smallest weight at which the pole's effect is detectable), piecewise linear: c <= 0.3: w = floor * c / 0.3; c > 0.3: w = floor + (m - floor) * (c - 0.3) / 0.7. The cap protects the floors: base_i = min(w_i, floor_i), excess_i = w_i - base_i; if sum_i cost_i * w_i > total_cap, w_i = base_i + s * excess_i with s such that the cost-weighted total equals the cap; if the bases alone exceed the cap, every w_i is scaled by total_cap / total instead (the floor fallback, recorded). Implementation: serving/lora_mix/scaling.py (harness port: agents/src/agent/scaling.ts).",
   "total_cap": 4.5,
   "poles": {
    "O_high": {
     "multiplier": 1.4,
-    "exponent": 0.624589,
-    "clip": 1.4,
-    "cost": 1.3,
-    "note": "top 1.4 at genome 1.0, floor 0.66 at genome 0.3 (weight at 0.3 = 0.6600). 0.27 at 1.32, 0.46 at 2.2; coherence 0.88 at 2.2 and 0.976 at 1.5; detectable at 0.66"
+    "floor": 0.66,
+    "cost": 1.47,
+    "note": "top 1.4 at genome 1.0, floor 0.66 at genome 0.3. 0.27 at 1.32, 0.46 at 2.2; coherence 0.88 at 2.2 and 0.976 at 1.5; detectable at 0.66"
    },
    "O_low": {
     "multiplier": 2.5,
-    "exponent": 1.0,
-    "clip": 2.5,
+    "floor": 0.75,
     "cost": 1.0,
-    "note": "top 2.5 at genome 1.0, floor 0.75 at genome 0.3 (weight at 0.3 = 0.7500). 0.21 at 2.2, 0.25 at 3, no sustained degradation to 4; with e = 1 the weight at 0.3 is 0.75"
+    "note": "top 2.5 at genome 1.0, floor 0.75 at genome 0.3. 0.21 at 2.2, 0.25 at 3, no sustained degradation to 4; floor 0.75"
    },
    "C_high": {
-    "multiplier": 3.0,
-    "exponent": 0.833326,
-    "clip": 3.0,
+    "multiplier": 2.5,
+    "floor": 1.1,
     "cost": 1.0,
-    "note": "top 3.0 at genome 1.0, floor 1.1 at genome 0.3 (weight at 0.3 = 1.1000). 0.15 at 2.2, 0.20 at 3; degradation at 4; detectable from 1.1"
+    "note": "top 2.5 at genome 1.0, floor 1.1 at genome 0.3. 0.15 at 2.2, 0.20 at 3; a cliff between 3 and 4 and never benchmarked above 2.2, so the top is 2.5; detectable from 1.1"
    },
    "C_low": {
     "multiplier": 2.2,
-    "exponent": 0.575717,
-    "clip": 2.2,
+    "floor": 1.1,
     "cost": 1.0,
-    "note": "top 2.2 at genome 1.0, floor 1.1 at genome 0.3 (weight at 0.3 = 1.1000). 0.28 at 2.2; degradation at 4; detectable from 1.1"
+    "note": "top 2.2 at genome 1.0, floor 1.1 at genome 0.3. 0.28 at 2.2; degradation at 4; detectable from 1.1"
    },
    "E_high": {
     "multiplier": 1.5,
-    "exponent": 0.681893,
-    "clip": 1.5,
+    "floor": 0.66,
     "cost": 1.0,
-    "note": "top 1.5 at genome 1.0, floor 0.66 at genome 0.3 (weight at 0.3 = 0.6600). effect saturates by 1.32 (0.23 at 1.32, 0.27 at 2.2); detectable at 0.66"
+    "note": "top 1.5 at genome 1.0, floor 0.66 at genome 0.3. effect saturates by 1.32 (0.23 at 1.32, 0.27 at 2.2); detectable at 0.66"
    },
    "E_low": {
     "multiplier": 1.8,
-    "exponent": 0.833326,
-    "clip": 1.8,
+    "floor": 0.66,
     "cost": 1.0,
-    "note": "top 1.8 at genome 1.0, floor 0.66 at genome 0.3 (weight at 0.3 = 0.6600). 0.32 at 2.2, saturates from 3; degradation at 4; detectable at 0.66"
+    "note": "top 1.8 at genome 1.0, floor 0.66 at genome 0.3. 0.32 at 2.2, saturates from 3; degradation at 4; detectable at 0.66"
    },
    "A_high": {
     "multiplier": 2.2,
-    "exponent": 1.0,
-    "clip": 2.2,
+    "floor": 0.66,
     "cost": 1.0,
-    "note": "top 2.2 at genome 1.0, floor 0.66 at genome 0.3 (weight at 0.3 = 0.6600). 0.23 at 2.2; length flag at 3.0; detectable at 0.66"
+    "note": "top 2.2 at genome 1.0, floor 0.66 at genome 0.3. 0.23 at 2.2; length flag at 3.0; detectable at 0.66"
    },
    "A_low": {
-    "multiplier": 3.0,
-    "exponent": 1.0,
-    "clip": 3.0,
+    "multiplier": 2.2,
+    "floor": 0.66,
     "cost": 1.0,
-    "note": "top 3.0 at genome 1.0, floor 0.9 at genome 0.3 (weight at 0.3 = 0.9000). 0.13 at 2.2, 0.20 at 3, no degradation to 4; with e = 1 the weight at 0.3 is 0.9 (detectable from 0.66)"
+    "note": "top 2.2 at genome 1.0, floor 0.66 at genome 0.3. 0.13 at 2.2, 0.20 at 3; coherence benchmarked only at 2.2, so the top is 2.2; detectable at 0.66"
    },
    "N_high": {
-    "multiplier": 2.0,
-    "exponent": 0.663227,
-    "clip": 2.0,
-    "cost": 1.2,
-    "note": "top 2.0 at genome 1.0, floor 0.9 at genome 0.3 (weight at 0.3 = 0.9000). 0.34 at 2.2, accelerating; coherence 0.905 at 2.2 in the benchmarks; detectable from 0.9 on items"
+    "multiplier": 1.8,
+    "floor": 0.9,
+    "cost": 1.32,
+    "note": "top 1.8 at genome 1.0, floor 0.9 at genome 0.3. 0.34 at 2.2 and accelerating; coherence 0.905 at 2.2 in the benchmarks, so the top is 1.8; detectable from 0.9"
    },
    "N_low": {
-    "multiplier": 2.2,
-    "exponent": 0.74239,
-    "clip": 2.2,
+    "multiplier": 1.6,
+    "floor": 0.9,
     "cost": 1.0,
-    "note": "top 2.2 at genome 1.0, floor 0.9 at genome 0.3 (weight at 0.3 = 0.9000). saturates near 0.15; 0.12 at 2.2; degradation at 4; detectable from 0.9"
+    "note": "top 1.6 at genome 1.0, floor 0.9 at genome 0.3. saturates near 0.15 (0.12 at 2.2), so the top is 1.6; degradation at 4; detectable from 0.9"
    }
   },
   "provenance": {
-   "source": "transfer/reports/check3_b600.md and transfer/reports/check3off_vs_on.md (single-pole weights: effect sizes, saturation, degradation flags, detectability), bench/runs/dose_curve.md (stacked genomes: degradation against total weight); each pole's numbers and basis are in its note.",
-   "conditions": "Every number comes from measurements with thinking on at a 600-token budget, while the study runs ordinary turns with thinking off. The thinking-off spot check (check3off_vs_on.md) found effects of the same size for E and C, and smaller for A_high, N_high and O_high. Degradation with thinking off has not been measured.",
-   "multiplier": "the top per pole (owner's rule, from check3_b600.md); clip = multiplier.",
-   "exponent": "from the floor at genome 0.3: e = ln(floor/m)/ln(0.3), capped at 1.0 (A_high, A_low, O_low have e = 1; for A_low and O_low the weight at 0.3 is then above the floor).",
-   "cost": "1.0 except O_high 1.3 and N_high 1.2: bench/runs/dose_curve.md composition fit (O_high -0.028, N_high -0.019 per unit weight on top of the hinge term -0.059 per unit total weight above 3.92).",
-   "total_cap": "4.5 on the cost-weighted sum: bench/runs/dose_curve.md, no loss to about 3.9, about 5% at 4.6; proportional scale-down above it."
+   "source": "transfer/reports/check3_b600.md and transfer/reports/check3off_vs_on.md (single-pole effects, saturation, degradation, detectability), bench/runs/dose_curve.md (stacked genomes against total weight); each pole's basis is in its note.",
+   "review": "Changed from v1 after review: piecewise linear instead of a power law (the power law has infinite slope at zero and gave C_low 0.39 at |p| 0.05); the cap scales only the part above each floor; C_high top 2.5 (a cliff between 3 and 4, never benchmarked above 2.2); A_low top 2.2 (coherence benchmarked only at 2.2); N_high top 1.8 (coherence 0.905 at 2.2 and an accelerating effect); N_low top 1.6 (saturates near 0.15).",
+   "cost": "1.0 except O_high 1.47 and N_high 1.32: the composition fit in bench/runs/dose_curve.md (O_high -0.028, N_high -0.019 per unit weight) read against the hinge slope (-0.059 per unit total weight above 3.92): 1 + 0.028/0.059 and 1 + 0.019/0.059.",
+   "total_cap": "4.5 on the cost-weighted sum: bench/runs/dose_curve.md, no loss to about 3.9, about 5% at 4.6.",
+   "conditions": "Every number comes from measurements with thinking on at a 600-token budget, while the study runs ordinary turns with thinking off. The thinking-off spot check (check3off_vs_on.md) found effects of the same size for E and C, and smaller for A_high, N_high and O_high. Degradation with thinking off has not been measured."
   }
  },
- "sha256": "d0b36f0aa4b31b06106cf7d02c2db1b6018a5e85a68deab60bc56070a07e9d32",
+ "sha256": "943e11b9c61ebbb26852caf365cf2e61971d8cbf1282b9a62ea7b8f3d250db6f",
  "cases": [
   {
    "genome": {},
@@ -95,6 +85,7 @@
     "coefficients": {},
     "weights": {},
     "unscaled": {},
+    "base": {},
     "clipped": [],
     "total_cost": 0.0,
     "total_cost_applied": 0.0,
@@ -102,8 +93,9 @@
     "cap": 4.5,
     "cap_bound": false,
     "scale": 1.0,
-    "version": "v1-2026-12-05",
-    "sha256": "d0b36f0aa4b31b06106cf7d02c2db1b6018a5e85a68deab60bc56070a07e9d32",
+    "floor_fallback": false,
+    "version": "v2-2026-12-05",
+    "sha256": "943e11b9c61ebbb26852caf365cf2e61971d8cbf1282b9a62ea7b8f3d250db6f",
     "genome": {}
    }
   },
@@ -121,6 +113,9 @@
     "unscaled": {
      "E_high": 1.5
     },
+    "base": {
+     "E_high": 0.66
+    },
     "clipped": [],
     "total_cost": 1.5,
     "total_cost_applied": 1.5,
@@ -128,8 +123,9 @@
     "cap": 4.5,
     "cap_bound": false,
     "scale": 1.0,
-    "version": "v1-2026-12-05",
-    "sha256": "d0b36f0aa4b31b06106cf7d02c2db1b6018a5e85a68deab60bc56070a07e9d32",
+    "floor_fallback": false,
+    "version": "v2-2026-12-05",
+    "sha256": "943e11b9c61ebbb26852caf365cf2e61971d8cbf1282b9a62ea7b8f3d250db6f",
     "genome": {
      "E": 1.0
     }
@@ -144,20 +140,24 @@
      "E_low": 1.0
     },
     "weights": {
-     "E_low": 1.8
+     "E_low": 1.8000000000000003
     },
     "unscaled": {
-     "E_low": 1.8
+     "E_low": 1.8000000000000003
+    },
+    "base": {
+     "E_low": 0.66
     },
     "clipped": [],
-    "total_cost": 1.8,
-    "total_cost_applied": 1.8,
-    "total_weight": 1.8,
+    "total_cost": 1.8000000000000003,
+    "total_cost_applied": 1.8000000000000003,
+    "total_weight": 1.8000000000000003,
     "cap": 4.5,
     "cap_bound": false,
     "scale": 1.0,
-    "version": "v1-2026-12-05",
-    "sha256": "d0b36f0aa4b31b06106cf7d02c2db1b6018a5e85a68deab60bc56070a07e9d32",
+    "floor_fallback": false,
+    "version": "v2-2026-12-05",
+    "sha256": "943e11b9c61ebbb26852caf365cf2e61971d8cbf1282b9a62ea7b8f3d250db6f",
     "genome": {
      "E": -1.0
     }
@@ -172,20 +172,24 @@
      "O_high": 0.3
     },
     "weights": {
-     "O_high": 0.6599996770632318
+     "O_high": 0.66
     },
     "unscaled": {
-     "O_high": 0.6599996770632318
+     "O_high": 0.66
+    },
+    "base": {
+     "O_high": 0.66
     },
     "clipped": [],
-    "total_cost": 0.8579995801822013,
-    "total_cost_applied": 0.8579995801822013,
-    "total_weight": 0.6599996770632318,
+    "total_cost": 0.9702000000000001,
+    "total_cost_applied": 0.9702000000000001,
+    "total_weight": 0.66,
     "cap": 4.5,
     "cap_bound": false,
     "scale": 1.0,
-    "version": "v1-2026-12-05",
-    "sha256": "d0b36f0aa4b31b06106cf7d02c2db1b6018a5e85a68deab60bc56070a07e9d32",
+    "floor_fallback": false,
+    "version": "v2-2026-12-05",
+    "sha256": "943e11b9c61ebbb26852caf365cf2e61971d8cbf1282b9a62ea7b8f3d250db6f",
     "genome": {
      "O": 0.3
     }
@@ -202,22 +206,27 @@
      "N_high": 0.5
     },
     "weights": {
-     "A_low": 0.6000000000000001,
-     "N_high": 1.2629285314670124
+     "A_low": 0.44000000000000006,
+     "N_high": 1.1571428571428573
     },
     "unscaled": {
-     "A_low": 0.6000000000000001,
-     "N_high": 1.2629285314670124
+     "A_low": 0.44000000000000006,
+     "N_high": 1.1571428571428573
+    },
+    "base": {
+     "A_low": 0.44000000000000006,
+     "N_high": 0.9
     },
     "clipped": [],
-    "total_cost": 2.115514237760415,
-    "total_cost_applied": 2.115514237760415,
-    "total_weight": 1.8629285314670125,
+    "total_cost": 1.9674285714285715,
+    "total_cost_applied": 1.9674285714285715,
+    "total_weight": 1.5971428571428574,
     "cap": 4.5,
     "cap_bound": false,
     "scale": 1.0,
-    "version": "v1-2026-12-05",
-    "sha256": "d0b36f0aa4b31b06106cf7d02c2db1b6018a5e85a68deab60bc56070a07e9d32",
+    "floor_fallback": false,
+    "version": "v2-2026-12-05",
+    "sha256": "943e11b9c61ebbb26852caf365cf2e61971d8cbf1282b9a62ea7b8f3d250db6f",
     "genome": {
      "N": 0.5,
      "A": -0.2
@@ -241,28 +250,36 @@
      "O_high": 1.0
     },
     "weights": {
-     "A_high": 0.9065934065934066,
-     "C_high": 1.2362637362637363,
-     "E_high": 0.6181318681318682,
-     "N_high": 0.8241758241758241,
-     "O_high": 0.5769230769230769
+     "A_high": 0.9309761143501973,
+     "C_high": 1.0579274026706789,
+     "E_high": 0.6347564416024074,
+     "N_high": 0.7617077299228888,
+     "O_high": 0.5924393454955802
     },
     "unscaled": {
-     "A_high": 2.2,
-     "C_high": 3.0,
+     "A_high": 2.1999999999999997,
+     "C_high": 2.5,
      "E_high": 1.5,
-     "N_high": 2.0,
+     "N_high": 1.8,
      "O_high": 1.4
     },
+    "base": {
+     "A_high": 0.66,
+     "C_high": 1.1,
+     "E_high": 0.66,
+     "N_high": 0.9,
+     "O_high": 0.66
+    },
     "clipped": [],
-    "total_cost": 10.92,
+    "total_cost": 10.634,
     "total_cost_applied": 4.5,
-    "total_weight": 4.1620879120879115,
+    "total_weight": 3.977807034041753,
     "cap": 4.5,
     "cap_bound": true,
-    "scale": 0.41208791208791207,
-    "version": "v1-2026-12-05",
-    "sha256": "d0b36f0aa4b31b06106cf7d02c2db1b6018a5e85a68deab60bc56070a07e9d32",
+    "scale": 0.42317096106827157,
+    "floor_fallback": true,
+    "version": "v2-2026-12-05",
+    "sha256": "943e11b9c61ebbb26852caf365cf2e61971d8cbf1282b9a62ea7b8f3d250db6f",
     "genome": {
      "O": 1.0,
      "C": 1.0,
@@ -289,28 +306,36 @@
      "O_low": 1.0
     },
     "weights": {
-     "A_low": 1.153846153846154,
-     "C_low": 0.8461538461538463,
-     "E_low": 0.6923076923076924,
-     "N_low": 0.8461538461538463,
-     "O_low": 0.9615384615384616
+     "A_low": 0.7662921348314606,
+     "C_low": 1.1759229534510434,
+     "E_low": 0.7386837881219903,
+     "N_low": 0.9483146067415731,
+     "O_low": 0.8707865168539325
     },
     "unscaled": {
-     "A_low": 3.0,
+     "A_low": 2.1999999999999997,
      "C_low": 2.2,
-     "E_low": 1.8,
-     "N_low": 2.2,
+     "E_low": 1.8000000000000003,
+     "N_low": 1.6,
      "O_low": 2.5
     },
+    "base": {
+     "A_low": 0.66,
+     "C_low": 1.1,
+     "E_low": 0.66,
+     "N_low": 0.9,
+     "O_low": 0.75
+    },
     "clipped": [],
-    "total_cost": 11.7,
+    "total_cost": 10.3,
     "total_cost_applied": 4.5,
     "total_weight": 4.5,
     "cap": 4.5,
     "cap_bound": true,
-    "scale": 0.38461538461538464,
-    "version": "v1-2026-12-05",
-    "sha256": "d0b36f0aa4b31b06106cf7d02c2db1b6018a5e85a68deab60bc56070a07e9d32",
+    "scale": 0.06902086677367572,
+    "floor_fallback": false,
+    "version": "v2-2026-12-05",
+    "sha256": "943e11b9c61ebbb26852caf365cf2e61971d8cbf1282b9a62ea7b8f3d250db6f",
     "genome": {
      "O": -1.0,
      "C": -1.0,
@@ -337,28 +362,36 @@
      "O_high": 0.61
     },
     "weights": {
-     "A_low": 1.5310779403518961,
-     "C_low": 0.7361314759423806,
-     "E_high": 0.3305097689027821,
-     "N_high": 0.9536326568878277,
-     "O_high": 0.5830166357981144
+     "A_low": 0.6752277855572564,
+     "C_low": 1.1018128316139593,
+     "E_high": 0.55,
+     "N_high": 0.9069711615700428,
+     "O_high": 0.6637805779294748
     },
     "unscaled": {
-     "A_low": 2.7,
-     "C_low": 1.2981409585116332,
-     "E_high": 0.5828419001533076,
-     "N_high": 1.6816963433000365,
-     "O_high": 1.0281285329557517
+     "A_low": 1.9800000000000004,
+     "C_low": 1.2571428571428573,
+     "E_high": 0.55,
+     "N_high": 1.5042857142857144,
+     "O_high": 0.9877142857142858
+    },
+    "base": {
+     "A_low": 0.66,
+     "C_low": 1.1,
+     "E_high": 0.55,
+     "N_high": 0.9,
+     "O_high": 0.66
     },
     "clipped": [],
-    "total_cost": 7.935585563467462,
-    "total_cost_applied": 4.500000000000001,
-    "total_weight": 4.134368477883001,
+    "total_cost": 7.224740000000001,
+    "total_cost_applied": 4.5,
+    "total_weight": 3.897792356670733,
     "cap": 4.5,
     "cap_bound": true,
-    "scale": 0.5670659038340355,
-    "version": "v1-2026-12-05",
-    "sha256": "d0b36f0aa4b31b06106cf7d02c2db1b6018a5e85a68deab60bc56070a07e9d32",
+    "scale": 0.011536201179739674,
+    "floor_fallback": false,
+    "version": "v2-2026-12-05",
+    "sha256": "943e11b9c61ebbb26852caf365cf2e61971d8cbf1282b9a62ea7b8f3d250db6f",
     "genome": {
      "O": 0.61,
      "C": -0.4,
@@ -377,20 +410,24 @@
      "O_high": 1e-09
     },
     "weights": {
-     "O_high": 3.348320606858758e-06
+     "O_high": 2.2000000000000003e-09
     },
     "unscaled": {
-     "O_high": 3.348320606858758e-06
+     "O_high": 2.2000000000000003e-09
+    },
+    "base": {
+     "O_high": 2.2000000000000003e-09
     },
     "clipped": [],
-    "total_cost": 4.352816788916386e-06,
-    "total_cost_applied": 4.352816788916386e-06,
-    "total_weight": 3.348320606858758e-06,
+    "total_cost": 3.234e-09,
+    "total_cost_applied": 3.234e-09,
+    "total_weight": 2.2000000000000003e-09,
     "cap": 4.5,
     "cap_bound": false,
     "scale": 1.0,
-    "version": "v1-2026-12-05",
-    "sha256": "d0b36f0aa4b31b06106cf7d02c2db1b6018a5e85a68deab60bc56070a07e9d32",
+    "floor_fallback": false,
+    "version": "v2-2026-12-05",
+    "sha256": "943e11b9c61ebbb26852caf365cf2e61971d8cbf1282b9a62ea7b8f3d250db6f",
     "genome": {
      "O": 1e-09
     }
@@ -405,6 +442,7 @@
     "coefficients": {},
     "weights": {},
     "unscaled": {},
+    "base": {},
     "clipped": [],
     "total_cost": 0.0,
     "total_cost_applied": 0.0,
@@ -412,8 +450,9 @@
     "cap": 4.5,
     "cap_bound": false,
     "scale": 1.0,
-    "version": "v1-2026-12-05",
-    "sha256": "d0b36f0aa4b31b06106cf7d02c2db1b6018a5e85a68deab60bc56070a07e9d32",
+    "floor_fallback": false,
+    "version": "v2-2026-12-05",
+    "sha256": "943e11b9c61ebbb26852caf365cf2e61971d8cbf1282b9a62ea7b8f3d250db6f",
     "genome": {
      "E": 0.0,
      "N": -0.0
@@ -433,24 +472,30 @@
      "O_high": 0.4
     },
     "weights": {
-     "E_high": 0.8030429111487961,
-     "N_high": 1.0891944946675198,
-     "O_high": 0.7899126768137912
+     "E_high": 0.78,
+     "N_high": 1.0285714285714287,
+     "O_high": 0.7657142857142858
     },
     "unscaled": {
-     "E_high": 0.8030429111487961,
-     "N_high": 1.0891944946675198,
-     "O_high": 0.7899126768137912
+     "E_high": 0.78,
+     "N_high": 1.0285714285714287,
+     "O_high": 0.7657142857142858
+    },
+    "base": {
+     "E_high": 0.66,
+     "N_high": 0.9,
+     "O_high": 0.66
     },
     "clipped": [],
-    "total_cost": 3.136962784607748,
-    "total_cost_applied": 3.136962784607748,
-    "total_weight": 2.6821500826301072,
+    "total_cost": 3.2633142857142863,
+    "total_cost_applied": 3.2633142857142863,
+    "total_weight": 2.5742857142857147,
     "cap": 4.5,
     "cap_bound": false,
     "scale": 1.0,
-    "version": "v1-2026-12-05",
-    "sha256": "d0b36f0aa4b31b06106cf7d02c2db1b6018a5e85a68deab60bc56070a07e9d32",
+    "floor_fallback": false,
+    "version": "v2-2026-12-05",
+    "sha256": "943e11b9c61ebbb26852caf365cf2e61971d8cbf1282b9a62ea7b8f3d250db6f",
     "genome": {
      "O": 0.4,
      "N": 0.4,
@@ -470,24 +515,179 @@
     },
     "weights": {
      "A_high": 2.2e-06,
-     "C_high": 2.9999975000217916
+     "C_high": 2.499998
     },
     "unscaled": {
      "A_high": 2.2e-06,
-     "C_high": 2.9999975000217916
+     "C_high": 2.499998
+    },
+    "base": {
+     "A_high": 2.2e-06,
+     "C_high": 1.1
     },
     "clipped": [],
-    "total_cost": 2.9999997000217915,
-    "total_cost_applied": 2.9999997000217915,
-    "total_weight": 2.9999997000217915,
+    "total_cost": 2.5000002,
+    "total_cost_applied": 2.5000002,
+    "total_weight": 2.5000002,
     "cap": 4.5,
     "cap_bound": false,
     "scale": 1.0,
-    "version": "v1-2026-12-05",
-    "sha256": "d0b36f0aa4b31b06106cf7d02c2db1b6018a5e85a68deab60bc56070a07e9d32",
+    "floor_fallback": false,
+    "version": "v2-2026-12-05",
+    "sha256": "943e11b9c61ebbb26852caf365cf2e61971d8cbf1282b9a62ea7b8f3d250db6f",
     "genome": {
      "C": 0.999999,
      "A": 1e-06
+    }
+   }
+  },
+  {
+   "genome": {
+    "O": 0.3,
+    "C": -0.3,
+    "E": 0.3,
+    "A": -0.3,
+    "N": 0.3
+   },
+   "result": {
+    "coefficients": {
+     "A_low": 0.3,
+     "C_low": 0.3,
+     "E_high": 0.3,
+     "N_high": 0.3,
+     "O_high": 0.3
+    },
+    "weights": {
+     "A_low": 0.6487265737626141,
+     "C_low": 1.0812109562710235,
+     "E_high": 0.6487265737626141,
+     "N_high": 0.8846271460399284,
+     "O_high": 0.6487265737626141
+    },
+    "unscaled": {
+     "A_low": 0.66,
+     "C_low": 1.1,
+     "E_high": 0.66,
+     "N_high": 0.9000000000000001,
+     "O_high": 0.66
+    },
+    "base": {
+     "A_low": 0.66,
+     "C_low": 1.1,
+     "E_high": 0.66,
+     "N_high": 0.9,
+     "O_high": 0.66
+    },
+    "clipped": [],
+    "total_cost": 4.578200000000001,
+    "total_cost_applied": 4.5,
+    "total_weight": 3.912017823598794,
+    "cap": 4.5,
+    "cap_bound": true,
+    "scale": 0.9829190511554758,
+    "floor_fallback": true,
+    "version": "v2-2026-12-05",
+    "sha256": "943e11b9c61ebbb26852caf365cf2e61971d8cbf1282b9a62ea7b8f3d250db6f",
+    "genome": {
+     "O": 0.3,
+     "C": -0.3,
+     "E": 0.3,
+     "A": -0.3,
+     "N": 0.3
+    }
+   }
+  },
+  {
+   "genome": {
+    "O": 0.05,
+    "C": -0.05
+   },
+   "result": {
+    "coefficients": {
+     "C_low": 0.05,
+     "O_high": 0.05
+    },
+    "weights": {
+     "C_low": 0.18333333333333338,
+     "O_high": 0.11000000000000001
+    },
+    "unscaled": {
+     "C_low": 0.18333333333333338,
+     "O_high": 0.11000000000000001
+    },
+    "base": {
+     "C_low": 0.18333333333333338,
+     "O_high": 0.11000000000000001
+    },
+    "clipped": [],
+    "total_cost": 0.3450333333333334,
+    "total_cost_applied": 0.3450333333333334,
+    "total_weight": 0.2933333333333334,
+    "cap": 4.5,
+    "cap_bound": false,
+    "scale": 1.0,
+    "floor_fallback": false,
+    "version": "v2-2026-12-05",
+    "sha256": "943e11b9c61ebbb26852caf365cf2e61971d8cbf1282b9a62ea7b8f3d250db6f",
+    "genome": {
+     "O": 0.05,
+     "C": -0.05
+    }
+   }
+  },
+  {
+   "genome": {
+    "O": 0.7,
+    "C": 0.2,
+    "E": -0.9,
+    "A": 0.25,
+    "N": -0.6
+   },
+   "result": {
+    "coefficients": {
+     "A_high": 0.25,
+     "C_high": 0.2,
+     "E_low": 0.9,
+     "N_low": 0.6,
+     "O_high": 0.7
+    },
+    "weights": {
+     "A_high": 0.55,
+     "C_high": 0.7333333333333335,
+     "E_low": 1.0132737450343081,
+     "N_low": 1.0084612375105333,
+     "O_high": 0.8128786966815134
+    },
+    "unscaled": {
+     "A_high": 0.55,
+     "C_high": 0.7333333333333335,
+     "E_low": 1.6371428571428575,
+     "N_low": 1.2000000000000002,
+     "O_high": 1.0828571428571427
+    },
+    "base": {
+     "A_high": 0.55,
+     "C_high": 0.7333333333333335,
+     "E_low": 0.66,
+     "N_low": 0.9,
+     "O_high": 0.66
+    },
+    "clipped": [],
+    "total_cost": 5.712276190476191,
+    "total_cost_applied": 4.5,
+    "total_weight": 4.117947012559689,
+    "cap": 4.5,
+    "cap_bound": true,
+    "scale": 0.3615374583684439,
+    "floor_fallback": false,
+    "version": "v2-2026-12-05",
+    "sha256": "943e11b9c61ebbb26852caf365cf2e61971d8cbf1282b9a62ea7b8f3d250db6f",
+    "genome": {
+     "O": 0.7,
+     "C": 0.2,
+     "E": -0.9,
+     "A": 0.25,
+     "N": -0.6
     }
    }
   }

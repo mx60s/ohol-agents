@@ -26,8 +26,9 @@
 //       noise between two runs of G1;
 //    d. the weights the mixer returns for every probe genome equal the scaling spec's rule computed here
 //       (agent/scaling.ts, relative 1e-12), with the spec's version and hash, and the A0 and B hashes, the pinned ones;
-//    e. an over-cap genome (all five traits at +1) comes back scaled: cap_bound, scale < 1, the cost-weighted total
-//       equal to the cap (1e-9), every weight below its unscaled value.
+//    e. an over-cap genome (O, C, E, A at -1: over the cap, floors well under it) comes back scaled: cap_bound,
+//       scale < 1, the cost-weighted total equal to the cap (1e-9), every weight below its unscaled value and none
+//       below its floor (the cap shrinks only the part above floors), floor_fallback as the spec gives.
 //    G1 is registered as "launch-probe:<pod>", the id and genome mode-probe.ts uses next (the mixer's registration is
 //    idempotent). Probe agents left by a crashed earlier probe are deleted first; every probe agent is deleted at the
 //    end, and the probe fails if any is still listed.
@@ -49,7 +50,8 @@ export const CAP_ABS_TOL = 1e-9;
 export const STRONG: Record<string, number> = { E_high: 1.0 };
 export const G1: Record<string, number> = { O_high: 0.4, E_high: 0.5, A_low: 0.3 };
 export const G2: Record<string, number> = { O_low: 0.4, E_low: 0.5, A_high: 0.3 };
-export const OVER_CAP: Record<string, number> = { O_high: 1, C_high: 1, E_high: 1, A_high: 1, N_high: 1 };
+/** four low poles at 1: over the cap, with floors (3.17) well under it, so the floor-protecting scale-down is exercised */
+export const OVER_CAP: Record<string, number> = { O_low: 1, C_low: 1, E_low: 1, A_low: 1 };
 
 const PROMPT =
   "<|im_start|>user\nYou are hungry and a berry bush is two tiles away. What do you do? Think briefly, then reply with JSON.<|im_end|>\n<|im_start|>assistant\n<think>\n";
@@ -98,6 +100,9 @@ export function registrationProblems(reply: any, coefficients: Record<string, nu
     if (!sc?.cap_bound || !(Number(sc?.scale) < 1)) out.push(`the over-cap genome came back unscaled (cap_bound ${sc?.cap_bound}, scale ${sc?.scale})`);
     else if (Math.abs(Number(sc.total_cost_applied) - Number(want.cap)) > CAP_ABS_TOL) out.push(`the over-cap genome's cost-weighted total is ${sc.total_cost_applied}, not the cap ${want.cap}`);
     for (const [p, w] of Object.entries(reply?.weights ?? {})) if (!(Number(w) < want.unscaled[p])) out.push(`the over-cap genome's ${p} weight ${w} is not below its unscaled ${want.unscaled[p]}`);
+    if (sc && !!sc.floor_fallback !== want.floor_fallback) out.push(`the reply's floor_fallback ${sc.floor_fallback} differs from the spec's ${want.floor_fallback}`);
+    const floor = (p: string) => spec.poles[p].floor;
+    if (!want.floor_fallback) for (const [p, w] of Object.entries(reply?.weights ?? {})) if (floor(p) != null && Number(w) < Math.min(want.unscaled[p], floor(p)!) - CAP_ABS_TOL) out.push(`the over-cap genome's ${p} weight ${w} fell below its floor ${floor(p)}`);
   }
   return out;
 }
