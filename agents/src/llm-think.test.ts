@@ -57,21 +57,26 @@ test("20 thinking calls aborted by the caller: requests cancelled, provider heal
 });
 
 test("an isolated call's failure, timeout or deadline never starts a backoff; its success never ends one", async () => {
-  const p = await server((n, res) => (n <= 3 ? void res.writeHead(500).end("{}") : n === 4 ? "hang" : ok(res)));
+  // one server per behaviour, so no request count can shift between the phases
+  const failing = await server((_n, res) => void res.writeHead(500).end("{}"));
+  const hanging = await server(() => "hang");
+  const fine = await server((_n, res) => ok(res));
   try {
-    const llm = new Llm(cfg(p.base));
+    const llm = new Llm(cfg(failing.base));
     await assert.rejects(llm.chat(msgs, { isolated: true }));
-    await assert.rejects(llm.chat(msgs, { isolated: true, deadline: Date.now() + 400 }), (e) => e instanceof LlmDeadlineError);
+    await assert.rejects(llm.chat(msgs, { isolated: true, route: { model: "m", baseUrl: hanging.base }, deadline: Date.now() + 400 }), (e) => e instanceof LlmDeadlineError);
     assert.equal(llm.health.status().ok, true);
     assert.equal(llm.deadlineAborts, 0, "a thinking call's deadline drop is not a decision's deadline abort");
     assert.equal(llm.failures, 0);
     assert.equal(llm.isolatedFailures, 2);
-    const r = await llm.chat(msgs, { isolated: true });
+    const r = await llm.chat(msgs, { isolated: true, route: { model: "m", baseUrl: fine.base } });
     assert.match(r.text, /thought/);
     assert.equal(llm.calls, 0, "not in the decisions' call count");
     assert.equal(llm.isolatedCalls, 1);
   } finally {
-    p.close();
+    failing.close();
+    hanging.close();
+    fine.close();
   }
   // a failing provider: the isolated call is refused while the others back off, and its success would not reset it
   const health = new LlmHealth();
