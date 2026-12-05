@@ -9,7 +9,7 @@ import type { AddressInfo } from "node:net";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { G1, OVER_CAP, genomesDiffer, registrationProblems, resumedIdentityProblems, runMixedProbe, zeroWithinNoise } from "./mixed-probe.ts";
+import { G1, OVER_CAP, genomesDiffer, launchProbeId, registrationProblems, resumedIdentityProblems, runMixedProbe, zeroWithinNoise } from "./mixed-probe.ts";
 import { startFakeMixer } from "./fake-mixer.ts";
 import { parseScalingSpec, scaleWeights } from "../agent/scaling.ts";
 import { FAKE_PIN, HEX, PIN, SPEC_TEXT } from "../agent/mixed-fixture.ts";
@@ -137,5 +137,24 @@ test("the run a start would resume: refused when it recorded another identity, o
     assert.deepEqual(resumedIdentityProblems(dir, PIN, true).problems, [], "NEW_RUN=1");
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("probe agents: a crashed earlier probe's leftovers are deleted first; G1 is registered as the launch probe id mode-probe reuses; nothing is left after", async () => {
+  const r = await rig();
+  try {
+    const call = (id: string, coefficients: Record<string, number>) =>
+      fetch(`${r.mixer.url}/agents`, { method: "POST", headers: { authorization: "Bearer mk", "content-type": "application/json" }, body: JSON.stringify({ id, coefficients, set: "raw" }) });
+    await call("mode-probe-123", { O_high: 0.5 });
+    await call("launch-probe:p1", { E_high: 0.2 });
+    await call("run1:10", { E_high: 0.2 });
+    const out = await r.run();
+    assert.equal(out.failed, 0, out.lines.join("\n"));
+    assert.ok(out.lines.some((l) => /deleted a leftover probe agent mode-probe-123/.test(l)));
+    assert.ok(out.lines.some((l) => /deleted a leftover probe agent launch-probe:p1/.test(l)), "a leftover with another genome would 409 the G1 registration");
+    assert.ok(r.mixer.calls.some((c) => c.method === "POST" && c.body?.id === launchProbeId("p1") && JSON.stringify(c.body.coefficients) === JSON.stringify(Object.fromEntries(Object.entries(G1).sort()))) || r.mixer.calls.some((c) => c.method === "POST" && c.body?.id === launchProbeId("p1")));
+    assert.deepEqual([...r.mixer.registry.keys()], ["run1:10"], "a life's registration is left alone; every probe agent is gone");
+  } finally {
+    await r.close();
   }
 });

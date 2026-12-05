@@ -6,7 +6,8 @@
 //   npx tsx src/tools/mode-probe.ts --env-files deploy/study/shared.env:deploy/study/control.env [--deadline-s 120]
 //
 // Per pod (LLM_BASE_URL and every LLM_PODS "llm"), on the model the agents use there (the control arm: CONTROL_ADAPTER,
-// else LLM_MODEL; the mixed arm: a probe agent registered on the pod's mixer, released afterwards):
+// else LLM_MODEL; the mixed arm: the launch probe agent "launch-probe:<pod>" with the mixed probe's G1 genome, registered
+// on the pod's mixer and released afterwards, also when a step fails):
 // 1. an ordinary decision (decisionCall). LLM_ORDINARY_THINKING=off: the reply parses as an action (parseReply +
 //    checkActions), no reasoning text came back, the finish reason is "stop", and it used at most half of
 //    LLM_REPLY_MAX_TOKENS. "on": the reply parses as an action.
@@ -31,6 +32,7 @@ import { FakeGame } from "../game/fakeGame.ts";
 import { effective, parseEnvFile } from "./study-config.ts";
 import { SAMPLE_YEAR } from "./adapter-probe.ts";
 import type { Config } from "../config.ts";
+import { G1, launchProbeId } from "./mixed-probe.ts";
 
 /** reasoning tokens a thinking turn may use past THINK_TOKENS (the server's budget ends the thought within a few) */
 export const THINK_MARGIN_TOKENS = 64;
@@ -132,39 +134,43 @@ async function main() {
       }
       const { MixerClient } = await import("../agent/router.ts");
       const mc = new MixerClient(trim(mixer), mixerKey, 300_000);
-      const id = `mode-probe-${Date.now()}`;
+      // the launch probe agent (mixed-probe.ts registers the same id and genome first; one registration, not two)
+      const id = launchProbeId(pods.find((p) => trim(p.llm) === base)!.name);
       try {
-        model = (await mc.register(id, { O_high: 0.5 }, cfg.mixerSet)).model;
+        model = (await mc.register(id, G1, cfg.mixerSet)).model;
         release = async () => void (await mc.release(id).catch((e) => fail(`releasing the probe agent ${id}: ${String(e).slice(0, 120)}`)));
       } catch (e) {
         fail(`${base}: registering a probe agent on ${mixer} failed: ${String(e).slice(0, 200)}`);
         continue;
       }
     }
-    console.log(`== ${base} (model ${model})`);
-    const run = async (what: string, f: (llm: Llm, deadline: number) => Promise<LlmResult>, check: (r: LlmResult) => string[]) => {
-      const llm = new Llm({ ...cfg, llmBaseUrl: base, llmModel: model } as Config);
-      const t0 = Date.now();
-      try {
-        const r = await f(llm, Date.now() + deadlineS * 1000);
-        const problems = check(r);
-        console.log(`${what}: ${Date.now() - t0} ms, finish ${r.finishReason}, ${r.completionTokens} completion tokens, ${r.reasoningTokens ?? 0} reasoning tokens, reasoning ${(r.reasoningText ?? "").length} chars; reply ${JSON.stringify(r.text.slice(0, 120))}`);
-        for (const p of problems) fail(`${base} ${what}: ${p}`);
-      } catch (e) {
-        fail(`${base} ${what}: ${String(e).slice(0, 200)}`);
+    try {
+      console.log(`== ${base} (model ${model})`);
+      const run = async (what: string, f: (llm: Llm, deadline: number) => Promise<LlmResult>, check: (r: LlmResult) => string[]) => {
+        const llm = new Llm({ ...cfg, llmBaseUrl: base, llmModel: model } as Config);
+        const t0 = Date.now();
+        try {
+          const r = await f(llm, Date.now() + deadlineS * 1000);
+          const problems = check(r);
+          console.log(`${what}: ${Date.now() - t0} ms, finish ${r.finishReason}, ${r.completionTokens} completion tokens, ${r.reasoningTokens ?? 0} reasoning tokens, reasoning ${(r.reasoningText ?? "").length} chars; reply ${JSON.stringify(r.text.slice(0, 120))}`);
+          for (const p of problems) fail(`${base} ${what}: ${p}`);
+        } catch (e) {
+          fail(`${base} ${what}: ${String(e).slice(0, 200)}`);
+        }
+      };
+      await run("ordinary decision", (llm, deadline) => decisionCall({ chat: (m, o = {}) => llm.chat(m, { ...o, deadline }) }, messages, { ...cfg, llmModel: model }, { uncapped: new Set(), strikes: new Map() }), (r) => ordinaryProblems(r, cfg));
+      if (t) {
+        const think = [messages[0], { role: "user" as const, content: messages[1].content.replace(/\n\nWhat do you do next\? Reply with JSON only\.$/, `\n\n${thinkSuffix(t)}`) }];
+        await run("thinking turn", (llm, deadline) => llm.chat(think, { ...thinkRequestOptions(cfg), deadline }), (r) => thinkingProblems(r, cfg));
       }
-    };
-    await run("ordinary decision", (llm, deadline) => decisionCall({ chat: (m, o = {}) => llm.chat(m, { ...o, deadline }) }, messages, { ...cfg, llmModel: model }, { uncapped: new Set(), strikes: new Map() }), (r) => ordinaryProblems(r, cfg));
-    if (t) {
-      const think = [messages[0], { role: "user" as const, content: messages[1].content.replace(/\n\nWhat do you do next\? Reply with JSON only\.$/, `\n\n${thinkSuffix(t)}`) }];
-      await run("thinking turn", (llm, deadline) => llm.chat(think, { ...thinkRequestOptions(cfg), deadline }), (r) => thinkingProblems(r, cfg));
+      if (summaries) {
+        const years = !!cfg.memoryYears && !cfg.memorySummary;
+        const sum: ChatMessage[] = [{ role: "system", content: YEAR_LINE_SYSTEM }, { role: "user", content: yearLineInput(20, 21, SAMPLE_YEAR) }];
+        await run("life summary", (llm, deadline) => llm.chat(sum, { ...summaryCallOptions(cfg, years), deadline }), summaryProblems);
+      }
+    } finally {
+      await release?.();
     }
-    if (summaries) {
-      const years = !!cfg.memoryYears && !cfg.memorySummary;
-      const sum: ChatMessage[] = [{ role: "system", content: YEAR_LINE_SYSTEM }, { role: "user", content: yearLineInput(20, 21, SAMPLE_YEAR) }];
-      await run("life summary", (llm, deadline) => llm.chat(sum, { ...summaryCallOptions(cfg, years), deadline }), summaryProblems);
-    }
-    await release?.();
   }
   console.log(failed ? `MODE PROBE FAILED (${failed})` : `MODE PROBE OK (${bases.length} endpoint${bases.length > 1 ? "s" : ""})`);
   process.exit(failed ? 1 : 0);

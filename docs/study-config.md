@@ -176,9 +176,11 @@ the cost-weighted total exceeds the spec's cap, every weight scaled down by the 
 line-for-line port (`agents/src/agent/scaling.ts`, tested against vectors written by the Python implementation) and
 uses it only to check the mixer.
 
-**At launch** `launch-checks.sh` runs `agents/src/tools/mixed-probe.ts` against every pod in `LLM_PODS` and refuses
-the start when any check fails; it prints what each pod reports.
-1. The run a start would resume recorded another identity (or none) in its `settings.json`.
+**At launch** `launch-checks.sh` runs `agents/src/tools/mixed-probe.ts` against every pod in `LLM_PODS`, before the
+resume check and `mode-probe.ts`, and refuses the start when any check fails; it prints what each pod reports.
+1. The run a start would resume recorded another identity (or none) in its `settings.json`. With `STUDY_ENV_FILES`
+   (every run-world.sh start) this is done by `study-config.ts resume-check`, where `mixedIdentity` is one of the
+   `RESUME_FIELDS`, compared by the same rule (its pinned fields only).
 2. Identity, from each pod's mixer `GET /health` (open; `~/ohol-traits/serving/SERVING.md` "Identity"): vLLM up; the
    mixer's canary passing (a fixed agent differs from base, so weights reach the model); mode `dense`; no base
    adapters; the pinned set with exactly the ten pinned poles; the manifest on the pod and the vLLM worker's own record
@@ -198,7 +200,10 @@ the start when any check fails; it prints what each pod reports.
      the pinned spec version and hash and the pinned A0 and B hashes;
    - e. an over-cap genome (all five traits at +1) comes back scaled: `cap_bound`, scale below 1, the cost-weighted total
      equal to the cap (1e-9), every weight below its unscaled value.
-   The probe agents are deleted at the end. On FP8, any change to the weights moves log-probs by about 0.1 (the
+   G1 is registered as `launch-probe:<pod>`, the id and genome `mode-probe.ts` then reuses (one registration, not two).
+   Probe agents left on a mixer by a crashed earlier probe (ids `launch-probe:`, `mixed-probe:`, `mode-probe-`,
+   `cut-probe-`) are deleted first; every probe agent is deleted at the end, and the probe fails if one is still listed.
+   On FP8, any change to the weights moves log-probs by about 0.1 (the
    serving README), so these checks show that adapters act and differ, not that a weight is exact; d covers exactness
    of the numbers sent, the serving tests the arithmetic.
 
@@ -281,10 +286,11 @@ arm, no control adapter: plain base"), settings.json and serving.json carry `con
 Before every start (run-world.sh passes the world's env files to launch-checks.sh as `STUDY_ENV_FILES`):
 - `study-config.ts resume-check`: the run a start would resume (not halted, `NEW_RUN` unset) must have been started with
   the same `RESUME_FIELDS` (ordinary thinking, the cut, every `THINK_*` setting with the hint and its words, the reply
-  size, the danger alerts, the control adapter); a difference refuses the start and names the fields. A run recorded
+  size, the danger alerts, the control adapter, the mixed arm's pinned identity); a difference refuses the start and names the fields. A run recorded
   before one of them existed counts as different: start a new run with `NEW_RUN=1`.
 - `mode-probe.ts`: against every pod, on the model the agents use there (the control adapter or `LLM_MODEL`; in the mixed
-  arm a probe agent registered on the pod's mixer), through the agents' own client code and a short real game prompt
+  arm the launch probe agent `launch-probe:<pod>` with the mixed probe's G1 genome, released afterwards also when a step
+  fails), through the agents' own client code and a short real game prompt
   (the agents' system prompt and an observation built by observe.ts): (1) an ordinary decision: with thinking off it
   must parse as a valid action, return no reasoning, finish with `stop` and use at most half of `LLM_REPLY_MAX_TOKENS`
   (with thinking on: parse as a valid action); (2) a thinking turn's request: reasoning came back, at most
@@ -306,8 +312,11 @@ Before every start (run-world.sh passes the world's env files to launch-checks.s
   and `/api/start`, `/api/halt` refuse everyone, and study-diff reports it). Like the LLM outage
   pause: every agent is disconnected, the login scheduler holds every login, and the turn clock holds (the world's
   game clock stops, so the founders' grace and every game timer stop too). Lives are not marked invalid; the
-  pause and resume go to `interventions.jsonl`. Identical in both arms (no arm-specific code; a mixed-arm life's
-  adapter stays registered across the pause, as for a dropped connection).
+  pause and resume go to `interventions.jsonl`. A mixed-arm life's adapter stays registered across the pause, as for a
+  dropped connection. With a pinned adapter build (the control arm's `CONTROL_ADAPTER`, the mixed arm's `MIXED_*`)
+  lifting the pause first checks the pods exactly as an outage's resume does; if they differ the run stays paused with
+  an alert (`resume-refused` in interventions.jsonl) until `POST /api/resume` checks again. With the study values the
+  control arm has no adapter, so its owner pause resumes at once.
 
 ## Alerts and what they cost
 

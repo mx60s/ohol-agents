@@ -73,9 +73,13 @@ export function resumedRunProblems(logDir: string, want: { name: string; source:
   return { note: r.note, problems: r.problems.map((p) => p.replace(/^run (\S+) \((\S+)\) was started with (controlAdapter) (.*); the settings now say (.*)$/, "run $1 ($2) was started with control adapter $4; the settings now pin $5: resuming it would change the arm mid-run (start a new run, or restore the run's adapter)")) };
 }
 
-/** a control adapter as compared (its pins only), or any other value as is */
+/** a control adapter or the mixed arm's identity as compared (their pins only), or any other value as is */
 const comparable = (k: string, v: unknown) =>
-  JSON.stringify(k === "controlAdapter" ? (v == null ? null : (({ name, source, bSha256, scale }: any) => ({ name, source, bSha256, scale }))(v)) : v ?? null);
+  JSON.stringify(
+    k === "controlAdapter" ? (v == null ? null : (({ name, source, bSha256, scale }: any) => ({ name, source, bSha256, scale }))(v))
+      : k === "mixedIdentity" ? (v == null ? null : (({ set, poles, a0Sha256, scalingVersion, scalingSha256 }: any) => ({ set, poles, a0Sha256, scalingVersion, scalingSha256 }))(v))
+        : v ?? null,
+  );
 
 /**
  * The run a start would resume (LOG_DIR/research/current-run.json, not halted, unless NEW_RUN=1), and what it recorded:

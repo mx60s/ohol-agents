@@ -67,7 +67,7 @@ export const ALLOWED: RegExp[] = [
 export const RESUME_FIELDS = [
   "llmOrdinaryThinking", "llmThinkCut", "llmReplyMaxTokens", "thinkTurn", "thinkTurns", "thinkTokens", "thinkAnswerTokens", "thinkCooldownTurns",
   "thinkMaxConcurrent", "thinkDeadlineMs", "thinkModel", "thinkRememberMax", "thinkHint", "thinkHintText", "dangerAlertTiles", "dangerAlertCooldownRounds",
-  "controlAdapter",
+  "controlAdapter", "mixedIdentity",
 ];
 
 /** KEY=value lines; # comments and blank lines skipped; values literal (one pair of surrounding quotes removed). */

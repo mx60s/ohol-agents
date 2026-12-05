@@ -8,8 +8,9 @@
 //        [--log-dir <LOG_DIR> [--new-run 1]] [--model base] [--timeout-s 180]
 // deploy/study/launch-checks.sh runs it for STUDY_ARM=mixed with shared.env's MIXER_SET and MIXED_*. Refused, with the
 // reason, when:
-// 0. --log-dir: the run a start would resume (LOG_DIR/research/current-run.json, not halted, unless --new-run 1)
-//    recorded another pinned identity (or none) in its settings.json (effective.config.mixedIdentity);
+// 0. --log-dir (unless --no-resume-check 1: the launch's study-config.ts resume-check compares it then, with the same
+//    rule): the run a start would resume (LOG_DIR/research/current-run.json, not halted, unless --new-run 1) recorded
+//    another pinned identity (or none) in its settings.json (effective.config.mixedIdentity);
 // 1. identity, per pod, from its mixer's GET /health (agent/mixed-identity.ts mixedIdentityProblems): vLLM up; the
 //    mixer's canary passing (a fixed agent differs from base: weights reach the model); mode "dense"; no base adapters;
 //    the pinned pole set with exactly the pinned poles; the manifest on the pod and the vLLM worker's own record of the
@@ -27,14 +28,15 @@
 //       (agent/scaling.ts, relative 1e-12), with the spec's version and hash, and the A0 and B hashes, the pinned ones;
 //    e. an over-cap genome (all five traits at +1) comes back scaled: cap_bound, scale < 1, the cost-weighted total
 //       equal to the cap (1e-9), every weight below its unscaled value.
-//    The probe agents are deleted again at the end.
+//    G1 is registered as "launch-probe:<pod>", the id and genome mode-probe.ts uses next (the mixer's registration is
+//    idempotent). Probe agents left by a crashed earlier probe are deleted first; every probe agent is deleted at the
+//    end, and the probe fails if any is still listed.
 // Exit 0 when nothing is refused; else 1. Keys are read from files and never printed.
 
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import path from "node:path";
+import { readFileSync } from "node:fs";
 import { fetchMixerHealth, mixedIdentityProblems, parseMixedIdentity, type MixedIdentity } from "../agent/mixed-identity.ts";
 import { scaleWeights, weightDifferences, type ScalingSpec } from "../agent/scaling.ts";
-import { adapterEffect, type Completion } from "./adapter-probe.ts";
+import { adapterEffect, resumedSettingsProblems, type Completion } from "./adapter-probe.ts";
 
 /** within noise: mean |d log-prob| at most this, or at most NOISE_FACTOR x the base-repeat noise */
 export const ZERO_MAX_ABS = 0.05;
@@ -100,34 +102,19 @@ export function registrationProblems(reply: any, coefficients: Record<string, nu
   return out;
 }
 
-/** The run a start would resume and the identity its settings.json recorded; problems when it is not `want` */
+/**
+ * The run a start would resume and the identity its settings.json recorded; problems when it is not `want`. The same
+ * comparison as study-config.ts resume-check (adapter-probe.ts resumedSettingsProblems, field mixedIdentity).
+ */
 export function resumedIdentityProblems(logDir: string, want: MixedIdentity, newRun: boolean): { note: string; problems: string[] } {
-  const cur = path.join(logDir, "research", "current-run.json");
-  if (newRun) return { note: "NEW_RUN=1: a new run starts, nothing to compare", problems: [] };
-  if (!existsSync(cur)) return { note: `no ${cur}: a new run starts`, problems: [] };
-  let rec: { runId?: string; halted?: boolean };
-  try {
-    rec = JSON.parse(readFileSync(cur, "utf8"));
-  } catch (e) {
-    return { note: "", problems: [`${cur} is unreadable (${(e as Error).message}): can't tell which run would resume`] };
-  }
-  if (rec.halted || !rec.runId) return { note: `run ${rec.runId ?? "?"} is halted: a new run starts`, problems: [] };
-  const dirs = readdirSync(logDir).filter((d) => d.startsWith(`${rec.runId}-`) && existsSync(path.join(logDir, d, "settings.json")));
-  if (!dirs.length) return { note: `run ${rec.runId} has no settings.json yet: nothing recorded to compare`, problems: [] };
-  const key = (a: any) => JSON.stringify(a == null ? null : { set: a.set, poles: a.poles, a0Sha256: a.a0Sha256, scalingVersion: a.scalingVersion, scalingSha256: a.scalingSha256 });
-  const problems: string[] = [];
-  for (const d of dirs.sort((a, b) => statSync(path.join(logDir, a)).mtimeMs - statSync(path.join(logDir, b)).mtimeMs)) {
-    let got: unknown;
-    try {
-      got = JSON.parse(readFileSync(path.join(logDir, d, "settings.json"), "utf8"))?.effective?.config?.mixedIdentity ?? null;
-    } catch (e) {
-      problems.push(`${d}/settings.json is unreadable (${(e as Error).message})`);
-      continue;
-    }
-    if (key(got) !== key(want)) problems.push(`run ${rec.runId} (${d}/settings.json) was started with mixed identity ${key(got)}; the settings now pin ${key(want)}: resuming it would change the adapters or the scaling mid-run (start a new run, or restore the run's values)`);
-  }
-  return { note: `run ${rec.runId} would resume: ${dirs.length} settings.json compared`, problems };
+  const r = resumedSettingsProblems(logDir, { mixedIdentity: want }, newRun);
+  return { note: r.note, problems: r.problems.map((p) => p.replace(/^run (\S+) \((\S+)\) was started with mixedIdentity (.*); the settings now say (.*)$/, "run $1 ($2) was started with mixed identity $3; the settings now pin $4: resuming it would change the adapters or the scaling mid-run (start a new run, or restore the run's values)")) };
 }
+
+/** the launch probe agent's id on a pod: mixed-probe.ts registers it with G1, mode-probe.ts reuses the id and genome */
+export const launchProbeId = (pod: string) => `launch-probe:${pod}`;
+/** ids of probe agents a launch registers; any left on a mixer (a probe that crashed) is deleted before probing */
+export const PROBE_ID_RE = /^(launch-probe:|mixed-probe:|mode-probe-|cut-probe-)/;
 
 export interface ProbeOptions {
   pods: { name: string; llm: string; mixer: string | null }[];
@@ -138,6 +125,8 @@ export interface ProbeOptions {
   timeoutMs?: number;
   logDir?: string;
   newRun?: boolean;
+  /** the launch's resume-check (study-config.ts) compares the recorded identity instead */
+  noResumeCheck?: boolean;
   fetchFn?: typeof fetch;
   /** probe agent id prefix (unique per run of the probe) */
   idPrefix?: string;
@@ -156,7 +145,7 @@ export async function runMixedProbe(o: ProbeOptions): Promise<{ lines: string[];
   const model = o.model ?? "base";
   const pin = o.pin;
   lines.push(`pinned: set ${pin.set}, ${Object.keys(pin.poles).length} poles, A0 ${pin.a0Sha256.slice(0, 12)}..., scaling ${pin.scalingVersion} (${pin.scalingSha256.slice(0, 12)}...)`);
-  if (o.logDir) {
+  if (o.logDir && !o.noResumeCheck) {
     const r = resumedIdentityProblems(o.logDir, pin, !!o.newRun);
     if (r.note) lines.push(r.note);
     for (const p of r.problems) fail(p);
@@ -189,8 +178,20 @@ export async function runMixedProbe(o: ProbeOptions): Promise<{ lines: string[];
     }
     const prefix = `${o.idPrefix ?? `mixed-probe:${Date.now()}`}:${pod.name}`;
     const ids: string[] = [];
+    // leftovers of a probe that crashed earlier: deleted first, so no probe agent stays registered on a study pod
+    try {
+      const rows = ((await call(`${pod.mixer}/agents`, o.mixerKey, "GET"))?.agents ?? []) as { id: string }[];
+      for (const r of rows.filter((x) => PROBE_ID_RE.test(x.id))) {
+        await call(`${pod.mixer}/agents/${encodeURIComponent(r.id)}`, o.mixerKey, "DELETE");
+        lines.push(`${tag} deleted a leftover probe agent ${r.id}`);
+      }
+    } catch (e) {
+      fail(`${tag} GET /agents: ${String((e as Error)?.message ?? e).slice(0, 200)}`);
+      continue;
+    }
     const register = async (name: string, coefficients: Record<string, number>) => {
-      const id = `${prefix}:${name}`;
+      // G1 under the launch probe id, the one mode-probe.ts uses too (the same id and genome: one registration)
+      const id = name === "g1" ? launchProbeId(pod.name) : `${prefix}:${name}`;
       ids.push(id);
       return call(`${pod.mixer}/agents`, o.mixerKey, "POST", { id, coefficients, set: pin.set });
     };
@@ -226,6 +227,8 @@ export async function runMixedProbe(o: ProbeOptions): Promise<{ lines: string[];
       fail(`${tag} ${String((e as Error)?.message ?? e).slice(0, 300)}`);
     } finally {
       for (const id of ids) await call(`${pod.mixer}/agents/${encodeURIComponent(id)}`, o.mixerKey, "DELETE").catch(() => {});
+      const left = (((await call(`${pod.mixer}/agents`, o.mixerKey, "GET").catch(() => null))?.agents ?? []) as { id: string }[]).filter((x) => ids.includes(x.id));
+      if (left.length) fail(`${tag} probe agents still registered after the probe: ${left.map((x) => x.id).join(", ")}`);
     }
   }
   lines.push(failed ? `MIXED PROBE FAILED (${failed})` : `MIXED PROBE OK: ${mixers.length} pod${mixers.length > 1 ? "s" : ""} serve the pinned identity; adapters reach the model, the zero genome is base, genomes differ, weights follow the spec and the cap binds`);
@@ -265,6 +268,7 @@ async function main() {
   const { lines, failed } = await runMixedProbe({
     pods, pin, llmKey: keyOf("key-file"), mixerKey: keyOf("mixer-key-file") || keyOf("key-file"), model: arg("model", "base"),
     timeoutMs: Number(arg("timeout-s", "180")) * 1000, logDir: arg("log-dir") ? home(arg("log-dir")!) : undefined, newRun: arg("new-run", "0") === "1",
+    noResumeCheck: arg("no-resume-check", "0") === "1",
   });
   for (const l of lines) console.log(l);
   process.exit(failed ? 1 : 0);
