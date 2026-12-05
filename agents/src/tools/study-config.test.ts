@@ -322,7 +322,7 @@ test("thinking turns: on in both arms with the same settings; a THINK_* in one a
     [c.thinkTurn, c.thinkTurns, c.thinkTokens, c.thinkAnswerTokens, c.thinkCooldownTurns, c.thinkMaxConcurrent, c.thinkDeadlineMs, c.thinkModel, c.thinkRememberMax],
     [true, 6, 1400, 500, 25, 0, 120_000, "route", 2],
   );
-  assert.deepEqual([c.llmOrdinaryThinking, c.llmReplyMaxTokens, c.thinkHint, c.thinkHintText], ["off", 400, true, 'You could spend this turn thinking at length ("think").']);
+  assert.deepEqual([c.llmOrdinaryThinking, c.llmReplyMaxTokens, c.thinkHint, c.thinkHintText], ["off", 400, true, 'When you have finished something and are not sure what to do next, you can spend this turn deep in thought ("think").']);
   const dir = mkdtempSync(path.join(tmpdir(), "study-"));
   try {
     const bad = path.join(dir, "control.env");

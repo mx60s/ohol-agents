@@ -301,7 +301,8 @@ same.
 
 `THINK_HINT=1`: when thinking is possible this turn, the line `THINK_HINT_TEXT` (empty = `You could spend this turn
 thinking at length ("think").`) comes just before "What do you do next?" (never for children under 3 or with a "not
-now" line). The owner chooses the words.
+now" line). The owner chooses the words; the study's are `When you have finished something and are not sure what to
+do next, you can spend this turn deep in thought ("think").` (`shared.env`).
 
 ## Ordinary turns without thinking
 
