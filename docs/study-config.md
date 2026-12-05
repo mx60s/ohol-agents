@@ -315,6 +315,19 @@ thinking at length ("think").`) comes just before "What do you do next?" (never 
 now" line). The owner chooses the words; the study's are `When you have finished something and are not sure what to
 do next, you can spend this turn deep in thought ("think").` (`shared.env`).
 
+`THINK_NUDGE=1` (off in the study; on in the pilot, `deploy/study/pilot.env`): besides thinking when it wants, a nudged
+life is asked to about once every `THINK_NUDGE_EVERY_TURNS` rounds (default 50, two game years). On that decision the
+hint line is replaced by `THINK_NUDGE_TEXT` (default `It may be time to reflect on your goals and what you have
+learned. Call "think" this round.`); the agent still decides, and nothing happens if it does something else. Each life
+has a phase offset from a hash of its id, so a world's nudges are spread over the rounds. A nudge is shown only on a
+decision where thinking is available by every rule above; one that falls due when it is not waits for the next such
+decision, up to half the period, and is then skipped (recorded). A voluntary think resets nothing but the ordinary
+cooldown; there are no nudges before age 3. `THINK_NUDGE_SHARE` (default 1.0) is the share of lives that get nudges at
+all, drawn once per life from a hash of the run id and the life's id (the life record and `lives.jsonl` carry the group,
+`nudged` or `control`, and the offset), so a pilot can compare nudged and un-nudged lives in one world. The settings are
+in `RESUME_FIELDS`; the start refuses the nudge without `THINK_TURN=1`, a period under 2 or a share outside 0..1. Details
+in docs/turn-clock.md "The thinking nudge".
+
 ## Ordinary turns without thinking
 
 `LLM_ORDINARY_THINKING` (unset = `on`, the requests as before). With `off` every ordinary decision call sends

@@ -9,6 +9,7 @@ import { parseMixedIdentity } from "./agent/mixed-identity.ts";
 import { parseTesterGoals } from "./agent/tester.ts";
 import { thinkCutProblems } from "./agent/thinkcut.ts";
 import { ordinaryThinkingProblems, thinkTurnProblems } from "./agent/thinkturn.ts";
+import { THINK_NUDGE_TEXT, thinkNudgeProblems } from "./agent/thinknudge.ts";
 
 // load repo-root .env for local dev (Railway injects env directly)
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -548,6 +549,17 @@ export const config = {
   thinkHint: env.THINK_HINT === "1",
   /** THINK_HINT_TEXT: the hint's words (empty = the default in prompt.ts THINK_TEXT.hint) */
   thinkHintText: (env.THINK_HINT_TEXT ?? "").trim(),
+  /**
+   * The thinking nudge (agent/thinknudge.ts, docs/turn-clock.md "The thinking nudge"). THINK_NUDGE=1: about once every
+   * THINK_NUDGE_EVERY_TURNS rounds (default 50, two game years), at a phase of its own, a life's hint line is replaced by
+   * THINK_NUDGE_TEXT on a decision where thinking is available; one that finds no such decision within half the period is
+   * skipped. THINK_NUDGE_SHARE (0..1, default 1): the share of lives nudged at all, by a hash of the run id and the life's
+   * id. 0 = off: prompts and records exactly as without the feature.
+   */
+  thinkNudge: env.THINK_NUDGE === "1",
+  thinkNudgeEveryTurns: env.THINK_NUDGE_EVERY_TURNS ? Math.floor(Number(env.THINK_NUDGE_EVERY_TURNS)) : 50,
+  thinkNudgeText: (env.THINK_NUDGE_TEXT ?? "").trim() || THINK_NUDGE_TEXT,
+  thinkNudgeShare: env.THINK_NUDGE_SHARE ? Number(env.THINK_NUDGE_SHARE) : 1,
   // --- turn-based clock (lockstep; docs/turn-clock.md). Needs the game server's mtsTurnClock=1.
   /** 1 = the game clock runs only in act windows the agents service opens (TurnCoordinator, turnclock.ts) */
   turnClock: env.TURN_CLOCK === "1",
@@ -585,7 +597,7 @@ export type Config = typeof config;
 
 // thinking turns and ordinary turns without thinking: settings that don't fit together stop the start (agent/thinkturn.ts)
 {
-  const problems = [...thinkTurnProblems(config), ...ordinaryThinkingProblems({ ...config, llmThinkCutRaw: env.LLM_THINK_CUT })];
+  const problems = [...thinkTurnProblems(config), ...thinkNudgeProblems(config), ...ordinaryThinkingProblems({ ...config, llmThinkCutRaw: env.LLM_THINK_CUT })];
   if (problems.length) throw new Error(`thinking turn settings: ${problems.join("; ")}`);
 }
 

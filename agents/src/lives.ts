@@ -648,6 +648,7 @@ export class LifeBook {
       flower: pickFlower(lifeId, taken),
       updatedAt: ev.t,
       logPath: null,
+      ...(d.thinkNudge && typeof d.thinkNudge === "object" ? { thinkNudge: d.thinkNudge as LifeCore["thinkNudge"] } : {}),
     };
     this.load(life);
     // the genome: now for a founder or a child of a known mother; an orphan's waits for its mother's

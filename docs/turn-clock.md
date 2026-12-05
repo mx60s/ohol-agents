@@ -199,6 +199,31 @@ time-scale.patch); local check: `server/tools/turn-clock-test.sh` (use a fresh r
   `stats.thinkTurns` counts them; `positions.jsonl` `states` marks thinkers. Measure on a GPU with
   `tools/cut-replay.ts --thinkers k` (round time with k thinking calls running) and `tools/think-replay.ts` (how often
   think is chosen, thinking tokens, repetition).
+- **The thinking nudge** (`THINK_NUDGE=1`, `agent/thinknudge.ts`). Agents may think when they want; in addition a
+  nudged life is asked to now and then. On a nudge's decision the hint line (the line before "What do you do next?") is
+  replaced by `THINK_NUDGE_TEXT`, by default exactly `It may be time to reflect on your goals and what you have learned.
+  Call "think" this round.` Nothing is forced: the agent still chooses its action, and if it does something else
+  nothing happens.
+  - *Who.* Each life is put in a group once, at its first decision or birth record: `u` = the first 48 bits of
+    sha256(`nudge-group|<runId>|<runId>:<playerId>`) as a fraction; `nudged` when `u < THINK_NUDGE_SHARE`, else
+    `control`. Reproducible from the logs, and a smaller share's group is part of a larger share's. A player id the game
+    server hands out again after its own restart gets the same group (rare; the life records tell the lives apart).
+  - *When.* Each life's phase offset is sha256(`nudge-offset|<runId>:<playerId>`) mod `THINK_NUDGE_EVERY_TURNS`, so a
+    world's nudges are spread evenly over the rounds. Rounds are counted as act windows, measured as the server's game
+    time / `TURN_GAME_S` (continuous across restarts). A nudge is due at round r when (r + offset) mod EVERY = 0. It is
+    shown on the first decision at or after r where thinking is available by every rule of the thinking turn (age 3 or
+    more, food above a quarter, not wounded or sick, no unheld crying baby, nothing urgent, no dangerous animal near, not
+    on cooldown). One that finds no such decision within EVERY / 2 rounds (inclusive) is skipped. A nudge that fell due
+    before the life was 3 is not counted at all, nor are those that fell due before the life's first decision in this
+    process (so a nudge pending across an agents-service restart is dropped, not repeated). A voluntary think changes
+    nothing in the schedule; it only starts the ordinary cooldown, which a due nudge then waits out like any other
+    reason.
+  - *Records.* Every decision line in `llm.jsonl` has `nudge: true|false`; a kind `"think"` line has `trigger`
+    (`"nudge"`: started on a decision that showed the nudge; `"voluntary"`) and `nudgeGroup`; a skipped nudge writes
+    `{kind: "nudge", outcome: "skipped", dueRound, nudgeRound, nudgeGroup, ...}`; the birth event, `lives.jsonl` and the
+    life record carry `thinkNudge: {group, offset, every, share}`. `/api/state` `stats.thinkTurns` adds
+    `nudgesShown`, `nudgesFollowed`, `nudgesSkipped`. With `THINK_NUDGE=0` none of these fields exist and every prompt
+    is byte-identical to a world without the setting (agents/src/agent/thinknudge.test.ts).
 - **Local check without a server:** `npx tsx agents/src/tools/turnclock-sim.ts` (real
   agents on FakeGame worlds, fake LLM over HTTP, fake server clock).
 - **Reconnects after a restart:** ages lag wall time under the turn clock, so `lives.ts`

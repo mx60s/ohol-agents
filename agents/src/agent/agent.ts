@@ -16,6 +16,7 @@ import { YearMemory, summaryMaxTokens, yearLinesPath, YEAR_LINE_REPLY_TOKENS, ty
 import { KEPT_MAX, KeptMemory, keptMemoryPath } from "./kept.ts";
 import { buildObservation, locationSpeaker, seenText, thingName, THOUGHTS_SHOWN } from "./observe.ts";
 import { Acquaintances, PeopleView, knownNamesPath, rememberedName } from "./people.ts";
+import { nudgeAssignment, NudgeSchedule, NUDGE_MIN_AGE, type NudgeAssignment } from "./thinknudge.ts";
 import { foodBonusOf, systemPromptFor, thinkPromptOptions, thinkSuffix, THINK_TEXT } from "./prompt.ts";
 import { firstNameKey, mergeSurnames, namingMissNote, namingSayAfterStep, reviewSpeech, surnameOf, type NamingContext } from "./naming.ts";
 import { parseReply, parseRemember, parseForget, checkActions, sanitizeAction, type Action } from "./reply.ts";
@@ -149,6 +150,8 @@ interface ThinkJob {
   done: boolean;
   /** recorded and released (kept, interrupted, dropped, ...) */
   ended: boolean;
+  /** THINK_NUDGE=1: started on a decision that showed the nudge, or not */
+  trigger?: "nudge" | "voluntary";
 }
 
 
@@ -351,6 +354,9 @@ export class Agent implements TurnAgent<TurnPlan> {
   private stepNow: string | null = null;
   /** the "think" step just started a thinking turn (runSteps stops there; recorded when the turn ends) */
   private thinkStartedNow = false;
+  /** the thinking nudge (THINK_NUDGE=1, thinknudge.ts): this life's group and schedule, and whether the latest decision showed it */
+  private nudgeLife: { key: string; assignment: NudgeAssignment; schedule: NudgeSchedule | null } | null = null;
+  private nudgeShown = false;
   /** counts lives (logins); the turn coordinator ignores work left over from an earlier one */
   private lifeSeq = 0;
   /** whom this character knows by name (people.ts), saved per agent for the current life */
@@ -654,11 +660,12 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.goalSetAt = null;
     this.lastThought = this.lastAction = this.lastSaid = null;
     this.recentThoughts = [];
+    const nudge = this.nudgeRecord(me.id);
     this.ev("birth", isEve ? `${this.id} appeared as an Eve (age ${age.toFixed(0)})` : `${this.id} was born to mother #${me.ancestors[0]}`, {
       playerId: me.id, motherId: me.ancestors[0] ?? null, eve: isEve, generation: me.ancestors.length + 1, lifeIndex: this.lifeIndex, x: me.x, y: me.y,
-      age: Math.round(age * 100) / 100, female: me.female, displayId: me.displayId,
+      age: Math.round(age * 100) / 100, female: me.female, displayId: me.displayId, ...nudge,
     });
-    this.log.write("lives.jsonl", { t: Date.now(), agentId: this.id, lifeIndex: this.lifeIndex, playerId: me.id, eve: isEve, motherId: me.ancestors[0] ?? null, eveId: me.eveId, x: me.x, y: me.y });
+    this.log.write("lives.jsonl", { t: Date.now(), agentId: this.id, lifeIndex: this.lifeIndex, playerId: me.id, eve: isEve, motherId: me.ancestors[0] ?? null, eveId: me.eveId, x: me.x, y: me.y, ...nudge });
     // the birth is recorded (LifeStore, genome drawn): route the life before its first model call
     this.route = this.hooks.openLife?.(this, me.id) ?? null;
     await this.playLife(world, conn);
@@ -923,7 +930,9 @@ export class Agent implements TurnAgent<TurnPlan> {
     // what the model is about to see; checked again when its action runs (staleness)
     this.seen = seenSnapshot(world, world.now());
     const child = world.currentAge(me) < BABY_AGE;
-    const hint = this.thinkHintLine();
+    // THINK_NUDGE=1: on a nudge's decision its line takes the hint line's place
+    const nudge = this.nudgeLine();
+    const hint = nudge ?? this.thinkHintLine();
     const messages: ChatMessage[] = [
       { role: "system", content: systemPromptFor(this.cfg, this.hooks.personality?.(me.id) ?? null, { child }) },
       { role: "user", content: obs + (hint ? `\n\n${hint}` : "") + "\n\nWhat do you do next? Reply with JSON only." },
@@ -934,12 +943,12 @@ export class Agent implements TurnAgent<TurnPlan> {
     } catch (e) {
       // a passed deadline (the reply never came) is a missed turn like any other: nothing reaches the agent;
       // with the turn clock the decide phase ends at the same time and the agent is told it was too slow
-      this.log.write("llm.jsonl", { t: Date.now(), agentId: this.id, playerId: world.selfId, lifeIndex: this.lifeIndex, ...this.roundField(), ...this.thinkingField(), error: String(e), ...(e instanceof LlmDeadlineError ? { deadline: true } : {}), ...this.callTags(route) });
+      this.log.write("llm.jsonl", { t: Date.now(), agentId: this.id, playerId: world.selfId, lifeIndex: this.lifeIndex, ...this.roundField(), ...this.thinkingField(), ...this.nudgeField(), error: String(e), ...(e instanceof LlmDeadlineError ? { deadline: true } : {}), ...this.callTags(route) });
       return null;
     }
     this.log.write("llm.jsonl", {
       t: Date.now(), agentId: this.id, playerId: world.selfId, lifeIndex: this.lifeIndex, ...this.roundField(),
-      ...this.thinkingField(),
+      ...this.thinkingField(), ...this.nudgeField(),
       observation: obs, reply: llmRes.text, ...llmLogFields(llmRes, this.log.dir ?? null), finishReason: llmRes.finishReason,
     });
     const parsed = parseReply(llmRes.text);
@@ -949,6 +958,11 @@ export class Agent implements TurnAgent<TurnPlan> {
     if (this.llm.replyHealth) this.llm.replyHealth.sample = messages;
     if (!parsed.ok) return { kind: "unparseable", reason: parsed.reason, cut: llmRes.finishReason === "length" };
     return { kind: "reply", reply: parsed.value as Record<string, any>, obsBuiltAt, obsWorldT };
+  }
+
+  /** THINK_NUDGE=1: decision lines say whether the nudge was shown on that decision */
+  private nudgeField(): { nudge?: boolean } {
+    return this.cfg.thinkNudge ? { nudge: this.nudgeShown } : {};
   }
 
   /** decision lines (replies, errors, held turns) made with LLM_ORDINARY_THINKING=off say so */
@@ -1221,12 +1235,60 @@ export class Agent implements TurnAgent<TurnPlan> {
     return this.thinkBlock(this.obsUrgent)?.note ?? null;
   }
 
-  /** THINK_HINT=1: the line saying thinking is possible this turn (null: off, not possible, a child under 3) */
-  private thinkHintLine(): string | null {
+  /** a thinking turn could start on this decision by every rule (offered, age 3 or more, no "not now" reason) */
+  private thinkAvailable(): boolean {
     const w = this.world;
     const me = w?.self;
-    if (!this.cfg.thinkHint || !this.thinkOn || !w || !me || w.currentAge(me) < BABY_AGE || this.thinkCooldownNote()) return null;
+    return this.thinkOn && !!w && !!me && w.currentAge(me) >= BABY_AGE && !this.thinkCooldownNote();
+  }
+
+  /** THINK_HINT=1: the line saying thinking is possible this turn (null: off, not possible, a child under 3) */
+  private thinkHintLine(): string | null {
+    if (!this.cfg.thinkHint || !this.thinkAvailable()) return null;
     return this.cfg.thinkHintText || THINK_TEXT.hint;
+  }
+
+  /** THINK_NUDGE=1: this life's group and phase offset, for its birth records ({} when off) */
+  private nudgeRecord(playerId: number): { thinkNudge?: { group: string; offset: number; every: number; share: number } } {
+    const a = this.nudgeFor(playerId);
+    return a ? { thinkNudge: { group: a.assignment.group, offset: a.assignment.offset, every: a.assignment.every, share: a.assignment.share } } : {};
+  }
+
+  /** this life's nudge state, made on first use (null: the nudge is off) */
+  private nudgeFor(playerId: number) {
+    if (!this.cfg.thinkNudge) return null;
+    const key = `${this.lifeSeq}:${playerId}`;
+    if (this.nudgeLife?.key !== key) {
+      const assignment = nudgeAssignment(this.cfg, this.cfg.runId ?? "", playerId)!;
+      const schedule = assignment.group === "nudged" ? new NudgeSchedule(assignment.every, assignment.offset, 60 / this.cfg.turnGameS) : null;
+      this.nudgeLife = { key, assignment, schedule };
+    }
+    return this.nudgeLife;
+  }
+
+  /**
+   * THINK_NUDGE=1, once per decision: checks this life's schedule (thinknudge.ts) and returns the nudge's line when one is
+   * due and thinking is available now (it then takes the hint line's place), else null. Skipped nudges are recorded
+   * (llm.jsonl kind "nudge") and counted.
+   */
+  private nudgeLine(): string | null {
+    this.nudgeShown = false;
+    const w = this.world;
+    const me = w?.self;
+    if (!this.cfg.thinkNudge || !this.thinkOn || !w || !me) return null;
+    const n = this.nudgeFor(me.id);
+    if (!n?.schedule) return null;
+    const age = w.currentAge(me);
+    const round = Math.round(this.gameTimeNow() / this.cfg.turnGameS);
+    const r = n.schedule.check(round, age, age >= NUDGE_MIN_AGE && this.thinkAvailable());
+    for (const dueRound of r.skipped) {
+      this.hooks.thinkGate?.nudge("skipped");
+      this.log.write("llm.jsonl", { t: Date.now(), kind: "nudge", outcome: "skipped", agentId: this.id, playerId: me.id, lifeIndex: this.lifeIndex, ...this.roundField(), nudgeRound: round, dueRound, nudgeGroup: n.assignment.group });
+    }
+    if (!r.show) return null;
+    this.nudgeShown = true;
+    this.hooks.thinkGate?.nudge("shown");
+    return this.cfg.thinkNudgeText;
   }
 
   /**
@@ -1268,7 +1330,9 @@ export class Agent implements TurnAgent<TurnPlan> {
       observation, obsWorldT: w.now(), route,
       abort: new AbortController(), release: slot.release, callStartedAt: now, deadline: now + this.cfg.thinkDeadlineMs,
       promise: Promise.resolve(), done: false, ended: false, partial: "", partialTokens: 0,
+      ...(this.cfg.thinkNudge ? { trigger: this.nudgeShown ? "nudge" as const : "voluntary" as const } : {}),
     };
+    if (job.trigger === "nudge") this.hooks.thinkGate?.nudge("followed");
     const model = this.cfg.thinkModel;
     const routeOpt = route ? { route: model === "route" ? route : { model, baseUrl: route.baseUrl, pod: route.pod ?? null } } : model !== "route" ? { model } : {};
     // one streamed request, no cut; a timed-out attempt is never re-sent (the attempt timeout is the deadline), a 5xx or
@@ -1451,10 +1515,11 @@ export class Agent implements TurnAgent<TurnPlan> {
       t: Date.now(), kind: "think", agentId: this.id, playerId: job.playerId, lifeIndex: this.lifeIndex,
       round: job.startRound, startRound: job.startRound, endRound, roundsOut, heldRounds, outcome, returnWaitMs,
       callMs: (res ? res.latencyMs : Date.now() - job.callStartedAt), observation: job.observation,
+      ...(job.trigger ? { trigger: job.trigger, nudgeGroup: this.nudgeLife?.assignment.group ?? null } : {}),
       ...(res ? { reply: res.text, ...llmLogFields(res, this.log.dir ?? null), finishReason: res.finishReason } : this.callTags(job.route)),
       ...extra,
     });
-    if (text) this.ev("action", `think -> ${text}`, { action: { type: "think" }, think: { outcome, startRound: job.startRound, endRound, roundsOut, heldRounds, returnWaitMs } });
+    if (text) this.ev("action", `think -> ${text}`, { action: { type: "think" }, think: { outcome, startRound: job.startRound, endRound, roundsOut, heldRounds, returnWaitMs, ...(job.trigger ? { trigger: job.trigger } : {}) } });
   }
 
   /** in a thinking turn now (others see it in PEOPLE; it clears the moment the turn ends or is interrupted) */

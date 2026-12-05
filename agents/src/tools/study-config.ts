@@ -21,6 +21,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { thinkCutProblems } from "../agent/thinkcut.ts";
 import { ordinaryThinkingProblems, thinkTurnProblems } from "../agent/thinkturn.ts";
+import { thinkNudgeProblems } from "../agent/thinknudge.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "../../..");
@@ -62,12 +63,12 @@ export const ALLOWED: RegExp[] = [
 
 /**
  * Play settings a resumed run must have been started with (resume-check, launch-checks.sh): the model mode of ordinary
- * turns, the cut, every thinking-turn setting with the hint and its words, the reply size, the danger alerts, the control
+ * turns, the cut, every thinking-turn setting with the hint, the nudge and their words, the reply size, the danger alerts, the control
  * adapter. A run recorded before one of them existed counts as different: start a new run (NEW_RUN=1).
  */
 export const RESUME_FIELDS = [
   "llmOrdinaryThinking", "llmThinkCut", "llmReplyMaxTokens", "thinkTurn", "thinkTurns", "thinkTokens", "thinkAnswerTokens", "thinkCooldownTurns",
-  "thinkMaxConcurrent", "thinkDeadlineMs", "thinkModel", "thinkRememberMax", "thinkHint", "thinkHintText", "dangerAlertTiles", "dangerAlertCooldownRounds",
+  "thinkMaxConcurrent", "thinkDeadlineMs", "thinkModel", "thinkRememberMax", "thinkHint", "thinkHintText", "thinkNudge", "thinkNudgeEveryTurns", "thinkNudgeText", "thinkNudgeShare", "dangerAlertTiles", "dangerAlertCooldownRounds",
   "controlAdapter", "mixedIdentity",
 ];
 
@@ -151,6 +152,7 @@ export function consistency(e: any): string[] {
   for (const p of thinkCutProblems(c)) out.push(`thinking cut: ${p}`);
   // thinking turns (agent/thinkturn.ts): the same checks that stop the start
   for (const p of thinkTurnProblems(c)) out.push(`thinking turns: ${p}`);
+  for (const p of thinkNudgeProblems(c)) out.push(`thinking nudge: ${p}`);
   for (const p of ordinaryThinkingProblems(c)) out.push(`ordinary thinking: ${p}`);
   // the owner pause (POST /api/pause) and start/halt need a control token; the launch's empty environment can only
   // carry it as a file. settings files: secrets.* (the child never sees keys); a launched run: config.controlToken

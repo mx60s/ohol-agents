@@ -116,6 +116,11 @@ One line per agent model call. Decisions:
 (`round`: the turn clock's round number in this process, as `positions.jsonl` `turn`; absent without the turn clock;
 also on failed calls; `thinking: "off"` when the call was made with `LLM_ORDINARY_THINKING=off`: no thought, so no
 `reasoning` and `reasoningTokens` 0; `request.chat_template_kwargs` shows `{"enable_thinking": false}`).
+With the thinking nudge on (`THINK_NUDGE=1`, docs/turn-clock.md "The thinking nudge"), every decision line, failed
+calls included, has `nudge: true|false`: whether this decision's observation ended with the nudge line instead of the
+hint. A nudge given up on (no decision with thinking available within half the period) writes one line
+`{t, kind: "nudge", outcome: "skipped", agentId, playerId, lifeIndex, round?, nudgeRound, dueRound, nudgeGroup}`
+(`nudgeRound`/`dueRound`: act-window counts from game time, not the process's `round`).
 
 Thinking turns (`THINK_TURN=1`, `agents/src/agent/thinkturn.ts`) have `kind: "think"`, one line when the turn ends:
 `{t, kind: "think", agentId, playerId, lifeIndex, round, startRound, endRound, roundsOut, heldRounds, outcome, returnWaitMs, callMs, observation, reply?, set?, notDone?, interruptedBy?, error?, ...}`.
@@ -129,7 +134,9 @@ kept), `interrupted-kept` (an urgent event; what it had thought is kept: `partia
 in full), `partialTokens`, `excerpt` (what the agent is shown); or, when the reply had already come back, `replyBack: true`
 and `set` as for `kept`), `deadline` (no reply by
 `THINK_DEADLINE_S` after the call began: dropped at the return), `unreadable` (no JSON), `error` (the call failed),
-`dropped` (death, a dropped connection or a new life; no history line). `returnWaitMs`: how long the coordinator waited
+`dropped` (death, a dropped connection or a new life; no history line). With `THINK_NUDGE=1` the line also has `trigger`
+(`"nudge"` when the think was chosen on a decision that showed the nudge, else `"voluntary"`) and `nudgeGroup`
+(`"nudged"` or `"control"`). `returnWaitMs`: how long the coordinator waited
 for this unfinished call before the decide phase of the return turn (0 when it was back in time). `observation` is the thinking call's observation
 (its user message ends with the thinking suffix, see `messages`).
 When the call came back the line has the usual call fields (`llmLogFields`: tokens, `reasoning`, replay fields, ...),
@@ -253,6 +260,8 @@ single/heuristic/llm/jev, `cause`, prompt and reply for model decisions),
 
 Each slot's arrival in a body: `{t, agentId, lifeIndex, playerId, eve, motherId, eveId, x, y}`,
 or `{..., reconnect: true}` when an agent logs back into a still-living body.
+With `THINK_NUDGE=1` a birth line has `thinkNudge: {group: "nudged"|"control", offset, every, share}` (the same object
+is in the birth event's `data` and in the life record).
 
 ### genomes.jsonl (trait genomes)
 

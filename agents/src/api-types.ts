@@ -597,6 +597,11 @@ export interface LifeRecord {
   genome?: LifeGenome | null;
   /** the personality adapter of this life (STUDY_ARM set); null/absent without an arm */
   adapter?: LifeAdapter | null;
+  /**
+   * THINK_NUDGE=1 (agent/thinknudge.ts): this life's nudge group ("nudged" | "control", by a hash of the run id and the
+   * life's id at the share THINK_NUDGE_SHARE), its phase offset in rounds and the period; absent when the nudge is off
+   */
+  thinkNudge?: { group: "nudged" | "control"; offset: number; every: number; share: number };
   /** ms epoch */
   bornAt: number;
   /**
