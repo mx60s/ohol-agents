@@ -411,6 +411,8 @@ export const config = {
    */
   mixedIdentity: ((m) => (studyArm === "mixed" ? m : null))(parseMixedIdentity(env)),
   /** mixed arm with a pin: how often the run checks each pod's mixer /health during play (MIXED_HEALTH_POLL_S, 60) */
+  /** 1 = a study start whose alerts reach only the outbox (MONITOR_EMAIL=file) is accepted (study-diff refuses it otherwise) */
+  allowFileOnlyAlerts: env.ALLOW_FILE_ONLY_ALERTS === "1",
   mixedHealthPollMs: Math.max(5, num("MIXED_HEALTH_POLL_S", 60)) * 1000,
   /** ... and how long pods may be not ok (vLLM down, canary failing, worker not attached) before the world pauses (MIXED_HEALTH_GRACE_S, 120); a mismatch pauses at once */
   mixedHealthGraceMs: Math.max(0, num("MIXED_HEALTH_GRACE_S", 120)) * 1000,

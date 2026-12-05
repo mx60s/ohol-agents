@@ -56,6 +56,7 @@ if [ "$mode" = --print-env ]; then
   commit="$(git -C "$REPO" rev-parse HEAD 2>/dev/null || tr -d '[:space:]' < "$REPO/STUDY_COMMIT" 2>/dev/null || echo unknown)"
   patches="(not checked with --print-env)"
 else
+  refusal="$(mktemp)"
   checks="$(STUDY_ENV_FILES="$HERE/shared.env:$HERE/$arm.env" THINK_CUT="$(envval LLM_THINK_CUT)" CUT_BASE="$(envval LLM_BASE_URL)" CUT_PODS="$(envval LLM_PODS)" \
     CUT_KEY_FILE="$(envval LLM_API_KEY_FILE)" CUT_IDLE_S="$(envval LLM_THINK_CUT_IDLE_S)" CUT_ARM="$(envval STUDY_ARM)" \
     CUT_MIXER_KEY_FILE="$(envval MIXER_API_KEY_FILE)" CUT_MIXER_SET="$(envval MIXER_SET)" \
@@ -67,7 +68,16 @@ else
     MIXED_SCALING_VERSION="$(envval MIXED_SCALING_VERSION)" MIXED_SCALING_SHA256="$(envval MIXED_SCALING_SHA256)" MIXER_URL="$(envval MIXER_URL)" \
     MIXED_ISOLATION_AUDIT="$(envval MIXED_ISOLATION_AUDIT)" \
     WORLD_CHECK_DIR="$(envval WORLD_DIR)" WORLD_MAP_SEED="$(envval MAP_SEED)" WORLD_RUN_ID="$(envval RUN_ID)" \
-    "$HERE/launch-checks.sh" "$REPO" "$build" "$app_root")" || exit 1
+    MAIL_SMTP_USER_FILE="$(envval SMTP_USER_FILE)" MAIL_SMTP_PASS_FILE="$(envval SMTP_PASS_FILE)" MAIL_ALERT_EMAIL_TO_FILE="$(envval ALERT_EMAIL_TO_FILE)" \
+    "$HERE/launch-checks.sh" "$REPO" "$build" "$app_root" 2> >(tee "$refusal" >&2))" || {
+    # a refused start (on Fly the machine then restarts and refuses again, with no monitor running): one alert through
+    # the owner's mail chain, at most one an hour for the same reason (agents/src/tools/launch-alert.ts)
+    sleep 1
+    env -i "${vars[@]}" bash -c "cd '$REPO/agents' && exec npx tsx src/tools/launch-alert.ts --reason-file '$refusal'" >&2 || true
+    rm -f "$refusal"
+    exit 1
+  }
+  rm -f "$refusal"
   commit="$(printf '%s\n' "$checks" | sed -n 's/^commit //p')"
   patches="$(printf '%s\n' "$checks" | sed -n 's/^patches //p')"
 fi
@@ -78,7 +88,7 @@ vars+=("STUDY_SETTINGS_SHA256=$(cat "$HERE/shared.env" "$HERE/$arm.env" | (sha25
 if [ "$mode" = --print-env ]; then
   for kv in "${vars[@]}"; do
     k="${kv%%=*}"
-    if [[ "$k" =~ (_API_KEY|_TOKEN|_SECRET)(_FILE)?$ ]]; then
+    if [[ "$k" =~ (_API_KEY|_TOKEN|_SECRET|_PASS)(_FILE)?$ ]] || [[ "$k" =~ ^(ALERT_EMAIL_TO|ALERT_EMAIL_FROM|SMTP_USER)(_FILE)?$ ]]; then
       if [ -n "${kv#*=}" ]; then echo "$k=<set>"; else echo "$k=<unset>"; fi
     else echo "$kv"; fi
   done

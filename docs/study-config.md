@@ -21,7 +21,12 @@ setting as `server/run.sh` leaves it, a hash of `server/contentSettings/`, `MAP_
   `mtsEveBirthCooldownSeconds`, `TURN_CLOCK` = `mtsTurnClock`, `TIME_SCALE` = `timeScale`, and the grace needs
   `mtsNoCooldownBypass=1`.
 
-`run-world.sh` refuses to start when the check fails, or when `launch-checks.sh` refuses: uncommitted changes (no bypass), a hot-update override at `$DATA_DIR/app/current`, or a game server not built from this checkout's 19 patches (`server/build.sh` writes the list it applied, `mtsPatches.txt`, next to the binary, only after a successful build and with the binary's sha256; the check compares it with `server/patches/` and with the binary). It points `start.sh` at this checkout (`IMAGE_APP_DIR`, `AGENTS_DIR`, `SERVER_DIR`, `VIEWER_DIST`) and at `STUDY_OHOL_BUILD` (default `<repo>/.ohol-build`) for the server, never at `/app` or `/opt/ohol`; in an image without `.git` the commit comes from a `STUDY_COMMIT` file written at build time. It starts the
+`run-world.sh` refuses to start when the check fails, or when `launch-checks.sh` refuses (it also refuses a new run on a
+world dir that already holds a game world, `map.db`, `playerSaves.txt` or any `.db`, unless this `RUN_ID`'s run is being
+resumed, and any world whose terrain seed differs from `MAP_SEED`; and a game server not built from the sources pinned in
+`server/sources.env`, which `server/build.sh` records as `source` lines in `mtsPatches.txt`; `study-config.ts runs`
+compares patches and sources across the worlds and lists their binary digests, which differ when built in different
+places): uncommitted changes (no bypass), a hot-update override at `$DATA_DIR/app/current`, or a game server not built from this checkout's 19 patches (`server/build.sh` writes the list it applied, `mtsPatches.txt`, next to the binary, only after a successful build and with the binary's sha256; the check compares it with `server/patches/` and with the binary). It points `start.sh` at this checkout (`IMAGE_APP_DIR`, `AGENTS_DIR`, `SERVER_DIR`, `VIEWER_DIST`) and at `STUDY_OHOL_BUILD` (default `<repo>/.ohol-build`) for the server, never at `/app` or `/opt/ohol`; in an image without `.git` the commit comes from a `STUDY_COMMIT` file written at build time. It starts the
 world from an empty environment: only `PATH HOME USER LOGNAME LANG LC_ALL TZ TMPDIR SHELL TERM` pass through from
 the calling shell, so a stray `MAX_LIVES`, `DECISION_INTERVAL_MS`, `EXTINCT_GRACE_S` or `OHOL_SETTING_*` cannot
 reach either world (`--print-env` shows what would). It adds `STUDY_COMMIT` and `STUDY_SETTINGS_SHA256`.
@@ -120,8 +125,8 @@ as the study's choice, that was the earlier design.
   `server/patches/zz-eve-cooldown.patch`). Both are needed: on the stock server an Eve has no cooldown, so the
   starting burst would interleave babies (Eve, baby, Eve, ...). `npm run eve-cooldown-probe -- <build> <scratch>`
   checks it on a real server.
-- **Model call deadlines**: `LLM_CALL_DEADLINE_S=120` (hard deadline of a model call, retries included, as an
-  abort signal on the request: a reply lost in the RunPod proxy can't hang a turn), `LLM_ATTEMPT_TIMEOUT_S=120`,
+- **Model call deadlines**: `LLM_CALL_DEADLINE_S=30` (hard deadline of a model call, retries included, as an
+  abort signal on the request: a reply lost in the RunPod proxy can't hang a turn), `LLM_ATTEMPT_TIMEOUT_S=30`,
   `LLM_TIMEOUT_RETRIES=0`. The rule, checked at startup (with `STUDY_ARM` set a misfit stops the start) and by
   study-diff: deadline <= `TURN_DECIDE_TIMEOUT_S`, attempt x (1 + timeout retries) <= deadline. A timed-out
   request is never re-sent (its GPU work would be lost); 5xx and network errors are still retried within the
@@ -129,11 +134,15 @@ as the study's choice, that was the earlier design.
   that hit its deadline is `{error, deadline: true}`. When the deadline passes the decide phase ends at the same
   moment and the turn is a missed one ("too slow" in the agent's history, as for any late reply); counted in
   `/api/state` `stats.llmDeadlineAborts` and `stats.llmAttemptTimeouts`. The failure also starts the provider's
-  usual 2 s backoff. The year-line call has the same deadline; mixer requests have their own abort
+  usual 2 s backoff. 30 s since ordinary turns answer without thinking (measured replies 1.4-5 s, rounds 3.6-4.6 s at 36
+  agents), so one stalled request no longer holds every agent for two minutes; the outage pause (`LLM_OUTAGE_PAUSE_S`
+  60) then sees two failed calls before it pauses, and the cut and reply probes use the same 30 s. Thinking turns keep
+  `THINK_DEADLINE_S` (120) and life summaries (year lines, which think) keep 120 s of their own (`SUMMARY_DEADLINE_MS`
+  in agent.ts, deadline and attempt timeout); mixer requests have their own abort
   (`MIXER_TIMEOUT_S`) and are retried while turns are held.
-- **Clock**: the turn clock, 2.4 game seconds a turn, `TURN_DECIDE_TIMEOUT_S=120` (kept from the 2,000-token budget until the deploy agent's round times support less; replies with a 2,000-token
-  thinking budget take 40-60 s at 40-50 tokens/s; a later reply is dropped). **To review** against the measured
-  latency on the pods.
+- **Clock**: the turn clock, 2.4 game seconds a turn, `TURN_DECIDE_TIMEOUT_S=30` (a later reply is dropped; ordinary
+  replies without thinking take 1.4-5 s). A returning thinker's unfinished call is waited for separately, before the
+  decide phase, up to `THINK_DEADLINE_S` after it began.
 - **What agents see**: the human-parity prompt and observation (`PROMPT_BASELINE=new`, no prompted personalities,
   year lines, recipe hints, 4 actions per reply, the default radii).
 - **Same land, same founding site**: `MAP_SEED=818632245 2460700523` (written to a fresh world's `biomeRandSeed.txt`
@@ -279,7 +288,7 @@ streamed, no sentence cut; a timed-out attempt is never re-sent (the attempt tim
 error is retried within the deadline, a 400 is a failure (never retried without the budget). The agent comes back at
 the next decide phase also when the call came back early (nothing is applied before), so a thinker loses the same
 rounds in both arms. Before that decide phase starts, the coordinator waits for returning thinkers' calls, each until
-`THINK_DEADLINE_S` (at most `TURN_DECIDE_TIMEOUT_S`) after it began (then dropped), and applies them; slow thinking
+`THINK_DEADLINE_S` (at most 300; it may exceed `TURN_DECIDE_TIMEOUT_S`) after it began (then dropped), and applies them; slow thinking
 costs every agent wall time only, recorded per think and per turn. Its reply sets only `goal`, `remember` (at most
 `THINK_REMEMBER_MAX`) and a thought; nothing else is done.
 
@@ -355,8 +364,15 @@ Before every start (run-world.sh passes the world's env files to launch-checks.s
   is gone; output in `<LOG_DIR>/monitor.out`. It only reads the run's logs and writes its own files under
   `LOG_DIR/research` (`interventions.jsonl`, `monitor-state.json`, `monitor-tail.json`, `monitor-outbox/`);
   nothing the agents read. It never creates the pause flag: its alerts print the command. Its judge calls go to
-  OpenRouter (study-diff fails if `MONITOR_BASE_URL` is a study pod). `MONITOR_EMAIL=file`: alerts are files,
-  so a run starts without mail credentials. `MONITOR_REPEAT_PHRASE_COUNT=40`.
+  OpenRouter (study-diff fails if `MONITOR_BASE_URL` is a study pod). `MONITOR_EMAIL=smtp,file` (`shared.env`, with
+  `SMTP_HOST`/`SMTP_PORT`): alerts go by SMTP and to the outbox; the mailbox, its app password and the address to
+  alert are files named in each arm file (`SMTP_USER_FILE`, `SMTP_PASS_FILE`, `ALERT_EMAIL_TO_FILE`; on Fly from the
+  secrets `SMTP_USER_B64`, `SMTP_PASS_B64`, `ALERT_EMAIL_TO_B64`), so no address or credential is committed or recorded
+  (settings.json shows them as set / unset). study-diff refuses a file-only transport unless `ALLOW_FILE_ONLY_ALERTS=1`;
+  `launch-checks.sh` refuses a mail file that is missing or empty. The run's own alerts (cut and reply alarms, serving
+  pauses, identity refusals, log pruning) use the same chain, and a refused launch sends one too
+  (`tools/launch-alert.ts`, at most one an hour for the same reason). Check the mail once on the machine:
+  `npm run monitor -- test-email --env-files ../deploy/study/shared.env:../deploy/study/<arm>.env`. `MONITOR_REPEAT_PHRASE_COUNT=40`.
 - **Owner pause**: `LOG_DIR/research/pause.flag` (or `POST /api/pause`, `/api/resume`, with the control token: the file
   `CONTROL_TOKEN_FILE` in the arm files, since the launch starts from an empty environment; without one these endpoints
   and `/api/start`, `/api/halt` refuse everyone, and study-diff reports it). Like the LLM outage

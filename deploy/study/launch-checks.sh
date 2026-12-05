@@ -30,12 +30,24 @@
 #   equal the spec's rule, an over-cap genome comes back scaled), or the run a start would resume recorded another
 #   identity (agents/src/tools/mixed-probe.ts);
 # - LLM_BASE_URL or LLM_PODS (CUT_BASE, CUT_PODS) still carry a placeholder pod id (CONTROL_POD_n, MIXED_POD_n);
+# - a mail file named in the arm file (MAIL_SMTP_USER_FILE, MAIL_SMTP_PASS_FILE, MAIL_ALERT_EMAIL_TO_FILE) is missing or empty;
 # - the world dir (WORLD_CHECK_DIR) holds a game world while no run of this RUN_ID is being resumed, or its terrain seed
 #   differs from MAP_SEED;
 # - LLM_THINK_CUT is sentence or paragraph (THINK_CUT=...) and the cut's two steps fail against the configured pods
 #   (agents/src/tools/cut-probe.ts; in the control arm on the adapter's model name).
 set -euo pipefail
 repo="$1"; build="$2"; app_root="$3"
+# the alert mail's files (run-world.sh passes the arm's SMTP_USER_FILE, SMTP_PASS_FILE, ALERT_EMAIL_TO_FILE as MAIL_*):
+# each one set must exist and not be empty, or the run's alerts would silently reach nobody
+for kv in "SMTP_USER_FILE=${MAIL_SMTP_USER_FILE:-}" "SMTP_PASS_FILE=${MAIL_SMTP_PASS_FILE:-}" "ALERT_EMAIL_TO_FILE=${MAIL_ALERT_EMAIL_TO_FILE:-}"; do
+  k="${kv%%=*}"; f="${kv#*=}"
+  [ -z "$f" ] && continue
+  f="${f/#\~/$HOME}"
+  if [ ! -s "$f" ]; then
+    echo "$k=$f is missing or empty: the alerts would reach nobody (on Fly: set the secret ${k%_FILE}_B64; locally: write the file), or set MONITOR_EMAIL=file with ALLOW_FILE_ONLY_ALERTS=1" >&2
+    exit 1
+  fi
+done
 # an old game world would be reused silently: with no run of this RUN_ID being resumed (LOG_DIR/research/current-run.json
 # not this RUN_ID's, halted, or NEW_RUN=1) the world dir must hold no game world (map.db, playerSaves.txt, any .db); and a
 # world whose terrain seed (biomeRandSeed.txt) differs from MAP_SEED is refused in any case. run-world.sh passes

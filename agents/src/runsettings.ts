@@ -24,7 +24,8 @@ import type { Config } from "./config.ts";
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
 /** variables whose values are never recorded */
-export const isSecretKey = (k: string) => /(_API_KEY|_TOKEN|_SECRET|PASSWORD|_PASS)(_FILE)?$/i.test(k) || k === "OPENROUTER_API_KEY";
+// keys, and the owner's mail address and account (private details): recorded only as set / unset / file
+export const isSecretKey = (k: string) => /(_API_KEY|_TOKEN|_SECRET|PASSWORD|_PASS)(_FILE)?$/i.test(k) || /^(ALERT_EMAIL_TO|ALERT_EMAIL_FROM|SMTP_USER)(_FILE)?$/.test(k) || k === "OPENROUTER_API_KEY";
 
 /**
  * The effective settings of this process: config.ts (keys masked), the observation constants, world
@@ -78,7 +79,7 @@ export async function collectEffective(o: { env: NodeJS.ProcessEnv; serverSettin
 async function monitorEffective(env: NodeJS.ProcessEnv) {
   const { monitorSettings } = await import("./monitor/settings.ts");
   const m: Record<string, unknown> = { ...monitorSettings(env) };
-  for (const k of ["smtpPass", "githubToken"]) m[k] = m[k] ? "<set>" : "<unset>";
+  for (const k of ["smtpPass", "githubToken", "emailTo", "emailFrom", "smtpUser"]) m[k] = m[k] ? "<set>" : "<unset>";
   return m;
 }
 

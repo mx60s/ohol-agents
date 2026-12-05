@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 // Distress monitor settings (study design §6.9). Every threshold is an env var
 // so it can be changed without a code change; the defaults are the proposed
 // flag table. Nothing here is a secret except the SMTP password and the
@@ -109,6 +110,20 @@ export function monitorSettings(env: NodeJS.ProcessEnv = process.env): MonitorSe
     return Number.isFinite(n) ? n : d;
   };
   const str = (k: string, d: string) => (env[k] ?? "").trim() || d;
+  // addresses and credentials may come from files (<NAME>_FILE: the study's way, so none is committed and the launch's
+  // empty environment can carry them; on Fly from secrets via fly.toml [[files]]); the file wins over the variable
+  const secret = (k: string, d: string) => {
+    const f = (env[`${k}_FILE`] ?? "").trim().replace(/^~(?=\/)/, env.HOME ?? "~");
+    if (f) {
+      try {
+        const v = readFileSync(f, "utf8").trim();
+        if (v) return v;
+      } catch {
+        // unreadable: as if unset (launch-checks.sh refuses a missing file before a study start)
+      }
+    }
+    return (env[k] ?? "").trim() || d;
+  };
   const sec = str("SMTP_SECURITY", num("SMTP_PORT", 465) === 465 ? "tls" : "starttls");
   return {
     repeatPhraseCount: num("MONITOR_REPEAT_PHRASE_COUNT", 20),
@@ -152,13 +167,13 @@ export function monitorSettings(env: NodeJS.ProcessEnv = process.env): MonitorSe
 
     transports: str("MONITOR_EMAIL", "file").split(",").map((s) => s.trim()).filter(Boolean),
     outboxDir: str("MONITOR_OUTBOX", ""),
-    emailTo: str("ALERT_EMAIL_TO", ""),
-    emailFrom: str("ALERT_EMAIL_FROM", str("SMTP_USER", "")),
+    emailTo: secret("ALERT_EMAIL_TO", ""),
+    emailFrom: secret("ALERT_EMAIL_FROM", secret("SMTP_USER", "")),
     smtpHost: str("SMTP_HOST", "smtp.gmail.com"),
     smtpPort: num("SMTP_PORT", 465),
     smtpSecurity: (sec === "none" || sec === "starttls" ? sec : "tls") as MonitorSettings["smtpSecurity"],
-    smtpUser: str("SMTP_USER", ""),
-    smtpPass: env.SMTP_PASS ?? "",
+    smtpUser: secret("SMTP_USER", ""),
+    smtpPass: secret("SMTP_PASS", ""),
     githubRepo: str("MONITOR_GITHUB_REPO", ""),
     githubIssue: num("MONITOR_GITHUB_ISSUE", 0),
     githubToken: env.MONITOR_GITHUB_TOKEN ?? "",

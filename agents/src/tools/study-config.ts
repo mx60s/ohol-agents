@@ -30,7 +30,8 @@ export const ARM_KEYS = new Set([
   "STUDY_ARM", "RUN_ID", "LLM_PODS", "LLM_BASE_URL", "MIXER_URL", "LLM_API_KEY", "LLM_API_KEY_FILE", "MIXER_API_KEY", "MIXER_API_KEY_FILE",
   "OPENROUTER_API_KEY", "OPENROUTER_API_KEY_FILE", "POD_LAUNCH_FLAGS", "MONITOR_PAUSE_COMMAND", "MONITOR_RESUME_COMMAND", "MONITOR_LOG_LINK",
   "MONITOR_OUTBOX", "ALERT_EMAIL_TO", "ALERT_EMAIL_FROM", "SMTP_USER", "SMTP_PASS", "SMTP_HOST", "SMTP_PORT", "SMTP_SECURITY", "MONITOR_GITHUB_REPO",
-  "MONITOR_GITHUB_ISSUE", "MONITOR_GITHUB_TOKEN", "STUDY_OHOL_BUILD", "APP_ROOT",
+  "MONITOR_GITHUB_ISSUE", "MONITOR_GITHUB_TOKEN", "STUDY_OHOL_BUILD", "APP_ROOT", "SMTP_PASS_FILE", "SMTP_USER_FILE", "ALERT_EMAIL_TO_FILE",
+  "ALERT_EMAIL_FROM_FILE",
   "DATA_DIR", "WORLD_DIR", "LOG_DIR", "GAME_PORT", "PORT", "MTS_CLOCK_DIR", "RUN_LABEL", "CONTROL_TOKEN", "CONTROL_TOKEN_FILE",
 ]);
 
@@ -83,7 +84,7 @@ export function parseEnvFile(file: string): Record<string, string> {
   return out;
 }
 
-const isSecretKey = (k: string) => /(_API_KEY|_TOKEN|_SECRET|_PASS)(_FILE)?$/.test(k) || k === "OPENROUTER_API_KEY";
+const isSecretKey = (k: string) => /(_API_KEY|_TOKEN|_SECRET|_PASS)(_FILE)?$/.test(k) || /^(ALERT_EMAIL_TO|ALERT_EMAIL_FROM|SMTP_USER)(_FILE)?$/.test(k) || k === "OPENROUTER_API_KEY";
 
 /** The effective configuration of a world whose environment is these files, in order. */
 export function effective(files: string[]): Record<string, unknown> {
@@ -162,6 +163,17 @@ export function consistency(e: any): string[] {
       const n = Object.keys(c.mixedIdentity.poles ?? {}).length;
       if (n !== 2 * (c.traitDims?.length ?? 5)) out.push(`MIXED_POLES_B_SHA256 pins ${n} poles; the genome has ${c.traitDims?.length ?? "?"} traits (two poles each)`);
       for (const t of c.traitDims ?? []) for (const p of ["high", "low"]) if (!c.mixedIdentity.poles?.[`${t}_${p}`]) out.push(`MIXED_POLES_B_SHA256 has no ${t}_${p}`);
+    }
+  }
+  // the run's alerts must reach the owner: a file-only mail transport only with ALLOW_FILE_ONLY_ALERTS=1; smtp needs its
+  // account, password and the address to alert, each as a file (settings files: secrets.*; never committed)
+  if (e.monitor) {
+    const tr: string[] = e.monitor.transports ?? [];
+    if (!tr.some((t) => t !== "file") && !c.allowFileOnlyAlerts) out.push("MONITOR_EMAIL is file-only: alerts would only reach the outbox; set MONITOR_EMAIL=smtp,file with the mail files, or ALLOW_FILE_ONLY_ALERTS=1 to accept it");
+    if (tr.includes("smtp") && e.secrets) {
+      for (const k of ["SMTP_USER", "SMTP_PASS", "ALERT_EMAIL_TO"]) {
+        if (e.secrets[`${k}_FILE`] !== "file" && e.secrets[k] !== "set") out.push(`MONITOR_EMAIL has smtp but ${k}_FILE is not set (the ${k === "ALERT_EMAIL_TO" ? "address to alert" : k === "SMTP_PASS" ? "app password" : "mailbox"}, as a file)`);
+      }
     }
   }
   eq("TIME_SCALE vs server timeScale", c.timeScale, sv.timeScale ?? 1);

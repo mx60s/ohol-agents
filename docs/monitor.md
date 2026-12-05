@@ -87,20 +87,48 @@ not email you about comments made with your own token unless you turn on
 "Include your own updates" (Settings → Notifications), and the Fly machine has
 no `gh` login, so it would also need a token.
 
+**The study's setup.** `deploy/study/shared.env` sets `MONITOR_EMAIL=smtp,file`,
+`SMTP_HOST=smtp.gmail.com` and `SMTP_PORT=465` for both worlds. The mailbox, its
+app password and the address to alert are private, so they are never committed:
+each arm file names files that hold them (`SMTP_USER_FILE`, `SMTP_PASS_FILE`,
+`ALERT_EMAIL_TO_FILE`; `ALERT_EMAIL_FROM_FILE` is optional, the mailbox by
+default). Every mail setting can be given as `<NAME>_FILE`; the file wins over
+the variable. The study world starts from an empty environment
+(`deploy/study/run-world.sh`), so Fly secrets set as plain variables would never
+reach it: on Fly they arrive as files through `fly.toml` `[[files]]` from base64
+secrets.
+
 **The one step for the owner** (Gmail shown; any mailbox with SMTP and app
 passwords works the same way): create an app password at
 <https://myaccount.google.com/apppasswords> (needs 2-step verification on the
-account), then set it with the other settings as Fly secrets:
+account), then
+
+- for the control world on Fly, set the secrets without putting them on a
+  command line (`printf` is a shell builtin; `base64` reads stdin):
+
+  ```
+  { printf 'SMTP_USER_B64=%s\n' "$(printf '%s' '<mailbox>' | base64)"
+    printf 'SMTP_PASS_B64=%s\n' "$(base64 < ~/.config/ohol/smtp_pass)"
+    printf 'ALERT_EMAIL_TO_B64=%s\n' "$(base64 < ~/.config/ohol/alert_email_to)"; } | fly secrets import -a artificial-selection --stage
+  ```
+
+- for the mixed world on its machine, write the files the arm file names
+  (`~/.config/ohol/smtp_user`, `smtp_pass`, `alert_email_to`, mode 600).
+
+A study start refuses a missing or empty mail file (`launch-checks.sh`), and
+study-diff refuses a file-only transport unless `ALLOW_FILE_ONLY_ALERTS=1`.
+Check the mail once on the machine that runs the world, with the study's files:
 
 ```
-fly secrets set -a artificial-selection MONITOR_EMAIL=smtp,file \
-  SMTP_HOST=smtp.gmail.com SMTP_PORT=465 SMTP_USER=<mailbox> SMTP_PASS=<app password> \
-  ALERT_EMAIL_TO=<address to alert>
+cd agents && npm run monitor -- test-email --env-files ../deploy/study/shared.env:../deploy/study/<arm>.env
+# on Fly: fly ssh console -a artificial-selection -C "sh -c 'cd /app/agents && npx tsx src/tools/monitor.ts test-email --env-files /app/deploy/study/shared.env:/app/deploy/study/control.env'"
 ```
 
-Then check it once with `npm run monitor -- test-email` on the machine that
-runs the monitor. Settings that are not secrets can also go in the
-environment; the address is not committed anywhere.
+It prints which settings are set (never their values) and the transport that
+sent the test message. The run's own alerts (the cut and reply alarms, serving
+pauses, identity refusals, log pruning, and a refused launch) go through the same
+chain and are recorded in `research/interventions.jsonl` as kind `alert`, flag
+`run`.
 
 ## Pausing the game
 

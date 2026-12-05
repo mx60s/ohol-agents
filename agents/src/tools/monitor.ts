@@ -9,7 +9,7 @@
 //       Follow the live logs and alert (MONITOR_EMAIL, ALERT_EMAIL_TO, ...).
 //   npm run monitor -- note --alert <id> --action "<what you did>" [--log-dir dir]
 //       Record an owner action in the interventions log.
-//   npm run monitor -- test-email
+//   npm run monitor -- test-email [--env-files deploy/study/shared.env:deploy/study/control.env]
 //       Send one test message through the configured transports.
 
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -192,15 +192,29 @@ function note(args: string[]) {
   console.log("recorded");
 }
 
-async function testEmail() {
+/** --env-files a.env:b.env: their variables first (the study's settings files on a machine whose environment lacks them) */
+function loadEnvFiles(args: string[]) {
+  const i = args.indexOf("--env-files");
+  if (i < 0) return;
+  for (const f of String(args[i + 1] ?? "").split(":").filter(Boolean)) {
+    for (const line of readFileSync(f, "utf8").split("\n")) {
+      const m = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(line.trim());
+      if (m && process.env[m[1]] == null) process.env[m[1]] = m[2].replace(/^(["'])(.*)\1$/, "$2");
+    }
+  }
+}
+
+async function testEmail(args: string[] = []) {
+  loadEnvFiles(args);
   const s = monitorSettings();
+  console.log(`transports ${s.transports.join(",")}; to ${s.emailTo ? "<set>" : "<unset>"}; smtp ${s.smtpHost}:${s.smtpPort} user ${s.smtpUser ? "<set>" : "<unset>"} password ${s.smtpPass ? "<set>" : "<unset>"}`);
   const chain = mailChain(s, s.outboxDir || path.join(os.tmpdir(), "monitor-outbox"));
   const r = await chain.send({ subject: "[ohol monitor] test message", text: "This is a test of the distress monitor's email. If you can read this, alerts will reach you.\n\nTo pause the game:\n  " + s.pauseCommand });
   console.log(`sent via ${r.via}${r.errors.length ? ` (errors: ${r.errors.join("; ")})` : ""}`);
 }
 
 const [cmd, ...rest] = process.argv.slice(2);
-const run = cmd === "replay" ? replay(rest) : cmd === "watch" ? watch(rest) : cmd === "note" ? Promise.resolve(note(rest)) : cmd === "test-email" ? testEmail() : Promise.reject(new Error("commands: replay, watch, note, test-email"));
+const run = cmd === "replay" ? replay(rest) : cmd === "watch" ? watch(rest) : cmd === "note" ? Promise.resolve(note(rest)) : cmd === "test-email" ? testEmail(rest) : Promise.reject(new Error("commands: replay, watch, note, test-email"));
 run.catch((e) => {
   console.error((e as Error).message);
   process.exit(1);

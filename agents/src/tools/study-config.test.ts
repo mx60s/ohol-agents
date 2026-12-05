@@ -214,16 +214,63 @@ test("model call limits: the study's fit (one 30 s attempt, no re-send after a t
   }
 });
 
-test("the distress monitor's settings are shared: files only (no credentials needed), phrase threshold 40, judge off the study pods", () => {
+test("the distress monitor's settings are shared: smtp and the outbox with the mail account, password and address as files (none committed), phrase threshold 40, judge off the study pods", () => {
   const d = diffArms(files.shared, files.mixed, files.control);
   assert.deepEqual(d.unexpected, []);
-  const m = (effective([files.shared, files.mixed]) as any).monitor;
-  assert.deepEqual(m.transports, ["file"]);
+  assert.deepEqual(d.inconsistent, []);
+  const e = effective([files.shared, files.mixed]) as any;
+  const m = e.monitor;
+  assert.deepEqual(m.transports, ["smtp", "file"]);
   assert.equal(m.repeatPhraseCount, 40);
   assert.equal(m.baseUrl, "https://openrouter.ai/api/v1");
-  assert.equal(m.smtpPass, "<unset>");
+  for (const k of ["SMTP_USER_FILE", "SMTP_PASS_FILE", "ALERT_EMAIL_TO_FILE"]) assert.equal(e.secrets[k], "file", k);
+  for (const k of ["smtpPass", "emailTo", "smtpUser"]) assert.match(m[k], /^<(un)?set>$/, `${k} recorded only as set/unset`);
+  for (const f of [files.shared, files.mixed, files.control]) assert.doesNotMatch(readFileSync(f, "utf8"), /@[a-z0-9-]+\.[a-z]{2,}/i, "no address committed");
   assert.match(m.pauseCommand, /\/data\/mixed\/logs\/research\/pause.flag/);
   assert.ok(d.allowed.some((x) => x.path === "monitor.pauseCommand"));
+  // a file-only transport is refused unless accepted explicitly; smtp without its files is refused
+  const dir = mkdtempSync(path.join(tmpdir(), "mail-"));
+  try {
+    const sh = path.join(dir, "shared.env");
+    writeFileSync(sh, readFileSync(files.shared, "utf8").replace("MONITOR_EMAIL=smtp,file", "MONITOR_EMAIL=file"));
+    assert.ok(diffArms(sh, files.mixed, files.control).inconsistent.some((x) => /MONITOR_EMAIL is file-only/.test(x)));
+    writeFileSync(sh, readFileSync(files.shared, "utf8").replace("MONITOR_EMAIL=smtp,file", "MONITOR_EMAIL=file").replace("ALLOW_FILE_ONLY_ALERTS=0", "ALLOW_FILE_ONLY_ALERTS=1"));
+    assert.deepEqual(diffArms(sh, files.mixed, files.control).inconsistent, []);
+    const arm = path.join(dir, "mixed.env");
+    writeFileSync(arm, readFileSync(files.mixed, "utf8").split("\n").filter((l) => !l.startsWith("SMTP_PASS_FILE=")).join("\n"));
+    assert.ok(diffArms(files.shared, arm, files.control).inconsistent.some((x) => /mixed\.env: MONITOR_EMAIL has smtp but SMTP_PASS_FILE is not set/.test(x)));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("mail settings: addresses and credentials from files; a missing mail file refuses the launch; refusal alerts are rate-limited", async () => {
+  const { monitorSettings } = await import("../monitor/settings.ts");
+  const { launchAlertDue, refusalReason } = await import("./launch-alert.ts");
+  const dir = mkdtempSync(path.join(tmpdir(), "mailfiles-"));
+  try {
+    writeFileSync(path.join(dir, "to"), "owner@example.org\n");
+    writeFileSync(path.join(dir, "pass"), "app-password\n");
+    const s = monitorSettings({ ALERT_EMAIL_TO_FILE: path.join(dir, "to"), SMTP_PASS_FILE: path.join(dir, "pass"), SMTP_USER: "box@example.org", MONITOR_EMAIL: "smtp,file" });
+    assert.deepEqual([s.emailTo, s.smtpPass, s.smtpUser, s.emailFrom], ["owner@example.org", "app-password", "box@example.org", "box@example.org"]);
+    const run = (env: Record<string, string>) => spawnSync("bash", [path.join(study, "launch-checks.sh"), "/nonexistent", "/n", "/n"], { env: { ...process.env, ...env }, encoding: "utf8" });
+    const missing = run({ MAIL_SMTP_PASS_FILE: path.join(dir, "nope") });
+    assert.equal(missing.status, 1);
+    assert.match(missing.stderr, /SMTP_PASS_FILE=.*nope is missing or empty: the alerts would reach nobody \(on Fly: set the secret SMTP_PASS_B64/);
+    assert.doesNotMatch(run({ MAIL_SMTP_PASS_FILE: path.join(dir, "pass"), MAIL_ALERT_EMAIL_TO_FILE: path.join(dir, "to") }).stderr, /missing or empty/);
+    // at most one an hour for the same reason; a new reason after 10 minutes
+    const t0 = 1_000_000_000;
+    let st = launchAlertDue(null, "A", t0);
+    assert.equal(st.send, true);
+    st = launchAlertDue(st.state, "A", t0 + 5 * 60_000);
+    assert.deepEqual([st.send, st.state.suppressed], [false, 1]);
+    assert.equal(launchAlertDue(st.state, "B", t0 + 5 * 60_000).send, false, "a new reason within 10 minutes waits");
+    assert.equal(launchAlertDue(st.state, "B", t0 + 11 * 60_000).send, true);
+    assert.equal(launchAlertDue(st.state, "A", t0 + 61 * 60_000).send, true);
+    assert.equal(refusalReason("a\n\nb\nc"), "a\nb\nc");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("launch checks: uncommitted changes, a hot-update override, or a server built from other patches refuse the start", () => {
@@ -457,4 +504,10 @@ test("launch-checks.sh refuses to play a new run on an old game world, and any w
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("fly-deploy.sh refuses an image whose control world still has the placeholder pod id (it would refuse to start in a loop)", () => {
+  const r = spawnSync("bash", [path.join(study, "fly-deploy.sh")], { encoding: "utf8", env: { PATH: process.env.PATH ?? "" } });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /placeholder pod id \(CONTROL_POD_n\)/);
 });

@@ -172,7 +172,7 @@ time-scale.patch); local check: `server/tools/turn-clock-test.sh` (use a fresh r
   window was held don't count), so it skips those decide phases and is eligible again at the next one, whatever the
   call's speed. Nothing from the reply is applied before then, even when it came back early. At that decide phase the
   coordinator first runs `awaitReturn()` for every returning thinker at once: each waits for its call until
-  `THINK_DEADLINE_S` after the call began (then aborts and drops it) and applies the reply (goal dated from now,
+  `THINK_DEADLINE_S` after the call began (it may exceed `TURN_DECIDE_TIMEOUT_S`, at most 300 s; then aborts and drops it) and applies the reply (goal dated from now,
   remember, thought; a "think -> ..." history line). Only then do the decision calls and the decide timeout start, for
   everyone: slow thinking costs every agent wall time (recorded per think as `returnWaitMs` in llm.jsonl and per turn as
   `returnWaitMs` in positions.jsonl), never game time or a decision. In the rounds in between nobody waits for it (the

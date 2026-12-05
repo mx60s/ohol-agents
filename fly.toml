@@ -9,6 +9,9 @@
 #   LLM_API_KEY_B64          the serving pod's vLLM key -> /run/secrets/llm_api_key (LLM_API_KEY_FILE)
 #   OPENROUTER_API_KEY_B64   narrator, story, director, monitor judge -> /run/secrets/openrouter_api_key
 #   CONTROL_TOKEN_B64        the control token for POST /api/pause, /resume, /start, /halt -> /run/secrets/study_control_token
+#   SMTP_USER_B64            the alert mailbox (SMTP account) -> /run/secrets/smtp_user
+#   SMTP_PASS_B64            its app password -> /run/secrets/smtp_pass
+#   ALERT_EMAIL_TO_B64       the address the alerts go to -> /run/secrets/alert_email_to
 # The keys never appear in [env], on a command line or in a recorded setting (settings.json records *_FILE as "file").
 
 app = "artificial-selection"
@@ -43,6 +46,18 @@ kill_timeout = "60s"
   guest_path = "/run/secrets/study_control_token"
   secret_name = "CONTROL_TOKEN_B64"
 
+[[files]]
+  guest_path = "/run/secrets/smtp_user"
+  secret_name = "SMTP_USER_B64"
+
+[[files]]
+  guest_path = "/run/secrets/smtp_pass"
+  secret_name = "SMTP_PASS_B64"
+
+[[files]]
+  guest_path = "/run/secrets/alert_email_to"
+  secret_name = "ALERT_EMAIL_TO_B64"
+
 [[mounts]]
   source = "as_data"
   destination = "/data"
@@ -67,14 +82,14 @@ kill_timeout = "60s"
     hard_limit = 1000
 
   [[http_service.checks]]
-    grace_period = "60s"
+    grace_period = "300s"
     interval = "30s"
     timeout = "5s"
     method = "GET"
     path = "/health"
 
   [[http_service.checks]]
-    grace_period = "60s"
+    grace_period = "300s"
     interval = "60s"
     timeout = "10s"
     method = "GET"

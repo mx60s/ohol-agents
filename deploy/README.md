@@ -281,6 +281,22 @@ Set them without putting a key in a command's arguments, e.g.
 is a shell builtin; `base64` reads the file). Before the first study start fill the pod id in `control.env`
 (`CONTROL_POD_1`) and commit.
 
+More secrets, for the alert mail (docs/monitor.md "Email"): `SMTP_USER_B64` -> `/run/secrets/smtp_user`,
+`SMTP_PASS_B64` -> `/run/secrets/smtp_pass`, `ALERT_EMAIL_TO_B64` -> `/run/secrets/alert_email_to`.
+
+**Runs and restarts on Fly.** The Fly world starts on a fresh volume (no `/data/world`, no `/data/logs`) with
+`NEW_RUN=0`, and from then on resumes its run across machine restarts and redeploys; `NEW_RUN` is never flipped on Fly
+(a restart with it would start a new run, and a redeploy on another commit mid-run is refused by the resume check).
+`fly-deploy.sh` refuses `NEW_RUN=1` and a control.env that still has the placeholder pod id. A start also refuses a
+world dir that already holds a game world when this `RUN_ID`'s run is not being resumed (e.g. a dev world left on the
+volume): move it aside with `fly ssh console -a artificial-selection -C "mv /data/world /data/world.old"`.
+
+**When a start is refused** the machine restarts and refuses again; no monitor runs then, so the refusal itself sends one
+alert through the mail chain (at most one an hour for the same reason; `agents/src/tools/launch-alert.ts`). The Fly health
+checks allow 300 s after boot for the launch probes. **Set up an outside uptime check** as well (any external monitor,
+e.g. a free uptime service), polling `https://artificial-selection.fly.dev/api/state` every few minutes and alerting the
+owner when it fails or when `status` is not `running`: it catches a machine that never got as far as sending mail.
+
 The sections below describe the earlier always-on setup (settings in `[env]`); for the study they are superseded by the
 above.
 
