@@ -422,7 +422,8 @@ Turn-clock failure records (docs/turn-clock.md "Failures"):
 - `{t, event: "reconnected", agentId, playerId, lifeId, sameProcess, changed, memory, stepsCut, clean, missedTurn?}`: a
   login gave an open life back. `sameProcess` false = after an agents-service restart; `changed`: what differs from the
   body as last seen (`position`, `food`, `held`; compared after a dropped connection, and after a restart whose state was
-  saved by a graceful stop); `memory`: `kept`, `restored` (from `research/agent-state/`), `lost`; `stepsCut`: action-list
+  saved by a graceful stop or when the connection dropped, as when the game server dies and deploy/start.sh restarts
+  everything); `memory`: `kept`, `restored` (from `research/agent-state/`), `lost`; `stepsCut`: action-list
   steps that never ran (the agent is told so); `clean`: the old process stopped gracefully (the world was frozen at once);
   `missedTurn`: the old process died with an act window open, so this life missed (part of) that turn.
 - `{t, event: "not-restored", agentId, playerId, lifeId}`: the slot got another body while its character was out of

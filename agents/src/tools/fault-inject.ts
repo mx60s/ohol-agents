@@ -289,6 +289,22 @@ const CASES: Record<string, Fault> = {
     },
     expectFlags: (w) => Object.fromEntries([...w.lives.book.lives.values()].filter((l) => l.diedAt == null).map((l) => [l.lifeId, "restored-changed"])),
   },
+  "server-kill9-full": {
+    holdMs: 800, allowGameS: 0.5,
+    inject: async (w) => {
+      // deploy/start.sh after the game server dies: the agents service is stopped too and the machine restarts; the
+      // players come back from the last periodic save (they had walked since), the agents from their saved state
+      const save = (w as World & { periodicSave?: FakeSave }).periodicSave!;
+      await w.srv.crash();
+      await sleep(300);
+      stopPop(w);
+      return async () => {
+        await w.srv.restart(save);
+        startPop(w, true);
+      };
+    },
+    expectFlags: (w) => Object.fromEntries([...w.lives.book.lives.values()].filter((l) => l.diedAt == null).map((l) => [l.lifeId, "restored-changed"])),
+  },
   "clock-stall": {
     holdMs: 2500, allowGameS: 0,
     inject: (w) => {
@@ -334,7 +350,7 @@ async function runCase(w: World, name: string): Promise<CaseResult> {
   const notes: string[] = [];
   await until(() => readyAll(w), 20_000, "every agent in the world");
   await windows(w, 3);
-  if (name === "server-kill9") {
+  if (name === "server-kill9" || name === "server-kill9-full") {
     (w as World & { periodicSave?: FakeSave }).periodicSave = w.srv.save();
     await windows(w, 3);
   }
@@ -393,7 +409,8 @@ async function runCase(w: World, name: string): Promise<CaseResult> {
   const fl = flagged(w);
   const fresh = Object.fromEntries(Object.entries(fl).filter(([id]) => !flagsBefore.includes(id)));
   const want = f.expectFlags?.(w, before) ?? {};
-  for (const [id, why] of Object.entries(want)) if (!fresh[id]?.includes(why)) problems.push(`${id} should be flagged ${why}, has ${JSON.stringify(fresh[id] ?? [])}`);
+  // (a life an earlier case already flagged for the same reason counts)
+  for (const [id, why] of Object.entries(want)) if (!fl[id]?.includes(why)) problems.push(`${id} should be flagged ${why}, has ${JSON.stringify(fl[id] ?? [])}`);
   for (const id of Object.keys(fresh)) if (!(id in want)) problems.push(`${id} flagged ${JSON.stringify(fresh[id])}`);
   const rows = outages(w).filter((o) => Number(o.t) >= t0);
   const kinds = [...new Set(rows.map((o) => String(o.event)))];

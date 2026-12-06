@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { CASE_NAMES, runFaultCases } from "./tools/fault-inject.ts";
 
 test("fault injection: every failure freezes the world cleanly, it resumes, lives stay intact, flags follow the rule", { timeout: 240_000 }, async () => {
-  const results = await runFaultCases(CASE_NAMES.filter((n) => n !== "model-errors-all"));
+  const results = await runFaultCases(CASE_NAMES.filter((n) => n !== "model-errors-all"), (r) => { if (!r.ok) console.log(`FAULT CASE ${r.name}: ${r.problems.join("; ")}`); });
   const bad = results.filter((r) => !r.ok).map((r) => `${r.name}: ${r.problems.join("; ")}`);
   assert.deepEqual(bad, []);
   const kill9 = results.find((r) => r.name === "server-kill9")!;

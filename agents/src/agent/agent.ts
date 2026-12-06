@@ -556,12 +556,13 @@ export class Agent implements TurnAgent<TurnPlan> {
   }
 
   /** save this life's short-term state (resumestate.ts): after each act phase, before an action list, at a stop */
-  saveState(clean = false) {
+  saveState(clean = false, bodyExact = clean) {
     const w = this.world;
     const me = w?.self;
-    if (!this.stateFile || !w || !me || w.dead) return;
+    // after a stop nothing may overwrite the stop's own save (an action list still unwinding)
+    if (!this.stateFile || !w || !me || w.dead || this.stopped) return;
     const st: ResumeState = {
-      v: 1, playerId: me.id, savedAt: Date.now(), now: w.now(), gameTime: this.hooks.turns?.gameTime?.() ?? null, clean,
+      v: 1, playerId: me.id, savedAt: Date.now(), now: w.now(), gameTime: this.hooks.turns?.gameTime?.() ?? null, clean, bodyExact,
       body: this.bodyMark(w), history: this.history, historyN: this.historyN, goal: this.goal, goalSetAt: this.goalSetAt,
       lastThought: this.lastThought, recentThoughts: this.recentThoughts, lastAction: this.lastAction, lastSaid: this.lastSaid,
       lastSearch: this.lastSearch, pastLifeNotes: this.pastLifeNotes, lifeTurn0: this.lifeTurn0, stageAge: this.stageAge,
@@ -774,9 +775,9 @@ export class Agent implements TurnAgent<TurnPlan> {
         this.goalSetAt = null;
         const r = this.restoreState(world, me.id);
         memory = r.st ? "restored" : "lost";
-        // only a graceful stop's save is exact; after a crash the body may have moved since the last save by its own
-        // actions (the game server kept running), so it is not compared
-        mark = r.st?.clean ? r.st.body : null;
+        // only a save from a graceful stop or from the moment the connection dropped is exact; after a crash the body may
+        // have moved since the last save by its own actions (the game server kept running), so it is not compared
+        mark = r.st?.clean || r.st?.bodyExact ? r.st.body : null;
         stepsCut = r.stepsCut;
         clean = r.st?.clean ?? false;
       }
@@ -843,7 +844,9 @@ export class Agent implements TurnAgent<TurnPlan> {
       // out of reach until we log back in: with the turn clock the world holds meanwhile (TurnStatus.away)
       this.awayFrom = world.selfId;
       this.lossMark = this.bodyMark(world);
-      this.saveState();
+      // the body as the world had it when the connection dropped (the world holds meanwhile, or the server died):
+      // compared with what comes back even if this process restarts before the reconnect
+      this.saveState(false, true);
       this.ev("system", `${this.id} lost connection`, { playerId: world.selfId, lostConnection: true });
       this.hooks.connectionLost?.(this, world.selfId!);
     }

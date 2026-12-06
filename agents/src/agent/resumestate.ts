@@ -21,6 +21,8 @@ export interface ResumeState {
   gameTime: number | null;
   /** written by a graceful stop (the world was frozen at once), not mid-play */
   clean: boolean;
+  /** the body is exactly as the world had it when play stopped (a graceful stop, or the moment the connection dropped) */
+  bodyExact?: boolean;
   /** where the character stood, its food and what it held: compared with the world after the restart */
   body: { x: number; y: number; food: number; held: number } | null;
   history: { t: number; action: string; result: string; n?: number }[];
