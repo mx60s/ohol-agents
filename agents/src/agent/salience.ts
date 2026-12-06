@@ -22,6 +22,11 @@ export interface Salient {
   key?: string;
   /** distance in tiles (danger events), to tell a repeat that came closer */
   d?: number;
+  /**
+   * speech meant for this agent: its name, or its mother, own child or carrier speaking (a baby hears only those).
+   * With WAIT_WAKE=urgent only urgent and addressed events end a wait
+   */
+  addressed?: boolean;
 }
 
 export interface BodySnapshot {
@@ -180,11 +185,14 @@ export function speechEvent(w: World, h: Heard, now = Date.now(), ref: PersonRef
   if (iAmBaby) {
     // a baby only cares about its mother (or carrier) and its own name
     const carrier = w.carrierOf(me);
-    if (named || me.ancestors[0] === h.speakerId || carrier?.id === h.speakerId) return { reason: `${ref(h.speakerId)} spoke to you`, urgent: false, t: now };
+    if (named || me.ancestors[0] === h.speakerId || carrier?.id === h.speakerId) return { reason: `${ref(h.speakerId)} spoke to you`, urgent: false, t: now, addressed: true };
     return null;
   }
-  if (named) return { reason: `${ref(h.speakerId)} said your name`, urgent: false, t: now };
-  if (d <= HEAR_RADIUS && !spBaby) return { reason: `${ref(h.speakerId)} spoke nearby`, urgent: false, t: now };
+  if (named) return { reason: `${ref(h.speakerId)} said your name`, urgent: false, t: now, addressed: true };
+  // family: our own child or mother (or whoever carries us) speaking is meant for us as far as waiting goes; the reason
+  // stays "spoke nearby" so the text is unchanged
+  const family = mine || me.ancestors[0] === h.speakerId || w.carrierOf(me)?.id === h.speakerId;
+  if (d <= HEAR_RADIUS && !spBaby) return { reason: `${ref(h.speakerId)} spoke nearby`, urgent: false, t: now, ...(family ? { addressed: true } : {}) };
   return null;
 }
 

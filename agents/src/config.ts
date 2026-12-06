@@ -11,6 +11,7 @@ import { thinkCutProblems } from "./agent/thinkcut.ts";
 import { ordinaryThinkingProblems, thinkTurnProblems } from "./agent/thinkturn.ts";
 import { THINK_NUDGE_TEXT, thinkNudgeProblems } from "./agent/thinknudge.ts";
 import { backupSettings } from "./backup/settings.ts";
+import { loopSwitchProblems } from "./agent/layout.ts";
 
 // load repo-root .env for local dev (Railway injects env directly)
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -557,10 +558,35 @@ export const config = {
   thinkHint: env.THINK_HINT === "1",
   /**
    * REMEMBER_DEDUP=1 (off by default; a proposal for the owner, docs/round-time-notes.md): a new note that closely
-   * matches a kept one replaces it in place ("you already had a note like this; it was updated"), a full list says only
-   * "kept; your oldest note was dropped", and the "remember" field says what notes are for. 0 = as before, byte for byte
+   * matches a kept one replaces it in place ("you already had a note like this; it was updated"), and a full list says
+   * only "kept; your oldest note was dropped". 0 = as before, byte for byte
    */
   rememberDedup: env.REMEMBER_DEDUP === "1",
+  /** REMEMBER_WORDING: today (default) | examples: the "remember" field's words (prompt.ts REMEMBER_FIELD) */
+  rememberWording: (env.REMEMBER_WORDING ?? "").trim() || "today",
+  /** GOAL_WORDING: today (default) | owner: the "goal" field's words (prompt.ts GOAL_FIELD) */
+  goalWording: (env.GOAL_WORDING ?? "").trim() || "today",
+  /** GOAL_KEEP_STAMP=1: a goal nearly identical to the current one (kept.ts nearDuplicate) keeps its "set N turns ago" */
+  goalKeepStamp: env.GOAL_KEEP_STAMP === "1",
+  /**
+   * Loop-breaking switches (docs/loops-work-notes.md), each off by default (behaviour unchanged until measured):
+   * LIFE_STAGES=1: a one-time line at each age where the game changes what a character can do (agent/lifestages.ts);
+   * at 3 and 5 the goal is cleared and earlier thoughts are no longer shown; LIFE_STAGES_CLEAR_NOTES=1 also clears the
+   * notes written before those steps. WAIT_WAKE=urgent: a wait ends early only for urgent events and speech addressed
+   * to the agent (its name, its mother, child or carrier); other events are shown when it ends (default all).
+   * OBS_YOU_COULD=0: no YOU COULD section. OBS_TRIMS=1: shorter wordings of repeated fixed text that keep every fact
+   * (agent/trims.ts). SUMMARY_AT_ACT=1: year lines start at the next act window instead of inside the decide phase.
+   * OBS_LAYOUT=v2: stable sections first, "turn N" stamps for history older than 3 turns, one NOW line, the action
+   * window trimmed in tens (agent/layout.ts). OBS_ACTIONS: actions shown in YOUR LAST ACTIONS (30, 20 or 15).
+   */
+  lifeStages: env.LIFE_STAGES === "1",
+  lifeStagesClearNotes: env.LIFE_STAGES_CLEAR_NOTES === "1",
+  waitWake: (env.WAIT_WAKE ?? "").trim() || "all",
+  obsYouCould: env.OBS_YOU_COULD !== "0",
+  obsTrims: env.OBS_TRIMS === "1",
+  summaryAtAct: env.SUMMARY_AT_ACT === "1",
+  obsLayout: (env.OBS_LAYOUT ?? "").trim() || "current",
+  obsActions: env.OBS_ACTIONS ? Math.floor(Number(env.OBS_ACTIONS)) : 30,
   /** THINK_HINT_TEXT: the hint's words (empty = the default in prompt.ts THINK_TEXT.hint) */
   thinkHintText: (env.THINK_HINT_TEXT ?? "").trim(),
   /**
@@ -613,6 +639,12 @@ export type Config = typeof config;
 {
   const problems = [...thinkTurnProblems(config), ...thinkNudgeProblems(config), ...ordinaryThinkingProblems({ ...config, llmThinkCutRaw: env.LLM_THINK_CUT })];
   if (problems.length) throw new Error(`thinking turn settings: ${problems.join("; ")}`);
+}
+
+// the loop-breaking switches must have known values
+{
+  const problems = loopSwitchProblems(config);
+  if (problems.length) throw new Error(`observation settings: ${problems.join("; ")}`);
 }
 
 // the thinking cut's settings must fit together; a mistyped LLM_THINK_CUT must not silently become "hard"

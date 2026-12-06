@@ -38,8 +38,12 @@ export interface PromptOptions {
   baseline?: "new" | "playbook";
   /** tester mode (TESTER_GOALS set): the reply format gains the optional "issue" field (tester.ts) */
   tester?: boolean;
-  /** REMEMBER_DEDUP=1: the "remember" field says what notes are for (REMEMBER_TEXT.field) */
-  rememberDedup?: boolean;
+  /** REMEMBER_WORDING: the "remember" field's words (REMEMBER_FIELD); absent = today's */
+  rememberWording?: "examples";
+  /** GOAL_WORDING: the "goal" field's words (GOAL_FIELD); absent = today's */
+  goalWording?: "owner";
+  /** OBS_TRIMS=1: the explanation of YOUR LAST ACTIONS, said once here instead of in every view (historyNoteLine) */
+  historyNote?: string;
   /** thinking turns (THINK_TURN=1, thinkturn.ts): the "think" action line; absent = no such action */
   think?: ThinkPromptOptions;
 }
@@ -95,9 +99,29 @@ export function thinkSuffix(t: ThinkPromptOptions): string {
 Reply with JSON only: {"thought":"one short sentence","goal":"optional: what you are working on now"${remember}}`;
 }
 
+/** OBS_TRIMS=1: the explanation of YOUR LAST ACTIONS (observe.ts shortTermNote), once in the system prompt */
+export function historyNoteLine(shown: number, yearLines: number, v2: boolean): string {
+  const years = yearLines > 0 ? ` A one-line summary of each past year of this life is kept; the last ${yearLines === 1 ? "one is" : `${yearLines} are`} shown under YOUR PAST YEARS.` : "";
+  return `Under YOUR LAST ACTIONS you see your last ${v2 ? `${shown} or more` : shown} actions and last 10 thoughts; older ones fade unless you chose to remember them.${years}`;
+}
+
+/**
+ * REMEMBER_WORDING (today by default): the reply format's "remember" field; "examples": the owner's preferred version,
+ * which offers kinds of memory as examples, not rules.
+ */
+export const REMEMBER_FIELD = {
+  today: "optional: anything you want to remember, for any reason; it can stay with you for the rest of your life (up to 25 things)",
+  examples: "optional: something you want to keep for the rest of your life, in your own words: how to make something, where something is, what you think of someone, what you like, something that surprised you or taught you a lesson, a promise, a long-term hope (up to 25 things)",
+} as const;
+
+/** GOAL_WORDING (today by default): the reply format's "goal" field; "owner": the owner's wording (a goal takes a while) */
+export const GOAL_FIELD = {
+  today: "optional: what you are working on now; change it when you reach it or it no longer applies",
+  owner: "optional: what you are working toward; a goal takes more than a few turns to complete. Only set it when your previous goal is out of date",
+} as const;
+
 /** REMEMBER_DEDUP=1 (off by default): what the notes are for, and the result lines of a note that replaced a similar one */
 export const REMEMBER_TEXT = {
-  field: "optional: a fact worth keeping for later: a place, a person, how to make something, a promise (up to 25 things). Not what you are about to do: that is your goal. A note like one you already have replaces it",
   updated: "you already had a note like this; it was updated",
   droppedOldest: "kept; your oldest note was dropped",
 };
@@ -206,7 +230,7 @@ function replyFormat(o: PromptOptions, example: boolean): string {
       : `Instead of "action" you may give "actions": a list of up to ${listMax} actions done back to back at once. The list stops at the first step that fails or when something happens; each step's result is reported.\n`
     : "";
   return `Reply with ONE JSON object, nothing else:
-{"thought":"one short sentence","goal":"optional: what you are working on now; change it when you reach it or it no longer applies","say":"optional: words to say now","remember":"${o.rememberDedup ? REMEMBER_TEXT.field : "optional: anything you want to remember, for any reason; it can stay with you for the rest of your life (up to 25 things)"}","forget":"optional: the number of a memory to let go (as listed)",${o.tester ? `${ISSUE_FIELD},` : ""}"action":{"type":"...",...}}
+{"thought":"one short sentence","goal":"${GOAL_FIELD[o.goalWording ?? "today"]}","say":"optional: words to say now","remember":"${REMEMBER_FIELD[o.rememberWording ?? "today"]}","forget":"optional: the number of a memory to let go (as listed)",${o.tester ? `${ISSUE_FIELD},` : ""}"action":{"type":"...",...}}
 ${list}
 Actions (x,y are world coordinates from ${example ? "your observation" : "what you see"}; y grows north):
 ${actionList(o)}`;
@@ -261,7 +285,8 @@ export function thinkingLimitLine(tokens: number): string {
 
 export function buildSystemPrompt(clock: TurnClock, o: PromptOptions): string {
   const p = buildBaseSystemPrompt(clock, o);
-  return o.thinkingLimit && o.thinkingLimit > 0 ? `${p}\n\n${thinkingLimitLine(o.thinkingLimit)}` : p;
+  const withNote = o.historyNote ? `${p}\n\n${o.historyNote}` : p;
+  return o.thinkingLimit && o.thinkingLimit > 0 ? `${withNote}\n\n${thinkingLimitLine(o.thinkingLimit)}` : withNote;
 }
 
 function buildBaseSystemPrompt(clock: TurnClock, o: PromptOptions): string {
@@ -314,20 +339,22 @@ If an action fails, read why and try something different.`;
 const cache = new Map<string, string>();
 
 /** The system prompt for this config (cached: identical on every call). */
-export function systemPromptFor(cfg: object & ThinkPromptCfg & { craftMacro?: boolean; actionListMax?: number; foodBonusS?: number; promptBaseline?: "new" | "playbook"; testerGoals?: readonly string[]; promptThinkingLimit?: boolean; llmReasoningCap?: boolean; llmReasoningMaxTokens?: number; rememberDedup?: boolean }, personality?: string | null, who: { child?: boolean } = {}): string {
+export function systemPromptFor(cfg: object & ThinkPromptCfg & { craftMacro?: boolean; actionListMax?: number; foodBonusS?: number; promptBaseline?: "new" | "playbook"; testerGoals?: readonly string[]; promptThinkingLimit?: boolean; llmReasoningCap?: boolean; llmReasoningMaxTokens?: number; rememberWording?: string; goalWording?: string; obsTrims?: boolean; obsActions?: number; obsLayout?: string; memoryYears?: boolean; memorySummary?: boolean; memoryYearLines?: number }, personality?: string | null, who: { child?: boolean } = {}): string {
   const clock = turnClock(cfg);
   const baseline = cfg.promptBaseline ?? "new";
   // the craft macro is on by default only with the playbook (config.ts does the same)
   const o: PromptOptions = { craft: cfg.craftMacro ?? baseline === "playbook", actionListMax: cfg.actionListMax ?? 4, foodBonusS: foodBonusOf(cfg), baseline };
   if (cfg.testerGoals?.length) o.tester = true;
-  if (cfg.rememberDedup) o.rememberDedup = true;
+  if (cfg.rememberWording === "examples") o.rememberWording = "examples";
+  if (cfg.goalWording === "owner") o.goalWording = "owner";
+  if (cfg.obsTrims) o.historyNote = historyNoteLine(cfg.obsActions ?? 30, cfg.memoryYears && !cfg.memorySummary ? Math.max(1, Math.floor(cfg.memoryYearLines ?? 2)) : 0, cfg.obsLayout === "v2");
   if (personality) o.personality = personality;
   // the thinking budget line: only when switched on and a token budget is in force
   if (cfg.promptThinkingLimit && cfg.llmReasoningCap !== false && (cfg.llmReasoningMaxTokens ?? 0) > 0) o.thinkingLimit = cfg.llmReasoningMaxTokens;
   // a child under 3 can't think at length: its action list has no think line (one prompt for all children, one for the rest)
   const think = who.child ? null : thinkPromptOptions(cfg);
   if (think) o.think = think;
-  const key = `${clock.cycleMs}|${clock.timeScale}|${o.craft}|${o.actionListMax}|${o.foodBonusS}|${o.baseline}|${o.tester === true}|${o.personality ?? ""}|${o.thinkingLimit ?? ""}${o.rememberDedup ? "|dedup" : ""}${think ? `|think:${think.turns},${think.cooldownTurns},${think.rememberMax},${think.danger}` : ""}`;
+  const key = `${clock.cycleMs}|${clock.timeScale}|${o.craft}|${o.actionListMax}|${o.foodBonusS}|${o.baseline}|${o.tester === true}|${o.personality ?? ""}|${o.thinkingLimit ?? ""}${o.rememberWording ? `|rw:${o.rememberWording}` : ""}${o.goalWording ? `|gw:${o.goalWording}` : ""}${o.historyNote ? `|hn:${o.historyNote}` : ""}${think ? `|think:${think.turns},${think.cooldownTurns},${think.rememberMax},${think.danger}` : ""}`;
   let p = cache.get(key);
   if (!p) cache.set(key, (p = buildSystemPrompt(clock, o)));
   return p;

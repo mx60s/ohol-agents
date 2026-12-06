@@ -13,6 +13,7 @@ import { takenList } from "./naming.ts";
 import { NOTE_HEADINGS, yearLabel, type YearLine } from "./memory.ts";
 import { keptLines, type KeptEntry } from "./kept.ts";
 import { turnsAgo, turnsForWall, turnsText, turnsTextWall, type TurnClock } from "./turns.ts";
+import { ACTION_CHUNK, layoutV2, RECENT_TURNS } from "./layout.ts";
 import { ageText, playerLabel, PeopleView, type Acquaintances } from "./people.ts";
 import { testTaskLine } from "./tester.ts";
 
@@ -52,8 +53,16 @@ export interface ObservationOptions {
   recipeHints: boolean;
   /** tester mode: this family's task list (tester.ts), shown first; null/absent = no section */
   testTask?: string | null;
-  /** recent action results, newest last */
-  history: { t: number; action: string; result: string }[];
+  /** recent action results, newest last (n: a running count of this life's entries, for the v2 window) */
+  history: { t: number; action: string; result: string; n?: number }[];
+  /** OBS_LAYOUT: "current" (default) or "v2" (agent/layout.ts) */
+  layout?: "current" | "v2";
+  /** v2: the world time (ms, the clock of `now`) of this life's turn 0 (turn = age x 25) */
+  lifeTurn0?: number | null;
+  /** OBS_ACTIONS: actions shown in YOUR LAST ACTIONS (default HISTORY_SHOWN) */
+  actionsShown?: number;
+  /** OBS_YOU_COULD=0: no YOU COULD section (default shown when recipeHints) */
+  youCould?: boolean;
   /** the latest hint search's steps (search.ts searchSection), shown until the next search */
   search?: { title: string; lines: string[] } | null;
   pastLifeNotes: string[];
@@ -232,7 +241,12 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
   if (myFollowers.length) L.push(`Your followers: ${myFollowers.slice(0, 8).map(nameOf).join(", ")}${myFollowers.length > 8 ? `, and ${myFollowers.length - 8} more` : ""}.`);
   if (me.name) L.push(`Your name is ${me.name}.`);
   if (!me.name) L.push(isEve ? `You have no name yet, and neither does your family: name yourself and your family now, this turn, by saying "I AM <FIRST NAME> <FAMILY NAME>" (once only; your children carry the family name).${o.takenSurnames?.length ? ` Family names already taken (pick a new one): ${takenList(o.takenSurnames)}.` : ""}` : `No name yet; usually your mother names you.`);
-  if (o.goal) L.push(`Your current goal${goalAge(o.goalSetAt, now, clock)}: ${o.goal}`);
+  // v2 (agent/layout.ts): history older than RECENT_TURNS, notes and the goal carry the turn of this life they date from
+  const v2 = o.layout === "v2" && o.lifeTurn0 != null;
+  const lifeTurn = (t: number) => Math.round((t - (o.lifeTurn0 ?? 0)) / clock.cycleMs);
+  const old = (t: number) => (now - t) / clock.cycleMs > RECENT_TURNS + 0.5;
+  const stamp = (t: number) => (v2 && old(t) ? `turn ${lifeTurn(t)}` : turnsAgo(t, now, clock));
+  if (o.goal) L.push(`Your current goal${v2 && o.goalSetAt != null && old(o.goalSetAt) ? ` (set at turn ${lifeTurn(o.goalSetAt)})` : goalAge(o.goalSetAt, now, clock)}: ${o.goal}`);
   L.push(homeLine(w, pos, isEve));
   // the client's second arrow, set by the latest monument call (a Bell Tower rung, the rocket launch site found)
   if (PARITY && w.monument) L.push(`Arrow labelled "${w.monument.label}": points to (${w.monument.x}, ${w.monument.y}), ${direction(pos, [w.monument.x, w.monument.y])}.`);
@@ -353,7 +367,7 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
   if (sorted.length > MAX_KINDS) L.push(`- ...and ${sorted.length - MAX_KINDS} more kinds`);
   if (PARITY) L.push(...groundLines(w, gd, pos));
 
-  if (o.recipeHints) {
+  if (o.recipeHints && o.youCould !== false) {
     // every kind within HINT_RADIUS (listed or not), nearest of each, in listing order
     const forHints = HINT_RADIUS === VIEW_RADIUS ? sorted : groupThings(w, gd, pv, pos, HINT_RADIUS);
     const hints = recipeHints(w, gd, forHints.map(([, g]) => g.pos[0]), now, clock);
@@ -373,12 +387,16 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
   if (o.history.length || o.lastThought || o.recentThoughts?.length) {
     L.push(``);
     L.push(`== YOUR LAST ACTIONS ==`);
-    L.push(shortTermNote(o.yearLinesShown ?? 0));
+    const shown = o.actionsShown ?? HISTORY_SHOWN;
+    L.push(shortTermNote(o.yearLinesShown ?? 0, shown, v2));
     if (o.recentThoughts?.length) {
       L.push(`Your recent thoughts:`);
       for (const th of o.recentThoughts) L.push(`- ${turnsAgo(th.t, now, clock)}: "${th.text}"`);
     } else if (o.lastThought) L.push(`Your previous thought: "${o.lastThought}"`);
-    for (const h of o.history.slice(-HISTORY_SHOWN)) L.push(`- ${turnsAgo(h.t, now, clock)}: ${h.action} -> ${h.result}`);
+    // v2: the window starts at a multiple of ACTION_CHUNK entries, so it drops old entries ten at a time (shown..shown+9)
+    const last = o.history.length ? o.history[o.history.length - 1].n : undefined;
+    const hist = v2 && last != null ? o.history.filter((h) => h.n != null && h.n >= Math.floor((last - shown + 1) / ACTION_CHUNK) * ACTION_CHUNK) : o.history.slice(-shown);
+    for (const h of hist) L.push(`- ${stamp(h.t)}: ${h.action} -> ${h.result}`);
   }
 
   if (o.pastLifeNotes.length) {
@@ -394,7 +412,7 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
   if (o.kept?.length) {
     L.push(``);
     L.push(`== THINGS YOU CHOSE TO REMEMBER ==`);
-    L.push(...keptLines(o.kept, now, clock));
+    L.push(...keptLines(o.kept, now, clock, v2 ? stamp : undefined));
   }
   const years = o.yearLinesShown ? (o.years ?? []).slice(-o.yearLinesShown) : [];
   if (years.length) {
@@ -402,13 +420,14 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
     L.push(`== YOUR PAST YEARS ==`);
     for (const y of years) L.push(`- ${yearLabel(y)}: ${y.text}`);
   }
-  return L.join("\n");
+  return v2 ? layoutV2(L.join("\n"), lifeTurn(now)) : L.join("\n");
 }
 
 /** How much of the past the observation shows (under YOUR LAST ACTIONS); yearLines = MEMORY_YEAR_LINES when year lines are on, else 0. */
-export function shortTermNote(yearLines: number): string {
+export function shortTermNote(yearLines: number, shown = HISTORY_SHOWN, v2 = false): string {
   const years = yearLines > 0 ? ` A one-line summary of each past year of this life is kept; the last ${yearLines === 1 ? "one is" : `${yearLines} are`} shown under YOUR PAST YEARS.` : "";
-  return `(You see your last ${HISTORY_SHOWN} actions and last ${THOUGHTS_SHOWN} thoughts; older ones fade unless you chose to remember them.${years})`;
+  // v2: the window drops old actions ten at a time, so it shows between `shown` and `shown + 9`
+  return `(You see your last ${v2 ? `${shown} or more` : shown} actions and last ${THOUGHTS_SHOWN} thoughts; older ones fade unless you chose to remember them.${years})`;
 }
 
 /** One WHAT YOU SAW NEARBY line: {0}, {1}... become the people as labelled elsewhere ("you" for ourselves). */

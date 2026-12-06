@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { KeptMemory, nearDuplicate, charSimilarity } from "./kept.ts";
-import { systemPromptFor, REMEMBER_TEXT } from "./prompt.ts";
+import { systemPromptFor, REMEMBER_TEXT, REMEMBER_FIELD, GOAL_FIELD } from "./prompt.ts";
 
 // a 15-year-old's list in the pilot (pilot-nudge-r1, #9 LILY BRIAR), oldest first
 const LILY = [
@@ -62,12 +62,17 @@ test("off: exact duplicates as before, near-duplicates added, the old eviction l
   assert.equal(REMEMBER_TEXT.droppedOldest, "kept; your oldest note was dropped");
 });
 
-test("the system prompt: unchanged with REMEMBER_DEDUP off; on, only the remember field's words change", () => {
+test("the system prompt: REMEMBER_DEDUP leaves it unchanged; REMEMBER_WORDING changes only the remember field's words", () => {
   const base = { recipeHints: true, craftMacro: false, turnClock: true, turnGameS: 2.4, timeScale: 1, actionListMax: 4 };
   const plain = systemPromptFor({ ...base });
-  assert.equal(systemPromptFor({ ...base, rememberDedup: false }), plain);
-  const on = systemPromptFor({ ...base, rememberDedup: true });
-  assert.notEqual(on, plain);
-  assert.ok(on.includes(`"remember":"${REMEMBER_TEXT.field}"`));
-  assert.equal(on.replace(REMEMBER_TEXT.field, "optional: anything you want to remember, for any reason; it can stay with you for the rest of your life (up to 25 things)"), plain);
+  assert.equal(systemPromptFor({ ...base, rememberDedup: true } as never), plain);
+  assert.equal(systemPromptFor({ ...base, rememberWording: "today" }), plain);
+  assert.ok(plain.includes(`"remember":"${REMEMBER_FIELD.today}"`));
+  const on = systemPromptFor({ ...base, rememberWording: "examples" });
+  assert.ok(on.includes(`"remember":"${REMEMBER_FIELD.examples}"`));
+  assert.equal(on.replace(REMEMBER_FIELD.examples, REMEMBER_FIELD.today), plain);
+  assert.doesNotMatch(on, /replaces it|your goal already/, "the owner struck both sentences");
+  const g = systemPromptFor({ ...base, goalWording: "owner" });
+  assert.ok(plain.includes(`"goal":"${GOAL_FIELD.today}"`));
+  assert.equal(g.replace(GOAL_FIELD.owner, GOAL_FIELD.today), plain);
 });

@@ -92,6 +92,14 @@ export class KeptMemory {
     return this.entries.map((e) => e.text);
   }
 
+  /** LIFE_STAGES_CLEAR_NOTES: drop every note made at or before t; returns how many */
+  clearBefore(t: number): number {
+    const n = this.entries.length;
+    this.entries = this.entries.filter((e) => e.t > t);
+    if (this.entries.length !== n) this.save();
+    return n - this.entries.length;
+  }
+
   /** a new life: nothing remembered */
   reset(playerId: number | null) {
     this.playerId = playerId;
@@ -177,8 +185,8 @@ export class KeptMemory {
 }
 
 /** The THINGS YOU CHOSE TO REMEMBER lines, oldest first: "1. (3 turns ago) text". */
-export function keptLines(entries: KeptEntry[], now: number, clock: TurnClock): string[] {
-  return entries.map((e, i) => `${i + 1}. (${turnsAgo(e.t, now, clock)}) ${e.text}`);
+export function keptLines(entries: KeptEntry[], now: number, clock: TurnClock, stamp?: (t: number) => string): string[] {
+  return entries.map((e, i) => `${i + 1}. (${stamp ? stamp(e.t) : turnsAgo(e.t, now, clock)}) ${e.text}`);
 }
 
 /** where an agent's kept memory is saved: LOG_DIR/research/kept-memory/<run>/<agent>.json */

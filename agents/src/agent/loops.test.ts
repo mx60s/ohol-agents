@@ -1,0 +1,266 @@
+// The loop-breaking switches, each off by default: LIFE_STAGES (+ LIFE_STAGES_CLEAR_NOTES), WAIT_WAKE=urgent,
+// OBS_YOU_COULD=0, OBS_TRIMS=1, SUMMARY_AT_ACT=1, OBS_LAYOUT=v2, OBS_ACTIONS; and off = unchanged.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { GameData } from "../game/gameData.ts";
+import { FakeGame } from "../game/fakeGame.ts";
+import { FakeClockPort } from "../game/fakeClock.ts";
+import { Body } from "../game/body.ts";
+import { Agent } from "./agent.ts";
+import { TurnCoordinator } from "../turnclock.ts";
+import { ThinkGate } from "./thinkturn.ts";
+import { STAGE_STEPS, stageLine, stepsCrossed } from "./lifestages.ts";
+import { trimLine, trimObservation } from "./trims.ts";
+import { layoutV2, loopSwitchProblems } from "./layout.ts";
+import { buildObservation } from "./observe.ts";
+import { speechEvent } from "./salience.ts";
+import { systemPromptFor } from "./prompt.ts";
+import type { ChatMessage, ChatOptions, Llm } from "./llm.ts";
+import type { Config } from "../config.ts";
+import type { EventLog } from "../events.ts";
+
+const gd = new GameData();
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+const base = {
+  runId: "t", recipeHints: true, craftMacro: false, llmModel: "fake", llmReasoningCap: false, llmDecisionMaxTokens: 800, llmReasoningMaxTokens: 300,
+  decisionIntervalMs: 8000, babyDecisionIntervalMs: 8000, babyIdleMaxMs: 60000, decisionCycleMs: 8000, memoryMode: "per-life", actionListMax: 3,
+  turnClock: true, turnGameS: 2.4, timeScale: 1, babyIdleTurns: 10, thinkTurn: false,
+};
+
+/** one agent; `onCall(i)` runs before the i-th decision's reply (to age it, add speech, ...) */
+function rig(over: Record<string, unknown>, replies: string[], age = 20, female = true, onCall: (i: number, g: FakeGame) => void = () => {}) {
+  const cfg = { ...base, ...over } as unknown as Config;
+  const port = new FakeClockPort(500, 8);
+  const agents: Agent[] = [];
+  const coord = new TurnCoordinator(port, () => agents, { turnGameS: 2.4, timeScale: 1, decideTimeoutMs: 3000, babyIdleTurns: 10, pollMs: 2, idleMs: 5 });
+  const calls: { obs: string; system: string; round: number }[] = [];
+  const lines: Record<string, any>[] = [];
+  const events: { kind: string; text: string; data?: any }[] = [];
+  const g = new FakeGame(gd, 1, 5, () => coord.now());
+  g.addPlayer({ id: 1, x: 0, y: 0, age, held: 0, female });
+  g.addPlayer({ id: 2, x: 2, y: 0, age: 30, held: 0, female: true });
+  g.food = 15;
+  g.start();
+  let i = 0;
+  const llm = {
+    overBudget: false, cutHealth: {}, isolatedCalls: 0,
+    chat: async (m: ChatMessage[], o: ChatOptions = {}) => {
+      if (o.json === false) return { text: "a year line", promptTokens: 0, completionTokens: 0, costUsd: 0, latencyMs: 1, model: "fake", finishReason: "stop" };
+      onCall(i, g);
+      calls.push({ obs: String(m[m.length - 1].content), system: String(m[0].content), round: coord.n });
+      const text = replies[Math.min(i, replies.length - 1)];
+      i++;
+      return { text, promptTokens: 0, completionTokens: 0, costUsd: 0, latencyMs: 1, model: "fake", finishReason: "stop" };
+    },
+  } as unknown as Llm;
+  const log = { emitEvent: (kind: string, e: any) => void events.push({ kind, text: e.text, data: e.data }), write: (_f: string, line: any) => void lines.push(line) } as unknown as EventLog;
+  const a = new Agent("a1", cfg, gd, llm, log, undefined, { turns: coord.link(), thinkGate: new ThinkGate(0) });
+  const A = a as unknown as Record<string, any>;
+  A.world = g.world;
+  A.conn = { closed: false, close() {} };
+  A.body = new Body(g.conn, g.world, gd);
+  A.status = "alive";
+  agents.push(a);
+  return { coord, calls, lines, events, game: g, agent: a, A };
+}
+
+async function run(R: ReturnType<typeof rig>, cond: () => boolean, ms = 10_000) {
+  R.coord.start();
+  const end = Date.now() + ms;
+  while (!cond() && Date.now() < end) await sleep(5);
+  await R.coord.stop();
+}
+
+const setAge = (g: FakeGame, age: number) => {
+  const me = g.world.self!;
+  me.age = age;
+  me.ageRate = 0;
+};
+
+// --- life stages
+
+test("life stages: the facts behind the lines (carry < 5 by 10+, fed by women 14-40, hands from 3) and one line per step and sex", () => {
+  assert.deepEqual(STAGE_STEPS.map((s) => s.age), [3, 5, 10, 14, 40]);
+  assert.deepEqual(stepsCrossed(2.9, 5.1).map((s) => s.age), [3, 5]);
+  assert.deepEqual(stepsCrossed(3, 4.9), []);
+  const at = (a: number) => STAGE_STEPS.find((s) => s.age === a)!;
+  assert.match(stageLine(at(3), false)!, /Until you are 5 a woman can still carry you/);
+  assert.match(stageLine(at(5), true)!, /^Today, you are no longer a baby\. Nobody can pick you up, carry you or feed you any more/);
+  assert.match(stageLine(at(14), true)!, /^Today, you grew from a child into an adult\. From now on you can have children/);
+  assert.equal(stageLine(at(14), false), "Today, you grew from a child into an adult.", "a man is never told he will have children");
+  assert.equal(stageLine(at(40), false), null);
+  assert.match(stageLine(at(40), true)!, /no more children/);
+});
+
+test("LIFE_STAGES=1: at 3 the line comes under JUST HAPPENED once, the goal is cleared, earlier thoughts hidden; notes kept unless CLEAR_NOTES", async () => {
+  const R = rig({ lifeStages: true }, ['{"thought":"I want my mother","goal":"be picked up by mother","remember":"mother is near","action":{"type":"jump"}}', '{"action":{"type":"jump"}}'], 2.9, true, (i, g) => {
+    if (i === 0) setAge(g, 3.1);
+  });
+  setAge(R.game, 2.9);
+  await run(R, () => R.calls.length >= 4);
+  const after = R.calls[1].obs;
+  assert.match(after, /== JUST HAPPENED ==\n- Today you turned 3: you are no longer a little baby/);
+  assert.doesNotMatch(after, /Your current goal/);
+  assert.doesNotMatch(after, /I want my mother/, "thoughts from before the step are not shown");
+  assert.match(after, /== THINGS YOU CHOSE TO REMEMBER ==\n1\. \([^)]*\) mother is near/, "notes kept without LIFE_STAGES_CLEAR_NOTES");
+  assert.doesNotMatch(R.calls[2].obs, /Today you turned 3/, "shown once");
+  const ev = R.events.find((e) => e.data?.lifeStage);
+  assert.deepEqual([ev!.data.lifeStage.age, ev!.data.lifeStage.goal, ev!.data.lifeStage.thoughts], [3, true, 1]);
+  const R2 = rig({ lifeStages: true, lifeStagesClearNotes: true }, ['{"thought":"x","remember":"mother is near","action":{"type":"jump"}}', '{"action":{"type":"jump"}}'], 4.9, false, (i, g) => {
+    if (i === 0) setAge(g, 5.05);
+  });
+  setAge(R2.game, 4.9);
+  await run(R2, () => R2.calls.length >= 3);
+  assert.match(R2.calls[1].obs, /Today, you are no longer a baby/);
+  assert.doesNotMatch(R2.calls[1].obs, /== THINGS YOU CHOSE TO REMEMBER ==/, "notes from before cleared");
+});
+
+test("LIFE_STAGES off, and a life first seen past a step: no line", async () => {
+  const off = rig({}, ['{"goal":"g","action":{"type":"jump"}}'], 2.9, true, (i, g) => { if (i === 0) setAge(g, 3.1); });
+  setAge(off.game, 2.9);
+  await run(off, () => off.calls.length >= 3);
+  assert.ok(off.calls.every((c) => !/Today you turned/.test(c.obs)));
+  assert.match(off.calls[1].obs, /Your current goal/);
+  const late = rig({ lifeStages: true }, ['{"action":{"type":"jump"}}'], 20);
+  setAge(late.game, 20);
+  await run(late, () => late.calls.length >= 2);
+  assert.ok(late.calls.every((c) => !/Today/.test(c.obs)));
+});
+
+// --- WAIT_WAKE
+
+test("WAIT_WAKE=urgent: nearby speech doesn't end a wait; speech meant for the agent does; all = as before", async () => {
+  let agent: Agent | null = null;
+  const later = (addressed: boolean) => (i: number) => {
+    if (i === 0) setTimeout(() => agent!.noteSalient({ reason: addressed ? "#2 ANNA said your name" : "#2 ANNA spoke nearby", urgent: false, t: Date.now(), ...(addressed ? { addressed: true } : {}) }), 40);
+  };
+  const replies = ['{"action":{"type":"wait","turns":4}}', '{"action":{"type":"jump"}}'];
+  const U = rig({ waitWake: "urgent" }, replies, 20, true, later(false));
+  agent = U.agent;
+  await run(U, () => U.calls.length >= 2);
+  assert.ok(U.calls[1].round - U.calls[0].round >= 4, `waited the full 4 turns: rounds ${U.calls[0].round} -> ${U.calls[1].round}`);
+  assert.match(U.calls[1].obs, /ANNA spoke nearby/, "shown once the wait ends");
+  const N = rig({ waitWake: "urgent" }, replies, 20, true, later(true));
+  agent = N.agent;
+  await run(N, () => N.calls.length >= 2);
+  assert.ok(N.calls[1].round - N.calls[0].round < 4, "named: woken early");
+  assert.match(N.calls[1].obs, /(woken|didn't wait): #2 ANNA said your name/);
+  const A = rig({}, replies, 20, true, later(false));
+  agent = A.agent;
+  await run(A, () => A.calls.length >= 2);
+  assert.ok(A.calls[1].round - A.calls[0].round < 4);
+  assert.match(A.calls[1].obs, /(woken|didn't wait): #2 ANNA spoke nearby/, "all: as before");
+});
+
+test("speech events say who it is meant for: named, mother, own child, carrier; a baby hears only those (all addressed)", () => {
+  const g = new FakeGame(gd, 1, 5, () => 0);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
+  g.addPlayer({ id: 2, x: 1, y: 0, age: 30, held: 0, female: true });
+  g.addPlayer({ id: 3, x: 2, y: 0, age: 4, held: 0, female: true, motherId: 1 });
+  g.start();
+  const w = g.world;
+  assert.equal(speechEvent(w, { t: 0, speakerId: 2, x: 1, y: 0, text: "HELLO" } as never)!.addressed, undefined);
+  assert.equal(speechEvent(w, { t: 0, speakerId: 3, x: 2, y: 0, text: "HELLO MUM" } as never)!.addressed, true, "own child");
+});
+
+// --- observation switches
+
+test("OBS_YOU_COULD=0 drops the section; OBS_ACTIONS shows fewer actions; trims keep every fact", () => {
+  const g = new FakeGame(gd, 1, 5, () => 0);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
+  g.setTile(1, 0, gd.idByName("Wild Gooseberry Bush")!);
+  g.start();
+  const history = Array.from({ length: 30 }, (_, i) => ({ t: -100_000 + i * 1000, action: `go (${i}, 0)`, result: "arrived", n: i + 1 }));
+  const o = (x: Record<string, unknown>) => buildObservation(g.world, gd, { recipeHints: true, history, pastLifeNotes: [], goal: null, now: 0, ...x });
+  assert.match(o({}), /== YOU COULD/);
+  assert.doesNotMatch(o({ youCould: false }), /== YOU COULD/);
+  assert.equal((o({ actionsShown: 15 }).match(/: go \(/g) ?? []).length, 15);
+  assert.equal((o({}).match(/: go \(/g) ?? []).length, 30);
+  assert.equal(trimLine('- 2 turns ago: say "hello there" -> said "HELLO THERE"'), '- 2 turns ago: say "hello there" -> said');
+  assert.equal(trimLine('- 2 turns ago: say "a very long line" -> said "A VERY LO" (cut off: at your age you can only say 9 letters)'), '- 2 turns ago: say "a very long line" -> said "A VERY LO" (cut off: at your age you can only say 9 letters)', "a cut-off line keeps its result");
+  assert.equal(trimLine('- 1 turn ago: remember "x" -> kept; you forgot the oldest: "an old note"'), '- 1 turn ago: remember "x" -> kept; your oldest note was dropped');
+  const t = trimObservation("== YOUR LAST ACTIONS ==\n(You see your last 30 actions and last 10 thoughts.)\n- 1 turn ago: go (1, 0) -> arrived\n\n== HEARD ==\n- 1 turn ago, a woman, 20 (you don't know their name yet): \"HI\"\n\n== JUST HAPPENED ==\n- #2 ANNA spoke nearby\n- #3 BEA spoke nearby\n- you are hungry");
+  assert.doesNotMatch(t, /You see your last/);
+  assert.match(t, /a woman, 20 \(name unknown\)/);
+  assert.match(t, /== JUST HAPPENED ==\n- you are hungry\n- 2 people spoke nearby \(see HEARD\)$/);
+  const plain = systemPromptFor({ ...base });
+  const tr = systemPromptFor({ ...base, obsTrims: true });
+  assert.equal(tr, `${plain}\n\nUnder YOUR LAST ACTIONS you see your last 30 actions and last 10 thoughts; older ones fade unless you chose to remember them.`.replace("(the game's hint search)\n\nUnder", "(the game's hint search)\n\nUnder"));
+});
+
+test("OBS_LAYOUT=v2: the same lines, stable ones first; turn stamps beyond 3 turns; one NOW heading; the window drops in tens", () => {
+  const g = new FakeGame(gd, 1, 5, () => 0);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
+  g.setTile(1, 0, gd.idByName("Wild Gooseberry Bush")!);
+  g.start();
+  setAge(g, 20);
+  const cyc = 2400; // ms per turn in this test's world clock
+  const clock = { cycleMs: cyc, timeScale: 1 };
+  const now = 1_000_000;
+  const lifeTurn0 = now - 20 * 25 * cyc; // turn 500 now
+  const history = Array.from({ length: 34 }, (_, i) => ({ t: now - (34 - i) * cyc, action: `go (${i}, 0)`, result: "arrived", n: i + 1 }));
+  const kept = [{ t: now - 100 * cyc, text: "the pond is east" }];
+  const common = { recipeHints: true, history, pastLifeNotes: [], goal: "find berries", goalSetAt: now - 8 * cyc, kept, clock, now };
+  const cur = buildObservation(g.world, gd, common);
+  const v2 = buildObservation(g.world, gd, { ...common, layout: "v2", lifeTurn0 });
+  // every line of the current layout appears in v2 (restamped where older than 3 turns), nothing else but the NOW heading
+  assert.match(v2, /== NOW: turn 500 ==/);
+  assert.match(v2, /Your current goal \(set at turn 492\): find berries/);
+  assert.match(v2, /1\. \(turn 400\) the pond is east/);
+  assert.match(v2, /- turn 466: go \(0, 0\) -> arrived/, "34 turns ago");
+  assert.match(v2, /- 3 turns ago: go \(31, 0\)/, "the last 3 turns keep relative stamps");
+  // the window: 34 entries, shown from entry 0 at a multiple of 10 at or before 34 - 30 + 1 -> entries 1..34 (n >= 0)
+  assert.equal((v2.match(/: go \(/g) ?? []).length, 34, "30 or more: the window drops ten at a time");
+  assert.equal((cur.match(/: go \(/g) ?? []).length, 30);
+  // order: the stable part before NOW
+  const iNow = v2.indexOf("== NOW");
+  for (const s of ["== YOU ==", "== THINGS YOU CHOSE TO REMEMBER ==", "- turn 466"]) assert.ok(v2.indexOf(s) < iNow, s);
+  for (const s of ["Your current goal", "- 3 turns ago: go", "== THINGS (", "== YOU COULD"]) assert.ok(v2.indexOf(s) > iNow, s);
+  // layoutV2 is loss-free on its own input
+  const relaid = layoutV2(cur, 500);
+  const lines = (x: string) => x.split("\n").filter((l) => l.trim() && !l.startsWith("== ")).sort();
+  assert.deepEqual(lines(relaid), lines(cur));
+});
+
+test("settings: unknown values refused; the defaults are the current behaviour", () => {
+  assert.deepEqual(loopSwitchProblems({ waitWake: "all", obsLayout: "current", obsActions: 30, rememberWording: "today" }), []);
+  assert.match(loopSwitchProblems({ waitWake: "some" }).join(), /WAIT_WAKE/);
+  assert.match(loopSwitchProblems({ obsLayout: "stable" }).join(), /OBS_LAYOUT/);
+  assert.match(loopSwitchProblems({ obsActions: 5 }).join(), /OBS_ACTIONS/);
+});
+
+test("SUMMARY_AT_ACT=1: the year-line call starts in the act window, not in the decide phase", async () => {
+  const phases: string[] = [];
+  const R = rig({ summaryAtAct: true, memoryYears: true, memorySummary: false, memorySummaryTurns: 1 }, ['{"action":{"type":"jump"}}']);
+  const A = R.A;
+  const orig = A.mem.tick.bind(A.mem);
+  A.mem.tick = (now: number, age: number) => {
+    phases.push(R.coord.phase ?? "?");
+    return orig(now, age);
+  };
+  await run(R, () => phases.length >= 2);
+  assert.ok(phases.length >= 2);
+  assert.ok(phases.every((p) => p !== "decide"), `ticks ran in ${phases.join(",")}`);
+});
+
+test("GOAL_KEEP_STAMP=1: a reworded goal keeps its age; a new goal starts again; off = every change resets it", async () => {
+  const replies = [
+    '{"goal":"I need to harvest a Milkweed Stalk to make Thread for the basket","action":{"type":"jump"}}',
+    '{"goal":"I need to use the Milkweed Stalk to make Thread for the basket","action":{"type":"jump"}}',
+    '{"goal":"I need to use the Milkweed Stalk to make Thread for the basket","action":{"type":"jump"}}',
+    '{"goal":"find water","action":{"type":"jump"}}',
+    '{"action":{"type":"jump"}}',
+  ];
+  const on = rig({ goalKeepStamp: true }, replies);
+  await run(on, () => on.calls.length >= 5);
+  const age = (o: string) => {
+    const m = /Your current goal \((just set|set (\d+) turns? ago)\)/.exec(o)!;
+    return m[1] === "just set" ? 0 : Number(m[2]);
+  };
+  assert.match(on.calls[2].obs, /use the Milkweed Stalk/, "the new words are shown");
+  assert.ok(age(on.calls[2].obs) >= 2, `reworded: the age goes on (${age(on.calls[2].obs)})`);
+  assert.ok(age(on.calls[4].obs) <= 1, "a different goal starts again");
+  const off = rig({}, replies);
+  await run(off, () => off.calls.length >= 3);
+  assert.ok(age(off.calls[2].obs) <= 1, "off: the reworded goal starts again");
+});

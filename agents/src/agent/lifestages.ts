@@ -1,0 +1,59 @@
+// Life stages (LIFE_STAGES=1; off by default). At each age where the game changes what a character can do, or what
+// others can do for it, the agent sees one line under JUST HAPPENED (also written to its year-line transcript as a game
+// notice). At the two steps out of babyhood (3 and 5) its goal is cleared and the thoughts it had before are no longer
+// shown; with LIFE_STAGES_CLEAR_NOTES=1 its notes from before the step are cleared too.
+//
+// The facts, from the server source (docs/loops-work-notes.md has the line numbers):
+// - a player aged 10 or more can pick up and carry a player younger than 5 (minPickupBabyAge 10, babyAge 5);
+// - a woman of 14-40 who picks a baby up nurses it (its food is filled when it is starving, or always from 3) and its
+//   food doesn't drain while she holds it; anyone can feed food only to a player younger than 5;
+// - bare-hand actions and picking things up start at 3 (defaultActionAge 3; most objects' minPickupAge is 3);
+// - only women of 14-40 have babies; men never do.
+// So "nobody can carry or feed you any more" is true from 5, not 3; at 3 a child starts to use things itself.
+
+export interface StageStep {
+  age: number;
+  /** "child": one of the two steps out of babyhood (goal cleared, earlier thoughts hidden, notes optionally cleared) */
+  kind: "child" | "other";
+  /** the line for a woman / a man; null = no line for that sex */
+  female: string | null;
+  male: string | null;
+}
+
+export const STAGE_STEPS: StageStep[] = [
+  {
+    age: 3, kind: "child",
+    female: "Today you turned 3: you are no longer a little baby. You can now pick things up, use them and eat by yourself. Until you are 5 a woman can still carry you, and while she carries you she feeds you.",
+    male: "Today you turned 3: you are no longer a little baby. You can now pick things up, use them and eat by yourself. Until you are 5 a woman can still carry you, and while she carries you she feeds you.",
+  },
+  {
+    age: 5, kind: "child",
+    female: "Today, you are no longer a baby. Nobody can pick you up, carry you or feed you any more: you find and eat your own food now.",
+    male: "Today, you are no longer a baby. Nobody can pick you up, carry you or feed you any more: you find and eat your own food now.",
+  },
+  {
+    age: 10, kind: "other",
+    female: "Today you turned 10: you are old enough to pick up and carry a baby.",
+    male: "Today you turned 10: you are old enough to pick up and carry a baby.",
+  },
+  {
+    age: 14, kind: "other",
+    female: "Today, you grew from a child into an adult. From now on you can have children, and a baby you carry is fed while you hold it.",
+    male: "Today, you grew from a child into an adult.",
+  },
+  {
+    age: 40, kind: "other",
+    female: "Today you turned 40: you will have no more children, and a baby you carry is no longer fed by being held.",
+    male: null,
+  },
+];
+
+/** the steps passed when the age goes from `from` (exclusive) to `to` (inclusive), oldest first */
+export function stepsCrossed(from: number, to: number): StageStep[] {
+  return STAGE_STEPS.filter((s) => s.age > from && s.age <= to);
+}
+
+/** the line one step shows to this character (null: none for this sex) */
+export function stageLine(s: StageStep, female: boolean): string | null {
+  return female ? s.female : s.male;
+}

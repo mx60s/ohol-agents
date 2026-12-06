@@ -350,11 +350,14 @@ export class Body {
     // wait for a self PU or a tile change, up to 2.5s (wall: the server answers even while its clock is paused)
     let lastSeen = this.world.self?.lastSeen ?? 0;
     const cellT = this.world.cell(x, y)?.t ?? 0;
+    // TIME_SCALE below 1 (a shorter act window): poll and settle in proportion, so a step costs less wall time; at 1
+    // and above exactly as before (100 ms poll, 150 ms settle)
+    const f = Math.min(1, this.world.timeScale > 0 ? this.world.timeScale : 1);
     while (Date.now() - wall0 < 2500) {
-      await sleep(100);
+      await sleep(Math.max(25, Math.round(100 * f)));
       const s = this.world.self;
       if ((s && s.lastSeen > lastSeen && s.lastSeen >= t0) || (this.world.cell(x, y)?.t ?? 0) > cellT) {
-        await sleep(150); // let the rest of the frame land
+        await sleep(Math.max(40, Math.round(150 * f))); // let the rest of the frame land
         break;
       }
     }

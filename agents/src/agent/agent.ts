@@ -3,7 +3,7 @@
 
 import { Connection } from "../protocol/connection.ts";
 import { parseMessage } from "../protocol/messages.ts";
-import { World, GraveBook, homesickNotice, type Heard, type SeenEvent, type TriedNothing } from "../game/world.ts";
+import { World, GraveBook, homesickNotice, type Heard, type Player, type SeenEvent, type TriedNothing } from "../game/world.ts";
 import { Body } from "../game/body.ts";
 import type { GameData } from "../game/gameData.ts";
 import { PEOPLE_RADIUS, type Config } from "../config.ts";
@@ -17,6 +17,9 @@ import { KEPT_MAX, KeptMemory, keptMemoryPath } from "./kept.ts";
 import { buildObservation, locationSpeaker, seenText, thingName, THOUGHTS_SHOWN } from "./observe.ts";
 import { Acquaintances, PeopleView, knownNamesPath, rememberedName } from "./people.ts";
 import { nudgeAssignment, NudgeSchedule, NUDGE_MIN_AGE, type NudgeAssignment } from "./thinknudge.ts";
+import { stageLine, stepsCrossed } from "./lifestages.ts";
+import { nearDuplicate } from "./kept.ts";
+import { trimObservation } from "./trims.ts";
 import { foodBonusOf, REMEMBER_TEXT, systemPromptFor, thinkPromptOptions, thinkSuffix, THINK_TEXT } from "./prompt.ts";
 import { firstNameKey, mergeSurnames, namingMissNote, namingSayAfterStep, reviewSpeech, surnameOf, type NamingContext } from "./naming.ts";
 import { parseReply, parseRemember, parseForget, checkActions, sanitizeAction, type Action } from "./reply.ts";
@@ -311,7 +314,15 @@ export class Agent implements TurnAgent<TurnPlan> {
   lastAction: string | null = null;
   lastSaid: string | null = null;
   pastLifeNotes: string[] = [];
-  history: { t: number; action: string; result: string }[] = [];
+  history: { t: number; action: string; result: string; n?: number }[] = [];
+  /** a running count of this life's history entries (the v2 window drops them ten at a time: observe.ts) */
+  private historyN = 0;
+  /** OBS_LAYOUT=v2: the world time of this life's turn 0 (turn = age x 25), fixed at its first observation */
+  private lifeTurn0: number | null = null;
+  /** LIFE_STAGES: the age at this life's last decision (steps passed since then are shown once); null = not yet seen */
+  private stageAge: number | null = null;
+  /** SUMMARY_AT_ACT: a year-line tick waiting for the next act window */
+  private pendingTick: { now: number; age: number } | null = null;
   /** the latest hint search, shown in every observation until the next search (or "" clears it), like the client's hint panel */
   lastSearch: SearchResult | null = null;
   /** the note-taker's yearly summary (MEMORY_SUMMARY=1 only; see memory.ts) */
@@ -636,6 +647,9 @@ export class Agent implements TurnAgent<TurnPlan> {
         this.goal = null;
         this.goalSetAt = null;
       }
+      // a resumed life: its stage is read from the age at the next decision (steps already passed are not shown again)
+      this.stageAge = null;
+      this.lifeTurn0 = null;
       this.ev("system", `${this.id} reconnected to ${this.nameOf() ?? `#${me.id}`} (age ${age.toFixed(0)})`, {
         reconnect: true, playerId: me.id, motherId: me.ancestors[0] ?? null, eve: isEve, generation: me.ancestors.length + 1, lifeIndex: this.lifeIndex,
         x: me.x, y: me.y, age: Math.round(age * 100) / 100, female: me.female, displayId: me.displayId,
@@ -657,6 +671,10 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.mem.reset(this.yearsOn ? me.id : undefined);
     this.kept.reset(me.id);
     this.history = [];
+    this.historyN = 0;
+    this.stageAge = null;
+    this.lifeTurn0 = null;
+    this.pendingTick = null;
     this.lastSearch = null;
     this.goal = null;
     this.goalSetAt = null;
@@ -868,6 +886,11 @@ export class Agent implements TurnAgent<TurnPlan> {
     if (!this.alive) return;
     await this.hooks.turns?.actWindow();
     if (!this.alive) return;
+    if (this.pendingTick) {
+      const p = this.pendingTick;
+      this.pendingTick = null;
+      if (!this.llm.overBudget) this.mem.tick(p.now, p.age);
+    }
     this.body!.syncForce();
     if (plan.kind === "reflex") await this.reflex();
     else await this.apply(plan);
@@ -920,12 +943,18 @@ export class Agent implements TurnAgent<TurnPlan> {
     }
     const world = this.world!;
     const me = world.self!;
+    // LIFE_STAGES: a step of life passed since the last decision (shown under JUST HAPPENED with this observation)
+    if (this.cfg.lifeStages) this.checkLifeStage(world, me);
     // what woke us / happened since the last decision
     const consumed = this.pending.splice(0);
     const alerts = consumed.map((s) => s.reason);
     this.observed(world, consumed);
     // a year's summary in the background (fire and forget: never awaited here)
-    if ((this.cfg.memorySummary || this.yearsOn) && !this.llm.overBudget) this.mem.tick(world.now(), world.currentAge(me));
+    // SUMMARY_AT_ACT (turn clock): the year line's call starts at the next act window, not inside this decide phase
+    if ((this.cfg.memorySummary || this.yearsOn) && !this.llm.overBudget) {
+      if (this.cfg.summaryAtAct && this.hooks.turns) this.pendingTick = { now: world.now(), age: world.currentAge(me) };
+      else this.mem.tick(world.now(), world.currentAge(me));
+    }
     const obsWorldT = world.now();
     const obs = this.observation(world, alerts, true);
     const obsBuiltAt = Date.now(); // turn timing for calibration: observation built -> action dispatched
@@ -1017,11 +1046,15 @@ export class Agent implements TurnAgent<TurnPlan> {
       people: this.acq,
       testTask: this.hooks.testTask?.(me.id) ?? null,
       ...(this.hooks.thinkingNow ? { thinking: this.hooks.thinkingNow } : {}),
+      ...(this.cfg.obsLayout === "v2" ? { layout: "v2" as const, lifeTurn0: this.lifeTurn0Of(world) } : {}),
+      ...((this.cfg.obsActions ?? 30) !== 30 ? { actionsShown: this.cfg.obsActions } : {}),
+      ...(this.cfg.obsYouCould === false ? { youCould: false } : {}),
     });
     const note = cooldownNote ? this.thinkCooldownNote() : null;
     if (note) obs += `\n\n${note}`;
     if (alerts.length) obs += `\n\n== JUST HAPPENED ==\n${[...new Set(alerts)].map((a) => `- ${a}`).join("\n")}`;
-    return obs;
+    // OBS_TRIMS: shorter wordings of repeated fixed text (agent/trims.ts); the recorded history is unchanged
+    return this.cfg.obsTrims ? trimObservation(obs) : obs;
   }
 
   /** Act on a decision: thought, goal, forget, remember, speech, then the action list ("note" is ignored: the notebook is gone). */
@@ -1086,8 +1119,10 @@ export class Agent implements TurnAgent<TurnPlan> {
   /** a reply's goal: kept when new (true = it changed) */
   private applyGoal(goal: string, at: number): boolean {
     if (!goal || goal === this.goal) return false;
+    // GOAL_KEEP_STAMP: a near-identical rewording keeps the goal's age ("set N turns ago"); the new words are shown
+    const reworded = !!this.cfg.goalKeepStamp && this.goal != null && nearDuplicate(goal, this.goal) > 0;
     this.goal = goal;
-    this.goalSetAt = at;
+    if (!reworded) this.goalSetAt = at;
     if (this.yearsOn) this.mem.goal(goal);
     return true;
   }
@@ -1183,6 +1218,48 @@ export class Agent implements TurnAgent<TurnPlan> {
     // the list stopped before the pickup: still say it
     await sayDeferred();
     for (const note of notes) this.record("(actions list)", note);
+  }
+
+  // --- life stages (LIFE_STAGES=1; lifestages.ts)
+
+  /**
+   * Steps of life passed since this life's last decision: one line each under JUST HAPPENED (a salient event, not urgent)
+   * and in the year-line transcript as a game notice. At the steps out of babyhood (3, 5) the goal is cleared and the
+   * thoughts from before stop being shown; with LIFE_STAGES_CLEAR_NOTES=1 the notes from before are cleared too. The
+   * first decision of a life (or after a restart) only notes the age: steps already passed are not shown.
+   */
+  private checkLifeStage(world: World, me: Player) {
+    const age = world.currentAge(me);
+    const from = this.stageAge;
+    this.stageAge = age;
+    if (from == null) return;
+    for (const step of stepsCrossed(from, age)) {
+      const line = stageLine(step, !!me.female);
+      const cleared = { goal: false, notes: 0, thoughts: 0 };
+      if (step.kind === "child") {
+        cleared.goal = this.goal != null;
+        this.goal = null;
+        this.goalSetAt = null;
+        cleared.thoughts = this.recentThoughts.length;
+        this.recentThoughts = [];
+        this.lastThought = null;
+        if (this.cfg.lifeStagesClearNotes) cleared.notes = this.kept.clearBefore(world.now());
+      }
+      if (line) {
+        this.noteSalient({ reason: line, urgent: false, t: Date.now() });
+        this.mem.notice(line);
+      }
+      this.ev("system", `${this.nameOf() ?? this.id} reached age ${step.age}${line ? `: ${line}` : ""}`, { lifeStage: { age: step.age, kind: step.kind, line, ...cleared } });
+    }
+  }
+
+  /** OBS_LAYOUT=v2: the world time of this life's turn 0 (turn = age x 25), fixed at its first observation */
+  private lifeTurn0Of(world: World): number {
+    if (this.lifeTurn0 == null) {
+      const me = world.self!;
+      this.lifeTurn0 = world.now() - world.currentAge(me) * 25 * this.clock.cycleMs;
+    }
+    return this.lifeTurn0;
   }
 
   // --- thinking turns (THINK_TURN=1; thinkturn.ts)
@@ -1664,7 +1741,7 @@ export class Agent implements TurnAgent<TurnPlan> {
 
   /** an action and its result for the history; also the note-taker's transcript unless transcript is false */
   private record(action: string, result: string, transcript = true) {
-    this.history.push({ t: this.world?.now() ?? Date.now(), action, result });
+    this.history.push({ t: this.world?.now() ?? Date.now(), action, result, n: ++this.historyN });
     if (this.history.length > HISTORY_MAX) this.history.shift();
     if (transcript) this.mem.add(`${action} -> ${result}`);
   }
@@ -1761,17 +1838,27 @@ export class Agent implements TurnAgent<TurnPlan> {
           // no model calls while waiting; a salient event (noteSalient) ends the wait early
           const turns = Math.min(Math.max(Math.round(Number(a.turns ?? 1)), 1), 4);
           const t0 = Date.now();
-          if (this.pending.length) return `didn't wait: ${this.pending[0].reason}`;
+          // WAIT_WAKE=urgent: only urgent events and speech addressed to the agent end a wait; the rest is collected
+          // (it stays under JUST HAPPENED for the decision after the wait)
+          const urgentOnly = this.cfg.waitWake === "urgent";
+          const wakes = (p: Salient) => !urgentOnly || p.urgent || p.addressed === true;
+          const first = () => this.pending.find(wakes);
+          const before = this.pending.length;
+          if (first()) return `didn't wait: ${first()!.reason}`;
           let waited: number;
           if (this.hooks.turns) {
             // turn clock: skip `turns` decide phases (a salient event ends it at the next one)
-            waited = await this.hooks.turns.turns(turns, () => this.pending.length > 0 || !this.alive);
+            waited = await this.hooks.turns.turns(turns, () => !!first() || !this.alive);
           } else {
             await this.sleepInterruptible(turns * this.clock.cycleMs);
             waited = Math.max(0, Math.round((Date.now() - t0) / this.clock.cycleMs));
           }
-          const woke = this.pending[0];
-          return woke ? `waited ${waited} of ${turns} turn${turns === 1 ? "" : "s"}; woken: ${woke.reason}` : `waited ${turns} turn${turns === 1 ? "" : "s"}`;
+          const woke = first();
+          const s = (n: number) => `${n} turn${n === 1 ? "" : "s"}`;
+          if (!urgentOnly) return woke ? `waited ${waited} of ${s(turns)}; woken: ${woke.reason}` : `waited ${s(turns)}`;
+          const meanwhile = this.pending.length - before - (woke ? 1 : 0);
+          const also = meanwhile > 0 ? ` (${meanwhile} other thing${meanwhile === 1 ? "" : "s"} happened meanwhile: see JUST HAPPENED)` : "";
+          return woke ? `waited ${waited} of ${s(turns)}; woken: ${woke.reason}${also}` : `waited ${s(turns)}${also}`;
         }
         default:
           return `unknown action type "${a.type}"`;
