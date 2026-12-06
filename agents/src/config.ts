@@ -555,6 +555,12 @@ export const config = {
   thinkRememberMax: Math.max(0, Math.floor(num("THINK_REMEMBER_MAX", 2))),
   /** THINK_HINT=1: when thinking is possible this turn, one line before "What do you do next?" says so (off by default) */
   thinkHint: env.THINK_HINT === "1",
+  /**
+   * REMEMBER_DEDUP=1 (off by default; a proposal for the owner, docs/round-time-notes.md): a new note that closely
+   * matches a kept one replaces it in place ("you already had a note like this; it was updated"), a full list says only
+   * "kept; your oldest note was dropped", and the "remember" field says what notes are for. 0 = as before, byte for byte
+   */
+  rememberDedup: env.REMEMBER_DEDUP === "1",
   /** THINK_HINT_TEXT: the hint's words (empty = the default in prompt.ts THINK_TEXT.hint) */
   thinkHintText: (env.THINK_HINT_TEXT ?? "").trim(),
   /**

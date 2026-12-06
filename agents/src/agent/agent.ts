@@ -17,7 +17,7 @@ import { KEPT_MAX, KeptMemory, keptMemoryPath } from "./kept.ts";
 import { buildObservation, locationSpeaker, seenText, thingName, THOUGHTS_SHOWN } from "./observe.ts";
 import { Acquaintances, PeopleView, knownNamesPath, rememberedName } from "./people.ts";
 import { nudgeAssignment, NudgeSchedule, NUDGE_MIN_AGE, type NudgeAssignment } from "./thinknudge.ts";
-import { foodBonusOf, systemPromptFor, thinkPromptOptions, thinkSuffix, THINK_TEXT } from "./prompt.ts";
+import { foodBonusOf, REMEMBER_TEXT, systemPromptFor, thinkPromptOptions, thinkSuffix, THINK_TEXT } from "./prompt.ts";
 import { firstNameKey, mergeSurnames, namingMissNote, namingSayAfterStep, reviewSpeech, surnameOf, type NamingContext } from "./naming.ts";
 import { parseReply, parseRemember, parseForget, checkActions, sanitizeAction, type Action } from "./reply.ts";
 import { parseIssue } from "./tester.ts";
@@ -1100,8 +1100,11 @@ export class Agent implements TurnAgent<TurnPlan> {
       this.ev("action", "remember -> not kept: no words to keep", { remember: "", notText: true });
     }
     for (const remember of remembered.texts) {
-      const r = this.kept.remember(remember, madeAt);
-      let result = r.kind === "already" ? "already remembered" : r.kind === "empty" ? "not kept: no words to keep" : r.dropped != null ? `kept; you forgot the oldest: "${r.dropped}"` : "kept";
+      const dedup = !!this.cfg.rememberDedup;
+      const r = this.kept.remember(remember, madeAt, dedup);
+      // REMEMBER_DEDUP=1: a near-duplicate replaces the old note, and a full list says only that the oldest went
+      let result = r.kind === "already" ? "already remembered" : r.kind === "empty" ? "not kept: no words to keep" : r.kind === "updated" ? REMEMBER_TEXT.updated
+        : r.dropped != null ? (dedup ? REMEMBER_TEXT.droppedOldest : `kept; you forgot the oldest: "${r.dropped}"`) : "kept";
       // the old note-taker (MEMORY_SUMMARY=1) still gets it for its next notes
       if (this.cfg.memorySummary) this.mem.remember(remember);
       // a name stated for someone in view ("the woman with the red rose is LIRA"): this character's own name for them
@@ -1109,7 +1112,7 @@ export class Agent implements TurnAgent<TurnPlan> {
       const named = pv ? rememberedName(remember, pv) : null;
       if (named && this.acq.learn(named.id, named.name, true)) result += `; you'll know ${named.who} as ${named.name}`;
       this.record(`remember "${remember}"`, result, false);
-      this.ev("action", `remember "${remember}" -> ${result}`, { remember, ...(r.kind === "kept" && r.dropped != null ? { dropped: r.dropped } : {}) });
+      this.ev("action", `remember "${remember}" -> ${result}`, { remember, ...(r.kind === "kept" && r.dropped != null ? { dropped: r.dropped } : {}), ...(r.kind === "updated" ? { replaced: r.old, note: r.index } : {}) });
     }
   }
 

@@ -26,7 +26,59 @@ export interface KeptFile {
   entries: KeptEntry[];
 }
 
-export type RememberResult = { kind: "kept"; dropped?: string } | { kind: "already" } | { kind: "empty" };
+export type RememberResult = { kind: "kept"; dropped?: string } | { kind: "already" } | { kind: "empty" } | { kind: "updated"; old: string; index: number };
+
+// --- near-duplicate notes (REMEMBER_DEDUP=1; off by default): a new note that closely matches one already kept
+// replaces it in place instead of adding a line. Content words: lower-case words and numbers without function words and
+// intention verbs, plural/-ing/-ed endings cut. Near-duplicate = content-word Jaccard >= NEAR_JACCARD and character
+// similarity >= NEAR_CHARS, unless both name coordinates and they differ (two places are two facts).
+export const NEAR_JACCARD = 0.55;
+export const NEAR_CHARS = 0.78;
+const NOTE_STOP = new Set("i me my you your we a an the to of for and or in on at with is are be been am will need needs must should have has can could so more another again some any it its this that there then now first also just".split(" "));
+const stemWord = (w: string) => {
+  for (const suf of ["ing", "es", "s", "ed"]) if (w.length > 4 && w.endsWith(suf)) return w.slice(0, -suf.length);
+  return w;
+};
+/** a note without a leading "12." the agent may have copied from the list */
+const bare = (s: string) => s.replace(/^\s*\d+\.\s*/, "").trim();
+export function contentWords(s: string): Set<string> {
+  return new Set((bare(s).toLowerCase().match(/[a-z]+|\d+/g) ?? []).filter((w) => !NOTE_STOP.has(w)).map(stemWord));
+}
+/** Ratcliff-Obershelp similarity of two strings (as Python's difflib.SequenceMatcher.ratio, without its junk heuristic) */
+export function charSimilarity(a: string, b: string): number {
+  if (!a.length && !b.length) return 1;
+  const matches = (x: string, y: string): number => {
+    if (!x.length || !y.length) return 0;
+    // longest common substring
+    let best = 0, bi = 0, bj = 0;
+    const prev = new Array(y.length + 1).fill(0);
+    for (let i = 1; i <= x.length; i++) {
+      let diag = 0;
+      for (let j = 1; j <= y.length; j++) {
+        const tmp = prev[j];
+        prev[j] = x[i - 1] === y[j - 1] ? diag + 1 : 0;
+        if (prev[j] > best) { best = prev[j]; bi = i - best; bj = j - best; }
+        diag = tmp;
+      }
+    }
+    if (!best) return 0;
+    return best + matches(x.slice(0, bi), y.slice(0, bj)) + matches(x.slice(bi + best), y.slice(bj + best));
+  };
+  return (2 * matches(a, b)) / (a.length + b.length);
+}
+const coords = (s: string) => new Set((s.match(/\(\s*-?\d+\s*,\s*-?\d+\s*\)/g) ?? []).map((c) => c.replace(/\s+/g, "")));
+/** the near-duplicate rule; returns the similarity (Jaccard) when it holds, else 0 */
+export function nearDuplicate(a: string, b: string): number {
+  const A = contentWords(a), B = contentWords(b);
+  let inter = 0;
+  for (const w of A) if (B.has(w)) inter++;
+  const union = A.size + B.size - inter;
+  const jac = union ? inter / union : 0;
+  if (jac < NEAR_JACCARD) return 0;
+  const ca = coords(a), cb = coords(b);
+  if (ca.size && cb.size && ![...ca].some((c) => cb.has(c))) return 0;
+  return charSimilarity(bare(a).toLowerCase(), bare(b).toLowerCase()) >= NEAR_CHARS ? jac : 0;
+}
 export type ForgetResult = { ok: true; text: string } | { ok: false; error: string };
 
 export class KeptMemory {
@@ -79,10 +131,26 @@ export class KeptMemory {
     }
   }
 
-  /** Keep this text (already cleaned) as made at t. An exact duplicate is not added; past max the oldest is dropped. */
-  remember(text: string, t: number): RememberResult {
+  /**
+   * Keep this text (already cleaned) as made at t. An exact duplicate is not added; past max the oldest is dropped.
+   * dedup (REMEMBER_DEDUP=1): a near-duplicate of a kept note replaces the most similar one in place (same number).
+   */
+  remember(text: string, t: number, dedup = false): RememberResult {
     if (!text.trim()) return { kind: "empty" };
     if (this.entries.some((e) => e.text === text)) return { kind: "already" };
+    if (dedup) {
+      let best = -1, score = 0;
+      this.entries.forEach((e, i) => {
+        const s = nearDuplicate(text, e.text);
+        if (s > score) { score = s; best = i; }
+      });
+      if (best >= 0) {
+        const old = this.entries[best].text;
+        this.entries[best] = { t, text };
+        this.save();
+        return { kind: "updated", old, index: best + 1 };
+      }
+    }
     this.entries.push({ t, text });
     const dropped = this.entries.length > this.max ? this.entries.shift()!.text : undefined;
     this.save();

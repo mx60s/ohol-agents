@@ -38,6 +38,8 @@ export interface PromptOptions {
   baseline?: "new" | "playbook";
   /** tester mode (TESTER_GOALS set): the reply format gains the optional "issue" field (tester.ts) */
   tester?: boolean;
+  /** REMEMBER_DEDUP=1: the "remember" field says what notes are for (REMEMBER_TEXT.field) */
+  rememberDedup?: boolean;
   /** thinking turns (THINK_TURN=1, thinkturn.ts): the "think" action line; absent = no such action */
   think?: ThinkPromptOptions;
 }
@@ -92,6 +94,13 @@ export function thinkSuffix(t: ThinkPromptOptions): string {
   return `You are spending this turn thinking. Your body stands still for ${plural(t.turns, "turn")} while the world goes on; take as long as you need. You won't run out of food in that time: it is less than one food pip, and anything urgent pulls you out at once. Nothing is done while you think; you act again when you come back. It is good to end by setting a goal${t.rememberMax > 0 ? " and/or remembering something for later" : ""}.
 Reply with JSON only: {"thought":"one short sentence","goal":"optional: what you are working on now"${remember}}`;
 }
+
+/** REMEMBER_DEDUP=1 (off by default): what the notes are for, and the result lines of a note that replaced a similar one */
+export const REMEMBER_TEXT = {
+  field: "optional: a fact worth keeping for later: a place, a person, how to make something, a promise (up to 25 things). Not what you are about to do: that is your goal. A note like one you already have replaces it",
+  updated: "you already had a note like this; it was updated",
+  droppedOldest: "kept; your oldest note was dropped",
+};
 
 /** Result lines in YOUR LAST ACTIONS ("think -> ...") and the "not now" lines in the observation. */
 export const THINK_TEXT = {
@@ -197,7 +206,7 @@ function replyFormat(o: PromptOptions, example: boolean): string {
       : `Instead of "action" you may give "actions": a list of up to ${listMax} actions done back to back at once. The list stops at the first step that fails or when something happens; each step's result is reported.\n`
     : "";
   return `Reply with ONE JSON object, nothing else:
-{"thought":"one short sentence","goal":"optional: what you are working on now; change it when you reach it or it no longer applies","say":"optional: words to say now","remember":"optional: anything you want to remember, for any reason; it can stay with you for the rest of your life (up to 25 things)","forget":"optional: the number of a memory to let go (as listed)",${o.tester ? `${ISSUE_FIELD},` : ""}"action":{"type":"...",...}}
+{"thought":"one short sentence","goal":"optional: what you are working on now; change it when you reach it or it no longer applies","say":"optional: words to say now","remember":"${o.rememberDedup ? REMEMBER_TEXT.field : "optional: anything you want to remember, for any reason; it can stay with you for the rest of your life (up to 25 things)"}","forget":"optional: the number of a memory to let go (as listed)",${o.tester ? `${ISSUE_FIELD},` : ""}"action":{"type":"...",...}}
 ${list}
 Actions (x,y are world coordinates from ${example ? "your observation" : "what you see"}; y grows north):
 ${actionList(o)}`;
@@ -305,19 +314,20 @@ If an action fails, read why and try something different.`;
 const cache = new Map<string, string>();
 
 /** The system prompt for this config (cached: identical on every call). */
-export function systemPromptFor(cfg: object & ThinkPromptCfg & { craftMacro?: boolean; actionListMax?: number; foodBonusS?: number; promptBaseline?: "new" | "playbook"; testerGoals?: readonly string[]; promptThinkingLimit?: boolean; llmReasoningCap?: boolean; llmReasoningMaxTokens?: number }, personality?: string | null, who: { child?: boolean } = {}): string {
+export function systemPromptFor(cfg: object & ThinkPromptCfg & { craftMacro?: boolean; actionListMax?: number; foodBonusS?: number; promptBaseline?: "new" | "playbook"; testerGoals?: readonly string[]; promptThinkingLimit?: boolean; llmReasoningCap?: boolean; llmReasoningMaxTokens?: number; rememberDedup?: boolean }, personality?: string | null, who: { child?: boolean } = {}): string {
   const clock = turnClock(cfg);
   const baseline = cfg.promptBaseline ?? "new";
   // the craft macro is on by default only with the playbook (config.ts does the same)
   const o: PromptOptions = { craft: cfg.craftMacro ?? baseline === "playbook", actionListMax: cfg.actionListMax ?? 4, foodBonusS: foodBonusOf(cfg), baseline };
   if (cfg.testerGoals?.length) o.tester = true;
+  if (cfg.rememberDedup) o.rememberDedup = true;
   if (personality) o.personality = personality;
   // the thinking budget line: only when switched on and a token budget is in force
   if (cfg.promptThinkingLimit && cfg.llmReasoningCap !== false && (cfg.llmReasoningMaxTokens ?? 0) > 0) o.thinkingLimit = cfg.llmReasoningMaxTokens;
   // a child under 3 can't think at length: its action list has no think line (one prompt for all children, one for the rest)
   const think = who.child ? null : thinkPromptOptions(cfg);
   if (think) o.think = think;
-  const key = `${clock.cycleMs}|${clock.timeScale}|${o.craft}|${o.actionListMax}|${o.foodBonusS}|${o.baseline}|${o.tester === true}|${o.personality ?? ""}|${o.thinkingLimit ?? ""}${think ? `|think:${think.turns},${think.cooldownTurns},${think.rememberMax},${think.danger}` : ""}`;
+  const key = `${clock.cycleMs}|${clock.timeScale}|${o.craft}|${o.actionListMax}|${o.foodBonusS}|${o.baseline}|${o.tester === true}|${o.personality ?? ""}|${o.thinkingLimit ?? ""}${o.rememberDedup ? "|dedup" : ""}${think ? `|think:${think.turns},${think.cooldownTurns},${think.rememberMax},${think.danger}` : ""}`;
   let p = cache.get(key);
   if (!p) cache.set(key, (p = buildSystemPrompt(clock, o)));
   return p;
