@@ -580,6 +580,8 @@ export const config = {
    * window trimmed in tens (agent/layout.ts). OBS_ACTIONS: actions shown in YOUR LAST ACTIONS (30, 20 or 15).
    */
   lifeStages: env.LIFE_STAGES === "1",
+  /** RESULT_HINTS=1: result lines and texts that say what the game allows around carried babies (body.ts, observe.ts foodLine, salience.ts) */
+  resultHints: env.RESULT_HINTS === "1",
   lifeStagesClearNotes: env.LIFE_STAGES_CLEAR_NOTES === "1",
   waitWake: (env.WAIT_WAKE ?? "").trim() || "all",
   obsYouCould: env.OBS_YOU_COULD !== "0",

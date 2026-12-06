@@ -264,3 +264,42 @@ test("GOAL_KEEP_STAMP=1: a reworded goal keeps its age; a new goal starts again;
   await run(off, () => off.calls.length >= 3);
   assert.ok(age(off.calls[2].obs) <= 1, "off: the reworded goal starts again");
 });
+
+test("RESULT_HINTS=1: around a carried baby the results say what the game allows; off = today's texts", async () => {
+  const { foodLine } = await import("./observe.ts");
+  // the pilot's scene: #14 (woman, 18) carries her baby #40; #5 (woman, 41) stands by
+  const mk = (selfId: number) => {
+    const g = new FakeGame(gd, selfId, 5, () => 0);
+    g.addPlayer({ id: 14, x: 0, y: 0, age: 18, held: -40, female: true });
+    g.addPlayer({ id: 40, x: 0, y: 0, age: 1, held: 0, female: true, motherId: 14 });
+    g.addPlayer({ id: 5, x: 1, y: 0, age: 41, held: 0, female: true });
+    g.food = 2;
+    g.start();
+    for (const p of g.world.players.values()) p.ageRate = 0;
+    return g;
+  };
+  const clock = { cycleMs: 2400, timeScale: 1 };
+  // (4) the baby's own food line
+  const baby = mk(40);
+  assert.match(foodLine(baby.world, clock), /STARVING - say F so a woman picks you up\. You are being nursed by #14/, "today: both at once");
+  assert.equal(foodLine(baby.world, clock, undefined, true), `Food: 2/${baby.world.foodCapacity}. You are in #14's arms and she is nursing you: your food doesn't drain while she holds you, so there is no need to say F.`);
+  // (5) the cry, as the mother and as a bystander hear it
+  const cry = { t: 0, speakerId: 40, x: 0, y: 0, text: "F" } as never;
+  const mother = mk(14);
+  assert.match(speechEvent(mother.world, cry)!.reason, /^your baby #40 says "F" \(hungry; holding it nurses it\)$/);
+  const m = speechEvent(mother.world, cry, 0, undefined, true)!;
+  assert.equal(m.reason, 'your baby #40 says "F" in your arms (you are nursing it: holding it is all it needs)');
+  assert.equal(m.urgent, false);
+  const gran = mk(5);
+  assert.equal(speechEvent(gran.world, cry, 0, undefined, true)!.reason, 'baby #40 says "F" (in #14\'s arms, being nursed)');
+  // (2) feed on the baby you carry; (3) "handing over" by picking up an adult; (1) a carried baby can't be taken
+  const bm = new Body(mother.conn, mother.world, gd);
+  bm.resultHints = true;
+  assert.match(await bm.useOnPerson(40), /^feed #40: nothing happened\. You are carrying #40, and holding a baby is what nurses it/);
+  assert.match(await bm.pickUpBaby(5), /^tried to pick up #5: #5 is 41, and only someone under 5 can be carried\. A baby can't be handed over: you put .* down, and the other person picks the baby up$/);
+  const bg = new Body(gran.conn, gran.world, gd);
+  bg.resultHints = true;
+  assert.match((bg as unknown as { babyPickupWhy(id: number): string }).babyPickupWhy(40), /in #14's arms: a carried baby can't be taken; #14 would have to put the baby down first/);
+  const off = new Body(mother.conn, mother.world, gd);
+  assert.match(await off.useOnPerson(40), /put the baby down first\)$/, "off: today's text");
+});

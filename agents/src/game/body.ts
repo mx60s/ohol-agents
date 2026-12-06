@@ -914,11 +914,24 @@ export class Body {
     return best;
   }
 
+  /**
+   * RESULT_HINTS=1 (off by default): result lines that say what the game allows where agents looped on an impossible
+   * action in the pilot (a carried baby can't be taken; a baby can't be handed over; holding is what nurses). Facts a
+   * player would see or know, no strategy.
+   */
+  resultHints = false;
+
   /** Pick up a baby (or anyone small enough). */
   async pickUpBaby(id: number): Promise<string> {
     // the server only accepts BABY with empty hands, and says nothing otherwise
     const held = this.world.self?.held.id ?? 0;
     if (held === -id) return `you're already carrying ${this.person(id)}`;
+    if (held < 0 && this.resultHints) {
+      // the pilot: a mother "handing" her baby to her own mother by picking the grandmother up
+      const o = this.world.players.get(id);
+      const age = o ? this.world.currentAge(o) : null;
+      if (age != null && age >= BABY_AGE) return `tried to pick up ${this.person(id)}: ${this.person(id)} is ${Math.floor(age)}, and only someone under ${BABY_AGE} can be carried. A baby can't be handed over: you put ${this.heldName()} down, and the other person picks the baby up`;
+    }
     if (held < 0) return `tried to pick up ${this.person(id)}: your arms are full (carrying ${this.heldName()}); put them down first`;
     const blocked = this.conditionBlock();
     if (blocked) return `tried to pick up ${this.person(id)}: ${blocked}`;
@@ -943,6 +956,7 @@ export class Body {
     const age = this.world.currentAge(o);
     if (age >= BABY_AGE) return ` (${this.person(id)} is ${Math.floor(age)}: only someone under ${BABY_AGE} can be carried)`;
     const c = this.world.carrierOf(o);
+    if (c && c.id !== me.id && this.resultHints) return ` (${this.person(id)} is in ${this.person(c.id)}'s arms: a carried baby can't be taken; ${this.person(c.id)} would have to put the baby down first)`;
     if (c && c.id !== me.id) return ` (${this.person(id)} is being carried by ${this.person(c.id)})`;
     if ((me.held.id ?? 0) > 0) return ` (your hands are full: you're holding ${this.heldName()})`;
     const [ox, oy] = this.world.posOf(o);
@@ -954,6 +968,15 @@ export class Body {
   /** Use held item on another person: feed them food, clothe a baby, heal a wound. */
   async useOnPerson(id: number): Promise<string> {
     // server.cpp UBABY/SELF: holding a baby, the action isn't let through (targetPlayer stays NULL)
+    if ((this.world.self?.held.id ?? 0) < 0 && this.resultHints && this.world.self!.held.id === -id) {
+      // the pilot: a mother trying to "feed" the baby in her arms, believing she couldn't nurse while holding it
+      const me = this.world.self!;
+      const a = this.world.currentAge(me);
+      const nurses = me.female && a >= 14 && a <= 40;
+      return nurses
+        ? `feed ${this.person(id)}: nothing happened. You are carrying ${this.person(id)}, and holding a baby is what nurses it: its food doesn't drain while you hold it, so nothing more is needed. "feed" gives food or clothing you hold to someone else, and you can't do it while carrying a baby`
+        : `feed ${this.person(id)}: nothing happened. You are carrying ${this.person(id)}, but only a woman aged 14 to 40 nurses a baby by holding it. "feed" gives food or clothing you hold to someone else, and you can't do it while carrying a baby: put the baby down first`;
+    }
     if ((this.world.self?.held.id ?? 0) < 0) return `used held item on ${this.person(id)}: nothing happened (your arms are full: you're carrying ${this.heldName()}; put the baby down first)`;
     const blocked = this.conditionBlock();
     if (blocked) return `can't feed or help ${this.person(id)}: ${blocked}`;

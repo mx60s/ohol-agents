@@ -165,7 +165,7 @@ function isHungryBabyCry(text: string): boolean {
 }
 
 /** Speech worth waking for; null = not salient. */
-export function speechEvent(w: World, h: Heard, now = Date.now(), ref: PersonRef = byId): Salient | null {
+export function speechEvent(w: World, h: Heard, now = Date.now(), ref: PersonRef = byId, resultHints = false): Salient | null {
   const me = w.self;
   if (!me || h.speakerId == null || h.speakerId === me.id) return null;
   const sp = w.players.get(h.speakerId);
@@ -176,6 +176,17 @@ export function speechEvent(w: World, h: Heard, now = Date.now(), ref: PersonRef
   const spBaby = sp ? w.currentAge(sp) < BABY_AGE : false;
   const mine = !!sp && sp.ancestors[0] === me.id;
   if (spBaby && isHungryBabyCry(h.text)) {
+    // RESULT_HINTS: a cry from a baby in a nursing woman's arms is not hunger news (its food doesn't drain while held)
+    if (resultHints) {
+      const carrier = w.carrierOf(sp!);
+      const ca = carrier ? w.currentAge(carrier) : 0;
+      const nursing = !!carrier && carrier.female && ca >= 14 && ca <= 40;
+      if (carrier && carrier.id === me.id) {
+        const text = nursing ? `your baby #${sp!.id} says "${h.text}" in your arms (you are nursing it: holding it is all it needs)` : `your baby #${sp!.id} says "${h.text}" in your arms (you can't nurse: only a woman aged 14 to 40 nurses a baby by holding it)`;
+        return { reason: text, urgent: !nursing, t: now, key: `cry:${sp!.id}`, notWhileThinking: true };
+      }
+      if (carrier && nursing && d <= HEAR_RADIUS) return { reason: `${babyRef(ref, h.speakerId)} says "${h.text}" (in ${ref(carrier.id)}'s arms, being nursed)`, urgent: false, t: now };
+    }
     if (mine) return { reason: `your baby #${sp!.id} says "${h.text}" (hungry; holding it nurses it)`, urgent: true, t: now, key: `cry:${sp!.id}`, ...(me.held.id === -sp!.id ? { notWhileThinking: true } : {}) };
     if (!iAmBaby && d <= HEAR_RADIUS) return { reason: `${babyRef(ref, h.speakerId)} says "${h.text}" (hungry) ${d} tiles away`, urgent: false, t: now };
     return null;

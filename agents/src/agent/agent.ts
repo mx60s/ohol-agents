@@ -548,7 +548,7 @@ export class Agent implements TurnAgent<TurnPlan> {
         const who = h.speakerId != null ? (sp ? pv.label(sp) : pv.ref(h.speakerId)) : locationSpeaker(world, gd, h.x, h.y);
         this.mem.heard(`${who}${h.speakerId != null ? (h.read ? " read aloud" : " said") : ""}: "${pv.tags(h.text)}"`);
       }
-      this.noteSalient(speechEvent(world, h, Date.now(), this.refIn(world)));
+      this.noteSalient(speechEvent(world, h, Date.now(), this.refIn(world), !!this.cfg.resultHints));
       this.noteSalient(fightNoticeEvent(world, h));
     }
   }
@@ -604,6 +604,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.world = world;
     this.conn = conn;
     this.body = new Body(conn, world, gd);
+    this.body.resultHints = !!this.cfg.resultHints;
     this.body.interrupt = () => this.urgentSinceActionStart();
     // results name people (and graves) as this character knows them
     this.body.who = (id, fallback) => this.people(world)!.ref(id, fallback ?? `#${id}`);
@@ -1049,6 +1050,7 @@ export class Agent implements TurnAgent<TurnPlan> {
       ...(this.cfg.obsLayout === "v2" ? { layout: "v2" as const, lifeTurn0: this.lifeTurn0Of(world) } : {}),
       ...((this.cfg.obsActions ?? 30) !== 30 ? { actionsShown: this.cfg.obsActions } : {}),
       ...(this.cfg.obsYouCould === false ? { youCould: false } : {}),
+      ...(this.cfg.resultHints ? { resultHints: true } : {}),
     });
     const note = cooldownNote ? this.thinkCooldownNote() : null;
     if (note) obs += `\n\n${note}`;
