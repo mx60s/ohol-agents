@@ -306,7 +306,8 @@ const CASES: Record<string, Fault> = {
     expectFlags: (w) => Object.fromEntries([...w.lives.book.lives.values()].filter((l) => l.diedAt == null).map((l) => [l.lifeId, "restored-changed"])),
   },
   "clock-stall": {
-    holdMs: 2500, allowGameS: 0,
+    // (0.1: the few ms between the last reading and the stall)
+    holdMs: 2500, allowGameS: 0.1,
     inject: (w) => {
       w.srv.stall(true);
       return async () => w.srv.stall(false);

@@ -105,6 +105,11 @@ export class Body {
     return this.tileName?.(x, y) ?? this.gd.describeStack(this.world.objAt(x, y));
   }
 
+  /** our connection is closed (a Connection says so; test doubles without `closed` never are) */
+  private get lost(): boolean {
+    return (this.conn as { closed?: boolean }).closed === true;
+  }
+
   private send(cmd: string) {
     this.conn.send(cmd);
   }
@@ -302,7 +307,9 @@ export class Body {
     let stopped: string | null = null;
     while (this.world.now() < deadline) {
       await sleep(100);
-      if (this.world.dead) return false;
+      // the connection dropped (or the agent stopped): the walk can't be followed any more, and with the world frozen
+      // the deadline on the game-paced clock would take most of an hour to pass
+      if (this.world.dead || this.lost) return false;
       if (this.world.forcedPos) {
         this.syncForce();
         return false;
