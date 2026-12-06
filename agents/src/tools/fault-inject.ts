@@ -559,8 +559,10 @@ async function runCase(w: World, name: string): Promise<CaseResult> {
   const windows0 = w.srv.targets.length;
   // the game time the case allows after the fault takes allowGameS / SPEED wall s to pass (at real speed a whole window
   // is 2.4 s): the clock must stand still from then on
-  const settleMs = 250 + (Number.isFinite(f.allowGameS) ? (f.allowGameS / SPEED) * 1000 : 0);
-  while (Date.now() - t0 < Math.max(f.holdMs, settleMs + 50, 300)) {
+  // (a fault that ends at once, a dropped connection: sampled 300 ms, before the reconnect lets the world run again)
+  const sampleMs = f.holdMs > 0 ? Math.max(f.holdMs, 250 + (Number.isFinite(f.allowGameS) ? (f.allowGameS / SPEED) * 1000 : 0) + 50, 300) : 300;
+  const settleMs = Math.min(sampleMs - 50, 250 + (Number.isFinite(f.allowGameS) ? (f.allowGameS / SPEED) * 1000 : 0));
+  while (Date.now() - t0 < sampleMs) {
     await sleep(20);
     gMax = Math.max(gMax, w.srv.gameTime);
     if (Date.now() - t0 < settleMs) gAtSettle = w.srv.gameTime;
