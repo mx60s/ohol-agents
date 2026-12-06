@@ -637,6 +637,18 @@ export const config = {
   turnGameS: num("TURN_GAME_S", 2.4) > 0 ? num("TURN_GAME_S", 2.4) : 2.4,
   /** decide phase timeout: replies later than this are dropped (TURN_DECIDE_TIMEOUT_S, default 20; healthy capped replies take 3-5 s) */
   turnDecideTimeoutMs: Math.max(1, num("TURN_DECIDE_TIMEOUT_S", 20)) * 1000,
+  /**
+   * The bound on a held world (docs/turn-clock.md "Failures"): when only a few agents are missing their decision while the
+   * others are fine (at most TURN_STUCK_AGENTS, 2, or TURN_STUCK_SHARE, 0.1, of the agents due, whichever is larger), each
+   * holds the world for at most TURN_STUCK_HOLD_S wall seconds (120; TURN_AWAY_HOLD_S, 300, for one whose character is out
+   * of reach) from the first held turn it caused; then the world goes on without it (each act window a missed turn for its
+   * life, alerted) and it is asked again every TURN_STUCK_RETRY_S (30). A shared failure holds the world with no bound.
+   */
+  turnStuckAgents: Math.max(0, Math.floor(num("TURN_STUCK_AGENTS", 2))),
+  turnStuckShare: Math.min(1, Math.max(0, num("TURN_STUCK_SHARE", 0.1))),
+  turnStuckHoldMs: Math.max(1, num("TURN_STUCK_HOLD_S", 120)) * 1000,
+  turnAwayHoldMs: Math.max(1, num("TURN_AWAY_HOLD_S", 300)) * 1000,
+  turnStuckRetryMs: Math.max(1, num("TURN_STUCK_RETRY_S", 30)) * 1000,
   // --- model call deadlines (llmCallLimits below; README "Model call deadlines")
   ...llmCallLimits,
   /** the game server's run dir, where mtsClockTarget.txt / mtsClockNow.txt live (deploy/start.sh exports it) */

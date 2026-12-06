@@ -27,14 +27,15 @@ function world() {
   pop.started = true;
   const P = pop as unknown as Record<string, any>;
   let acts = 100;
-  P.turns = { get acts() { return acts; }, info: () => ({ gameTime: 5000 }), stop: async () => {} };
+  let game = 5000;
+  P.turns = { get acts() { return acts; }, info: () => ({ gameTime: game }), gameTimeNow: () => game, stop: async () => {} };
   const closed: string[] = [];
   for (const [id, pid] of [["a01", 1], ["a02", 2], ["a03", 3]] as const) {
     log.emitEvent("birth", { agentId: id, playerId: pid, text: "birth", data: { playerId: pid, eve: true, generation: 1, age: 14 } });
     pop.agents.push({ id, status: "alive", world: { selfId: pid }, conn: { close: () => closed.push(id) }, turnStatus: () => ({ ready: true, life: 1, baby: false, news: false }), stop: () => {} } as never);
   }
   const outages = () => readFileSync(path.join(log.dir, "outages.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
-  return { dir, pop, P, lives, log, health, closed, outages, setNow: (t: number) => (now = t), now: () => now, act: (n: number) => (acts += n) };
+  return { dir, pop, P, lives, log, health, closed, outages, setNow: (t: number) => (now = t), now: () => now, act: (n: number) => ((acts += n), (game += n * cfg.turnGameS)), restartActs: () => (acts = 0) };
 }
 
 test("with the turn clock an outage pause freezes the world: nobody disconnected, nobody flagged, each life records the pause", async () => {
@@ -62,7 +63,7 @@ test("with the turn clock an outage pause freezes the world: nobody disconnected
   }
 });
 
-test("missed turns flag a life at MISSED_TURNS_FLAG; a hunger death within HUNGER_AFTER_TURNS act windows of one flags it too", () => {
+test("missed turns flag a life at MISSED_TURNS_FLAG; a hunger death within HUNGER_AFTER_TURNS turns of game time of one flags it too", () => {
   const w = world();
   try {
     for (let i = 0; i < MISSED_TURNS_FLAG - 1; i++) w.pop.noteMissed("a01");
@@ -76,6 +77,28 @@ test("missed turns flag a life at MISSED_TURNS_FLAG; a hunger death within HUNGE
     w.log.emitEvent("death", { agentId: "a03", playerId: 3, text: "death", data: { playerId: 3, age: 20, reason: "reason_hunger" } });
     assert.deepEqual(w.lives.get("v:2")!.interruptions!.reasons, ["hunger-after-missed-turns"]);
     assert.equal(w.lives.get("v:3")!.validForStudy, true);
+    assert.equal(w.lives.get("v:2")!.interruptions!.lastMissedGameS, 5000 + 0, "game time of the missed turn");
+  } finally {
+    w.pop.halt("over");
+    rmSync(w.dir, { recursive: true, force: true });
+  }
+});
+
+test("the hunger flag counts game time, so an agents-service restart (act counts start at 0 again) changes nothing", () => {
+  const w = world();
+  try {
+    // a01 misses a turn; the process restarts (acts back to 0) and 30 turns of game time pass: not within a year
+    w.pop.noteMissed("a01");
+    w.restartActs();
+    w.act(30);
+    w.log.emitEvent("death", { agentId: "a01", playerId: 1, text: "death", data: { playerId: 1, age: 20, reason: "reason_hunger" } });
+    assert.equal(w.lives.get("v:1")!.validForStudy, true, "30 turns of game time after the missed turn: not flagged");
+    // a02 misses one; restart; 5 turns later it starves: flagged although the act count went back from 100 to 5
+    w.pop.noteMissed("a02");
+    w.restartActs();
+    w.act(5);
+    w.log.emitEvent("death", { agentId: "a02", playerId: 2, text: "death", data: { playerId: 2, age: 20, reason: "reason_hunger" } });
+    assert.deepEqual(w.lives.get("v:2")!.interruptions!.reasons, ["hunger-after-missed-turns"]);
   } finally {
     w.pop.halt("over");
     rmSync(w.dir, { recursive: true, force: true });
@@ -108,7 +131,7 @@ test("a held stretch of HOLD_RECORD_MS or more is written (held, unheld) and cou
   const w = world();
   try {
     const t = Date.now();
-    w.pop.noteHold({ n: 5, missing: [{ id: "a01", why: "timeout" }], rule: false }, t);
+    w.pop.noteHold({ n: 5, missing: [{ id: "a01", why: "timeout" }], rule: false, shared: false }, t);
     w.P.endHold(t + 2000);
     assert.equal(w.lives.get("v:1")!.interruptions, undefined, "a short hold is an ordinary slow turn");
     w.pop.noteHold({ n: 6, missing: [{ id: "a02", why: "away" }], rule: false }, t + 3000);

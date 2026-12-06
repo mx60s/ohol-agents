@@ -102,6 +102,21 @@ export interface TurnInfo {
   /** agents still running an earlier action list (long walk, wait) */
   busy: number;
   turnGameS: number;
+  /** turns whose act window was withheld (held turns), in this process */
+  held?: number;
+  /** act windows opened, in this process */
+  acts?: number;
+  /**
+   * wall ms the world spent held (no act window) in this run (continued across restarts), in all and per cause
+   * (failed, adapter, timeout, away, model; a held turn with several causes counts for each). Compare arms per game time:
+   * docs/turn-clock.md "Failures"
+   */
+  heldMs?: number;
+  heldMsBy?: Record<string, number>;
+  /** act windows that ran without the decision of an agent in the world, in this run (each a missed turn for its life) */
+  missedTurns?: number;
+  /** agents the world is going on without now (held the world past the bound): why, since when, windows missed */
+  without?: { id: string; why: string; since: number; missed: number }[];
 }
 
 /**
@@ -255,7 +270,7 @@ export interface StateResponse {
   /** STUDY_ARM routing (agent/router.ts): the arm, lives being routed, and lives still waiting for their adapter. Absent without an arm. */
   study?: {
     arm: "mixed" | "control" | null; open: number; pending: { lifeId: string; attempts: number; lastError: string | null }[];
-    /** lives whose adapter failed permanently (400 / 422 / a pole set changed in the run): held, will starve; alerted at once */
+    /** lives whose adapter failed permanently (400 / 422 / a pole set changed in the run): never played (the turn clock waits TURN_STUCK_HOLD_S, then goes on without them), will starve; alerted at once */
     failed: { lifeId: string; error: string | null }[];
     /** genome checks (population.ts checkGenomes) */
     genomeProblems: { lifeId: string; problem: string }[];
@@ -551,7 +566,11 @@ export interface LifeInterruptions {
   restored: number;
   /** turns that ran (game time passed) without its decision, for a failure */
   missedTurns: number;
-  /** act window count (TurnCoordinator.acts) at its last missed turn, and its wall time */
+  /**
+   * the server's game time (s, continuous across restarts of either process) and the wall time of its last missed turn
+   * (records before 2026-12-06 have lastMissedAct, an act count that restarted at 0 with each agents process: ignored)
+   */
+  lastMissedGameS?: number;
   lastMissedAct?: number;
   lastMissedAt?: number;
   /** action-list steps dropped by a failure (told to the agent) */

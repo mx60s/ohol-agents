@@ -17,9 +17,13 @@ startApi(config.port, runs, gd, config.controlToken, { maxSseClients: config.sse
 if (config.autostart) runs.start();
 else console.log("AUTOSTART=0: idle until POST /api/start?token=...");
 
+let stopping = false;
 const shutdown = () => {
-  runs.shutdown();
-  setTimeout(() => process.exit(0), 300);
+  if (stopping) return;
+  stopping = true;
+  // the agents save their state once the game clock reports paused (about a second at most); then exit
+  void runs.shutdown().catch((e) => console.error("shutdown failed", e)).finally(() => setTimeout(() => process.exit(0), 300));
+  setTimeout(() => process.exit(0), 5000).unref();
 };
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);

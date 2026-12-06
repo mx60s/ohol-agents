@@ -70,6 +70,12 @@ export interface LoginDeps {
   /** true = hold every login (run paused) */
   paused(): boolean;
   /**
+   * true = hold new lives' logins (births, joins), not reconnects: the turn clock is holding the world (a held turn), as
+   * during a pause, so no baby is born to a mother whose decision was made before the birth. Reconnects go on: an agent
+   * logging back in may be what the world is waiting for.
+   */
+  held?(): boolean;
+  /**
    * true = a login now would be born to a mother rather than forced to Eve
    * (see above). Ages come from the game, so this works at any time scale.
    */
@@ -141,6 +147,14 @@ export class LoginScheduler {
     this.phase = n > 0 && this.resumeSlots.size === 0 ? "burst" : "join";
   }
 
+  /**
+   * This slot logs in at once (like a resumed slot), without stagger or family room: the game server holds a body for its
+   * email that belongs to no open life of ours (Population: a rolled-back body), and the login is what ends it.
+   */
+  admitNow(agentId: string) {
+    this.resumeSlots.add(agentId);
+  }
+
   /** a slot's character was born (first life or later) */
   onBorn(agentId: string, eve: boolean) {
     if (!this.born.has(agentId) && eve) this.eves++;
@@ -158,12 +172,14 @@ export class LoginScheduler {
   }
 
   /** Resolves when this slot may log in. firstLife = the slot has never been born. */
-  async beforeLogin(agentId: string, firstLife: boolean): Promise<void> {
+  async beforeLogin(agentId: string, firstLife: boolean, reconnect = false): Promise<void> {
     if (firstLife && this.resumeSlots.delete(agentId)) {
       this.admitted.add(agentId);
       this.admissions.push({ agentId, phase: this.phase, at: this.deps.now() });
-      return this.whilePaused();
+      return this.whilePaused(true);
     }
+    // logging back in to a living character (a dropped connection): no stagger, not held by a held world
+    if (reconnect) return this.whilePaused(true);
     if (firstLife && !this.admitted.has(agentId)) {
       const turn = this.chain.then(() => this.firstLoginTurn(agentId));
       this.chain = turn.catch(() => {});
@@ -172,11 +188,14 @@ export class LoginScheduler {
     const died = this.diedAt.get(agentId);
     if (died != null) {
       this.diedAt.delete(agentId);
-      const wait = died + this.respawnDelayMs() - this.deps.now();
-      if (wait > 0) await this.sleep(wait);
+      const until = died + this.respawnDelayMs();
+      // (admitNow cuts the respawn wait short: a restored body for this slot is waiting to be ended)
+      while (!this.closed && this.deps.now() < until && !this.resumeSlots.has(agentId)) await this.sleep(Math.min(1000, until - this.deps.now()));
+      if (this.resumeSlots.delete(agentId)) return this.whilePaused(true);
       await this.waitGrace();
       await this.waitFamilyRoom();
     }
+    if (this.resumeSlots.delete(agentId)) return this.whilePaused(true);
     await this.whilePaused();
   }
 
@@ -252,8 +271,8 @@ export class LoginScheduler {
     while (!this.closed && !this.deps.familyRoom() && (this.deps.now() < until || (this.deps.motherComing?.() ?? false))) await this.sleep(ROOM_POLL_MS);
   }
 
-  private async whilePaused() {
-    while (!this.closed && this.deps.paused()) await this.sleep(PAUSE_POLL_MS);
+  private async whilePaused(reconnect = false) {
+    while (!this.closed && (this.deps.paused() || (!reconnect && (this.deps.held?.() ?? false)))) await this.sleep(PAUSE_POLL_MS);
   }
 
   private sleep(ms: number): Promise<void> {

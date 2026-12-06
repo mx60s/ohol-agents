@@ -65,7 +65,7 @@ A `TurnCoordinator` in the Population replaces each agent's independent loop tim
 - **Decide phase:** every connected, alive agent that is not still busy executing a
   previous action list (e.g. mid-walk) and is not deliberately waiting gets one model
   call. The phase ends when all replies are in, or at `TURN_DECIDE_TIMEOUT_S` (default 20).
-  The act window opens only when every agent due this turn has its decision (see Failures).
+  The act window opens only when every agent due this turn has its decision, within a bound (see Failures).
 - **Act phase:** the coordinator raises the target by `TURN_GAME_S` and the agents start
   their action lists. The phase ends when the server reports the clock is paused at the
   target. Actions that need more game time (long walks) keep going in later act
@@ -73,7 +73,8 @@ A `TurnCoordinator` in the Population replaces each agent's independent loop tim
 - `wait N` = skip N decide phases (no model call). Babies keep their idle rule, in turns:
   a baby with nothing salient decides at most every BABY_IDLE_TURNS turns.
 - The craft macro budget, decay timers and every "in N turns" text use TURN_GAME_S.
-- Logins and births happen whenever they happen; a newborn joins at the next decide phase.
+- Logins and births happen whenever they happen, except during a pause or a held turn (see Failures); a newborn joins
+  at the next decide phase.
 - No agents connected / no one alive: the coordinator keeps the clock paused (nothing
   happens in an empty world) except that the regeneration-on-extinction grace period is
   measured in wall time as today.
@@ -133,7 +134,9 @@ time-scale.patch); local check: `server/tools/turn-clock-test.sh` (use a fresh r
 `agents/src/turnclock.ts` (`TurnCoordinator`, `FileClockPort`); the agents' side in
 `agent/agent.ts` (`decideTurn` / `actTurn`), wired in `population.ts`. Settings:
 `TURN_CLOCK=1`, `TURN_GAME_S` (2.4), `TURN_DECIDE_TIMEOUT_S` (20), `BABY_IDLE_TURNS` (10),
-`MTS_CLOCK_DIR` (default `$WORLD_DIR`, else `.ohol-run`; deploy/start.sh exports it).
+`MTS_CLOCK_DIR` (default `$WORLD_DIR`, else `.ohol-run`; deploy/start.sh exports it), and the bound on a held world
+(see Failures): `TURN_STUCK_AGENTS` (2), `TURN_STUCK_SHARE` (0.1), `TURN_STUCK_HOLD_S` (120), `TURN_AWAY_HOLD_S` (300),
+`TURN_STUCK_RETRY_S` (30).
 
 - **Turn loop.** With someone in the world and the run playing: read `mtsClockNow.txt`
   (none yet: wait, one system event); if it says running, wait until it pauses; decide;
@@ -159,10 +162,12 @@ time-scale.patch); local check: `server/tools/turn-clock-test.sh` (use a fresh r
   game time, and a turn is exactly `TURN_GAME_S * k` s of it. Arrival still uses
   done_moving.
 - **Stop** (halt, SIGTERM, hot update): the loop ends and cuts an open act window short by setting the
-  target to the current game time (the server holds where it is within its ~20 ms stat). A decide phase cut short by a
+  target to the current game time (the server holds where it is within its ~20 ms stat); `stop()` then waits (at most
+  1 s) until the server reports the clock paused, and the agents save their state after that. A decide phase cut short by a
   stop drops the replies without telling the agents anything.
 - **State.** `/api/state` `run.turn = { n, phase: idle|decide|act, decided, total,
-  gameTime, target, busy, turnGameS }` (absent when off). No per-turn event (it would
+  gameTime, target, busy, turnGameS, held, acts, heldMs, heldMsBy, missedTurns, without }` (absent when off; the held-time
+  fields: see Failures, "Held time per arm"; `without`: agents the world is going on without now). No per-turn event (it would
   flood events.jsonl).
 - **Thinking turns** (`THINK_TURN=1`, `agent/thinkturn.ts`). The action `think`, run in act window W: the agent's act
   step starts one background call (the life's own model, the same system prompt, a fresh observation built without
@@ -240,54 +245,114 @@ time-scale.patch); local check: `server/tools/turn-clock-test.sh` (use a fresh r
 
 ## Failures (2026-12-06)
 
-The rule: the world advances only when every life in it can take its turn. Any failure ends in the coordinator holding
-(no act window, the clock paused), not in disconnecting agents, and on recovery every agent continues its own life.
+The rule: the world advances only when every life in it can take its turn, with one bound. A failure ends in the
+coordinator holding (no act window, the clock paused), not in disconnecting agents, and on recovery every agent continues
+its own life. What the bound distinguishes is an outage from one broken life.
 
 - **Held turns.** After a decide phase, anyone due without a decision holds the turn: a call that failed or returned
-  nothing (an error, the call deadline, an adapter not ready), a call still running at `TURN_DECIDE_TIMEOUT_S`, or an
-  agent whose character is in the world but whose connection is down (`TurnStatus.away`). Decisions that did come in are
-  kept for the next act window (nothing moved since they were made), a reply that comes back late is kept the same way,
-  and the next decide phase (after `holdMs`, 5 s) asks only those still without one. A held turn tells nobody anything:
-  "you were too slow to act this turn" is said only when an act window really ran without the agent (in practice never).
-  A failed call puts the events it consumed back, so the next observation shows them again. The old `holdWhen` rule
-  (the model failing and nobody got a reply) still holds too.
-- **Freeze mid-window.** An agent going away while a window runs, and a stop, set the target to the current game time.
+  nothing (an error, the call deadline; `adapter`: its adapter not ready, mixed arm), a call still running at
+  `TURN_DECIDE_TIMEOUT_S`, or an agent whose character is in the world but out of reach (`TurnStatus.away`: its
+  connection is down, it is logging back in, or, after a restart, it is not yet back in its body). Decisions that did
+  come in are kept for the next act window (nothing moved since they were made), a reply that comes back late is kept the
+  same way, and the next decide phase (after `holdMs`, 5 s) asks only those still without one. A held turn tells nobody
+  anything. A failed call puts the events it consumed back, so the next observation shows them again. The old
+  `holdWhen` rule (the model failing and nobody got a reply) still holds too.
+- **Shared failure: no bound.** When most of the agents due are missing (more than `TURN_STUCK_AGENTS`, 2, or
+  `TURN_STUCK_SHARE`, 10 %, of the agents due, whichever is larger), or no other agent in the world is fine, or the
+  `holdWhen` rule holds, the world holds for as long as it lasts: the model server unreachable or erroring for
+  everyone, the host or network down, the game server restarting (everyone away). A model outage enters the outage pause
+  after `LLM_OUTAGE_PAUSE_S` (alert sent) as before. The per-agent bounds below start afresh after a shared hold, and
+  any agent the world was going on without is asked again at once.
+- **A few agents failing: bounded.** When only a few are missing while the others are fine, each of them holds the world
+  for at most `TURN_STUCK_HOLD_S` (120 wall s; `TURN_AWAY_HOLD_S`, 300 s, for one away) from the first held turn it
+  caused (the bound follows its character, so login attempts that each start a new connection don't restart it). Then
+  the world goes on without it (`TurnClockOptions.onStuck`): an alert names the agent, its life and the error, and
+  outages.jsonl gets a `without` record. Every act window that then runs while it is in the world without a decision is
+  a missed turn for its life (`missed-turn`, counted toward the validity flag), and it is told at its next decision how
+  many turns it could not act. It is asked again only every `TURN_STUCK_RETRY_S` (30 s), and its call never holds a
+  decide phase (a reply that comes in time acts; a late one is dropped). A decision, or for one away being back in its
+  body, ends this (`back` record, alert). A permanent 400/422 (an observation too long), a life whose mixed-arm adapter
+  failed for good (`router.fail`: never played on another model, so it misses every turn and starves, as the monitor is
+  told) or whose genome resolved to nothing, and a slot that does not log back in all end here instead of freezing the
+  world for good.
+- **One agent's failures stay off the shared provider health.** A request the provider refuses for what it is (4xx other
+  than 401-404, 408, 429: `requestOnlyError` in agent/llm.ts) never starts a backoff or the outage clock. An agent that
+  holds a turn while the others are fine is marked solo (`onSolo`): its earlier failures are forgiven
+  (`LlmHealth.forgive`, when the failing streak was its alone) and its calls neither claim the probe slot nor report a
+  failure, so one broken life can't grow the shared backoff to 5 minutes or refuse the other agents' and the newborns'
+  calls. A decision clears it.
+- **Births and joins during a hold.** A held world holds new lives' logins (births, joins) as a pause does
+  (`LoginDeps.held`); reconnects and a restored slot's first login go on (the world may be waiting for them). A birth
+  whose login had already started still lands: the mother's decision kept through the hold is then dropped and she is
+  asked again with the birth under JUST HAPPENED (`TurnStatus.stale`, `TurnAgent.discard`).
+- **Freeze mid-window.** An agent going away while a window runs (also in the moment before its agent notices the closed
+  socket), and a stop, set the target to the current game time.
 - **Stalled server clock.** A clock that doesn't reach the target within the act timeout (4x the window + 5 s), or keeps
   reporting running, holds the turns until it reports paused; a restarted server (it boots paused below the old target)
   counts as paused after the timeout.
 - **Pauses** (provider outage, cut, replies, serving, owner): with the turn clock the coordinator just stops; connections
   stay open (the server has no idle timeout; the client sends `KA` every 15 s anyway) and logins are held. A decide phase
   that ends after a pause began opens no window; its decisions are kept.
-- **Lost connection.** The agent logs back in at once (250 ms, doubling to 5 s while the server refuses), keeps its
-  memory, and the world holds meanwhile. Steps of an action list that the drop cut off get one history line saying they
-  did not run; a step in flight says it was cut short.
+- **Lost connection.** The agent logs back in at once (250 ms, doubling to 5 s while the server refuses; measured: back
+  in its body about 750 ms after the drop at the soonest), keeps its memory, and the world holds meanwhile. The action
+  list running at the drop ends there: one history line says which step was cut short and which steps did not run, and
+  the list never continues on the new connection (every step, wait, walk and craft step checks the connection it started
+  on: `Agent.sameConn`, `Body.interruptReason`).
 - **Agents-service restart.** Each agent saves its short-term state (`research/agent-state/<run>-<agent>.json`: history,
   goal, thoughts, pending events, the steps left) after each act phase, before each action list and at a graceful stop;
   a resumed life restores it (times shifted into the new process's game-paced clock) and is told about steps that were
-  cut. `research/turn-state.json` holds the coordinator's phase, so a restart knows whether the old process died with a
-  window open.
+  cut. A graceful stop saves only once the server reports the clock paused (and 150 ms more for its last messages), so a
+  food tick between the freeze and the save is no longer read as a rollback. A body saved mid-walk is compared along that
+  walk: anywhere between its start and its destination (one tile of slack) is the same walk, not a change.
+  `research/turn-state.json` holds the coordinator's phase and the run's held-time counters, so a restart knows whether
+  the old process died with a window open and continues the counters.
+- **Restored slots.** After a restart of either process (a resumed run), each slot with an open life counts as away until
+  it logs in to that body, or the server gives it another (then the life is `not-restored`); bounded by
+  `TURN_AWAY_HOLD_S` as above.
+- **Rolled-back deaths.** A life our records saw die is never resumed (`LifeBook.reconnectOf`). If the game server came
+  back from a save taken before that death (kill -9 within its save interval), the slot ends the body at once with DIE
+  (player-saves.patch accepts DIE from a restored player at any age), outages.jsonl records `rollback-body`, the dead
+  record stays as it was, and the slot's next login waits as after that death. Bodies in the server's `playerSaves.txt`
+  for our slots' emails that are no open life make their slot log in at once to do this (at the start of a resumed run,
+  and after our characters come back from a game-server restart: `restored-orphan`), so such a body never stands in the
+  world unplayed and can't become a mother who never acts. `mtsPlayerSavesMaxWaitSeconds` is 24 h, a backstop for a body
+  nobody logs in to.
 - **Records and validity**: docs/data-format.md "outages.jsonl" and "Validity".
 
-Game seconds that can pass after each failure before the world stands still (k = TIME_SCALE):
+**Held time per arm.** The mixed arm holds its world while a newborn's adapter registers (`TRAIT_MOTHER_WAIT_S` up to
+30 s plus the mixer's registration) and while a lost registration is redone; the control arm never does. Both are
+bounded as above (an adapter not ready is a `failed`-type cause, `adapter`), and the wall time each world spends held is
+counted: `/api/state` `run.turn.heldMs` and `heldMsBy` (per cause: `adapter`, `failed`, `timeout`, `away`, `model`; a held
+turn with several causes counts for each), `missedTurns`, and `heldMs` in every positions.jsonl line (cumulative for the
+run, continued across restarts). Holding moves no game time, so lives are unaffected, but wall time per game year differs
+between the arms: **compare the arms at equal game time** (ages, game years, turns), never at equal wall time.
+
+Game seconds that can pass after each failure before the world stands still (k = TIME_SCALE), measured with the fault
+tool below (`gameSAfterFault`, 10 runs per case at 24 game s per wall s, and once at real speed):
 
 | failure | before (pilot code) | now |
 |---|---|---|
 | model unreachable or erroring, all agents | the window in progress, plus each turn whose decide phase ended while the shared provider health read ok (pilot: 1-2 windows of 2.4 s per failing stretch with every decision failed); then the outage pause, which disconnected every agent | the window in progress and at most one more whose decisions were all in before the failure: <= 4.8 s, no missed turn; the outage pause after `LLM_OUTAGE_PAUSE_S` freezes without disconnecting |
-| model failing for some agents | unbounded: the others' replies opened every window, the failing ones lost every turn | <= 4.8 s as above, then held until they have decisions |
-| model slower than the timeout | unbounded: late replies dropped, the agent told it was too slow; agents still thinking were not waited for, so windows ran without them | none without turns: turns go on at the model's pace, each with every decision |
-| agents-service graceful stop / restart | the rest of the window in progress (<= 2.4 s) with nobody acting; resumed lives lost their short-term memory | ~0.02 s / k (the target is set to the current game time); memory restored |
+| model failing for a few agents, the others fine | unbounded: the others' replies opened every window, the failing ones lost every turn | <= 4.8 s, then held for at most `TURN_STUCK_HOLD_S` (120 s) per agent; then the world goes on without each one (a missed turn per window, alerted) until it decides again |
+| model failing for most agents | as above | as "all agents": held with no bound, the outage pause |
+| model slower than the timeout | unbounded: late replies dropped, the agent told it was too slow; agents still thinking were not waited for, so windows ran without them | none without turns: turns go on at the model's pace, each with every decision (a single agent always slower than the timeout is bounded as a failing one) |
+| agents-service graceful stop / restart | the rest of the window in progress (<= 2.4 s) with nobody acting; resumed lives lost their short-term memory | ~0.02 s / k (the target is set to the current game time); memory restored; the world holds until every restored life is back in its body (bounded: `TURN_AWAY_HOLD_S`) |
 | agents-service crash (SIGKILL, OOM) | <= 2.4 s; memory lost | <= 2.4 s (the window in progress; one missed turn per life only if a window was open); memory restored from the last save |
-| game-server crash or restart | the clock stops with the process | same; the world holds until every agent is back; players come back from player-saves |
-| host suspend / network loss | <= the window in progress | same (<= 2.4 s: the server's clock catches up to the open target on waking), then held |
+| game-server crash or restart | the clock stops with the process | same; the world holds until every agent is back; players come back from player-saves; a rolled-back dead life's body is ended |
+| host suspend / network loss | <= the window in progress | <= 4.8 s (the window in progress, which the server's clock catches up to on waking, and one more whose decisions were in), then held |
 | backup or monitor dying | nothing (no dependency) | nothing: the world runs on (tested) |
-| one agent's connection dropping | the others played on: windows ran without it for the ~8 s of its reconnect | ~0.02 s / k (frozen at once), held until it is back |
+| one agent's connection dropping | the others played on: windows ran without it for the ~8 s of its reconnect | ~0.02 s / k (frozen at once), held until it is back (about 750 ms at the soonest; bounded: `TURN_AWAY_HOLD_S`) |
 
-Checked by `npx tsx agents/src/tools/fault-inject.ts` (real agents on the fake TCP server `game/fakeServer.ts` with a
-local fake model; the cases other than the provider outage run in npm test, `src/faultinject.test.ts`).
+Checked by `npx tsx agents/src/tools/fault-inject.ts [--repeat N] [--speed S] [case ...]` (real agents on the fake TCP
+server `game/fakeServer.ts` with a local fake model; each case on a fresh world; it exits 1 when a case breaks its
+guarantee, including a case that never got to run act windows; the cases other than the provider outage run in npm test,
+`src/faultinject.test.ts`).
 
 What a game-server crash loses (player-saves.patch, `mtsPlayerSaves=1`): with SIGTSTP (deploy/start.sh's stop) the save
 is exact. After `kill -9`, players roll back to the last periodic save (`mtsPlayerSavesIntervalSeconds`, 30 wall s, a few
 turns under the turn clock) while the map does not: an item picked up since is lost, one dropped since exists twice, a
-baby born since is gone. A save older than `mtsPlayerSavesMaxDowntimeSeconds` (30 min) is ignored (every life lost), and
-restored players who don't reconnect within `mtsPlayerSavesMaxWaitSeconds` (15 min, wall time) die. The agents record
-each reconnect (`reconnected` in outages.jsonl) and flag a life whose body came back changed.
+baby born since is gone, and a character that died since is back (ended at once, above). The study's settings
+(deploy/study/shared.env) restore a save however old it is (`mtsPlayerSavesMaxDowntimeSeconds` 10^9: the game clock does
+not run while the server is down, so a long stop ages and starves nobody), and a restored player nobody logs in to dies
+after `mtsPlayerSavesMaxWaitSeconds` = 24 h of wall time, counted from the server's start (stock: 30 min and 15 min). The
+agents record each reconnect (`reconnected` in outages.jsonl) and flag a life whose body came back changed.

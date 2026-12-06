@@ -33,7 +33,9 @@
 // The pole set is frozen for a run: the mixer's pole-file signature (GET /health pole_sets[set].signature) is
 // recorded at the run's first registration (RouterDeps.poleFile) and checked before every registration and
 // every 409 rebuild; a different signature is a permanent failure (no adapter from other pole files). A life
-// whose adapter fails permanently is held for good and will starve: alerted at once, listed in summary().failed.
+// whose adapter fails permanently is never played (never on another model): with the turn clock the world waits for it
+// at most TURN_STUCK_HOLD_S, then goes on without it, so it misses its turns and will starve: alerted at once, listed in
+// summary().failed.
 // No answer, a timeout or a 5xx without "transient": false (a proxy error) counts as transient.
 // DELETE /agents/<id>; GET /agents (rows carry "stale" and "load_error"); GET /health. Bearer MIXER_API_KEY.
 
@@ -115,6 +117,8 @@ export interface LifeRouteHandle {
   held(): void;
   /** a call on `model` got 404 from the pod (the pod no longer knows it, e.g. after a restart): register the life again */
   lost?(model: string): void;
+  /** why the route is not ready (a permanent failure, the last registration error), for alerts; null = nothing known */
+  problem?(): string | null;
 }
 
 /** A vLLM error that means the pod no longer knows an agent model (the dense middleware's 404 text) */
@@ -363,6 +367,12 @@ export class LifeRouter {
       },
       lost: (model: string) => {
         if (e.route?.model === model) this.reregister(e, `the pod answered 404 for its model ${model}`);
+      },
+      problem: () => {
+        if (e.route) return null;
+        if (e.failed) return `adapter failed permanently: ${e.failed}`;
+        const err = this.deps.lives.get(e.lifeId)?.adapter?.lastError;
+        return err ? `adapter not ready: ${err}` : "adapter not ready";
       },
     };
   }
@@ -627,7 +637,9 @@ export class LifeRouter {
     this.deps.lives.setAdapter(e.lifeId, { arm: "mixed", status: "failed", attempts, lastError: msg });
     this.deps.lives.flush?.();
     this.log("failed", e.lifeId, { pod, attempts, error: msg });
-    const text = `ALERT: adapter for ${e.lifeId} FAILED permanently: ${msg}; the life is held for good (never played on the base model) and will starve`;
+    // with the turn clock the world waits for the life at most TURN_STUCK_HOLD_S, then goes on without it (each act window a
+    // missed turn, recorded); never played on the base model in its place
+    const text = `ALERT: adapter for ${e.lifeId} FAILED permanently: ${msg}; the life is not played (never on the base model): it misses its turns (with the turn clock the world waits for it at most TURN_STUCK_HOLD_S, then goes on without it) and will starve`;
     console.error(`router: ${text}`);
     this.deps.event?.(text, { lifeId: e.lifeId, adapterError: true, permanent: true });
     e.resolve(null);

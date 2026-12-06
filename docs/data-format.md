@@ -63,6 +63,9 @@ Two kinds of line.
 {"t":1763495112345,"turn":1234,"gameTime":1763490000.123,"players":[[4012,-35,118,23.4,0,1],[4015,-36,118,1.2,-4012,0]]}
 ```
 
+- `heldMs` (turn clock only): the wall ms the world has spent held (no act window) in this run so far, continued
+  across restarts (per cause: `/api/state` `run.turn.heldMsBy`). The mixed arm holds while newborns' adapters register,
+  the control arm does not: compare the arms per game time (docs/turn-clock.md, "Held time per arm").
 - `turn`: turn number of this agents-service process (restarts at 1 after a
   restart; `null` without the turn clock). `gameTime`: the game server's clock
   (seconds) reached at the end of the act window (`null` without the turn clock).
@@ -80,7 +83,7 @@ Two kinds of line.
 - `states` (turn clock only): what each of our characters did in the round just played, by player id:
   `"deciding"` (made a decision this round), `"walking"`, `"waiting"` (a `wait`), `"thinking"` (in a thinking turn,
   `THINK_TURN=1`), `"acting"` (another step still running at the end of the act window), `"idle"` (none of these:
-  a baby not asked this round, a reply dropped as too slow). Tells a thinker from a stuck agent. A thinker is
+  a baby not asked this round, an agent the world is going on without). Tells a thinker from a stuck agent. A thinker is
   `"thinking"` until its reply is applied at the decide phase it returns at.
 - `returnWaitMs` (thinking turns; only when > 0): how long this turn's decide phase waited for returning thinkers' calls
   before it started (wall ms).
@@ -340,7 +343,10 @@ One line per routing event of a life (`agents/src/agent/router.ts`),
 - `failed`: a permanent refusal (400 / 422, a mixer answering the base model
   for a non-zero genome, a pod whose pinned identity differs, or a reply whose
   weights, spec or hashes are not the pinned ones; the registration is then
-  deleted again): no more attempts; the life's turns stay held.
+  deleted again): no more attempts; the life is never played on another model.
+  With the turn clock the world waits for it at most `TURN_STUCK_HOLD_S`, then
+  goes on without it: every act window is a missed turn for it (outages.jsonl
+  `without`, `missed-turn`) until it dies.
 - `re-register`: the pod lost the life's registration (a call on its model
   answered 404, or `reverify` after a pause did not find it under that model);
   `reason`, the old `model`, `reregistrations`. Its calls are held until the
@@ -413,10 +419,17 @@ Turn-clock failure records (docs/turn-clock.md "Failures"):
 
 - `{t, event: "held", since, turns, missing, gameTime}`: the coordinator has withheld every act window for
   `HOLD_RECORD_MS` (10 s) because some agents in the world had no decision; `missing` maps agent ids to why (`failed`:
-  the call failed or returned nothing, `timeout`: still running at `TURN_DECIDE_TIMEOUT_S`, `away`: its character is in
-  the world but its connection is down; `*`: the model failing and nobody got a reply). `{t, event: "unheld", since,
-  until, heldMs, turns, missing, lives, into?}` when it ends (an act window ran, or a pause began: `into: "pause"`).
-  Shorter holds are ordinary slow turns and are not written. A hold that lasts `LLM_OUTAGE_PAUSE_S` sends an alert.
+  the call failed or returned nothing, `adapter`: its adapter was not ready (mixed arm), `timeout`: still running at
+  `TURN_DECIDE_TIMEOUT_S`, `away`: its character is in the world but its connection is down or, after a restart, it is
+  not back in its body yet; `*`: the model failing and nobody got a reply). `{t, event: "unheld", since, until, heldMs,
+  turns, missing, lives, into?}` when it ends (an act window ran, or a pause began: `into: "pause"`). Shorter holds are
+  ordinary slow turns and are not written. A hold that lasts `LLM_OUTAGE_PAUSE_S` sends an alert (it says whether the
+  hold is shared, with no bound, or a few agents, each bounded).
+- `{t, event: "without", agentId, lifeId, why, since, heldMs, error}`: only a few agents were missing while the others
+  were fine, and this one held the world past its bound (`TURN_STUCK_HOLD_S`; `TURN_AWAY_HOLD_S` when `why` is `away`):
+  the world goes on without it (alert sent; `error`: what failed). Each act window from then on that runs while it is in
+  the world without a decision is a `missed-turn`. `{t, event: "back", agentId, lifeId, why, since, missed, ended}` when
+  it has a decision again, is back in its body, or (`ended: true`) its life ended meanwhile.
 - `{t, event: "connection-lost", agentId, playerId, lifeId}`: a living character's connection dropped (a dropped socket,
   a game-server restart). The world holds until it is back.
 - `{t, event: "reconnected", agentId, playerId, lifeId, sameProcess, changed, memory, stepsCut, clean, missedTurn?}`: a
@@ -428,8 +441,16 @@ Turn-clock failure records (docs/turn-clock.md "Failures"):
   `missedTurn`: the old process died with an act window open, so this life missed (part of) that turn.
 - `{t, event: "not-restored", agentId, playerId, lifeId}`: the slot got another body while its character was out of
   reach.
-- `{t, event: "missed-turn", agentId, lifeId, act}`: an act window ran without this life's decision (its reply came back
-  after the window; the hold makes this rare).
+- `{t, event: "missed-turn", agentId, lifeId, act, why, gameTime}`: an act window ran without this life's decision while
+  it was in the world (the world was going on without it: `without`; `why` as there; `act`: the act window count of this
+  process; `gameTime`: the server's game time, continuous across restarts).
+- `{t, event: "rollback-body", agentId, playerId, lifeId, ended, diedAt}`: a login was handed the body of a life our
+  records saw die (`lifeId`, died at `diedAt`): the game server came back from a save taken before the death (kill -9
+  within its save interval). The body is ended at once (DIE; `ended: false` = the server refused, an alert says so); the
+  dead record is unchanged, nothing is merged into it, and the slot's next login waits as after that death.
+- `{t, event: "restored-orphan", agentId, playerId, openLife}`: the game server's player saves hold a body for this
+  slot's email that is not its open life (`openLife`: the open life's id, or null): the slot logs in at once to end it
+  (`rollback-body`), at the start of a resumed run or after a game-server restart.
 
 `{t, event: "host-suspended", from, to, suspendedMs}`: the wall clock ran ahead of the monotonic clock by 10 s or more
 between two 5-second checks, i.e. the host was suspended (a laptop asleep) from about `from` to `to`. A pause whose
@@ -508,18 +529,22 @@ recorded. Analyses that want stricter filtering can use `failingSince`,
 ### Validity (outage flags on the life record)
 
 A life record carries `outage` and `validForStudy` (false = exclude from study analyses) and, since 2026-12-06,
-`interruptions = {pauses, pausedMs, disconnects, restored, missedTurns, lastMissedAct?, lastMissedAt?, stepsCut,
-reasons}`: what failures did to it. With the turn clock a life is flagged `outage: true` / `validForStudy: false` only
+`interruptions = {pauses, pausedMs, disconnects, restored, missedTurns, lastMissedGameS?, lastMissedAt?, stepsCut,
+reasons}`: what failures did to it (`lastMissedGameS`: the server's game time of its last missed turn; records before
+2026-12-06 have `lastMissedAct`, an act count that restarted at 0 with each agents-service process). With the turn clock a life is flagged `outage: true` / `validForStudy: false` only
 when something actually changed for it; `reasons` says what:
 
 - `missed-turns`: game time passed without its decision in `MISSED_TURNS_FLAG` (3) or more turns over its life. A
-  missed turn is an act window that ran while it was in the world and due, without its decision (a reply after the
-  window, an agents-service crash with a window open). 3 turns are 7.2 game s: a food pip lasts at least 23 game s here
+  missed turn is an act window that ran while it was in the world and due, without its decision (the world going on
+  without it after the bound: `without` in outages.jsonl; an agents-service crash with a window open). 3 turns are 7.2 game s: a food pip lasts at least 23 game s here
   (`minFoodDecrementSeconds` 5 + the new-player bonus 18), so fewer than 3 cost under a third of a pip.
-- `hunger-after-missed-turns`: it died of hunger within `HUNGER_AFTER_TURNS` (25, one game year) act windows of a missed
-  turn: the hunger may have built up while it could not act.
+- `hunger-after-missed-turns`: it died of hunger within `HUNGER_AFTER_TURNS` (25) turns of game time (25 x `TURN_GAME_S`
+  = one game year) of a missed turn: the hunger may have built up while it could not act. Counted in the server's game
+  time, so restarts of either process don't change it.
 - `restored-changed`: it came back after a lost connection or a restart with its body changed (position, food, held
-  item): a game-server rollback from a periodic save (player-saves.patch, after `kill -9`).
+  item): a game-server rollback from a periodic save (player-saves.patch, after `kill -9`). A body saved mid-walk that
+  comes back anywhere along that walk (between its start and destination, one tile of slack) is not changed; a graceful
+  stop saves the body only once the server reports the clock paused.
 - `memory-lost`: an agents-service restart resumed it without its saved short-term state.
 - `not-restored`: its connection dropped and the slot got another body instead of it.
 

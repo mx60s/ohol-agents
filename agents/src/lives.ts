@@ -531,6 +531,20 @@ export class LifeBook {
   reconnectOf(runId: string, agentId: string, playerId: number, t: number, age: number | null): LifeCore | null {
     const l = this.byRunPlayer(runId, playerId);
     if (!l || l.bornAt < this.epochStart || !sameBody(l, agentId, t, age, this.opts.gameClockLags)) return null;
+    // a life we saw die is never resumed: its body came back only because the game server rolled back to an older save
+    if (l.diedAt != null) return null;
+    return l;
+  }
+
+  /**
+   * The login landed in the body of a life that our records saw die (the same body by the same test as reconnectOf): a
+   * game server restored from a save taken before the death (kill -9 within its save interval). Returns that life, else
+   * null. The agent ends the body (agent.ts endRolledBack); the record stays as it was.
+   */
+  deadBodyOf(runId: string, agentId: string, playerId: number, t: number, age: number | null): LifeCore | null {
+    const l = this.byRunPlayer(runId, playerId);
+    // (sameBody refuses every dead life: the same test on the record as it was before the death)
+    if (!l || l.diedAt == null || l.bornAt < this.epochStart || !sameBody({ ...l, diedAt: null }, agentId, t, age, this.opts.gameClockLags)) return null;
     return l;
   }
 
@@ -618,6 +632,8 @@ export class LifeBook {
     // the old record corrupted it (activity, lineage and children piled onto a dead Eve).
     let existing = this.byRunPlayer(runId, playerId);
     if (existing && (existing.bornAt < this.epochStart || !sameBody(existing, agentId, ev.t, age, this.opts.gameClockLags))) existing = null;
+    // a dead life is never resumed or merged into (a rolled-back body is ended by the agent, not played as that life)
+    if (existing && existing.diedAt != null) existing = null;
     let lifeId = existing?.lifeId ?? lifeIdOf(runId, playerId);
     for (let n = 2; !existing && this.lives.has(lifeId); n++) lifeId = `${runId}.${n}:${playerId}`;
 

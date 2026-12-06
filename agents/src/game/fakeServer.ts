@@ -7,8 +7,10 @@
 // Food drops one pip every FOOD_S game seconds; a player at 0 dies of hunger. Players outlive their connections (a
 // reconnect with the same email gets the same body back, as the stock server does). Faults: drop() closes one
 // player's socket; crash() stops the process (sockets closed, players gone from memory); restart() brings it back from
-// a save, like player-saves.patch (save() = a periodic or exit save); stall() makes the clock report running without
-// ever reaching the target; jump() moves its wall clock on (a host suspend).
+// a save, like player-saves.patch (save() = a periodic or exit save; DIE ends a restored player at any age; restored
+// players never reconnected die after maxWaitMs); stall() makes the clock report running without ever reaching the
+// target; jump() moves its wall clock on (a host suspend); refuseLogins() turns one email's logins away for a while
+// (a slot that is slow to log back in); kill() starves one player at once.
 
 import net from "node:net";
 import { deflateSync } from "node:zlib";
@@ -40,6 +42,8 @@ export interface FakeServerOptions {
   /** game s per food pip */
   foodS?: number;
   food?: number;
+  /** restored players who don't reconnect within this many wall ms die (mtsPlayerSavesMaxWaitSeconds; 0 = never) */
+  maxWaitMs?: number;
 }
 
 /** a saved world: what player-saves.patch keeps (players, game time) */
@@ -70,6 +74,12 @@ export class FakeOholServer implements ClockPort {
   private stalled = false;
   private up = false;
   private timer: NodeJS.Timeout | null = null;
+  /** ids restored from a save in this process (DIE ends them), and those still waiting for their email */
+  private restored = new Set<number>();
+  private awaiting = new Set<number>();
+  private restoredAt = 0;
+  /** email -> wall ms until which its logins are turned away */
+  private refused = new Map<string, number>();
 
   constructor(private o: FakeServerOptions = {}) {
     this.gameTime = o.gameTime ?? 1000;
@@ -119,6 +129,9 @@ export class FakeOholServer implements ClockPort {
   async restart(save: FakeSave) {
     const shift = this.gameTime - save.gameTime;
     this.players = new Map(save.players.map((p) => [p.id, { ...p, nextFoodAt: p.nextFoodAt + shift, bornGame: p.bornGame + shift }]));
+    this.restored = new Set(save.players.map((p) => p.id));
+    this.awaiting = new Set(this.restored);
+    this.restoredAt = Date.now();
     this.nextId = Math.max(this.nextId, save.nextId);
     this.target = null;
     this.stalled = false;
@@ -135,6 +148,20 @@ export class FakeOholServer implements ClockPort {
       }
     }
     return false;
+  }
+
+  /** turn this email's logins away (the socket closes at once) for `ms` wall ms */
+  refuseLogins(email: string, ms: number) {
+    this.refused.set(email, Date.now() + ms);
+  }
+
+  /** this player starves now (a death, e.g. before a kill -9 rolls it back) */
+  kill(id: number) {
+    const p = this.players.get(id);
+    if (!p || !p.alive) return;
+    this.advance();
+    p.food = 0;
+    this.die(p, "reason_hunger");
   }
 
   /** the clock reports running but never reaches the target (true), or works again (false) */
@@ -177,6 +204,14 @@ export class FakeOholServer implements ClockPort {
     }
     this.at = now;
     if (!this.up) return;
+    // restored players never reconnected die after maxWaitMs (wall), as mtsPlayerSavesMaxWaitSeconds
+    if (this.o.maxWaitMs && this.awaiting.size && Date.now() - this.restoredAt > this.o.maxWaitMs) {
+      for (const id of this.awaiting) {
+        const p = this.players.get(id);
+        if (p?.alive) this.die(p, "reason_disconnected");
+      }
+      this.awaiting.clear();
+    }
     for (const p of this.players.values()) {
       if (!p.alive) continue;
       let changed = false;
@@ -245,6 +280,10 @@ export class FakeOholServer implements ClockPort {
         if (!me) {
           const [cmd, , email] = msg.split(/\s+/);
           if (cmd !== "LOGIN" && cmd !== "RLOGIN") continue;
+          if ((this.refused.get(email) ?? 0) > Date.now()) {
+            sock.destroy();
+            return;
+          }
           me = this.login(email, sock);
           continue;
         }
@@ -264,6 +303,7 @@ export class FakeOholServer implements ClockPort {
     }
     this.socks.get(p.id)?.destroy();
     this.socks.set(p.id, sock);
+    this.awaiting.delete(p.id);
     sock.write("ACCEPTED\n#");
     sock.write(this.mc(p.x, p.y));
     const others = [...this.players.values()].filter((x) => x.alive && x !== p);
@@ -290,6 +330,17 @@ export class FakeOholServer implements ClockPort {
       return this.broadcast(`PU\n${this.puLine(p)}\n#`);
     }
     if (verb === "SAY") return this.broadcast(`PS\n${p.id}/0 ${a.slice(2).join(" ")}\n#`);
+    // DIE: a restored player may end itself at any age (player-saves.patch); others: a baby's SIDS only (none here)
+    if (verb === "DIE") {
+      if (this.restored.delete(p.id)) this.die(p, "reason_disconnected");
+      return;
+    }
     this.sendTo(p.id, `PU\n${this.puLine(p)}\n#`);
   }
+}
+
+/** playerSaves.txt as player-saves.patch writes it (only what the agents read: "P <email> <id> ..." lines) */
+export function playerSavesText(save: FakeSave): string {
+  const esc = (e: string) => e.replace(/[\x00-\x20%\x7f-\xff]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`);
+  return [`MTSPLAYERSAVE 1 ${Date.now() / 1000} ${save.gameTime} ${save.nextId} ${save.players.length}`, ...save.players.map((p) => `P ${esc(p.email)} ${p.id} 19 -`), "END", ""].join("\n");
 }

@@ -36,9 +36,13 @@ import { mixedServedCheck } from "./agent/mixed-identity.ts";
 import { runAlert } from "./runalert.ts";
 import { ThinkGate } from "./agent/thinkturn.ts";
 import { readBackupStatus } from "./backup/backup.ts";
-import { addReason, checkMissedTurns, HOLD_RECORD_MS, HUNGER_AFTER_TURNS } from "./lives.ts";
-import type { HoldInfo } from "./turnclock.ts";
+import { readPlayerSaves } from "./playersaves.ts";
+import { addReason, checkMissedTurns, HOLD_RECORD_MS, HUNGER_AFTER_TURNS, MISSED_TURNS_FLAG } from "./lives.ts";
+import type { HoldInfo, StuckInfo } from "./turnclock.ts";
 import type { ResumeInfo } from "./agent/agent.ts";
+
+/** after the clock reports paused at a stop: the server's last messages (a food tick, a walk's end) land before the save */
+const STOP_SETTLE_MS = 150;
 
 /** positions.jsonl without the turn clock: one snapshot this often */
 export const POSITIONS_INTERVAL_MS = 10_000;
@@ -259,6 +263,8 @@ export class Population implements SpeechSink {
   private hold: { since: number; turns: number; missing: Record<string, string>; recorded: boolean; alerted: boolean } | null = null;
   /** a restart found the last act window open when the old process died (turn-state.json): resumed lives missed it */
   private crashedInWindow = false;
+  /** the last look for restored bodies that belong to no open life (admitRestoredOrphans) */
+  private orphansCheckedAt = 0;
   /** "agentId|playerId" already counted as births (a reconnect after a pause re-announces the same body) */
   private bornPlayers = new Set<string>();
   readonly logins: LoginScheduler;
@@ -327,7 +333,9 @@ export class Population implements SpeechSink {
     this.logins = new LoginScheduler(
       cfg,
       {
-        paused: () => this.outage != null || this.ownerPause != null || (extras.holdLogins?.() ?? false), familyRoom: () => this.familyRoom(), motherComing: () => this.motherComing(),
+        paused: () => this.outage != null || this.ownerPause != null || (extras.holdLogins?.() ?? false),
+        // a held world holds births and joins too (reconnects go on); a minority hold is bounded (TURN_STUCK_HOLD_S)
+        held: () => this.hold != null, familyRoom: () => this.familyRoom(), motherComing: () => this.motherComing(),
         foundersGraceOver: () => this.foundersGraceOver(), ...extras.loginDeps,
       },
       extras.resume?.slots ?? [],
@@ -402,7 +410,20 @@ export class Population implements SpeechSink {
         // (starving reflexes alone don't count as playing)
         holdWhen: holdRule(() => this.llm.health.status().ok),
         onHold: (info) => this.noteHold(info),
-        onMissed: (a) => this.noteMissed((a as Agent).id),
+        onMissed: (a, _n, why) => this.noteMissed((a as Agent).id, why),
+        stuckAgents: c.turnStuckAgents,
+        stuckShare: c.turnStuckShare,
+        stuckHoldMs: c.turnStuckHoldMs,
+        awayHoldMs: c.turnAwayHoldMs,
+        stuckRetryMs: c.turnStuckRetryMs,
+        onStuck: (info) => this.noteStuck(info),
+        onBack: (info) => this.noteBack(info),
+        onSolo: (a, on) => {
+          // one of a few failing agents: its calls stay off the shared health, and its failures so far are forgiven (a
+          // backoff it started would refuse every other agent's and every newborn's calls)
+          (a as Agent).soloCalls = on;
+          if (on) this.llm.health.forgive(a.id);
+        },
         onPhase: (phase) => this.writeTurnState(phase),
         onActEnd: (n, gameTime) => {
           this.endHold();
@@ -414,6 +435,8 @@ export class Population implements SpeechSink {
         },
         ...this.extras.turnOptions,
       });
+      // the run's held-time counters continue across restarts (research/turn-state.json)
+      if (this.extras.resume) this.turns.seedCounters(readTurnState(c.logDir)?.counters);
     }
     // every slot starts now; the login scheduler decides when each one actually logs in
     this.graves.flowerOf = (pid: number) => this.extras.lives?.flowerLabel(pid) ?? null;
@@ -422,15 +445,19 @@ export class Population implements SpeechSink {
     const hooks = {
       ...think,
       cryHeld: () => void this.cryHeld++,
-      beforeLogin: (a: Agent) => this.logins.beforeLogin(a.id, a.lifeIndex === 0),
+      beforeLogin: (a: Agent) => this.logins.beforeLogin(a.id, a.lifeIndex === 0, a.reconnecting),
       flowerOf: (pid: number) => this.extras.lives?.flowerLabel(pid) ?? null,
       graves: this.graves,
       reconnect: (a: Agent, playerId: number, age: number) => {
         const lives = this.extras.lives;
         if (!lives) return undefined;
         const l = lives.book.reconnectOf(this.cfg.runId, a.id, playerId, Date.now(), age);
-        return l ? { lifeIndex: l.lifeIndex } : null;
+        if (l) return { lifeIndex: l.lifeIndex };
+        // the body of a life we saw die (a rollback): ended by the agent, the slot then goes on as after that death
+        const dead = lives.book.deadBodyOf(this.cfg.runId, a.id, playerId, Date.now(), age);
+        return dead ? { ended: dead.lifeId } : null;
       },
+      rollbackBody: (a: Agent, info: { playerId: number; lifeId: string; ended: boolean }) => this.noteRollbackBody(a, info),
       lastLifeIndex: (a: Agent) => this.extras.lives?.book.lastLifeIndex(this.cfg.runId, a.id) ?? 0,
       connectionLost: (a: Agent, playerId: number) => this.noteConnectionLost(a, playerId),
       resumed: (a: Agent, info: ResumeInfo) => this.noteResumed(a, info),
@@ -477,13 +504,46 @@ export class Population implements SpeechSink {
       this.reconcileTimer = setInterval(() => void this.router!.reconcile().catch((e) => console.error("router reconcile", e)), 60_000);
       this.reconcileTimer.unref();
     }
+    // a resumed run: bodies the game server restored (player saves) for our slots' emails that are not the slot's open life
+    // (a life our records saw die, rolled back by a kill -9 within the save interval): those slots log in at once, which
+    // ends the body (agent.ts endRolledBack) instead of leaving it in the world unplayed, where it could become a mother
+    if (this.extras.resume && c.turnClock) this.admitRestoredOrphans();
     for (let i = 0; i < c.agentCount && !this.halted; i++) {
       const a = new Agent(agentIdOf(i), c, this.gd, this.llm, this.log, this, hooks);
       this.agents.push(a);
+      // a resumed run: the slot's open life counts as away (the world holds for it) until it is back in its body or the
+      // server gives it another one (bounded: TURN_AWAY_HOLD_S)
+      if (this.turns && this.extras.resume?.slots.includes(a.id)) {
+        const pid = this.extras.lives?.book.current(c.runId, a.id)?.playerId;
+        if (pid != null) a.expectBody(pid);
+      }
       void a.run();
     }
     this.turns?.start();
     if (!this.turns) this.positionsTimer = setInterval(() => this.logPositions(null, null), POSITIONS_INTERVAL_MS);
+  }
+
+  /**
+   * Slots whose email has a body in the game server's player saves that is not their open life (a life our records saw
+   * die, rolled back by a kill -9 within the save interval) log in at once, which ends that body (agent.ts endRolledBack).
+   * At the start of a resumed run, and after our characters come back from a game-server restart (at most every 10 s).
+   */
+  private admitRestoredOrphans() {
+    this.orphansCheckedAt = Date.now();
+    const saved = readPlayerSaves(this.cfg.clockDir);
+    if (!saved.length) return;
+    for (let i = 0; i < this.cfg.agentCount; i++) {
+      const id = agentIdOf(i);
+      const body = saved.find((p) => p.email === `${this.cfg.runId}-${id}@mts.local`);
+      if (!body) continue;
+      const cur = this.extras.lives?.book.current(this.cfg.runId, id) ?? null;
+      const open = cur && cur.diedAt == null && cur.lostAt == null ? cur : null;
+      if (open?.playerId === body.playerId) continue;
+      const a = this.agents.find((x) => x.id === id);
+      if (a && a.status !== "dead" && a.status !== "waiting" && a.world?.selfId === body.playerId) continue;
+      this.logins.admitNow(id);
+      this.log.write("outages.jsonl", { t: Date.now(), event: "restored-orphan", agentId: id, playerId: body.playerId, openLife: open?.lifeId ?? null });
+    }
   }
 
   /** started, not halted, not paused (LLM outage, daily cap or owner pause): our characters are being played */
@@ -496,10 +556,15 @@ export class Population implements SpeechSink {
     return this.agents.filter((a) => a.status === "alive" || a.status === "connecting").length;
   }
 
-  stop() {
-    // the turn clock freezes an open act window where it is, and nothing new is written
-    void this.turns?.stop();
-    if (this.turns) this.writeTurnState("stopped");
+  /**
+   * Stop (SIGTERM, hot update). The turn clock freezes an open act window where it is and nothing new is written; each
+   * agent saves its state only once the server reports the clock paused (and its last messages have landed), so the
+   * body it saves is the body as the world froze it.
+   */
+  async stop(): Promise<void> {
+    const turns = this.turns;
+    const frozen = turns?.stop();
+    if (turns) this.writeTurnState("stopped");
     if (this.reconcileTimer) clearInterval(this.reconcileTimer);
     if (this.genomeTimer) clearInterval(this.genomeTimer);
     this.genomeTimer = null;
@@ -508,6 +573,10 @@ export class Population implements SpeechSink {
     if (this.positionsTimer) clearInterval(this.positionsTimer);
     this.positionsTimer = null;
     this.logins.close();
+    if (frozen) {
+      await frozen;
+      await new Promise((r) => setTimeout(r, STOP_SETTLE_MS));
+    }
     for (const a of this.agents) a.stop();
   }
 
@@ -918,7 +987,14 @@ export class Population implements SpeechSink {
       h.alerted = true;
       const who = Object.entries(h.missing).map(([id, why]) => `${id} (${why})`).join(", ");
       this.log.emitEvent("system", { text: `the world has been held for ${Math.round((now - h.since) / 1000)} s: no act window until every agent has a decision; missing: ${who}`, data: { held: h.missing } });
-      this.cutAlert(`world held for ${Math.round((now - h.since) / 1000)} s`, `The turn clock has withheld every act window since ${new Date(h.since).toISOString()} (${h.turns} turns): these agents have no decision: ${who}. The world is frozen, so no life is harmed; it runs again when they all have one.`, { since: h.since, turns: h.turns, missing: h.missing });
+      const few = info.shared === false;
+      this.cutAlert(`world held for ${Math.round((now - h.since) / 1000)} s`,
+        `The turn clock has withheld every act window since ${new Date(h.since).toISOString()} (${h.turns} turns): these agents have no decision: ${who}. ` +
+        `While it holds, the world is frozen: no game time passes and no life misses a turn. ` +
+        (few
+          ? `Only a few agents are missing while the others are fine, so this is bounded: the world goes on without each of them after TURN_STUCK_HOLD_S (${Math.round(this.cfg.turnStuckHoldMs / 1000)} s; TURN_AWAY_HOLD_S ${Math.round(this.cfg.turnAwayHoldMs / 1000)} s for one out of reach) from the first turn it held, and from then on every act window is a missed turn for its life (another alert names each one).`
+          : `It looks like a shared failure (most of the agents due are missing), so it holds for as long as it lasts; a model outage pauses the run after LLM_OUTAGE_PAUSE_S.`),
+        { since: h.since, turns: h.turns, missing: h.missing, shared: !few });
     }
   }
 
@@ -931,28 +1007,76 @@ export class Population implements SpeechSink {
     this.log.write("outages.jsonl", { t: now, event: "unheld", since: h.since, until: now, heldMs: now - h.since, turns: h.turns, missing: h.missing, lives, ...(this.outage || this.ownerPause ? { into: "pause" } : {}) });
   }
 
-  /** a turn ran without this agent's decision (TurnClockOptions.onMissed): a missed turn for its life */
-  noteMissed(agentId: string) {
-    const id = this.lifeIdOf(agentId);
+  /** the server's game time (s; continuous across restarts), or null without the turn clock or a report */
+  private gameNow(): number | null {
+    const g = this.turns?.gameTimeNow?.();
+    return g != null && Number.isFinite(g) && g > 0 ? g : null;
+  }
+
+  /** an act window ran without this agent's decision (TurnClockOptions.onMissed: the world went on without it): a missed turn for its life */
+  noteMissed(agentId: string, why: string = "failed") {
+    const a = this.agents.find((x) => x.id === agentId);
+    const st = a && typeof a.turnStatus === "function" ? a.turnStatus() : null;
+    const id = this.lifeIdOf(agentId, st?.char ?? null);
     if (!id) return;
     const acts = this.turns?.acts ?? 0;
+    const g = this.gameNow();
     this.extras.lives?.interrupt(id, (i) => {
       i.missedTurns++;
-      i.lastMissedAct = acts;
+      if (g != null) i.lastMissedGameS = g;
       i.lastMissedAt = Date.now();
       checkMissedTurns(i);
     });
-    this.log.write("outages.jsonl", { t: Date.now(), event: "missed-turn", agentId, lifeId: id, act: acts });
+    this.log.write("outages.jsonl", { t: Date.now(), event: "missed-turn", agentId, lifeId: id, act: acts, why, ...(g != null ? { gameTime: g } : {}) });
   }
 
-  /** a hunger death within HUNGER_AFTER_TURNS act windows of a missed turn: the hunger may have built up while it couldn't act */
+  /**
+   * A hunger death within HUNGER_AFTER_TURNS turns of game time (HUNGER_AFTER_TURNS x TURN_GAME_S game seconds) of a
+   * missed turn: the hunger may have built up while it couldn't act. Game time, not act counts: it continues across
+   * restarts of either process.
+   */
   private checkHungerAfterMissed(agentId: string, playerId: number, reason: string) {
     if (!/hunger/.test(reason) || !Number.isFinite(playerId)) return;
     const id = this.lifeIdOf(agentId, playerId);
     const rec = id ? this.extras.lives?.get(id) : null;
-    const last = rec?.interruptions?.lastMissedAct;
-    if (!id || last == null || (this.turns?.acts ?? 0) - last > HUNGER_AFTER_TURNS) return;
+    const last = rec?.interruptions?.lastMissedGameS;
+    const g = this.gameNow();
+    if (!id || last == null || g == null || g - last > HUNGER_AFTER_TURNS * this.cfg.turnGameS + 1e-6) return;
     this.extras.lives?.interrupt(id, (i) => addReason(i, "hunger-after-missed-turns"));
+  }
+
+  /**
+   * The world goes on without this agent (TurnClockOptions.onStuck): it held the world past the bound while the others
+   * were fine. outages.jsonl "without", a system event, and an alert naming the agent, its life and the error.
+   */
+  private noteStuck(info: StuckInfo, now = Date.now()) {
+    const a = info.agent as Agent;
+    const st = typeof a.turnStatus === "function" ? a.turnStatus() : null;
+    const lifeId = this.lifeIdOf(a.id, st?.char ?? null);
+    const problem = info.why === "away" ? "its character is in the world but it is not connected to it" : a.lastProblem?.() ?? info.why;
+    const bound = info.why === "away" ? this.cfg.turnAwayHoldMs : this.cfg.turnStuckHoldMs;
+    this.log.write("outages.jsonl", { t: now, event: "without", agentId: a.id, lifeId, why: info.why, since: info.since, heldMs: info.heldMs, error: problem });
+    const text = `the world goes on without ${a.id} (${lifeId ?? "no life"}): it held the world for ${Math.round(info.heldMs / 1000)} s (${info.why}: ${problem}); each act window from now on is a missed turn for that life until it has a decision again`;
+    this.log.emitEvent("system", { agentId: a.id, text, data: { without: info.why, lifeId, error: problem } });
+    console.error(text);
+    this.cutAlert(`the world goes on without ${a.id}`,
+      `${a.id} (life ${lifeId ?? "unknown"}) had no decision for ${Math.round(info.heldMs / 1000)} s while the other agents were fine (${info.why}: ${problem}). ` +
+      `The world waited for it that long (the bound: ${Math.round(bound / 1000)} s) and now goes on without it: every act window it misses is recorded as a missed turn for that life, and ${MISSED_TURNS_FLAG} or more flag the life invalid for the study (validForStudy false). ` +
+      `It is asked again every ${Math.round(this.cfg.turnStuckRetryMs / 1000)} s${info.why === "away" ? " (it keeps logging back in)" : ""}; another note says when it is back.`,
+      { agentId: a.id, lifeId, why: info.why, error: problem, heldMs: info.heldMs });
+  }
+
+  /** the agent the world went on without is back (a decision, its body again) or its life ended (TurnClockOptions.onBack) */
+  private noteBack(info: StuckInfo, now = Date.now()) {
+    const a = info.agent as Agent;
+    const st = typeof a.turnStatus === "function" ? a.turnStatus() : null;
+    const lifeId = this.lifeIdOf(a.id, st?.char ?? null);
+    this.log.write("outages.jsonl", { t: now, event: "back", agentId: a.id, lifeId, why: info.why, since: info.since, missed: info.missed ?? 0, ended: info.ended ?? false });
+    const text = info.ended
+      ? `${a.id}: the life the world went on without ended (${info.missed ?? 0} missed turn(s))`
+      : `${a.id} is back: the world waits for it again (${info.missed ?? 0} missed turn(s) meanwhile)`;
+    this.log.emitEvent("system", { agentId: a.id, text, data: { back: info.why, missed: info.missed ?? 0, ended: info.ended ?? false } });
+    this.cutAlert(info.ended ? `${a.id}: the life the world went on without ended` : `${a.id} is back`, `${text}. It was without a decision since ${new Date(info.since).toISOString()} (${info.why}).`, { agentId: a.id, lifeId, missed: info.missed ?? 0 });
   }
 
   /** a living character's connection dropped (agent.ts); with the turn clock the world holds until it is back */
@@ -964,10 +1088,13 @@ export class Population implements SpeechSink {
 
   /** a login gave an open life back (agent.ts): record what came back; a changed body or lost memory flags it */
   private noteResumed(a: Agent, info: ResumeInfo) {
+    // our characters are coming back after a dropped connection (e.g. a game-server restart): a body the server restored
+    // for a slot whose life had died is ended now, not when that slot's respawn delay is over
+    if (info.sameProcess && this.cfg.turnClock && Date.now() - this.orphansCheckedAt > 10_000) setTimeout(() => this.admitRestoredOrphans(), 500).unref();
     const id = this.lifeIdOf(a.id, info.playerId);
     const missed = !info.sameProcess && !info.clean && this.crashedInWindow;
     if (id) {
-      const acts = this.turns?.acts ?? 0;
+      const g = this.gameNow();
       this.extras.lives?.interrupt(id, (i) => {
         // an agents-service restart is a lost connection too (the old process's sockets closed with it)
         if (!info.sameProcess) i.disconnects++;
@@ -977,13 +1104,28 @@ export class Population implements SpeechSink {
         if (info.memory === "lost") addReason(i, "memory-lost");
         if (missed) {
           i.missedTurns++;
-          i.lastMissedAct = acts;
+          if (g != null) i.lastMissedGameS = g;
           i.lastMissedAt = Date.now();
           checkMissedTurns(i);
         }
       });
     }
     this.log.write("outages.jsonl", { t: Date.now(), event: "reconnected", agentId: a.id, playerId: info.playerId, lifeId: id, sameProcess: info.sameProcess, changed: info.changed, memory: info.memory, stepsCut: info.stepsCut, clean: info.clean, ...(missed ? { missedTurn: true } : {}) });
+  }
+
+  /**
+   * A rolled-back body of a life that had died was ended (agent.ts endRolledBack): a rollback artefact, recorded in
+   * outages.jsonl; the dead life's record is unchanged, and the slot's next login waits as after that death.
+   */
+  private noteRollbackBody(a: Agent, info: { playerId: number; lifeId: string; ended: boolean }) {
+    const rec = this.extras.lives?.get(info.lifeId);
+    this.log.write("outages.jsonl", { t: Date.now(), event: "rollback-body", agentId: a.id, playerId: info.playerId, lifeId: info.lifeId, ended: info.ended, diedAt: rec?.diedAt ?? null });
+    this.logins.onDied(a.id, rec?.diedAt ?? Date.now());
+    if (!info.ended) {
+      this.cutAlert(`a rolled-back body could not be ended (${a.id})`,
+        `The game server gave ${a.id} back the body of ${info.lifeId}, a life that had already died (a restore from a save taken before the death), and did not accept DIE for it: the game server was probably built without the current player-saves.patch. The body stays in the world unplayed (logged in to once, mtsPlayerSavesMaxWaitSeconds no longer ends it), and the slot is handed it again at each login after its respawn delay, until it starves; rebuild the server with the current patches.`,
+        { agentId: a.id, lifeId: info.lifeId, playerId: info.playerId });
+    }
   }
 
   /** the slot got another body while its character was out of reach: that life was not restored */
@@ -995,7 +1137,8 @@ export class Population implements SpeechSink {
 
   /** the coordinator's phase, on disk (research/turn-state.json): a restart can tell whether the old process died mid-window */
   private writeTurnState(phase: string) {
-    writeTurnState(this.cfg.logDir, { phase, n: this.turns?.n ?? 0, t: Date.now() });
+    const t = this.turns;
+    writeTurnState(this.cfg.logDir, { phase, n: t?.n ?? 0, t: Date.now(), ...(t ? { counters: { heldMs: t.heldMs, heldMsBy: t.heldMsBy, missedTurns: t.missedTurns } } : {}) });
   }
 
   /** Pause (write the flag file) or resume (remove it); applied at once. Returns the new state. */
@@ -1556,7 +1699,9 @@ export class Population implements SpeechSink {
         : null;
       // returning thinkers' calls waited for before this turn's decide phase (wall ms; thinking turns)
       const returnWaitMs = this.turns?.returnWaitMs ?? 0;
-      this.log.write("positions.jsonl", { t: Date.now(), turn, gameTime, players, ...(states ? { states } : {}), ...(returnWaitMs > 0 ? { returnWaitMs } : {}) });
+      // the run's wall time held so far (the world waiting with no act window), so the analysis can compare arms per game time
+      const held = this.turns ? { heldMs: Math.round(this.turns.heldMs) } : {};
+      this.log.write("positions.jsonl", { t: Date.now(), turn, gameTime, players, ...(states ? { states } : {}), ...(returnWaitMs > 0 ? { returnWaitMs } : {}), ...held });
     } catch (e) {
       console.error("positions log failed", e);
     }
@@ -1695,7 +1840,14 @@ export function turnStatePath(logDir: string): string {
   return path.join(logDir, "research", "turn-state.json");
 }
 
-export function writeTurnState(logDir: string, st: { phase: string; n: number; t: number }) {
+/** the run's held-time counters (TurnCoordinator.seedCounters): wall ms held in all and per cause, missed turns */
+export interface TurnCounters {
+  heldMs?: number;
+  heldMsBy?: Record<string, number>;
+  missedTurns?: number;
+}
+
+export function writeTurnState(logDir: string, st: { phase: string; n: number; t: number; counters?: TurnCounters }) {
   if (!logDir) return;
   try {
     const f = turnStatePath(logDir);
@@ -1707,7 +1859,7 @@ export function writeTurnState(logDir: string, st: { phase: string; n: number; t
   }
 }
 
-export function readTurnState(logDir: string): { phase: string; n: number; t: number } | null {
+export function readTurnState(logDir: string): { phase: string; n: number; t: number; counters?: TurnCounters } | null {
   try {
     return JSON.parse(readFileSync(turnStatePath(logDir), "utf8"));
   } catch {

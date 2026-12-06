@@ -9,7 +9,7 @@ import type { GameData } from "../game/gameData.ts";
 import { PEOPLE_RADIUS, type Config } from "../config.ts";
 import type { EventLog } from "../events.ts";
 import type { AgentView } from "../api-types.ts";
-import { Llm, LlmDeadlineError, llmLogFields, type ChatMessage, type ChatOptions, type LlmResult } from "./llm.ts";
+import { describeLlmError, Llm, LlmDeadlineError, llmLogFields, type ChatMessage, type ChatOptions, type LlmResult } from "./llm.ts";
 import { ThinkCooldown, thinkCooldownPath, readThinkReply, thoughtExcerpt, THINK_PARTIAL_MIN_TOKENS, THINK_POINTER_CHARS, type ThinkGate, type ThinkOutcome } from "./thinkturn.ts";
 import { isLostModelError, type LifeRoute, type LifeRouteHandle } from "./router.ts";
 import { YearMemory, summaryMaxTokens, yearLinesPath, YEAR_LINE_REPLY_TOKENS, type YearLine } from "./memory.ts";
@@ -93,7 +93,13 @@ export interface AgentHooks {
    * Returns that life's lifeIndex, null = a new character, undefined = unknown
    * (then only a same-process reconnect to the same player id counts).
    */
-  reconnect?(agent: Agent, playerId: number, age: number): { lifeIndex: number | null } | null | undefined;
+  /**
+   * A login landed in `playerId`: the slot's still-open life again ({lifeIndex}), a new life (null), or a body whose life
+   * our records saw die ({ended: lifeId}: a game server rolled back to a save from before the death; the body is ended)
+   */
+  reconnect?(agent: Agent, playerId: number, age: number): { lifeIndex: number | null } | { ended: string } | null | undefined;
+  /** a rolled-back body of a dead life was ended (or could not be): docs/data-format.md outages.jsonl "rollback-body" */
+  rollbackBody?(agent: Agent, info: { playerId: number; lifeId: string; ended: boolean }): void;
   /** the highest lifeIndex this slot already had in the run (LifeStore), so a new process doesn't restart at 1 */
   lastLifeIndex?(agent: Agent): number;
   /** family surnames any of our lives ever carried, most recent first (LifeStore; naming rule 1, see naming.ts) */
@@ -155,14 +161,24 @@ export interface ResumeInfo {
   clean: boolean;
 }
 
-/** an agent's body as last seen, for comparing after a reconnect */
-type BodyMark = { x: number; y: number; food: number; held: number };
+/**
+ * An agent's body as last seen, for comparing after a reconnect. `walk`: a walk was in flight (its start and destination;
+ * x,y is then the destination, as the client tracks its own walk).
+ */
+type BodyMark = { x: number; y: number; food: number; held: number; walk?: { from: [number, number]; to: [number, number] } | null };
 
-/** what differs between two body marks */
+/**
+ * What differs between two body marks. A walk in flight when the first mark was taken: a position anywhere along it
+ * (within the box from its start to its destination, one tile of slack for a path's bends) is the same walk, not a
+ * change (the server froze or saved it part way, or let it finish).
+ */
 export function bodyChanges(a: BodyMark | null, b: BodyMark | null): string[] {
   if (!a || !b) return [];
   const out: string[] = [];
-  if (a.x !== b.x || a.y !== b.y) out.push("position");
+  const onWalk = (w: NonNullable<BodyMark["walk"]>) =>
+    b.x >= Math.min(w.from[0], w.to[0]) - 1 && b.x <= Math.max(w.from[0], w.to[0]) + 1 &&
+    b.y >= Math.min(w.from[1], w.to[1]) - 1 && b.y <= Math.max(w.from[1], w.to[1]) + 1;
+  if ((a.x !== b.x || a.y !== b.y) && !(a.walk && onWalk(a.walk))) out.push("position");
   if (a.food !== b.food) out.push("food");
   if (a.held !== b.held) out.push("held");
   return out;
@@ -206,8 +222,8 @@ export type TurnPlan = { kind: "reflex" } | Decision;
 
 /** What the model said, parsed (or why it couldn't be). */
 type Decision =
-  | { kind: "reply"; reply: Record<string, any>; obsBuiltAt: number; obsWorldT?: number }
-  | { kind: "unparseable"; reason: string; cut: boolean };
+  | { kind: "reply"; reply: Record<string, any>; obsBuiltAt: number; obsWorldT?: number; consumed?: Salient[] }
+  | { kind: "unparseable"; reason: string; cut: boolean; consumed?: Salient[] };
 
 /** Per-process memory of models that ignore the reasoning cap (see cappedDecision). */
 export interface CapState {
@@ -373,6 +389,19 @@ export class Agent implements TurnAgent<TurnPlan> {
   readonly kept: KeptMemory;
   private wake: (() => void) | null = null;
   private lastReflexAt = 0;
+  /** turn clock: why the last decideTurn() returned null, and the problem's text (TurnAgent.whyNone / lastProblem) */
+  private noneWhy: "failed" | "adapter" = "failed";
+  private problem: string | null = null;
+  /** act windows the world went on without us since our last decision (TurnAgent.missedTurn): told at the next one */
+  private missedSince = 0;
+  /** a baby was born to us since our last decision (TurnStatus.stale: a decision kept through a hold is asked again) */
+  private bornSinceDecision = false;
+  /** one of a few agents failing while the others are fine (TurnClockOptions.onSolo): our calls stay off the shared health */
+  soloCalls = false;
+  /** ending a rolled-back body of a dead life (endRolledBack): its death is not a life's death */
+  private endingBody = false;
+  /** a step of the running action list started and its result is not recorded yet (listCut: "cut short") */
+  private stepOpen = false;
   private stopped = false;
   /** player id of this slot's previous login in this process, and whether it died */
   private lastPlayerId: number | null = null;
@@ -445,9 +474,12 @@ export class Agent implements TurnAgent<TurnPlan> {
    * the hard deadline (ms epoch) of the decision it belongs to, retries included (LLM_CALL_DEADLINE_S).
    */
   private lifeLlm(route: LifeRoute | null, deadline?: number): Pick<Llm, "chat"> {
-    if (!route && deadline == null) return this.llm;
+    // turn clock: caller = whose failure it is (LlmHealth.forgive); solo = one of a few failing agents, kept off the shared
+    // provider health (TurnClockOptions.onSolo)
+    const turns = !!this.hooks.turns;
+    if (!route && deadline == null && !turns) return this.llm;
     return {
-      chat: (m: ChatMessage[], o: ChatOptions = {}) => this.llm.chat(m, { ...o, ...(route ? { route } : {}), ...(deadline != null ? { deadline } : {}) })
+      chat: (m: ChatMessage[], o: ChatOptions = {}) => this.llm.chat(m, { ...(turns ? { caller: this.id, ...(this.soloCalls ? { solo: true } : {}) } : {}), ...o, ...(route ? { route } : {}), ...(deadline != null ? { deadline } : {}) })
         .catch((e) => {
           this.noteLostRoute(e, route);
           throw e;
@@ -538,6 +570,19 @@ export class Agent implements TurnAgent<TurnPlan> {
     return `${this.cfg.runId}-${this.id}@mts.local`;
   }
 
+  /**
+   * A resumed run: this slot's open life is the character `playerId`. Until it logs in to that body (or the server gives
+   * it another), it counts as away: with the turn clock the world holds for it (bounded: TURN_AWAY_HOLD_S).
+   */
+  /** logging back in to a living character (connection lost, or not yet back after a restart) */
+  get reconnecting(): boolean {
+    return this.awayFrom != null;
+  }
+
+  expectBody(playerId: number) {
+    if (this.status !== "alive") this.awayFrom = playerId;
+  }
+
   stop() {
     // a graceful stop: the turn clock freezes the world at once, so the saved state is exact
     if (!this.stopped && this.status === "alive") this.saveState(true);
@@ -552,7 +597,8 @@ export class Agent implements TurnAgent<TurnPlan> {
     const me = world?.self;
     if (!world || !me) return null;
     const [x, y] = world.posOf(me);
-    return { x, y, food: world.food, held: me.held?.id ?? 0 };
+    const walk = me.moving && me.move ? { from: [me.move.from[0], me.move.from[1]] as [number, number], to: [x, y] as [number, number] } : null;
+    return { x, y, food: world.food, held: me.held?.id ?? 0, ...(walk ? { walk } : {}) };
   }
 
   /** save this life's short-term state (resumestate.ts): after each act phase, before an action list, at a stop */
@@ -678,6 +724,8 @@ export class Agent implements TurnAgent<TurnPlan> {
     const turns = this.hooks.turns;
     const world = new World(gd, {
       onSelfDied: (reason, age) => {
+        // a rolled-back body of a life that already died (endRolledBack): not a death of a life, recorded there
+        if (this.endingBody) return this.poke();
         this.ev("death", `${this.nameOf() ?? this.id} died at age ${age.toFixed(1)} (${reason.replace("reason_", "")})`, { playerId: world.selfId, age, reason });
         this.poke();
       },
@@ -748,6 +796,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     // out of reach, and the server gave us another body: the character we lost touch with was not given back
     if (awayFrom != null && awayFrom !== me.id) this.hooks.notRestored?.(this, awayFrom);
     const hinted = this.hooks.reconnect?.(this, me.id, age);
+    if (hinted && "ended" in hinted) return this.endRolledBack(world, conn, me.id, hinted.ended);
     const resumed = hinted === undefined ? (sameAsBefore ? { lifeIndex: this.lifeIndex } : null) : hinted;
     this.lastPlayerId = me.id;
     this.lastDied = false;
@@ -826,6 +875,30 @@ export class Agent implements TurnAgent<TurnPlan> {
     await this.playLife(world, conn);
   }
 
+  /**
+   * The login landed in a body whose life our records saw die: the game server came back from a save taken before that
+   * death (kill -9 within its save interval). That body is a rollback artefact: it is ended at once (DIE, which
+   * player-saves.patch accepts from a player restored from a save, at any age), recorded, and the slot goes on as after a
+   * death. Without the server's support (an older build) the body stays and the connection is closed (recorded too).
+   */
+  private async endRolledBack(world: World, conn: Connection, playerId: number, lifeId: string) {
+    this.endingBody = true;
+    try {
+      conn.send("DIE 0 0");
+      for (let i = 0; i < 50 && !world.dead && !conn.closed; i++) await sleep(100);
+      const ended = world.dead;
+      this.ev("system", `${this.id}: the game server gave back the body of ${lifeId}, a life that had already died (a rollback); ${ended ? "it was ended" : "it could not be ended"}`, { rollbackBody: true, playerId, lifeId, ended });
+      this.hooks.rollbackBody?.(this, { playerId, lifeId, ended });
+    } finally {
+      this.endingBody = false;
+      this.lastPlayerId = playerId;
+      this.lastDied = true;
+      this.route = null;
+      conn.close();
+      this.status = "dead";
+    }
+  }
+
   /** decide/act until the character dies or the connection drops */
   private async playLife(world: World, conn: Connection) {
     if (this.hooks.turns) {
@@ -844,6 +917,8 @@ export class Agent implements TurnAgent<TurnPlan> {
       // out of reach until we log back in: with the turn clock the world holds meanwhile (TurnStatus.away)
       this.awayFrom = world.selfId;
       this.lossMark = this.bodyMark(world);
+      // the action list running now ends here (it never continues on the next connection): told once, truthfully
+      this.listCut();
       // the body as the world had it when the connection dropped (the world holds meanwhile, or the server died):
       // compared with what comes back even if this process restarts before the reconnect
       this.saveState(false, true);
@@ -861,8 +936,34 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.wake?.();
   }
 
+  /**
+   * The connection dropped with an action list running: one history line says which steps did not run, and the step in
+   * flight, if any, that it was cut short (its result unknown). The list itself stops at its next check (runSteps).
+   */
+  private listCut() {
+    const left = this.stepsLeft;
+    if (!left.length) return;
+    const inFlight = this.stepOpen;
+    const [first, ...rest] = left;
+    if (inFlight) {
+      this.record(first, "cut short: you lost touch with the world during this step; look again at what you hold and where you are", false);
+      if (rest.length) this.record(`(not done: ${rest.join(", ")})`, "skipped: you lost touch with the world before these steps ran", false);
+    } else this.record(`(not done: ${left.join(", ")})`, "skipped: you lost touch with the world before these steps ran", false);
+    this.stepsLeft = [];
+    this.stepOpen = false;
+  }
+
   private get alive() {
     return !this.stopped && !!this.world && !this.world.dead && !this.conn?.closed;
+  }
+
+  /**
+   * Still the connection this work started on: alive, and no reconnect since (live() counts every login in lifeSeq). Work
+   * begun before a dropped connection (an action list, a wait, a craft, a walk) stops when this turns false, so two action
+   * lists never run on one body after a reconnect.
+   */
+  private sameConn(gen: number): boolean {
+    return this.alive && this.lifeSeq === gen;
   }
 
   /**
@@ -925,6 +1026,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     for (const p of w.players.values()) {
       if (p.ancestors[0] !== me.id || this.knownKids.has(p.id)) continue;
       this.knownKids.add(p.id);
+      this.bornSinceDecision = true;
       this.noteSalient(birthEvent(w, p));
     }
     if (w.dead) {
@@ -1010,7 +1112,14 @@ export class Agent implements TurnAgent<TurnPlan> {
     const w = this.world;
     const me = w?.self;
     const ready = this.alive && this.status === "alive" && !!me && !!this.body;
-    return { ready, life: this.lifeSeq, baby: ready && w!.currentAge(me!) < BABY_AGE, news: this.pending.length > 0, away: !ready && !this.stopped && this.awayFrom != null };
+    // away also in the moment between the connection closing and playLife noticing it (awayFrom is set there): the world
+    // must not open a window for a character it can no longer reach
+    const dropped = !ready && this.status === "alive" && !!w && !w.dead && w.selfId != null && !!this.conn?.closed;
+    const away = !ready && !this.stopped && (this.awayFrom != null || dropped);
+    return {
+      ready, life: this.lifeSeq, baby: ready && w!.currentAge(me!) < BABY_AGE, news: this.pending.length > 0, away,
+      char: away ? this.awayFrom ?? w?.selfId ?? null : ready ? me!.id : null, stale: this.bornSinceDecision,
+    };
   }
 
   /** Decide phase (world frozen): the starving reflex or one model call. null = nothing to do this turn. */
@@ -1020,17 +1129,50 @@ export class Agent implements TurnAgent<TurnPlan> {
     if (this.thinkJob) await this.returnFromThinking(this.thinkJob);
     if (!this.alive || !this.body || !this.world?.self) return null;
     this.decidedRound = this.hooks.turns?.n?.() ?? -1;
+    this.bornSinceDecision = false;
+    this.noneWhy = "failed";
+    // the world went on without us for some turns (we could not act): said once, truthfully, before this observation
+    if (this.missedSince > 0) {
+      const n = this.missedSince;
+      this.missedSince = 0;
+      this.record("(could not act)", `the world went on for ${n} turn${n === 1 ? "" : "s"} without you: you could not act meanwhile; look again at where you are and what you hold`, false);
+    }
     this.body.syncForce();
     if (this.reflexDue()) return { kind: "reflex" };
-    if (this.llm.overBudget) return null;
+    if (this.llm.overBudget) {
+      this.problem = "the spend cap stopped model calls";
+      return null;
+    }
     return this.think();
+  }
+
+  /** TurnAgent.whyNone: why the last decideTurn() returned null */
+  whyNone(): "failed" | "adapter" {
+    return this.noneWhy;
+  }
+
+  /** TurnAgent.lastProblem: the last error behind a missing decision */
+  lastProblem(): string | null {
+    return this.problem;
+  }
+
+  /** TurnAgent.missedTurn: an act window ran without our decision (the world went on without us) */
+  missedTurn() {
+    this.missedSince++;
+  }
+
+  /** TurnAgent.discard: a decision kept through a hold is dropped unused; what its observation showed is shown again */
+  discard(plan: TurnPlan) {
+    if (plan.kind === "reflex" || !plan.consumed?.length) return;
+    this.pending = [...plan.consumed, ...this.pending].slice(-12);
   }
 
   /** Act phase: run the decision (its steps wait for act windows; a long walk spans several). */
   async actTurn(plan: TurnPlan): Promise<void> {
+    const gen = this.lifeSeq;
     if (!this.alive) return;
     await this.hooks.turns?.actWindow();
-    if (!this.alive) return;
+    if (!this.sameConn(gen)) return;
     if (this.pendingTick) {
       const p = this.pendingTick;
       this.pendingTick = null;
@@ -1039,15 +1181,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.body!.syncForce();
     if (plan.kind === "reflex") await this.reflex();
     else await this.apply(plan);
-    this.saveState();
-  }
-
-  /** Our reply came back after an act window had run without us (TurnAgent.tooSlow; held turns never call it): it is dropped. */
-  tooSlow() {
-    this.decidedRound = -1;
-    if (!this.alive) return;
-    this.record("(thinking)", "you were too slow to act this turn; nothing happened");
-    this.ev("system", "too slow: reply missed the decide phase and was dropped", { tooSlow: true });
+    if (this.sameConn(gen)) this.saveState();
   }
 
   /**
@@ -1081,6 +1215,8 @@ export class Agent implements TurnAgent<TurnPlan> {
     if (this.route) {
       route = await this.route.wait(this.cfg.adapterWaitMs ?? 15_000);
       if (!route) {
+        this.noneWhy = "adapter";
+        this.problem = this.route?.problem?.() ?? "adapter not ready";
         this.route?.held();
         this.log.write("llm.jsonl", { t: Date.now(), agentId: this.id, playerId: this.world?.selfId ?? null, lifeIndex: this.lifeIndex, held: "adapter not ready", ...this.thinkingField(), ...this.callTags(null) });
         return null;
@@ -1118,11 +1254,12 @@ export class Agent implements TurnAgent<TurnPlan> {
     try {
       llmRes = await this.decide(messages, route, deadline);
     } catch (e) {
-      // a passed deadline (the reply never came) is a missed turn like any other: nothing reaches the agent;
-      // with the turn clock the decide phase ends at the same time and the agent is told it was too slow
+      // a passed deadline (the reply never came) is a failed call like any other: nothing reaches the agent; with the
+      // turn clock the turn is held and it is asked again (bounded: TurnClockOptions.stuckHoldMs)
       this.log.write("llm.jsonl", { t: Date.now(), agentId: this.id, playerId: world.selfId, lifeIndex: this.lifeIndex, ...this.roundField(), ...this.thinkingField(), ...this.nudgeField(), error: String(e), ...(e instanceof LlmDeadlineError ? { deadline: true } : {}), ...this.callTags(route) });
       // the model never answered this observation: what happened since the last decision is shown again next time
       this.pending = [...consumed, ...this.pending].slice(-12);
+      this.problem = describeLlmError(e);
       return null;
     }
     this.log.write("llm.jsonl", {
@@ -1135,8 +1272,8 @@ export class Agent implements TurnAgent<TurnPlan> {
     const cutOff = llmRes.finishReason === "length" || llmRes.finishReason === "max_tokens";
     this.llm.replyHealth?.record("single", parsed.ok && !cutOff, parsed.ok ? "reply cut off (finish reason length)" : parsed.reason);
     if (this.llm.replyHealth) this.llm.replyHealth.sample = messages;
-    if (!parsed.ok) return { kind: "unparseable", reason: parsed.reason, cut: llmRes.finishReason === "length" };
-    return { kind: "reply", reply: parsed.value as Record<string, any>, obsBuiltAt, obsWorldT };
+    if (!parsed.ok) return { kind: "unparseable", reason: parsed.reason, cut: llmRes.finishReason === "length", consumed };
+    return { kind: "reply", reply: parsed.value as Record<string, any>, obsBuiltAt, obsWorldT, consumed };
   }
 
   /** THINK_NUDGE=1: decision lines say whether the nudge was shown on that decision */
@@ -1309,18 +1446,19 @@ export class Agent implements TurnAgent<TurnPlan> {
   private async runSteps(steps: Action[], notes: string[] = [], obsBuiltAt = Date.now(), deferredSay?: { after: number; say: string }) {
     const listStart = Date.now();
     const n = steps.length;
+    // the connection this list runs on: a drop ends it (the drop is told to the agent once, in playLife: listCut), and
+    // after a reconnect it never runs on the new connection
+    const gen = this.lifeSeq;
+    const live = () => this.sameConn(gen);
     let pendingSay = deferredSay;
     const sayDeferred = async () => {
-      if (!pendingSay || !this.alive) return;
+      if (!pendingSay || !live()) return;
       const say = pendingSay.say;
       pendingSay = undefined;
       this.record(`say "${say}"`, await this.speakSpaced(say));
     };
-    const lostTouch = (from: number) => {
-      // the connection dropped mid-list: the rest never ran (the character stands as the world shows it after the reconnect)
-      if (this.stopped || from >= n || !this.conn?.closed) return;
-      this.record(`(not done: ${steps.slice(from).map(describeAction).join(", ")})`, "skipped: you lost touch with the world before these steps ran", false);
-    };
+    // lost the connection (or a reconnect since): the drop already told the agent what didn't run (listCut)
+    const lost = () => !this.stopped && this.lifeSeq === gen ? !!this.conn?.closed : !this.stopped;
     this.stepsLeft = steps.map(describeAction);
     // a crash during the list leaves this save: the restart tells the agent the list was cut short
     this.saveState();
@@ -1330,10 +1468,7 @@ export class Agent implements TurnAgent<TurnPlan> {
       // a search is a lookup, like the client's hint panel: it doesn't wait for one
       if (this.hooks.turns && steps[i].type !== "search") {
         await this.hooks.turns.actWindow();
-        if (!this.alive) {
-          lostTouch(i);
-          break;
-        }
+        if (!live()) break;
       }
       const action = steps[i];
       const desc = describeAction(action);
@@ -1341,6 +1476,7 @@ export class Agent implements TurnAgent<TurnPlan> {
       const before = this.actionContext();
       const startedAt = this.startAction();
       this.stepNow = action.type;
+      this.stepOpen = true;
       let result: string;
       try {
         const stale = this.seen ? staleness(this.world!, this.gd, this.seen, action, i === 0) : null;
@@ -1353,8 +1489,9 @@ export class Agent implements TurnAgent<TurnPlan> {
         this.actionStartedAt = Infinity;
         this.stepNow = null;
       }
-      // the connection dropped during the step: what the result says may not be what happened
-      if (this.conn?.closed && !this.stopped) result = "cut short: you lost touch with the world during this step; look again at what you hold and where you are";
+      // the connection dropped during the step: the drop recorded it as cut short (listCut); nothing more from this list
+      if (lost() || this.lifeSeq !== gen) break;
+      this.stepOpen = false;
       this.stepsLeft = steps.slice(i + 1).map(describeAction);
       // a thinking turn started (always the last step): recorded when it ends
       if (this.thinkStartedNow) {
@@ -1370,10 +1507,7 @@ export class Agent implements TurnAgent<TurnPlan> {
       if (action.type !== "wait") this.ev("action", `${desc} -> ${result}`, { action, step: n > 1 ? i + 1 : undefined, steps: n > 1 ? n : undefined, ...timing, ...this.actionData(before) });
       if (pendingSay && i >= pendingSay.after) await sayDeferred();
       if (i === n - 1) break;
-      if (!this.alive) {
-        lostTouch(i + 1);
-        break;
-      }
+      if (!live()) break;
       const rest = steps.slice(i + 1).map(describeAction).join(", ");
       const event = this.pending.find((p) => p.t >= listStart && this.interrupts(p));
       const failed = stepFailed(result) && action.type !== "search";
@@ -1384,6 +1518,7 @@ export class Agent implements TurnAgent<TurnPlan> {
         break;
       }
     }
+    if (this.lifeSeq !== gen || lost()) return;
     // the list stopped before the pickup: still say it
     await sayDeferred();
     for (const note of notes) this.record("(actions list)", note);
@@ -2074,7 +2209,8 @@ export class Agent implements TurnAgent<TurnPlan> {
           let waited: number;
           if (this.hooks.turns) {
             // turn clock: skip `turns` decide phases (a salient event ends it at the next one)
-            waited = await this.hooks.turns.turns(turns, () => !!first() || !this.alive);
+            const gen = this.lifeSeq;
+            waited = await this.hooks.turns.turns(turns, () => !!first() || !this.sameConn(gen));
           } else {
             await this.sleepInterruptible(turns * this.clock.cycleMs);
             waited = Math.max(0, Math.round((Date.now() - t0) / this.clock.cycleMs));

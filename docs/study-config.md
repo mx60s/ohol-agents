@@ -133,10 +133,11 @@ as the study's choice, that was the earlier design.
   study-diff: deadline <= `TURN_DECIDE_TIMEOUT_S`, attempt x (1 + timeout retries) <= deadline. A timed-out
   request is never re-sent (its GPU work would be lost); 5xx and network errors are still retried within the
   deadline. In llm.jsonl a retried call has `retries: [{outcome: "timeout"|"error", status, ms, error}]`; a call
-  that hit its deadline is `{error, deadline: true}`. When the deadline passes the decide phase ends at the same
-  moment and the turn is a missed one ("too slow" in the agent's history, as for any late reply); counted in
-  `/api/state` `stats.llmDeadlineAborts` and `stats.llmAttemptTimeouts`. The failure also starts the provider's
-  usual 2 s backoff. 30 s since ordinary turns answer without thinking (measured replies 1.4-5 s, rounds 3.6-4.6 s at 36
+  that hit its deadline is `{error, deadline: true}`. When the deadline passes the call has failed: the turn is held and the agent asked again
+  (docs/turn-clock.md "Failures": a few agents failing hold the world at most `TURN_STUCK_HOLD_S`, then it goes on
+  without them); counted in `/api/state` `stats.llmDeadlineAborts` and `stats.llmAttemptTimeouts`. The failure also
+  starts the provider's usual 2 s backoff, unless only a few agents are failing while the others are fine (their calls
+  are then kept off the shared health). 30 s since ordinary turns answer without thinking (measured replies 1.4-5 s, rounds 3.6-4.6 s at 36
   agents), so one stalled request no longer holds every agent for two minutes; the outage pause (`LLM_OUTAGE_PAUSE_S`
   60) then sees two failed calls before it pauses, and the cut and reply probes use the same 30 s. Thinking turns keep
   `THINK_DEADLINE_S` (120) and life summaries (year lines, which think) keep 120 s of their own (`SUMMARY_DEADLINE_MS`
@@ -421,10 +422,23 @@ Before every start (run-world.sh passes the world's env files to launch-checks.s
 
 - **A pending adapter costs up to 15 s per turn, in the mixed arm only.** Each of the life's turns waits up to
   `ADAPTER_WAIT_S` (15) for the adapter before it is held; with the turn clock the world waits too, so while
-  any life is pending every turn of the mixed world is up to 15 s longer. The control arm never waits.
+  any life is pending every turn of the mixed world is up to 15 s longer (a newborn's registration: up to
+  `TRAIT_MOTHER_WAIT_S`, 30 s, plus the mixer; a lost registration: until it is redone). The control arm never waits.
+  The hold is bounded like any one agent's failure (`TURN_STUCK_HOLD_S`, 120 s per life, then the world goes on without
+  it), and the wall time each world spends held is counted (`/api/state` `run.turn.heldMs` / `heldMsBy.adapter`,
+  positions.jsonl `heldMs`). Held time moves no game time, so **compare the arms at equal game time**, never at equal
+  wall time.
 - **A permanent adapter failure** (400/422 from the mixer, the mixer answering the base model, or a pole set that
-  changed during the run) holds that life for good: it will starve. It is alerted at once (`ALERT: adapter for
-  ... FAILED permanently` as a system event and on stderr) and listed in `/api/state` `study.failed`.
+  changed during the run) means that life is never played (never on another model): with the turn clock the world waits
+  for it `TURN_STUCK_HOLD_S` (120 s), then goes on without it, so it misses every turn (recorded, flagged invalid) and
+  will starve. It is alerted at once (`ALERT: adapter for ... FAILED permanently` as a system event and on stderr), again
+  when the world goes on without it (naming the agent, the life and the error), and listed in `/api/state`
+  `study.failed`.
+- **The bound on a held world** (both arms, shared.env): `TURN_STUCK_AGENTS=2`, `TURN_STUCK_SHARE=0.1`,
+  `TURN_STUCK_HOLD_S=120`, `TURN_AWAY_HOLD_S=300`, `TURN_STUCK_RETRY_S=30`. A shared failure (more agents missing than
+  that, or nobody else fine) holds with no bound and pauses the run after `LLM_OUTAGE_PAUSE_S`; a few failing agents
+  each hold the world at most `TURN_STUCK_HOLD_S` (`TURN_AWAY_HOLD_S` for one whose character is out of reach), then the
+  world goes on without them, each window a missed turn for their lives (docs/turn-clock.md "Failures").
 - **The pole set is frozen for a run.** With the pinned identity (the study), every registration and 409 rebuild
   checks the pod's reported hashes and scaling spec against the pin (above); a pinned value that differs fails the
   registration instead of building from other pole files. Without a pin, the mixer's pole-file signature (file size

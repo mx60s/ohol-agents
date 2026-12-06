@@ -255,6 +255,9 @@ export class LlmHealth {
   private probing = false;
   /** first outage-class failure (see isOutageStatus) of the current failing streak */
   private outageStart: number | null = null;
+  /** whose failures the current failing streak is made of (ChatOptions.caller); anonymous = a failure without a caller */
+  private failingCallers = new Set<string>();
+  private anonymousFailure = false;
 
   constructor(private now: () => number = Date.now) {}
 
@@ -283,9 +286,27 @@ export class LlmHealth {
     this.retryAt = null;
     this.probing = false;
     this.outageStart = null;
+    this.failingCallers.clear();
+    this.anonymousFailure = false;
   }
 
-  failure(e: unknown) {
+  /**
+   * This caller's failures were its own (turn clock: one of a few agents failing while the others are fine): if the
+   * failing streak is made of its failures alone, the health is ok again (no backoff for everyone, no outage clock).
+   */
+  forgive(caller: string) {
+    if (!this.failingCallers.delete(caller) || this.ok || this.failingCallers.size || this.anonymousFailure) return;
+    this.ok = true;
+    this.since = this.now();
+    this.failures = 0;
+    this.retryAt = null;
+    this.probing = false;
+    this.outageStart = null;
+  }
+
+  failure(e: unknown, caller?: string) {
+    if (caller) this.failingCallers.add(caller);
+    else this.anonymousFailure = true;
     const now = this.now();
     if (this.ok || this.since == null) this.since = now;
     this.ok = false;
@@ -427,14 +448,16 @@ export class Llm {
     // a life summary (accounting "summary") is kept out of the shared health the same way, counted in summaryHealth
     const summary = opts.accounting === "summary";
     const iso = opts.isolated === true || summary;
-    if (iso ? this.health.unavailable : !this.health.begin()) throw new LlmUnavailableError(`LLM backing off after errors: ${this.health.status().lastError ?? "unavailable"}`);
+    // a solo call (one of a few failing agents) neither claims the probe slot nor reports a failure to the shared health
+    const solo = !iso && opts.solo === true;
+    if (iso || solo ? this.health.unavailable : !this.health.begin()) throw new LlmUnavailableError(`LLM backing off after errors: ${this.health.status().lastError ?? "unavailable"}`);
     const t0 = Date.now();
     // elapsed times on the monotonic clock: a host suspend (a sleeping laptop) does not inflate them
     const m0 = performance.now();
     const elapsed = () => Math.round(performance.now() - m0);
     const signal = opts.signal;
     const aborted = () => {
-      if (!iso) this.health.release();
+      if (!iso && !solo) this.health.release();
       return new LlmAbortedError(elapsed());
     };
     if (signal?.aborted) throw aborted();
@@ -580,10 +603,24 @@ export class Llm {
     this.failures++;
     // one life's own problem (its agent model unknown to the pod, or its weights refused): a failed call for that life,
     // not a sign the provider is failing, so no shared backoff and no outage clock (the router handles the life)
-    if (lifeOnlyError(lastErr)) this.health.release();
-    else this.health.failure(lastErr);
+    // a request the provider refused for what it is (a 400 for an over-long observation, a 422): this caller's problem, the
+    // same for every retry, so no backoff for everyone and no outage clock
+    if (solo) throw lastErr;
+    if (lifeOnlyError(lastErr) || requestOnlyError(lastErr)) this.health.release();
+    else this.health.failure(lastErr, opts.caller);
     throw lastErr;
   }
+}
+
+/**
+ * A deterministic refusal of this request (4xx other than auth / credits 401-403, a missing endpoint 404, a request
+ * timeout 408 and rate limits 429): a 400 for an over-long prompt, a 413, a 422. Sending it again gets the same answer,
+ * and it says nothing about the provider serving the others.
+ */
+export function requestOnlyError(e: unknown): boolean {
+  if (!(e instanceof LlmHttpError)) return false;
+  const st = e.status;
+  return st >= 400 && st < 500 && ![401, 402, 403, 404, 408, 429].includes(st);
 }
 
 /**
@@ -732,6 +769,14 @@ export interface ChatOptions {
    * in isolatedCalls / isolatedFailures instead. Refused (LlmUnavailableError) while the others back off. Thinking turns.
    */
   isolated?: boolean;
+  /** who makes the call (an agent id): the shared health remembers whose failures it is failing on (LlmHealth.forgive) */
+  caller?: string;
+  /**
+   * The caller is one of a few agents failing while the others are fine (turn clock: TurnClockOptions.onSolo): its call
+   * doesn't claim the probe slot and its failure doesn't start a backoff or the outage clock for everyone (it is counted
+   * in `failures`); a success still counts. Refused while the others back off.
+   */
+  solo?: boolean;
   /**
    * "summary": a life summary (year line). Like isolated it never touches the shared provider health or counters (a slow
    * or failed summary neither starts a backoff nor counts toward the outage pause) and is refused while the others back

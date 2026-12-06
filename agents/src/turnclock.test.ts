@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { FileClockPort, TurnCoordinator, parseClockNow, type TurnAgent, type TurnLink, type TurnStatus } from "./turnclock.ts";
+import { FileClockPort, TurnCoordinator, parseClockNow, type StuckInfo, type TurnAgent, type TurnClockOptions, type TurnLink, type TurnStatus } from "./turnclock.ts";
 import { FakeClockPort } from "./game/fakeClock.ts";
 import { turnClock, turnsFor, turnsText, turnsAgo } from "./agent/turns.ts";
 import { craftBudgetMs } from "./game/craft.ts";
@@ -15,7 +15,7 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 class FakeAgent implements TurnAgent<string> {
   status: TurnStatus = { ready: true, life: 1, baby: false, news: false };
   decideMs = 2;
-  /** turn numbers of each decision / act / tooSlow */
+  /** turn numbers of each decision / act / missed turn (the world went on without it) */
   decided: number[] = [];
   acted: number[] = [];
   slow: number[] = [];
@@ -39,7 +39,7 @@ class FakeAgent implements TurnAgent<string> {
     this.acted.push(this.h.coord.n);
     await this.act(plan);
   }
-  tooSlow() {
+  missedTurn() {
     this.slow.push(this.h.coord.n);
   }
 }
@@ -54,13 +54,14 @@ interface Harness {
 }
 
 /** 2.4 game s per turn at 200 game s per wall s: a 12 ms act window */
-function harness(o: { decideTimeoutMs?: number; babyIdleTurns?: number; paused?: () => boolean; onActEnd?: (n: number, gameTime: number | null) => void; holdWhen?: (plans: unknown[]) => boolean } = {}): Harness {
+function harness(o: { decideTimeoutMs?: number; babyIdleTurns?: number; paused?: () => boolean; onActEnd?: (n: number, gameTime: number | null) => void; holdWhen?: (plans: unknown[]) => boolean; extra?: Partial<TurnClockOptions> } = {}): Harness {
   const port = new FakeClockPort(1000, 200);
   const agents: FakeAgent[] = [];
   const warnings: string[] = [];
   const coord = new TurnCoordinator(port, () => agents, {
     turnGameS: 2.4, timeScale: 1, decideTimeoutMs: o.decideTimeoutMs ?? 150, babyIdleTurns: o.babyIdleTurns ?? 4,
     pollMs: 2, idleMs: 5, paused: o.paused, warn: (t) => warnings.push(t), onActEnd: o.onActEnd, holdWhen: o.holdWhen, holdMs: 5,
+    ...o.extra,
   });
   const h: Harness = {
     port, coord, agents, warnings,
@@ -429,4 +430,162 @@ test("holdWhen: a turn where nobody got a reply leaves the clock paused (no targ
   await h.until(() => h.port.writes.length >= 2);
   await h.coord.stop();
   assert.ok(a.acted.length >= 1);
+});
+
+/** an agent whose every call fails (a permanent 400, an adapter that failed for good) until `fixed` */
+function failing(h: Harness, id: string, why: "failed" | "adapter" = "failed") {
+  const a = h.add(id);
+  const st = { fixed: false };
+  a.decideTurn = async function () {
+    this.decided.push(h.coord.n);
+    await sleep(1);
+    return st.fixed ? `plan-${h.coord.n}` : (null as unknown as string);
+  };
+  (a as TurnAgent).whyNone = () => why;
+  return { a, st };
+}
+
+test("one agent failing for good while the others are fine holds the world for at most TURN_STUCK_HOLD_S, then the world goes on without it", async () => {
+  const stuck: StuckInfo[] = [];
+  const back: StuckInfo[] = [];
+  const missed: string[] = [];
+  const solo: string[] = [];
+  let writesAtStuck = -1;
+  const holds: { shared?: boolean; missing: string[] }[] = [];
+  const h = harness({
+    extra: {
+      stuckHoldMs: 150, stuckRetryMs: 60,
+      onStuck: (i) => ((writesAtStuck = h.port.writes.length), stuck.push(i)), onBack: (i) => back.push(i), onMissed: (a, _n, why) => missed.push(`${a.id}:${why}`),
+      onSolo: (a, on) => solo.push(`${a.id}:${on}`), onHold: (i) => holds.push({ shared: i.shared, missing: i.missing.map((m) => `${m.id}:${m.why}`) }),
+    },
+  });
+  const ok1 = h.add("ok1");
+  const ok2 = h.add("ok2");
+  const { a: bad, st } = failing(h, "bad", "adapter");
+  const t0 = Date.now();
+  h.coord.start();
+  await h.until(() => stuck.length === 1);
+  const heldFor = Date.now() - t0;
+  assert.equal(writesAtStuck, 0, "no act window before the bound");
+  assert.ok(heldFor >= 140, `held ${heldFor} ms`);
+  assert.equal(stuck[0].agent, bad);
+  assert.equal(stuck[0].why, "adapter");
+  assert.ok(holds.every((x) => x.shared === false && x.missing.join() === "bad:adapter"));
+  assert.deepEqual(solo, ["bad:true"], "its calls kept off the shared health while it fails alone");
+  // the world goes on: windows run with the others' decisions, each a missed turn for bad
+  await h.until(() => ok1.acted.length >= 5);
+  assert.ok(ok2.acted.length >= 5);
+  assert.ok(missed.length >= 4 && missed.every((m) => m === "bad:adapter"), JSON.stringify(missed));
+  assert.equal(bad.slow.length, missed.length, "told once per window it could not act (counted for its next decision)");
+  assert.equal(h.coord.missedTurns, missed.length);
+  // re-asked only every stuckRetryMs (60 ms), not every turn
+  const asksBefore = bad.decided.length;
+  const turnsBefore = h.coord.n;
+  await sleep(200);
+  const asks = bad.decided.length - asksBefore;
+  const turns = h.coord.n - turnsBefore;
+  assert.ok(turns > asks * 2, `asked ${asks} times in ${turns} turns`);
+  assert.equal(h.coord.info().without!.length, 1);
+  // fixed: its next retry decides, and the world waits for it again
+  st.fixed = true;
+  await h.until(() => back.length === 1 && bad.acted.length >= 2);
+  assert.ok((back[0].missed ?? 0) >= 4);
+  assert.deepEqual(solo, ["bad:true", "bad:false"]);
+  assert.equal(h.coord.info().without!.length, 0);
+  await h.coord.stop();
+  assert.ok(h.coord.heldMs >= 140 && (h.coord.heldMsBy.adapter ?? 0) >= 140, JSON.stringify(h.coord.info()));
+});
+
+test("a shared failure (every agent failing) holds the world with no bound", async () => {
+  const stuck: StuckInfo[] = [];
+  const shared: (boolean | undefined)[] = [];
+  const h = harness({ extra: { stuckHoldMs: 30, onStuck: (i) => stuck.push(i), onHold: (i) => shared.push(i.shared) } });
+  failing(h, "a");
+  failing(h, "b");
+  failing(h, "c");
+  h.coord.start();
+  await sleep(250);
+  await h.coord.stop();
+  assert.equal(stuck.length, 0);
+  assert.equal(h.port.writes.length, 0, "no act window");
+  assert.ok(shared.length > 3 && shared.every((x) => x === true));
+});
+
+test("more failing than TURN_STUCK_AGENTS / TURN_STUCK_SHARE allow is shared: 3 of 5 hold the world, 2 of 5 are bounded", async () => {
+  for (const nBad of [3, 2]) {
+    const stuck: StuckInfo[] = [];
+    const h = harness({ extra: { stuckHoldMs: 40, stuckAgents: 2, stuckShare: 0.1, onStuck: (i) => stuck.push(i) } });
+    for (let i = 0; i < 5 - nBad; i++) h.add(`ok${i}`);
+    for (let i = 0; i < nBad; i++) failing(h, `bad${i}`);
+    h.coord.start();
+    await sleep(200);
+    await h.coord.stop();
+    if (nBad === 3) assert.equal(h.port.writes.length, 0, "3 of 5: shared, held");
+    else {
+      assert.equal(stuck.length, 2, "2 of 5: each bounded");
+      assert.ok(h.port.writes.length > 0);
+    }
+  }
+});
+
+test("a lone failing agent among busy walkers is bounded too (the walkers need act windows)", async () => {
+  const stuck: StuckInfo[] = [];
+  const h = harness({ extra: { stuckHoldMs: 40, onStuck: (i) => stuck.push(i) } });
+  const walker = h.add("walker");
+  let walking = true;
+  walker.act = async () => {
+    while (walking) await walker.link.actWindow().then(() => sleep(3));
+  };
+  await (async () => {
+    h.coord.start();
+    await h.until(() => walker.acted.length === 1);
+  })();
+  failing(h, "bad");
+  await h.until(() => stuck.length === 1, 2000);
+  const w = h.port.writes.length;
+  await h.until(() => h.port.writes.length > w + 2);
+  walking = false;
+  await h.coord.stop();
+});
+
+test("an agent away (not back in its body) holds the world for at most TURN_AWAY_HOLD_S; back in its body, the world waits for it again", async () => {
+  const stuck: StuckInfo[] = [];
+  const back: StuckInfo[] = [];
+  const missed: string[] = [];
+  const h = harness({ extra: { stuckHoldMs: 10_000, awayHoldMs: 120, onStuck: (i) => stuck.push(i), onBack: (i) => back.push(i), onMissed: (a, _n, why) => missed.push(`${a.id}:${why}`) } });
+  const ok = h.add("ok");
+  const away = h.add("away");
+  away.status = { ready: false, life: 3, baby: false, news: false, away: true, char: 7 };
+  const t0 = Date.now();
+  h.coord.start();
+  await h.until(() => stuck.length === 1);
+  assert.ok(Date.now() - t0 >= 110);
+  assert.equal(stuck[0].why, "away");
+  // its login attempts change the connection's life; the bound follows the character
+  away.status = { ...away.status, life: 4 };
+  await h.until(() => ok.acted.length >= 3);
+  assert.ok(missed.length >= 2 && missed.every((m) => m === "away:away"));
+  away.status = { ready: true, life: 5, baby: false, news: false, char: 7 };
+  await h.until(() => back.length === 1 && away.acted.length >= 1);
+  assert.equal(back[0].ended, false);
+  await h.coord.stop();
+});
+
+test("a decision kept through a held turn is dropped and asked again when the agent reports it stale (a baby born to her meanwhile)", async () => {
+  const discarded: string[] = [];
+  const h = harness({ decideTimeoutMs: 30 });
+  const mother = h.add("mother");
+  (mother as TurnAgent<string>).discard = (p) => discarded.push(p);
+  const slow = h.add("slow");
+  slow.decideMs = 150;
+  h.coord.start();
+  // the mother decided in turn 1; the turn is held (slow is still thinking); a baby is born to her meanwhile
+  await h.until(() => mother.decided.length === 1 && h.coord.held >= 1);
+  mother.status = { ...mother.status, stale: true };
+  await h.until(() => mother.decided.length === 2);
+  mother.status = { ...mother.status, stale: false };
+  await h.until(() => mother.acted.length >= 1);
+  await h.coord.stop();
+  assert.deepEqual(discarded, ["plan-1"]);
+  assert.equal(mother.acted[0], slow.acted[0]);
 });

@@ -362,11 +362,12 @@ export class RunController extends EventEmitter {
     return "halted";
   }
 
-  shutdown() {
+  async shutdown() {
     // CONTINUOUS: a running run is resumed by the next start, so its characters are not lost, just unplayed for a moment
     const resumable = this.runState != null && !this.pop.halted;
     this.log.emitEvent("system", { text: resumable ? "process stopping (characters stay in the world; a restart reconnects)" : "process stopping" });
-    this.pop.stop();
+    // (waits until the game clock reports paused, at most about a second, so the saved bodies are exact)
+    await this.pop.stop();
     this.stopWatch();
     this.narrator?.stop();
     this.director?.stop();

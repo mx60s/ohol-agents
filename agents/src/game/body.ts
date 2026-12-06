@@ -79,6 +79,9 @@ export class Body {
   constructor(private conn: Pick<Connection, "send">, private world: World, private gd: GameData) {}
 
   interruptReason(): string | null {
+    // the connection this body acts through dropped: whatever waits on it (a craft step, a walk leg) ends now; the world is
+    // held meanwhile, so a game-clock deadline would take most of an hour
+    if (this.lost) return "you lost touch with the world";
     return this.interrupt?.() ?? null;
   }
 
@@ -360,7 +363,7 @@ export class Body {
     // TIME_SCALE below 1 (a shorter act window): poll and settle in proportion, so a step costs less wall time; at 1
     // and above exactly as before (100 ms poll, 150 ms settle)
     const f = Math.min(1, this.world.timeScale > 0 ? this.world.timeScale : 1);
-    while (Date.now() - wall0 < 2500) {
+    while (Date.now() - wall0 < 2500 && !this.lost) {
       await sleep(Math.max(25, Math.round(100 * f)));
       const s = this.world.self;
       if ((s && s.lastSeen > lastSeen && s.lastSeen >= t0) || (this.world.cell(x, y)?.t ?? 0) > cellT) {
