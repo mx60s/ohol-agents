@@ -586,7 +586,8 @@ export const config = {
   promptFacts: env.PROMPT_FACTS === "1",
   /** BABY_CRY_WHEN_NURSED=0: a baby's bare hunger cry is not uttered while a woman who can nurse it carries it (default 1: as before) */
   babyCryWhenNursed: env.BABY_CRY_WHEN_NURSED !== "0",
-  lifeStagesClearNotes: env.LIFE_STAGES_CLEAR_NOTES === "1",
+  /** with LIFE_STAGES: a baby's notes are cleared with its goal at 3 and 5 (the owner's decision; LIFE_STAGES_CLEAR_NOTES=0 keeps them) */
+  lifeStagesClearNotes: env.LIFE_STAGES_CLEAR_NOTES !== "0",
   waitWake: (env.WAIT_WAKE ?? "").trim() || "all",
   obsYouCould: env.OBS_YOU_COULD !== "0",
   obsTrims: env.OBS_TRIMS === "1",

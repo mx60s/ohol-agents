@@ -1,7 +1,7 @@
 // Life stages (LIFE_STAGES=1; off by default). At each age where the game changes what a character can do, or what
 // others can do for it, the agent sees one line under JUST HAPPENED (also written to its year-line transcript as a game
 // notice). At the two steps out of babyhood (3 and 5) its goal is cleared and the thoughts it had before are no longer
-// shown; with LIFE_STAGES_CLEAR_NOTES=1 its notes from before the step are cleared too.
+// shown, and its notes from before the step are cleared too (LIFE_STAGES_CLEAR_NOTES=0 keeps them).
 //
 // The facts, from the server source (docs/loops-work-notes.md has the line numbers):
 // - a player aged 10 or more can pick up and carry a player younger than 5 (minPickupBabyAge 10, babyAge 5);

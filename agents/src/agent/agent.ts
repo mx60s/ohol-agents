@@ -22,7 +22,7 @@ import { REPEAT_TEXT } from "./thinknudge.ts";
 import { isHungryBabyCry } from "./salience.ts";
 
 /** BABY_CRY_WHEN_NURSED=0: the baby's history line for a cry it didn't utter (say "F" -> this) */
-export const BABY_CRY_HELD_RESULT = "not said: you are being nursed";
+export const BABY_CRY_HELD_RESULT = "not said: you were being nursed";
 import { nearDuplicate } from "./kept.ts";
 import { trimObservation } from "./trims.ts";
 import { foodBonusOf, REMEMBER_TEXT, systemPromptFor, thinkPromptOptions, thinkSuffix, THINK_TEXT } from "./prompt.ts";
@@ -1242,7 +1242,7 @@ export class Agent implements TurnAgent<TurnPlan> {
   /**
    * Steps of life passed since this life's last decision: one line each under JUST HAPPENED (a salient event, not urgent)
    * and in the year-line transcript as a game notice. At the steps out of babyhood (3, 5) the goal is cleared and the
-   * thoughts from before stop being shown; with LIFE_STAGES_CLEAR_NOTES=1 the notes from before are cleared too. The
+   * thoughts from before stop being shown, and the notes from before are cleared (LIFE_STAGES_CLEAR_NOTES=0 keeps them). The
    * first decision of a life (or after a restart) only notes the age: steps already passed are not shown.
    */
   private checkLifeStage(world: World, me: Player) {
@@ -1260,7 +1260,7 @@ export class Agent implements TurnAgent<TurnPlan> {
         cleared.thoughts = this.recentThoughts.length;
         this.recentThoughts = [];
         this.lastThought = null;
-        if (this.cfg.lifeStagesClearNotes) cleared.notes = this.kept.clearBefore(world.now());
+        if (this.cfg.lifeStagesClearNotes !== false) cleared.notes = this.kept.clearBefore(world.now());
       }
       if (line) {
         this.noteSalient({ reason: line, urgent: false, t: Date.now() });
@@ -2010,7 +2010,7 @@ export function askGraves(world: World, msgType: string, send: (cmd: string) => 
   for (const [x, y] of world.ownerQueries()) send(`OWNER ${x} ${y}`);
 }
 
-function describeAction(a: Action): string {
+export function describeAction(a: Action): string {
   const pos = Number.isFinite(a.x) ? ` (${a.x}, ${a.y})` : "";
   const who = a.person ? ` #${a.person}` : "";
   if (a.type === "wait") return `wait ${a.turns ?? 1} turn${(a.turns ?? 1) === 1 ? "" : "s"}`;

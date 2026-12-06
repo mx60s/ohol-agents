@@ -92,8 +92,8 @@ test("life stages: the facts behind the lines (carry < 5 by 10+, fed by women 14
   assert.equal(stageLine(at(40), true), "Today you turned 40. You can no longer have babies or nurse them; a younger woman must hold a hungry baby.");
 });
 
-test("LIFE_STAGES=1: at 3 the line comes under JUST HAPPENED once, the goal is cleared, earlier thoughts hidden; notes kept unless CLEAR_NOTES", async () => {
-  const R = rig({ lifeStages: true }, ['{"thought":"I want my mother","goal":"be picked up by mother","remember":"mother is near","action":{"type":"jump"}}', '{"action":{"type":"jump"}}'], 2.9, true, (i, g) => {
+test("LIFE_STAGES=1: at 3 the line comes under JUST HAPPENED once, the goal is cleared, earlier thoughts hidden; notes cleared unless CLEAR_NOTES=0", async () => {
+  const R = rig({ lifeStages: true, lifeStagesClearNotes: false }, ['{"thought":"I want my mother","goal":"be picked up by mother","remember":"mother is near","action":{"type":"jump"}}', '{"action":{"type":"jump"}}'], 2.9, true, (i, g) => {
     if (i === 0) setAge(g, 3.1);
   });
   setAge(R.game, 2.9);
@@ -102,11 +102,11 @@ test("LIFE_STAGES=1: at 3 the line comes under JUST HAPPENED once, the goal is c
   assert.match(after, /== JUST HAPPENED ==\n- Today you turned 3: you are no longer a little baby/);
   assert.doesNotMatch(after, /Your current goal/);
   assert.doesNotMatch(after, /I want my mother/, "thoughts from before the step are not shown");
-  assert.match(after, /== THINGS YOU CHOSE TO REMEMBER ==\n1\. \([^)]*\) mother is near/, "notes kept without LIFE_STAGES_CLEAR_NOTES");
+  assert.match(after, /== THINGS YOU CHOSE TO REMEMBER ==\n1\. \([^)]*\) mother is near/, "notes kept with LIFE_STAGES_CLEAR_NOTES=0");
   assert.doesNotMatch(R.calls[2].obs, /Today you turned 3/, "shown once");
   const ev = R.events.find((e) => e.data?.lifeStage);
   assert.deepEqual([ev!.data.lifeStage.age, ev!.data.lifeStage.goal, ev!.data.lifeStage.thoughts], [3, true, 1]);
-  const R2 = rig({ lifeStages: true, lifeStagesClearNotes: true }, ['{"thought":"x","remember":"mother is near","action":{"type":"jump"}}', '{"action":{"type":"jump"}}'], 4.9, false, (i, g) => {
+  const R2 = rig({ lifeStages: true }, ['{"thought":"x","remember":"mother is near","action":{"type":"jump"}}', '{"action":{"type":"jump"}}'], 4.9, false, (i, g) => {
     if (i === 0) setAge(g, 5.05);
   });
   setAge(R2.game, 4.9);
@@ -325,7 +325,7 @@ test("BABY_CRY_WHEN_NURSED=0: a nursed baby's bare F is not uttered (history say
   let held = 0;
   (R.A.hooks as Record<string, unknown>).cryHeld = () => void held++;
   await run(R, () => R.calls.length >= 2);
-  assert.match(R.calls[1].obs, /say "F" -> not said: you are being nursed/);
+  assert.match(R.calls[1].obs, /say "F" -> not said: you were being nursed/);
   assert.equal(held, 1);
   assert.ok(R.events.some((e) => e.data?.cryHeld));
   const M = rig({ babyCryWhenNursed: false }, replies, 1, true);
