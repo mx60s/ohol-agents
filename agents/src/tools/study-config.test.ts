@@ -534,10 +534,14 @@ test("fly-deploy.sh: the control app only with --allow-control; a placeholder po
 test("the Fly configs: one per world, each its own app and volume, the arm and overlays only in the entrypoint, everything else as fly.toml", () => {
   const root = path.resolve(study, "../..");
   const read = (f: string) => readFileSync(path.join(root, f), "utf8");
-  // comments, blank lines, and the three lines that may differ
-  const norm = (t: string) => t.split("\n").filter((l) => l.trim() && !l.trim().startsWith("#"))
+  // comments, blank lines, and the lines that may differ (auto_start_machines: false outside the control app, so a stopped
+  // world stays stopped)
+  const norm = (t: string) => t.split("\n").filter((l) => l.trim() && !l.trim().startsWith("#") && !/^\s*auto_start_machines = /.test(l))
     .map((l) => l.replace(/^app = .*/, "app = X").replace(/^(\s*)entrypoint = .*/, "$1entrypoint = X").replace(/^(\s*)source = .*/, "$1source = X")).join("\n");
   const want = norm(read("fly.toml"));
+  // a pilot sends no mail: its configs leave out the three mail [[files]] (Fly needs every named secret to exist)
+  const noMail = norm(read("fly.toml").replace(/\[\[files\]\]\n\s*guest_path = "\/run\/secrets\/(smtp_user|smtp_pass|alert_email_to)"\n\s*secret_name = "[A-Z0-9_]+"\n/g, ""));
+  assert.notEqual(noMail, want);
   const line = (t: string, re: RegExp) => (re.exec(t) ?? [])[1];
   const seen = new Map<string, string>();
   for (const [f, app, vol, arm, extra] of [
@@ -547,7 +551,8 @@ test("the Fly configs: one per world, each its own app and volume, the arm and o
     ["fly.mixed.toml", "artificial-selection-mixed", "mixed_data", "mixed", undefined],
   ] as const) {
     const t = read(f);
-    assert.equal(norm(t), want, `${f} differs from fly.toml outside app, entrypoint and volume`);
+    assert.equal(norm(t), /pilot|smoke/.test(f) ? noMail : want, `${f} differs from fly.toml outside app, entrypoint and volume`);
+    if (f !== "fly.toml") assert.match(t, /^\s*auto_start_machines = false$/m, f);
     assert.equal(line(t, /^app = "([^"]+)"/m), app, f);
     assert.equal(line(t, /^\s*source = "([^"]+)"/m), vol, f);
     const entry = line(t, /^\s*entrypoint = (.*)$/m)!;

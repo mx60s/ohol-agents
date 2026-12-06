@@ -40,17 +40,8 @@ kill_timeout = "60s"
   guest_path = "/run/secrets/study_control_token"
   secret_name = "CONTROL_TOKEN_B64"
 
-[[files]]
-  guest_path = "/run/secrets/smtp_user"
-  secret_name = "SMTP_USER_B64"
-
-[[files]]
-  guest_path = "/run/secrets/smtp_pass"
-  secret_name = "SMTP_PASS_B64"
-
-[[files]]
-  guest_path = "/run/secrets/alert_email_to"
-  secret_name = "ALERT_EMAIL_TO_B64"
+# no mail secrets: a pilot alerts to its outbox only (MONITOR_EMAIL=file in pilot.env), and Fly refuses to start a
+# machine whose [[files]] name a secret the app doesn't have
 
 [[files]]
   guest_path = "/run/secrets/hf_token"
@@ -71,7 +62,8 @@ kill_timeout = "60s"
   force_https = true
   # the world must keep running with nobody watching
   auto_stop_machines = "off"
-  auto_start_machines = true
+  # a stopped world stays stopped (fly machine stop): a request to the app's URL, e.g. an uptime check, must not start it
+  auto_start_machines = false
   min_machines_running = 1
   [http_service.concurrency]
     # SSE clients (/api/stream) hold a connection each
