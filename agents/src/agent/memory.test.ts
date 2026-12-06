@@ -277,7 +277,7 @@ test("agent: the summary is fired every N decisions in the background; a slow on
     assert.ok(Date.now() - t0 < 1500, `decision ${i + 1} was not held up`);
   }
   assert.equal(summaryCalls.length, 1, "one summary in flight, however many years pass");
-  { const { deadline: _d, attemptTimeoutMs, ...o } = summaryCalls[0] as any; assert.equal(attemptTimeoutMs, 120_000, "a summary keeps its own 120 s"); assert.deepEqual(o, { maxTokens: 300 + SUMMARY_REPLY_TOKENS, extra: { reasoning: { max_tokens: 300 } }, json: false }, "same model and reasoning cap, plain text, room for the lines after it"); }
+  { const { deadline: _d, attemptTimeoutMs, accounting, ...o } = summaryCalls[0] as any; assert.equal(attemptTimeoutMs, 120_000, "a summary keeps its own 120 s"); assert.equal(accounting, "summary", "its own health, outside the shared provider health"); assert.deepEqual(o, { maxTokens: 300 + SUMMARY_REPLY_TOKENS, extra: { reasoning: { max_tokens: 300 } }, json: false }, "same model and reasoning cap, plain text, room for the lines after it"); }
   assert.equal((a as unknown as Record<string, unknown>).notebook, undefined, "no notebook");
   assert.doesNotMatch(seen.join("\n"), /NOTEBOOK|strike flint/);
   assert.doesNotMatch(seen.at(-1)!, /YOUR NOTES/);
@@ -657,7 +657,7 @@ test("agent with MEMORY_SUMMARY=years: a line per year in the background, YOUR P
     await new Promise((r) => setTimeout(r, 5));
   }
   assert.ok(summaryCalls.length >= 3, String(summaryCalls.length));
-  { const { deadline: _d, attemptTimeoutMs, ...o } = summaryCalls[0] as any; assert.equal(attemptTimeoutMs, 120_000, "a summary keeps its own 120 s"); assert.deepEqual(o, { maxTokens: 800, extra: { reasoning: { max_tokens: 300 } }, json: false }, "same model and cap; max(decision, reasoning + one line)"); }
+  { const { deadline: _d, attemptTimeoutMs, accounting, ...o } = summaryCalls[0] as any; assert.equal(attemptTimeoutMs, 120_000, "a summary keeps its own 120 s"); assert.equal(accounting, "summary", "its own health, outside the shared provider health"); assert.deepEqual(o, { maxTokens: 800, extra: { reasoning: { max_tokens: 300 } }, json: false }, "same model and cap; max(decision, reasoning + one line)"); }
   assert.equal(summaryMaxTokens(800, 1200, YEAR_LINE_REPLY_TOKENS), 1400);
   assert.ok(a.yearLines.length >= 3);
   assert.deepEqual(a.memory, [], "no headed notes");

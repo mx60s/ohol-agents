@@ -424,7 +424,9 @@ export class Agent implements TurnAgent<TurnPlan> {
         // a life summary runs beside play (never awaited by a turn) and thinks for up to LLM_REASONING_MAX_TOKENS: it keeps
         // a deadline and attempt timeout of its own (SUMMARY_DEADLINE_MS), not the ordinary decision's
         const ms = Math.max(this.cfg.llmCallDeadlineMs ?? 0, SUMMARY_DEADLINE_MS);
-        return this.lifeLlm(route, Date.now() + ms).chat(messages, { ...summaryCallOptions(this.cfg, years), attemptTimeoutMs: ms });
+        // its own health accounting (llm.ts SummaryHealth): a slow or failed summary never counts toward the outage clock
+        // or the decisions' shared backoff
+        return this.lifeLlm(route, Date.now() + ms).chat(messages, { ...summaryCallOptions(this.cfg, years), attemptTimeoutMs: ms, accounting: "summary" });
       },
       onDone: (r) =>
         this.log.write("llm.jsonl", {

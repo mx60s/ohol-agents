@@ -3,13 +3,21 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { Agent, type SpeechSink } from "./agent/agent.ts";
-import { Llm, type LlmHealth, type SpendGate } from "./agent/llm.ts";
+import { describeLlmError, HOST_SUSPEND_MIN_MS, Llm, type LlmHealth, type SpendGate } from "./agent/llm.ts";
 import { decisionCall } from "./agent/agent.ts";
 import { FileMailer } from "./monitor/mailer.ts";
 import { parseReply, checkActions } from "./agent/reply.ts";
 
 /** the cut's recovery probes: the first 15 s after the pause, then doubling to at most 5 min apart */
 const CUT_PROBE_FIRST_MS = 15_000;
+/** a pause that lasts sends a reminder this often (how long, how many lives flagged) */
+export const PAUSE_REMIND_MS = 30 * 60_000;
+/** a host suspend that ended this long before an outage began counts as the outage's (the calls in flight fail on waking) */
+export const SUSPEND_LOOKBACK_MS = 10 * 60_000;
+/** life summaries failing persistently: this many failures in a row over at least this long sends an alert (repeated every 6 h) */
+export const SUMMARY_ALERT_FAILS = 5;
+export const SUMMARY_ALERT_MS = 15 * 60_000;
+const SUMMARY_ALERT_REPEAT_MS = 6 * 3600_000;
 const CUT_PROBE_MAX_GAP_MS = 300_000;
 import type { GameData } from "./game/gameData.ts";
 import type { Config } from "./config.ts";
@@ -44,7 +52,9 @@ export interface PopulationExtras {
   /** called once when the run halts */
   onHalt?: (reason: string) => void;
   /** an LLM outage paused the run: flag lives alive in [from, to] (LifeStore.markOutage) */
-  onOutage?: (from: number, to: number) => void;
+  onOutage?: (from: number, to: number) => number | void;
+  /** test hook: where the run's alerts go (default runalert.ts: the owner's mail chain and interventions.jsonl) */
+  alert?: (subject: string, text: string, data: unknown) => void;
   /** LLM provider health, shared across runs (backoff survives a run restart) */
   llmHealth?: LlmHealth;
   /** test hook: timing for the login scheduler (default real timers) */
@@ -110,6 +120,10 @@ export interface OutagePause {
   /** not ready yet (soft problems only): since when, and when to look again (every MIXED_RECHECK_MS, up to MIXED_RESUME_WAIT_S) */
   servedSoftSince?: number;
   servedNextAt?: number;
+  /** lives flagged outage / validForStudy false by this pause so far */
+  affected?: number;
+  /** the last reminder alert (PAUSE_REMIND_MS) */
+  remindedAt?: number;
 }
 
 /** An owner pause (see checkOwnerPause): set by the flag file LOG_DIR/research/pause.flag. */
@@ -218,6 +232,13 @@ export class Population implements SpeechSink {
   private positionsTimer: NodeJS.Timeout | null = null;
   /** non-null while LLM calls are paused by the daily cap (for pause/resume events) */
   private pausedFor: string | null = null;
+  /** the daily-spend pause (DAILY_COST_USD): when it began, for its resume note */
+  private spendPausedAt: number | null = null;
+  /** host-suspend detection (checkClock): the last wall and monotonic readings, and the suspends seen (newest last) */
+  private clockLast: { wall: number; mono: number } | null = null;
+  readonly suspends: { from: number; to: number; ms: number }[] = [];
+  /** life summaries' persistent-failure alert: when sent (null = not failing as far as alerts go) */
+  private summaryAlertAt: number | null = null;
   /** true while we've announced that the LLM provider is failing */
   private llmDownAnnounced = false;
   /** non-null while the run is paused by an LLM provider outage */
@@ -468,9 +489,19 @@ export class Population implements SpeechSink {
     if (!this.cfg.continuous && mins >= this.cfg.maxRuntimeMin) return this.halt(`ran ${Math.round(mins)} min (limit ${this.cfg.maxRuntimeMin})`);
     if (this.llm.overRunBudget) return this.halt(`spent $${this.llm.totalCost.toFixed(2)} (limit $${this.cfg.maxCostUsd})`);
     const paused = this.llm.pausedReason;
-    if (paused && !this.pausedFor) this.log.emitEvent("system", { text: `paused: ${paused}` });
-    else if (!paused && this.pausedFor) this.log.emitEvent("system", { text: "resumed: daily spend window has room again" });
+    this.checkClock();
+    if (paused && !this.pausedFor) {
+      this.log.emitEvent("system", { text: `paused: ${paused}` });
+      this.spendPausedAt = Date.now();
+      this.cutAlert("paused: the daily spend cap is reached", `${paused}. LLM calls are stopped until the rolling 24-hour spend has room again (DAILY_COST_USD).`, { last24hUsd: this.extras.spend?.last24hUsd() ?? null });
+    } else if (!paused && this.pausedFor) {
+      this.log.emitEvent("system", { text: "resumed: daily spend window has room again" });
+      const ms = this.spendPausedAt != null ? Date.now() - this.spendPausedAt : null;
+      this.cutAlert("resumed: the daily spend window has room again", `LLM calls resumed${ms != null ? ` after ${Math.round(ms / 60_000)} min` : ""}.`, null);
+      this.spendPausedAt = null;
+    }
     this.pausedFor = paused;
+    this.checkSummaries();
     this.checkOwnerPause();
     this.checkOutage();
     this.checkServing();
@@ -588,6 +619,7 @@ export class Population implements SpeechSink {
    */
   checkOutage(now = Date.now()) {
     if (this.halted || !this.started) return;
+    if (this.outage) this.remindPause(now);
     const health = this.llm.health;
     if (this.outage?.kind === "serving") return this.resumeIfServed(now);
     if (this.outage?.kind === "cut" || this.outage?.kind === "replies") {
@@ -613,7 +645,7 @@ export class Population implements SpeechSink {
       this.log.emitEvent("system", { text: `paused: ${reason}`, data: { pauseKind: kind, failingSince: f.firstFailureAt, flagged } });
       console.error(`run paused: ${reason}`);
       for (const a of this.agents) a.conn?.close();
-      if (flagged) this.extras.onOutage?.(f.firstFailureAt, now);
+      if (flagged) this.flagLives(f.firstFailureAt, now);
       this.log.write("outages.jsonl", { t: now, event: "paused", kind, since: f.since, failingSince: f.firstFailureAt, pausedAt: now, stretchMs: stretch, flagged, reason, calls: f.calls, failures: f.failures });
       this.cutAlert(kind === "cut" ? `paused: the thinking cut is failing` : `paused: ordinary replies are failing (unreadable or cut off)`, `${reason}\n\nFailing stretch ${Math.round(stretch / 1000)} s; lives alive in it ${flagged ? "were" : "were not"} flagged invalid (threshold LLM_OUTAGE_PAUSE_S = ${Math.round(this.cfg.llmOutagePauseMs / 1000)} s). The run resumes when a probe decision works.`, cut.status());
       return;
@@ -621,7 +653,7 @@ export class Population implements SpeechSink {
     if (this.outage) {
       if (health.status().ok) return this.resumeIfServed(now);
       // flag anyone who became alive since (e.g. a reconnect that raced the pause)
-      this.extras.onOutage?.(this.outage.since, now);
+      this.flagLives(this.outage.since, now);
       if (!health.unavailable && !this.probing) void this.probe();
       return;
     }
@@ -629,12 +661,98 @@ export class Population implements SpeechSink {
     if (since == null || this.cfg.llmOutagePauseMs <= 0 || now - since < this.cfg.llmOutagePauseMs) return;
     const err = health.status().lastError ?? "error";
     const reason = `LLM provider outage since ${new Date(since).toISOString().slice(11, 19)} UTC (${err}); agents disconnected until it recovers`;
-    this.outage = { since, pausedAt: now, reason };
+    this.outage = { since, pausedAt: now, reason, kind: "provider", probes: 0 };
     this.log.emitEvent("system", { text: `paused: ${reason}`, data: { pauseKind: "llm-outage", outageSince: since } });
     console.error(`run paused: ${reason}`);
     for (const a of this.agents) a.conn?.close();
-    this.extras.onOutage?.(since, now);
-    this.log.write("outages.jsonl", { t: now, event: "paused", since, reason });
+    this.flagLives(since, now);
+    const suspended = this.suspendedNear(since, now);
+    this.log.write("outages.jsonl", { t: now, event: "paused", kind: "provider", since, reason, affected: this.outage.affected ?? 0, ...(suspended ? { hostSuspendedMs: suspended } : {}) });
+    this.cutAlert("paused: LLM provider outage",
+      `${reason}\n\nThe provider has failed with outage-class errors since ${new Date(since).toISOString()} (longer than LLM_OUTAGE_PAUSE_S = ${Math.round(this.cfg.llmOutagePauseMs / 1000)} s). ${this.outage.affected ?? 0} life/lives alive since then were flagged outage (validForStudy false).${suspended ? ` The host was suspended (asleep) for about ${Math.round(suspended / 60_000)} min in that stretch.` : ""} A probe call goes out whenever the backoff allows; the run resumes by itself when one works. A reminder every ${PAUSE_REMIND_MS / 60_000} min while it lasts.`,
+      { ...health.status(), hostSuspendedMs: suspended });
+  }
+
+  /** lives alive in [from, to] flagged outage (LifeStore.markOutage); the count is added to the pause's total */
+  private flagLives(from: number, to: number, o: OutagePause | null = this.outage): number {
+    const n = this.extras.onOutage?.(from, to);
+    const k = typeof n === "number" ? n : 0;
+    if (o) o.affected = (o.affected ?? 0) + k;
+    return k;
+  }
+
+  /** what a pause of this kind is, in a few words */
+  private pauseLabel(o: OutagePause): string {
+    return o.kind === "cut" ? "the thinking cut failing" : o.kind === "replies" ? "ordinary replies failing" : o.kind === "serving" ? "the pods not serving the pinned adapters" : "LLM provider outage";
+  }
+
+  /** a pause that lasts: a reminder every PAUSE_REMIND_MS with how long, how many lives are flagged, the probes */
+  private remindPause(now: number) {
+    const o = this.outage!;
+    if (now - (o.remindedAt ?? o.pausedAt) < PAUSE_REMIND_MS) return;
+    o.remindedAt = now;
+    const mins = Math.round((now - o.pausedAt) / 60_000);
+    const suspended = this.suspendedNear(o.since, now);
+    this.log.write("outages.jsonl", { t: now, event: "reminder", kind: o.kind ?? "provider", pausedAt: o.pausedAt, pausedMs: now - o.pausedAt, affected: o.affected ?? 0, probes: o.probes ?? 0, ...(suspended ? { hostSuspendedMs: suspended } : {}) });
+    this.cutAlert(`still paused (${mins} min): ${this.pauseLabel(o)}`,
+      `The run has been paused for ${mins} min (since ${new Date(o.pausedAt).toISOString()}): ${o.reason}\n\n${o.affected ?? 0} life/lives flagged outage so far; ${o.probes ?? 0} probe(s) so far${o.gaveUp ? " (probing gave up: POST /api/resume probes again)" : ""}${o.servedRefused ? `; resuming refused: ${o.servedRefused}` : ""}.${suspended ? ` The host was suspended (asleep) for about ${Math.round(suspended / 60_000)} min of it.` : ""}`,
+      { kind: o.kind ?? "provider", pausedAt: o.pausedAt, affected: o.affected ?? 0, probes: o.probes ?? 0, lastError: this.llm.health.status().lastError, hostSuspendedMs: suspended });
+  }
+
+  /**
+   * Host-suspend detection (every 5 s, from checkLimits): the wall clock running ahead of the monotonic clock (which stops
+   * while the host sleeps) by HOST_SUSPEND_MIN_MS or more means the host was suspended, e.g. a laptop lid closed. Written to
+   * outages.jsonl (event "host-suspended", from, to, suspendedMs) and as a system event; pause records and alerts report
+   * the suspended time in their stretch (hostSuspendedMs), so such stretches are recognisable in the data.
+   */
+  checkClock(wall = Date.now(), mono = performance.now()) {
+    const last = this.clockLast;
+    this.clockLast = { wall, mono };
+    if (!last) return;
+    const ms = Math.round(wall - last.wall - (mono - last.mono));
+    if (ms < HOST_SUSPEND_MIN_MS) return;
+    const rec = { from: last.wall, to: wall, ms };
+    this.suspends.push(rec);
+    if (this.suspends.length > 100) this.suspends.shift();
+    this.log.write("outages.jsonl", { t: wall, event: "host-suspended", from: rec.from, to: rec.to, suspendedMs: ms });
+    this.log.emitEvent("system", { text: `the host was suspended for about ${Math.round(ms / 1000)} s (the wall clock jumped ahead of the monotonic clock)`, data: { hostSuspendedMs: ms } });
+  }
+
+  /**
+   * suspended time in a pause's stretch [since, to], or in the SUSPEND_LOOKBACK_MS before it began: a host waking up
+   * makes the calls in flight fail at once, so the outage starts right after the suspend
+   */
+  suspendedNear(since: number, to: number): number {
+    let total = 0;
+    for (const x of this.suspends) if (x.to >= since - SUSPEND_LOOKBACK_MS && x.from <= to) total += x.ms;
+    return total;
+  }
+
+  /** suspended time detected within [from, to] (a suspend is attributed to the end of the gap it was found in) */
+  suspendedIn(from: number, to: number): number {
+    let total = 0;
+    for (const s of this.suspends) {
+      const overlap = Math.min(to, s.to) - Math.max(from, s.from);
+      if (overlap > 0) total += Math.min(s.ms, overlap);
+    }
+    return total;
+  }
+
+  /**
+   * Life summaries' own health (llm.ts SummaryHealth; they never touch the shared provider health): failing persistently
+   * (SUMMARY_ALERT_FAILS in a row over SUMMARY_ALERT_MS) sends an alert, repeated every 6 h while it lasts, and a note
+   * when they work again.
+   */
+  checkSummaries(now = Date.now()) {
+    const h = this.llm.summaryHealth;
+    if (h.failing(SUMMARY_ALERT_FAILS, SUMMARY_ALERT_MS)) {
+      if (this.summaryAlertAt != null && now - this.summaryAlertAt < SUMMARY_ALERT_REPEAT_MS) return;
+      this.summaryAlertAt = now;
+      this.cutAlert(`life summaries failing: ${h.consecutiveFailures} in a row`, `The life summaries (year lines) have failed ${h.consecutiveFailures} times in a row since ${new Date(h.failingSince!).toISOString()} (last: ${h.lastError}). They don't pause the run or count toward the outage clock; agents keep playing without new year lines until they work again.`, h.status());
+    } else if (this.summaryAlertAt != null && h.consecutiveFailures === 0) {
+      this.summaryAlertAt = null;
+      this.cutAlert("life summaries work again", `The life summaries (year lines) work again (last success ${h.lastOkAt ? new Date(h.lastOkAt).toISOString() : "?"}).`, h.status());
+    }
   }
 
   /**
@@ -732,6 +850,7 @@ export class Population implements SpeechSink {
   private endOutage(now: number) {
     const o = this.outage!;
     this.outage = null;
+    this.resumeNote(o, now);
     if (o.kind === "serving") {
       this.log.emitEvent("system", { text: `resumed: the mixed arm's pods serve the pinned adapters again after a ${Math.round((now - o.pausedAt) / 1000)}s pause; agents logging back in`, data: { pauseKind: "serving" } });
       this.log.write("outages.jsonl", { t: now, event: "resumed", kind: "serving", since: o.since, pausedAt: o.pausedAt, resumedAt: now, flagged: o.flagged ?? false });
@@ -743,9 +862,19 @@ export class Population implements SpeechSink {
       this.log.write("outages.jsonl", { t: now, event: "resumed", kind: o.kind, since: o.since, failingSince: o.failingSince, pausedAt: o.pausedAt, resumedAt: now, probes: o.probes ?? 0, flagged: o.flagged ?? false });
       return;
     }
-    this.extras.onOutage?.(o.since, now);
     this.log.emitEvent("system", { text: `resumed: LLM provider recovered after ${Math.round((now - o.since) / 1000)}s; agents logging back in` });
-    this.log.write("outages.jsonl", { t: now, event: "resumed", since: o.since, pausedAt: o.pausedAt });
+    const suspended = this.suspendedNear(o.since, now);
+    this.log.write("outages.jsonl", { t: now, event: "resumed", kind: "provider", since: o.since, pausedAt: o.pausedAt, resumedAt: now, probes: o.probes ?? 0, affected: o.affected ?? 0, ...(suspended ? { hostSuspendedMs: suspended } : {}) });
+  }
+
+  /** every pause's end: one note with the totals (how long, lives flagged, probes, suspended time) */
+  private resumeNote(o: OutagePause, now: number) {
+    // the provider's last stretch: anyone alive until the resume is flagged before the totals are counted
+    if ((o.kind ?? "provider") === "provider") this.flagLives(o.since, now, o);
+    const suspended = this.suspendedNear(o.since, now);
+    this.cutAlert(`resumed after ${Math.round((now - o.pausedAt) / 60_000)} min: ${this.pauseLabel(o)}`,
+      `The run resumed at ${new Date(now).toISOString()} after a pause of ${Math.round((now - o.pausedAt) / 60_000)} min (failing since ${new Date(o.failingSince ?? o.since).toISOString()}): ${o.reason}\n\nTotals: ${o.affected ?? 0} life/lives flagged outage (validForStudy false); ${o.probes ?? 0} probe(s).${suspended ? ` The host was suspended (asleep) for about ${Math.round(suspended / 60_000)} min of it.` : ""}`,
+      { kind: o.kind ?? "provider", since: o.since, pausedAt: o.pausedAt, resumedAt: now, affected: o.affected ?? 0, probes: o.probes ?? 0, hostSuspendedMs: suspended });
   }
 
   /**
@@ -977,7 +1106,7 @@ export class Population implements SpeechSink {
     this.log.emitEvent("system", { text, data: { pauseKind: "serving", adapterError: true } });
     console.error(`run ${text}`);
     for (const a of this.agents) a.conn?.close();
-    if (flag) this.extras.onOutage?.(since, now);
+    if (flag) this.flagLives(since, now);
     this.log.write("outages.jsonl", { t: now, event: "paused", kind: "serving", since, pausedAt: now, flagged: flag, reason });
     Object.assign(this.servingWatch, { badSince: null, fails: 0, real: false, wrong: false });
     this.servingWatch.pauses.push(now);
@@ -990,21 +1119,33 @@ export class Population implements SpeechSink {
    * and recorded in interventions.jsonl as kind "alert" (flag "run").
    */
   private cutAlert(subject: string, text: string, status: unknown) {
+    if (this.extras.alert) return this.extras.alert(subject, text, status);
     void runAlert(this.cfg.logDir, this.cfg.runId, subject, text, status);
   }
 
 
 
-  /** one minimal call to see whether the provider is back (the outcome updates the shared health) */
+  /** one minimal call to see whether the provider is back (the outcome updates the shared health); recorded in outages.jsonl */
   private async probe() {
     this.probing = true;
+    const o = this.outage;
+    let ok = false, detail = "";
+    const t0 = performance.now();
     try {
       const route = this.controlRoute();
-      await this.llm.chat([{ role: "user", content: "Reply with OK." }], { maxTokens: 16, json: false, ...(route ? { route } : {}) });
-    } catch {
+      const r = await this.llm.chat([{ role: "user", content: "Reply with OK." }], { maxTokens: 16, json: false, ...(route ? { route } : {}) });
+      ok = true;
+      detail = `${r.model}: ${r.latencyMs} ms`;
+    } catch (e) {
       // still down; health keeps backing off
+      detail = describeLlmError(e);
     } finally {
       this.probing = false;
+    }
+    if (o && this.outage === o) {
+      o.probes = (o.probes ?? 0) + 1;
+      const h = this.llm.health.status();
+      this.log.write("outages.jsonl", { t: Date.now(), event: "probe", kind: "provider", n: o.probes, ok, detail, ms: Math.round(performance.now() - t0), ...(ok ? {} : { nextAt: h.retryAt }) });
     }
   }
 
@@ -1337,6 +1478,7 @@ export class Population implements SpeechSink {
         llmStreamEndedEarly: this.llm.streamEndedEarly,
         thinkCut: this.cfg.llmThinkCut !== "hard" ? this.llm.cutHealth.status() : null,
         replies: this.llm.replyHealth.status(),
+        summaries: this.llm.summaryHealth.status(),
         ...(this.thinkGate ? { thinkTurns: { ...this.thinkGate.counts(), calls: this.llm.isolatedCalls, callFailures: this.llm.isolatedFailures } } : {}),
         // the off-site backup (BACKUP=hf): the uploader's own status file (backup/backup.ts), null before its first cycle
         ...(this.cfg.backup?.mode === "hf" ? { backup: readBackupStatus(this.cfg.logDir) } : {}),

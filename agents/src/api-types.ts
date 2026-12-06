@@ -229,6 +229,11 @@ export interface Stats {
     bytesBackedUp: number; remoteBytes: number; unbackedBytes: number; unbackedFiles: number; lastVerify: { at: number; checked: number; missing: number } | null;
     lastWorldAt: number | null; repo: string; runId: string | null;
   } | null;
+  /**
+   * Life summaries (year lines), counted outside the shared provider health (agent/llm.ts SummaryHealth): calls,
+   * failures, failures in a row, the last error, the last success, since when they fail
+   */
+  summaries?: { calls: number; failures: number; consecutiveFailures: number; lastError: string | null; lastOkAt: number | null; failingSince: number | null };
   /** the thinking cut's own steps (sentence/paragraph modes; null in mode hard): totals, the recent window, failing */
   thinkCut?: {
     step2Calls: number; step2Failures: number; streamFailures: number; recentCalls: number; recentFailures: number;

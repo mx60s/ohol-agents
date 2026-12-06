@@ -191,11 +191,15 @@ test("in play: the nudge line replaces the hint line (never both); decision line
 
 test("in play: a think on a nudge's decision is recorded as following it, with the life's group", async () => {
   const R = rig({ thinkNudge: true, thinkNudgeEveryTurns: 4, thinkNudgeShare: 1, thinkNudgeText: THINK_NUDGE_TEXT }, "nudge");
-  await run(R, () => R.lines.some((l) => l.kind === "think") && R.calls.length >= 6);
+  await run(R, () => R.lines.some((l) => l.kind === "think") && R.calls.length >= 6, 20_000);
   const think = R.lines.find((l) => l.kind === "think")!;
   assert.deepEqual([think.trigger, think.nudgeGroup], ["nudge", "nudged"]);
-  assert.equal(R.gate.counts().nudgesFollowed, 1);
-  assert.ok(R.gate.counts().nudgesShown >= 1);
+  // every thinking turn here followed a nudge (one may still be running when the clock stops: counted when it starts)
+  const thinks = R.lines.filter((l) => l.kind === "think");
+  assert.ok(thinks.every((l) => l.trigger === "nudge"));
+  const c = R.gate.counts();
+  assert.ok(c.nudgesFollowed >= thinks.length && c.nudgesFollowed <= thinks.length + 1, `followed ${c.nudgesFollowed}, records ${thinks.length}`);
+  assert.ok(c.nudgesShown >= c.nudgesFollowed);
 });
 
 test("in play: a control life (share 0) never sees the nudge; its hint stays; a voluntary think says so", async () => {

@@ -390,9 +390,26 @@ Narrator outputs `{t, input, text, costUsd, latencyMs}`; `{t, dropped: true, fin
 
 ### outages.jsonl
 
-`{t, event: "paused", since, reason}` / `{t, event: "resumed", since, pausedAt}`
-when an LLM provider outage paused the run. Lives alive from `since` (the first
-outage-class failure) to the resume are flagged `outage` (`validForStudy: false`).
+`{t, event: "paused", kind: "provider", since, reason, affected, hostSuspendedMs?}` /
+`{t, event: "resumed", kind: "provider", since, pausedAt, resumedAt, probes, affected, hostSuspendedMs?}` when an LLM
+provider outage paused the run (records written before 2026-12-06 have no `kind`, `probes` or `affected`). Lives alive
+from `since` (the first outage-class failure of a decision call) to the resume are flagged `outage`
+(`validForStudy: false`); `affected` counts them. `{t, event: "probe", kind: "provider", n, ok, detail, ms, nextAt?}`
+per recovery probe (one tiny call whenever the backoff allows; `nextAt`: when the next may go). Life summaries (year
+lines) and thinking turns never count toward the outage clock (their own health: `/api/state` `stats.summaries`,
+`stats.thinkTurns`).
+
+Every pause kind (provider, cut, replies, serving) sends an alert through the run's chain when it begins, a reminder
+every 30 minutes while it lasts (`{t, event: "reminder", kind, pausedAt, pausedMs, affected, probes, hostSuspendedMs?}`
+here too), and a note with the totals when it resumes. The owner pause (pause.flag) is the owner's own act and sends
+none (interventions.jsonl records it); the daily spend pause (`DAILY_COST_USD`, not an outage record) sends an alert
+when it begins and when it ends.
+
+`{t, event: "host-suspended", from, to, suspendedMs}`: the wall clock ran ahead of the monotonic clock by 10 s or more
+between two 5-second checks, i.e. the host was suspended (a laptop asleep) from about `from` to `to`. A pause whose
+stretch includes a suspend, or begins within 10 minutes after one ends, carries `hostSuspendedMs` (the calls in flight
+fail on waking, so such an outage starts right after the suspend). Deadline errors in llm.jsonl give the elapsed time on
+the monotonic clock and add "the host was suspended for about N s meanwhile" when the wall clock says otherwise.
 
 Thinking-cut pauses (`LLM_THINK_CUT` sentence/paragraph; `kind: "cut"`): the cut's
 own steps kept failing (second requests, broken streams) while the provider as a

@@ -130,7 +130,11 @@ test("provider down (402) past LLM_OUTAGE_PAUSE_S: paused with a reason, agents 
     await new Promise((r) => setTimeout(r, 1100));
     assert.equal(loggedIn, true, "logins resume");
     const outages = readFileSync(path.join(log.dir, "outages.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
-    assert.deepEqual(outages.map((o) => o.event), ["paused", "resumed"]);
+    assert.deepEqual(outages.map((o) => o.event), ["paused", "probe", "probe", "resumed"]);
+    assert.deepEqual(outages.filter((o) => o.event === "probe").map((o) => [o.kind, o.n, o.ok]), [["provider", 1, false], ["provider", 2, true]]);
+    assert.match(outages[1].detail, /402/);
+    assert.equal(outages[3].probes, 2);
+    assert.equal(outages[3].affected, 2, "both lives alive in the outage");
 
     // a life born after the outage is valid
     at(now + 1000, () => ev("birth", "a04", 4, { eve: false, motherId: 2, generation: 2, age: 0 }));
@@ -166,4 +170,155 @@ test("429s and bad requests don't count as an outage; LLM_OUTAGE_PAUSE_S=0 never
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("an outage pause alerts when it begins, reminds every 30 min with how long and how many lives, and sends the totals when it resumes", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "outage-alert-"));
+  const p = await fakeProvider();
+  try {
+    let now = 1_800_000_000_000;
+    const health = new LlmHealth(() => now);
+    const alerts: { subject: string; text: string; data: any }[] = [];
+    const cfg: Config = { ...config, logDir: dir, runId: "o", llmBaseUrl: p.base, llmApiKey: "k", llmModel: "m", narratorIntervalMs: 0, llmOutagePauseMs: 60_000, continuous: true };
+    const log = new EventLog(dir, "o");
+    let flagged = 3;
+    const pop = new Population(cfg, {} as GameData, log, { llmHealth: health, onOutage: () => { const n = flagged; flagged = 0; return n; }, alert: (subject, text, data) => void alerts.push({ subject, text, data }) });
+    pop.started = true;
+    await assert.rejects(pop.llm.chat([{ role: "user", content: "hi" }]));
+    now += 61_000;
+    pop.checkOutage(now);
+    assert.equal(alerts.length, 1);
+    assert.match(alerts[0].subject, /^paused: LLM provider outage/);
+    assert.match(alerts[0].text, /3 life\/lives alive since then were flagged/);
+    // 29 minutes: no reminder; 30: one; 45: none; 60: another
+    now += 29 * 60_000;
+    pop.checkOutage(now);
+    assert.equal(alerts.length, 1);
+    now += 60_000;
+    pop.checkOutage(now);
+    assert.equal(alerts.length, 2);
+    assert.match(alerts[1].subject, /^still paused \(30 min\): LLM provider outage/);
+    assert.match(alerts[1].text, /3 life\/lives flagged outage so far/);
+    now += 15 * 60_000;
+    pop.checkOutage(now);
+    now += 15 * 60_000;
+    pop.checkOutage(now);
+    assert.equal(alerts.filter((a) => /^still paused/.test(a.subject)).length, 2);
+    // recovery: the totals
+    p.set(200);
+    (health as any).retryAt = 0;
+    pop.checkOutage(now);
+    await new Promise((r) => setTimeout(r, 50));
+    pop.checkOutage(now);
+    assert.equal(pop.state().run.status, "running");
+    const last = alerts.at(-1)!;
+    assert.match(last.subject, /^resumed after 60 min: LLM provider outage/);
+    assert.match(last.text, /Totals: 3 life\/lives flagged outage .*; 1 probe\(s\)/);
+    const rem = readFileSync(path.join(log.dir, "outages.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((o) => o.event === "reminder");
+    assert.equal(rem.length, 2);
+    pop.halt("test over");
+  } finally {
+    p.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a host suspend (wall clock jumps past the monotonic clock) is recorded, and the pause records and alerts say how long", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "outage-sleep-"));
+  try {
+    let now = 1_800_000_000_000;
+    // (the suspend is detected at the first tick after waking; the outage that follows is attributed to it)
+    const health = new LlmHealth(() => now);
+    const alerts: { subject: string; text: string }[] = [];
+    const log = new EventLog(dir, "s");
+    const pop = new Population({ ...config, logDir: dir, runId: "s", narratorIntervalMs: 0, llmOutagePauseMs: 60_000, continuous: true }, {} as GameData, log, { llmHealth: health, alert: (subject, text) => void alerts.push({ subject, text }) });
+    pop.started = true;
+    pop.checkClock(now, 1000);
+    pop.checkClock(now + 5_000, 6_000);
+    assert.equal(pop.suspends.length, 0, "a normal tick");
+    // two hours asleep: the wall clock moved 2 h, the monotonic clock 5 s
+    pop.checkClock(now + 5_000 + 7_200_000, 11_000);
+    assert.equal(pop.suspends.length, 1);
+    assert.equal(pop.suspends[0].ms, 7_195_000, "wall 7,200 s minus monotonic 5 s");
+    now += 7_205_000;
+    health.failure(new Error("timeout"));
+    const since = now;
+    now += 61_000;
+    pop.checkOutage(now);
+    const rows = readFileSync(path.join(log.dir, "outages.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    assert.equal(rows[0].event, "host-suspended");
+    assert.equal(rows[0].suspendedMs, 7_195_000);
+    assert.equal(rows[1].event, "paused");
+    assert.equal(rows[1].hostSuspendedMs, 7_195_000, "the suspend ended just before the outage began: it is the outage's");
+    assert.match(alerts[0].text, /host was suspended \(asleep\) for about 120 min/);
+    assert.equal(pop.suspendedIn(since - 7_300_000, now), 7_195_000);
+    assert.ok(log.recent.some((e) => /host was suspended for about 7195 s/.test(e.text)));
+    pop.halt("test over");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("life summaries have their own health: a failing summary never starts the shared backoff or the outage clock; a thinking call neither; decisions do", async () => {
+  const p = await fakeProvider();
+  try {
+    p.set(503);
+    const now = Date.now();
+    const health = new LlmHealth();
+    const { Llm } = await import("./agent/llm.ts");
+    const llm = new Llm({ ...config, llmBaseUrl: p.base, llmApiKey: "k", llmModel: "m", llmTimeoutRetries: 0 } as Config, undefined, health);
+    await assert.rejects(llm.chat([{ role: "user", content: "year" }], { accounting: "summary", json: false }));
+    assert.equal(health.status().ok, true, "the summary's failure is not the provider's");
+    assert.equal(health.outageSince, null);
+    assert.deepEqual([llm.summaryHealth.failures, llm.summaryHealth.consecutiveFailures, llm.failures, llm.isolatedFailures], [1, 1, 0, 0]);
+    await assert.rejects(llm.chat([{ role: "user", content: "think" }], { isolated: true, json: false }));
+    assert.equal(health.status().ok, true, "a thinking call stays isolated");
+    assert.deepEqual([llm.isolatedFailures, llm.summaryHealth.failures], [1, 1]);
+    await assert.rejects(llm.chat([{ role: "user", content: "decide" }]));
+    assert.ok(health.outageSince != null && health.outageSince >= now, "a decision's 503 starts the outage clock");
+    // while the decisions back off, summaries are not sent either (not counted as failures)
+    await assert.rejects(llm.chat([{ role: "user", content: "year" }], { accounting: "summary", json: false }), /backing off/);
+    assert.equal(llm.summaryHealth.calls, 1);
+    p.set(200);
+    (health as any).retryAt = 0;
+    (health as any).probing = false;
+    await llm.chat([{ role: "user", content: "decide" }], { json: false });
+    await llm.chat([{ role: "user", content: "year" }], { accounting: "summary", json: false });
+    assert.deepEqual([llm.summaryHealth.consecutiveFailures, llm.summaryHealth.calls], [0, 2]);
+  } finally {
+    p.close();
+  }
+});
+
+test("persistent summary failures alert (once), and a note when they work again; /api/state shows their counts", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "sumhealth-"));
+  try {
+    const alerts: string[] = [];
+    const pop = new Population({ ...config, logDir: dir, runId: "h", narratorIntervalMs: 0, continuous: true }, {} as GameData, new EventLog(dir, "h"), { alert: (s) => void alerts.push(s) });
+    const sh = pop.llm.summaryHealth as any;
+    const t0 = Date.now();
+    sh.now = () => t0;
+    for (let i = 0; i < 6; i++) sh.failure(new Error("call deadline passed after 120003 ms"));
+    pop.checkSummaries(t0);
+    assert.deepEqual(alerts, [], "not yet 15 minutes");
+    sh.now = () => t0 + 16 * 60_000;
+    pop.checkSummaries(t0 + 16 * 60_000);
+    pop.checkSummaries(t0 + 17 * 60_000);
+    assert.deepEqual(alerts, ["life summaries failing: 6 in a row"]);
+    assert.equal(pop.state().stats.summaries!.consecutiveFailures, 6);
+    sh.success();
+    pop.checkSummaries(t0 + 18 * 60_000);
+    assert.deepEqual(alerts.at(-1), "life summaries work again");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a deadline missed across a host suspend is reported on the monotonic clock, with the suspended time", async () => {
+  const { LlmDeadlineError } = await import("./agent/llm.ts");
+  const e = new LlmDeadlineError(30_004, 1, 113_000);
+  assert.equal(e.elapsedMs, 30_004);
+  assert.equal(e.hostSuspendedMs, 82_996);
+  assert.match(e.message, /after 30004 ms \(1 attempt\); aborted; the host was suspended for about 83 s meanwhile \(wall clock 113000 ms\)/);
+  assert.doesNotMatch(new LlmDeadlineError(30_004, 1, 30_050).message, /suspended/);
 });

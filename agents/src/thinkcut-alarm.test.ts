@@ -275,7 +275,8 @@ test("a provider outage in the control arm: the recovery probe calls the adapter
     pop.setOwnerPause(false);
     await settle(pop, () => pop.outage == null);
     assert.equal(pop.outage, null);
-    assert.deepEqual(outages().map((r) => r.event), ["served-refused", "served-recheck", "served-ok", "resumed"]);
+    assert.deepEqual(outages().map((r) => r.event), ["probe", "served-refused", "served-recheck", "served-ok", "resumed"]);
+    assert.deepEqual([outages()[0].kind, outages()[0].ok], ["provider", true], "the provider probe is recorded");
   } finally {
     p.close();
     rmSync(dir, { recursive: true, force: true });

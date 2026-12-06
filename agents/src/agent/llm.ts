@@ -137,10 +137,62 @@ export interface SpendGate {
 }
 
 /** The call's hard deadline (ChatOptions.deadline) passed: aborted, no more attempts. */
+/**
+ * elapsedMs is measured on the monotonic clock (performance.now), which stops while the host is suspended; wallMs on the
+ * wall clock. When they differ by more than HOST_SUSPEND_MIN_MS the host was asleep during the call (a laptop lid): the
+ * message says so, so a deadline missed because of a suspend is recognisable in the data.
+ */
 export class LlmDeadlineError extends Error {
-  constructor(readonly elapsedMs: number, readonly attempts: number) {
-    super(`call deadline passed after ${elapsedMs} ms (${attempts} attempt${attempts === 1 ? "" : "s"}); aborted`);
+  readonly hostSuspendedMs: number;
+  constructor(readonly elapsedMs: number, readonly attempts: number, readonly wallMs: number = elapsedMs) {
+    const suspended = wallMs - elapsedMs >= HOST_SUSPEND_MIN_MS ? wallMs - elapsedMs : 0;
+    super(`call deadline passed after ${elapsedMs} ms (${attempts} attempt${attempts === 1 ? "" : "s"}); aborted${suspended ? `; the host was suspended for about ${Math.round(suspended / 1000)} s meanwhile (wall clock ${wallMs} ms)` : ""}`);
     this.name = "LlmDeadlineError";
+    this.hostSuspendedMs = suspended;
+  }
+}
+
+/** a wall-clock jump past the monotonic clock of at least this much means the host was suspended (asleep) */
+export const HOST_SUSPEND_MIN_MS = 10_000;
+
+/**
+ * Life summaries' (year lines') own health: their calls never touch the shared provider health (no backoff, no outage
+ * clock: they think for up to LLM_REASONING_MAX_TOKENS and can be slow under load), so their failures are counted here,
+ * shown in /api/state stats.summaries, and alerted when they fail persistently (population.ts checkSummaries).
+ */
+export class SummaryHealth {
+  calls = 0;
+  failures = 0;
+  consecutiveFailures = 0;
+  lastError: string | null = null;
+  lastOkAt: number | null = null;
+  /** the first failure of the current streak */
+  failingSince: number | null = null;
+
+  constructor(private now: () => number = Date.now) {}
+
+  success() {
+    this.calls++;
+    this.consecutiveFailures = 0;
+    this.failingSince = null;
+    this.lastOkAt = this.now();
+  }
+
+  failure(e: unknown) {
+    this.calls++;
+    this.failures++;
+    this.consecutiveFailures++;
+    this.failingSince ??= this.now();
+    this.lastError = describeLlmError(e);
+  }
+
+  /** failing persistently: at least `minFails` failures in a row over at least `minMs` */
+  failing(minFails = 5, minMs = 15 * 60_000): boolean {
+    return this.consecutiveFailures >= minFails && this.failingSince != null && this.now() - this.failingSince >= minMs;
+  }
+
+  status() {
+    return { calls: this.calls, failures: this.failures, consecutiveFailures: this.consecutiveFailures, lastError: this.lastError, lastOkAt: this.lastOkAt, failingSince: this.failingSince };
   }
 }
 
@@ -328,6 +380,8 @@ export class Llm {
    * The same class as the cut's: record("single", ok).
    */
   readonly replyHealth: CutHealth;
+  /** life summaries (ChatOptions.accounting "summary"): their own counts, outside the shared health */
+  readonly summaryHealth = new SummaryHealth();
   private timeoutMs: number;
   /** retries after an attempt timed out (LLM_TIMEOUT_RETRIES); errors (5xx, network) keep up to 2 */
   private timeoutRetries: number;
@@ -370,13 +424,18 @@ export class Llm {
     if (this.overRunBudget || this.pausedReason != null) throw new LlmUnavailableError(`LLM calls stopped: ${this.pausedReason ?? "run spend cap reached"}`);
     // an isolated call (a thinking turn) never touches the shared health: it doesn't claim the probe slot, and its
     // outcome neither starts nor ends a backoff or an outage; while the others back off it is not made either
-    const iso = opts.isolated === true;
+    // a life summary (accounting "summary") is kept out of the shared health the same way, counted in summaryHealth
+    const summary = opts.accounting === "summary";
+    const iso = opts.isolated === true || summary;
     if (iso ? this.health.unavailable : !this.health.begin()) throw new LlmUnavailableError(`LLM backing off after errors: ${this.health.status().lastError ?? "unavailable"}`);
     const t0 = Date.now();
+    // elapsed times on the monotonic clock: a host suspend (a sleeping laptop) does not inflate them
+    const m0 = performance.now();
+    const elapsed = () => Math.round(performance.now() - m0);
     const signal = opts.signal;
     const aborted = () => {
       if (!iso) this.health.release();
-      return new LlmAbortedError(Date.now() - t0);
+      return new LlmAbortedError(elapsed());
     };
     if (signal?.aborted) throw aborted();
     // a life's route (agent/router.ts): its model name on its pod; the call is still the agents' model
@@ -448,7 +507,8 @@ export class Llm {
         const cost = typeof u.cost === "number" ? u.cost : 0;
         this.totalCost += cost;
         this.gate?.onCost(cost);
-        if (iso) this.isolatedCalls++;
+        if (summary) this.summaryHealth.success();
+        else if (iso) this.isolatedCalls++;
         else {
           this.calls++;
           this.health.success();
@@ -458,7 +518,7 @@ export class Llm {
           promptTokens: u.prompt_tokens ?? 0,
           completionTokens: u.completion_tokens ?? 0,
           costUsd: cost,
-          latencyMs: Date.now() - t0,
+          latencyMs: elapsed(),
           // the served id ("m") is reported under its real name (LLM_MODEL_NAME)
           model: (j.model ?? model) === this.cfg.llmModel && this.cfg.llmModelName ? this.cfg.llmModelName : j.model ?? model,
           finishReason: j.choices?.[0]?.finish_reason ?? null,
@@ -507,7 +567,11 @@ export class Llm {
     if (signal?.aborted) throw aborted();
     if (deadlineHit || Date.now() >= deadline) {
       if (!iso) this.deadlineAborts++;
-      lastErr = new LlmDeadlineError(Date.now() - t0, Math.min(attempt + 1, 3));
+      lastErr = new LlmDeadlineError(elapsed(), Math.min(attempt + 1, 3), Date.now() - t0);
+    }
+    if (summary) {
+      this.summaryHealth.failure(lastErr);
+      throw lastErr;
     }
     if (iso) {
       this.isolatedFailures++;
@@ -668,6 +732,12 @@ export interface ChatOptions {
    * in isolatedCalls / isolatedFailures instead. Refused (LlmUnavailableError) while the others back off. Thinking turns.
    */
   isolated?: boolean;
+  /**
+   * "summary": a life summary (year line). Like isolated it never touches the shared provider health or counters (a slow
+   * or failed summary neither starts a backoff nor counts toward the outage pause) and is refused while the others back
+   * off; its outcome is counted in Llm.summaryHealth instead (/api/state stats.summaries)
+   */
+  accounting?: "summary";
   /** a 400 is a failure: response_format and the extra fields are never dropped for a retry */
   noFallback?: boolean;
   /** called at the start of each attempt (retries included): state kept by onReasoning must start over */
