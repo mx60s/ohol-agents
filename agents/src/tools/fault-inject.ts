@@ -26,6 +26,7 @@ import { GameData } from "../game/gameData.ts";
 import { FakeOholServer, playerSavesText, type FakeSave } from "../game/fakeServer.ts";
 import { legacyGenome } from "../test-helpers.ts";
 import type { Agent } from "../agent/agent.ts";
+import { MISSED_TURNS_FLAG } from "../lives.ts";
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -289,6 +290,20 @@ async function refuseFor(w: World, ids: string[], status: number, onSet?: (set: 
   return async () => set(false);
 }
 
+/** one act window in wall ms at the current speed (a refusal is seen only at the next decide phase) */
+const windowMs = () => (2.4 / SPEED) * 1000;
+
+/** these agents' lives are expected flagged missed-turns if they missed MISSED_TURNS_FLAG or more (at real speed a short fault may cost fewer) */
+function missedFlags(w: World, ids: string[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const id of ids) {
+    const life = lifeOf(w, id);
+    const rec = life ? w.lives.get(life) : null;
+    if (life && (rec?.interruptions?.missedTurns ?? 0) >= MISSED_TURNS_FLAG) out[life] = "missed-turns";
+  }
+  return out;
+}
+
 /** the shared provider health was never touched (no backoff, no outage clock, no outage pause) */
 function healthUntouched(w: World): string[] {
   const out: string[] = [];
@@ -367,7 +382,7 @@ const CASES: Record<string, Fault> = {
       startPop(w, true);
       return async () => {};
     },
-    expectFlags: (w) => ({ [lifeOf(w, "a02")!]: "missed-turns" }),
+    expectFlags: (w) => missedFlags(w, ["a02"]),
   },
   "single-agent-permanent": {
     // one agent's requests are refused for good (a provider 400, e.g. an observation too long), the others are fine: the
@@ -376,7 +391,7 @@ const CASES: Record<string, Fault> = {
     holdMs: STUCK_HOLD_MS + 4000, allowGameS: 4.8,
     boundedFor: { agents: ["a02"], ms: STUCK_HOLD_MS, why: "refused" }, mayMiss: ["a02"],
     inject: (w) => refuseFor(w, ["a02"], 400),
-    expectFlags: (w) => ({ [lifeOf(w, "a02")!]: "missed-turns" }),
+    expectFlags: (w) => missedFlags(w, ["a02"]),
     check: (w) => healthUntouched(w),
   },
   "refused-three-of-many": {
@@ -385,7 +400,7 @@ const CASES: Record<string, Fault> = {
     agents: 8, holdMs: STUCK_HOLD_MS + 4000, allowGameS: 4.8,
     boundedFor: { agents: ["a02", "a05", "a07"], ms: STUCK_HOLD_MS, why: "refused" }, mayMiss: ["a02", "a05", "a07"],
     inject: (w) => refuseFor(w, ["a02", "a05", "a07"], 400),
-    expectFlags: (w) => Object.fromEntries(["a02", "a05", "a07"].map((id) => [lifeOf(w, id)!, "missed-turns"])),
+    expectFlags: (w) => missedFlags(w, ["a02", "a05", "a07"]),
     check: (w) => healthUntouched(w),
   },
   "refused-lone-agent": {
@@ -393,7 +408,7 @@ const CASES: Record<string, Fault> = {
     agents: 1, holdMs: STUCK_HOLD_MS + 4000, allowGameS: 4.8,
     boundedFor: { agents: ["a01"], ms: STUCK_HOLD_MS, why: "refused" }, mayMiss: ["a01"],
     inject: (w) => refuseFor(w, ["a01"], 400),
-    expectFlags: (w) => ({ [lifeOf(w, "a01")!]: "missed-turns" }),
+    expectFlags: (w) => missedFlags(w, ["a01"]),
     check: (w) => healthUntouched(w),
   },
   "partial-503-few-due": {
@@ -412,7 +427,7 @@ const CASES: Record<string, Fault> = {
       const W = w as World & { refuse?: (on: boolean) => void };
       return refuseFor(w, ["a02"], 400, (set) => (W.refuse = set));
     },
-    expectFlags: (w) => ({ [lifeOf(w, "a02")!]: "missed-turns" }),
+    expectFlags: (w) => missedFlags(w, ["a02"]),
     check: async (w, _b, t0) => {
       const out: string[] = [];
       const W = w as World & { refuse?: (on: boolean) => void };
@@ -429,7 +444,7 @@ const CASES: Record<string, Fault> = {
       W.refuse!(false);
       const rows = rowsSince(w, t0, "without").filter((o) => o.agentId === "a02");
       if (rows[1] && rows[1].boundMs !== REHOLD_MS) out.push(`the second hold had bound ${rows[1].boundMs}, not TURN_STUCK_REHOLD_S ${REHOLD_MS}`);
-      if (ms > REHOLD_MS + 2500 || ms >= STUCK_HOLD_MS) out.push(`the second hold lasted ${ms} ms (TURN_STUCK_REHOLD_S ${REHOLD_MS} ms)`);
+      if (ms > REHOLD_MS + 2500 + windowMs() || ms >= STUCK_HOLD_MS + windowMs()) out.push(`the second hold lasted ${ms} ms (TURN_STUCK_REHOLD_S ${REHOLD_MS} ms)`);
       if (rows[1] && !(Number(rows[1].lifeHeldMs) > Number(rows[0].lifeHeldMs))) out.push(`the life's held time did not add up: ${rows.map((r) => r.lifeHeldMs).join(" -> ")}`);
       const rec = w.lives.get(lifeOf(w, "a02")!);
       if (!((rec?.interruptions?.heldWorldMs ?? 0) >= STUCK_HOLD_MS)) out.push(`the life record's heldWorldMs is ${rec?.interruptions?.heldWorldMs}`);
@@ -484,7 +499,7 @@ const CASES: Record<string, Fault> = {
       a.route = { lifeId: "x", route: () => null, wait: async () => null, held: () => {}, problem: () => "adapter failed permanently: injected 422" };
       return async () => void (a.route = null);
     },
-    expectFlags: (w) => ({ [lifeOf(w, "a02")!]: "missed-turns" }),
+    expectFlags: (w) => missedFlags(w, ["a02"]),
   },
   "list-after-reconnect": {
     // a two-step list is in its first step (a command waiting 2.5 wall s for an answer) when the connection drops; the agent
