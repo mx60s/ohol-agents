@@ -28,7 +28,7 @@ import { buildLeadership } from "./leadership.ts";
 import { GraveBook, type Player, type TriedNothing, type World } from "./game/world.ts";
 import { LoginScheduler, type LoginDeps } from "./logins.ts";
 import { LANGUAGES_MIN_PLAYERS } from "./agent/observe.ts";
-import { FileClockPort, TurnCoordinator, type ClockPort } from "./turnclock.ts";
+import { FileClockPort, TurnCoordinator, type ClockPort, type TurnClockOptions } from "./turnclock.ts";
 import { LiveTesterGoals, taskFor } from "./agent/tester.ts";
 import { LifeRouter, type LifeRoute } from "./agent/router.ts";
 import { servedIdentityProblem } from "./agent/served-adapter.ts";
@@ -36,6 +36,9 @@ import { mixedServedCheck } from "./agent/mixed-identity.ts";
 import { runAlert } from "./runalert.ts";
 import { ThinkGate } from "./agent/thinkturn.ts";
 import { readBackupStatus } from "./backup/backup.ts";
+import { addReason, checkMissedTurns, HOLD_RECORD_MS, HUNGER_AFTER_TURNS } from "./lives.ts";
+import type { HoldInfo } from "./turnclock.ts";
+import type { ResumeInfo } from "./agent/agent.ts";
 
 /** positions.jsonl without the turn clock: one snapshot this often */
 export const POSITIONS_INTERVAL_MS = 10_000;
@@ -69,6 +72,8 @@ export interface PopulationExtras {
   holdLogins?: () => boolean;
   /** TURN_CLOCK=1: the game server's clock files (default: FileClockPort in cfg.clockDir) */
   clockPort?: ClockPort;
+  /** test hook: overrides for the turn coordinator's timing (holdMs, pollMs, actTimeoutMs, ...) */
+  turnOptions?: Partial<TurnClockOptions>;
   /** the server's mtsBirthReady.txt (default: read from cfg.clockDir); null = not available */
   birthReady?: () => BirthReady | null;
 }
@@ -122,6 +127,8 @@ export interface OutagePause {
   servedNextAt?: number;
   /** lives flagged outage / validForStudy false by this pause so far */
   affected?: number;
+  /** lives that lived through the pause (recorded per life as a pause, interruptions.pauses) */
+  lives?: number;
   /** the last reminder alert (PAUSE_REMIND_MS) */
   remindedAt?: number;
 }
@@ -248,6 +255,10 @@ export class Population implements SpeechSink {
   /** non-null while the owner has paused the run (pause.flag exists) */
   ownerPause: OwnerPause | null = null;
   private probing = false;
+  /** a held stretch of the turn clock in progress (turns withheld because someone had no decision): see noteHold */
+  private hold: { since: number; turns: number; missing: Record<string, string>; recorded: boolean; alerted: boolean } | null = null;
+  /** a restart found the last act window open when the old process died (turn-state.json): resumed lives missed it */
+  private crashedInWindow = false;
   /** "agentId|playerId" already counted as births (a reconnect after a pause re-announces the same body) */
   private bornPlayers = new Set<string>();
   readonly logins: LoginScheduler;
@@ -331,6 +342,7 @@ export class Population implements SpeechSink {
         this.logins.onBorn(e.agentId, e.data?.eve === true);
       }
       if (e.kind === "death" && e.agentId) this.logins.onDied(e.agentId, e.t);
+      if (e.kind === "death" && e.agentId) this.checkHungerAfterMissed(e.agentId, Number(e.data?.playerId ?? e.playerId), String(e.data?.reason ?? ""));
       const pid = Number(e.data?.playerId ?? e.playerId);
       if (e.kind === "birth" && Number.isFinite(pid)) {
         const key = `${e.agentId}|${pid}`;
@@ -376,6 +388,8 @@ export class Population implements SpeechSink {
     });
     // a pause.flag left in place across a restart holds the first logins too
     this.checkOwnerPause();
+    // the old process died with an act window open (no graceful stop): the lives it played missed (part of) that turn
+    if (this.extras.resume && c.turnClock) this.crashedInWindow = readTurnState(c.logDir)?.phase === "act";
     this.limitTimer = setInterval(() => this.checkLimits(), 5000);
     if (c.turnClock) {
       this.turns = new TurnCoordinator(this.extras.clockPort ?? new FileClockPort(c.clockDir), () => this.agents, {
@@ -387,11 +401,18 @@ export class Population implements SpeechSink {
         // the model failing for everyone: hold the world instead of letting it run unplayed
         // (starving reflexes alone don't count as playing)
         holdWhen: holdRule(() => this.llm.health.status().ok),
-        onActEnd: (n, gameTime) => this.logPositions(n, gameTime),
+        onHold: (info) => this.noteHold(info),
+        onMissed: (a) => this.noteMissed((a as Agent).id),
+        onPhase: (phase) => this.writeTurnState(phase),
+        onActEnd: (n, gameTime) => {
+          this.endHold();
+          this.logPositions(n, gameTime);
+        },
         warn: (text) => {
           this.log.emitEvent("system", { text });
           console.error(text);
         },
+        ...this.extras.turnOptions,
       });
     }
     // every slot starts now; the login scheduler decides when each one actually logs in
@@ -411,6 +432,9 @@ export class Population implements SpeechSink {
         return l ? { lifeIndex: l.lifeIndex } : null;
       },
       lastLifeIndex: (a: Agent) => this.extras.lives?.book.lastLifeIndex(this.cfg.runId, a.id) ?? 0,
+      connectionLost: (a: Agent, playerId: number) => this.noteConnectionLost(a, playerId),
+      resumed: (a: Agent, info: ResumeInfo) => this.noteResumed(a, info),
+      notRestored: (a: Agent, playerId: number) => this.noteNotRestored(a, playerId),
       takenSurnames: () => this.extras.lives?.takenSurnames() ?? [],
       familyFirstNames: (playerId: number) => this.extras.lives?.familyFirstNames(this.cfg.runId, playerId) ?? [],
       speechScrambled: (speakerId: number, text: string) => this.speechScrambled(speakerId, text),
@@ -473,8 +497,9 @@ export class Population implements SpeechSink {
   }
 
   stop() {
-    // the clock stays paused at the last target (nothing new is written)
+    // the turn clock freezes an open act window where it is, and nothing new is written
     void this.turns?.stop();
+    if (this.turns) this.writeTurnState("stopped");
     if (this.reconcileTimer) clearInterval(this.reconcileTimer);
     if (this.genomeTimer) clearInterval(this.genomeTimer);
     this.genomeTimer = null;
@@ -643,11 +668,12 @@ export class Population implements SpeechSink {
       // flagged invalid only if it lasted at least LLM_OUTAGE_PAUSE_S, the allowance a provider outage gets too
       const stretch = now - f.firstFailureAt;
       const flagged = stretch >= this.cfg.llmOutagePauseMs;
-      const reason = `${kind === "cut" ? "thinking cut failing" : "ordinary replies failing"}: ${f.reason}; agents disconnected until a probe decision works`;
+      const reason = `${kind === "cut" ? "thinking cut failing" : "ordinary replies failing"}: ${f.reason}; ${this.pauseHow()} until a probe decision works`;
       this.outage = { since: f.since, pausedAt: now, reason, kind, failingSince: f.firstFailureAt, flagged, probes: 0, nextProbeAt: now + CUT_PROBE_FIRST_MS };
+      this.endHold(now);
       this.log.emitEvent("system", { text: `paused: ${reason}`, data: { pauseKind: kind, failingSince: f.firstFailureAt, flagged } });
       console.error(`run paused: ${reason}`);
-      for (const a of this.agents) a.conn?.close();
+      this.pauseAgents();
       if (flagged) this.flagLives(f.firstFailureAt, now);
       this.log.write("outages.jsonl", { t: now, event: "paused", kind, since: f.since, failingSince: f.firstFailureAt, pausedAt: now, stretchMs: stretch, flagged, reason, calls: f.calls, failures: f.failures });
       this.cutAlert(kind === "cut" ? `paused: the thinking cut is failing` : `paused: ordinary replies are failing (unreadable or cut off)`, `${reason}\n\nFailing stretch ${Math.round(stretch / 1000)} s; lives alive in it ${flagged ? "were" : "were not"} flagged invalid (threshold LLM_OUTAGE_PAUSE_S = ${Math.round(this.cfg.llmOutagePauseMs / 1000)} s). The run resumes when a probe decision works.`, cut.status());
@@ -655,20 +681,22 @@ export class Population implements SpeechSink {
     }
     if (this.outage) {
       if (health.status().ok) return this.resumeIfServed(now);
-      // flag anyone who became alive since (e.g. a reconnect that raced the pause)
-      this.flagLives(this.outage.since, now);
+      // flag anyone who became alive since (e.g. a reconnect that raced the pause); with the turn clock the world is
+      // frozen and nobody is flagged for the pause itself (the validity rule: noteHold, noteMissed, noteResumed)
+      if (!this.turns) this.flagLives(this.outage.since, now);
       if (!health.unavailable && !this.probing) void this.probe();
       return;
     }
     const since = health.outageSince;
     if (since == null || this.cfg.llmOutagePauseMs <= 0 || now - since < this.cfg.llmOutagePauseMs) return;
     const err = health.status().lastError ?? "error";
-    const reason = `LLM provider outage since ${new Date(since).toISOString().slice(11, 19)} UTC (${err}); agents disconnected until it recovers`;
+    const reason = `LLM provider outage since ${new Date(since).toISOString().slice(11, 19)} UTC (${err}); ${this.pauseHow()} until it recovers`;
     this.outage = { since, pausedAt: now, reason, kind: "provider", probes: 0 };
     this.log.emitEvent("system", { text: `paused: ${reason}`, data: { pauseKind: "llm-outage", outageSince: since } });
     console.error(`run paused: ${reason}`);
-    for (const a of this.agents) a.conn?.close();
-    this.flagLives(since, now);
+    this.pauseAgents();
+    this.endHold(now);
+    if (!this.turns) this.flagLives(since, now);
     const suspended = this.suspendedNear(since, now);
     this.log.write("outages.jsonl", { t: now, event: "paused", kind: "provider", since, reason, affected: this.outage.affected ?? 0, ...(suspended ? { hostSuspendedMs: suspended } : {}) });
     this.cutAlert("paused: LLM provider outage",
@@ -781,10 +809,11 @@ export class Population implements SpeechSink {
         // unreadable: still a pause
       }
       this.ownerPause = { pausedAt: now, reason: reason || "paused by the owner" };
-      const text = `paused by the owner: ${this.ownerPause.reason}; agents disconnected until ${file} is removed`;
+      this.endHold(now);
+      const text = `paused by the owner: ${this.ownerPause.reason}; ${this.pauseHow()} until ${file} is removed`;
       this.log.emitEvent("system", { text, data: { pauseKind: "owner" } });
       console.error(`run ${text}`);
-      for (const a of this.agents) a.conn?.close();
+      this.pauseAgents();
       this.intervention({ kind: "pause", by: "owner", reason: this.ownerPause.reason, alive: this.agents.filter((a) => a.status === "alive").length });
     } else if (!on && this.ownerPause) {
       const p = this.ownerPause;
@@ -820,9 +849,153 @@ export class Population implements SpeechSink {
         return;
       }
       this.ownerPause = null;
-      this.log.emitEvent("system", { text: `resumed: owner pause lifted after ${Math.round((now - p.pausedAt) / 1000)}s; agents logging back in`, data: { pauseKind: "owner" } });
-      this.intervention({ kind: "resume", by: "owner", pausedAt: p.pausedAt, reason: p.reason });
+      const lived = this.notePauseLived("owner", p.pausedAt, now);
+      this.log.emitEvent("system", { text: `resumed: owner pause lifted after ${Math.round((now - p.pausedAt) / 1000)}s; ${this.turns ? "the world runs again" : "agents logging back in"}`, data: { pauseKind: "owner" } });
+      this.intervention({ kind: "resume", by: "owner", pausedAt: p.pausedAt, reason: p.reason, lives: lived });
     }
+  }
+
+  /** a pause starts: with the turn clock the coordinator just stops (the world is frozen, connections stay open); without it agents disconnect */
+  private pauseAgents() {
+    if (this.turns) return;
+    for (const a of this.agents) a.conn?.close();
+  }
+
+  /** how a pause holds the world, for its texts */
+  private pauseHow(): string {
+    return this.turns ? "the world is frozen" : "agents disconnected";
+  }
+
+  /** the life id of an agent's character with this player id (or its current one), or null */
+  private lifeIdOf(agentId: string, playerId?: number | null): string | null {
+    const a = this.agents.find((x) => x.id === agentId);
+    const pid = playerId ?? a?.world?.selfId ?? null;
+    if (pid == null || !Number.isFinite(pid)) return null;
+    return this.extras.lives?.agentFields(this.cfg.runId, agentId, pid).lifeId ?? null;
+  }
+
+  /** lives in the world now (played, or out of reach and logging back in) */
+  private livesInWorld(): string[] {
+    const out: string[] = [];
+    for (const a of this.agents) {
+      // (test doubles may lack turnStatus)
+      const s = typeof a.turnStatus === "function" ? a.turnStatus() : { ready: a.status === "alive", away: false };
+      if (!s.ready && !s.away) continue;
+      const id = this.lifeIdOf(a.id);
+      if (id) out.push(id);
+    }
+    return out;
+  }
+
+  /** a pause (or a recorded held stretch) ended: each life in the world lived through it (interruptions.pauses); returns how many */
+  private notePauseLived(kind: string, from: number, to: number): number {
+    const lives = this.livesInWorld();
+    for (const id of lives) {
+      this.extras.lives?.interrupt(id, (i) => {
+        i.pauses++;
+        i.pausedMs += Math.max(0, to - from);
+      });
+    }
+    return lives.length;
+  }
+
+  /**
+   * A held turn (TurnClockOptions.onHold): the world waits for agents without a decision. A stretch of
+   * HOLD_RECORD_MS or more is written to outages.jsonl ("held", then "unheld" with its length) and counts as a pause
+   * for the lives in the world; one that lasts LLM_OUTAGE_PAUSE_S sends an alert naming who is missing and why.
+   */
+  noteHold(info: HoldInfo, now = Date.now()) {
+    const h = (this.hold ??= { since: now, turns: 0, missing: {}, recorded: false, alerted: false });
+    h.turns++;
+    for (const m of info.missing) h.missing[m.id] = m.why;
+    if (info.rule && !info.missing.length) h.missing["*"] = "model failing";
+    if (!h.recorded && now - h.since >= HOLD_RECORD_MS) {
+      h.recorded = true;
+      this.log.write("outages.jsonl", { t: now, event: "held", since: h.since, turns: h.turns, missing: h.missing, gameTime: this.turns?.info().gameTime ?? null });
+    }
+    const limit = this.cfg.llmOutagePauseMs;
+    if (!h.alerted && limit > 0 && now - h.since >= limit && !this.outage && !this.ownerPause) {
+      h.alerted = true;
+      const who = Object.entries(h.missing).map(([id, why]) => `${id} (${why})`).join(", ");
+      this.log.emitEvent("system", { text: `the world has been held for ${Math.round((now - h.since) / 1000)} s: no act window until every agent has a decision; missing: ${who}`, data: { held: h.missing } });
+      this.cutAlert(`world held for ${Math.round((now - h.since) / 1000)} s`, `The turn clock has withheld every act window since ${new Date(h.since).toISOString()} (${h.turns} turns): these agents have no decision: ${who}. The world is frozen, so no life is harmed; it runs again when they all have one.`, { since: h.since, turns: h.turns, missing: h.missing });
+    }
+  }
+
+  /** an act window ran (or a pause began): a held stretch is over */
+  private endHold(now = Date.now()) {
+    const h = this.hold;
+    this.hold = null;
+    if (!h?.recorded) return;
+    const lives = this.notePauseLived("held", h.since, now);
+    this.log.write("outages.jsonl", { t: now, event: "unheld", since: h.since, until: now, heldMs: now - h.since, turns: h.turns, missing: h.missing, lives, ...(this.outage || this.ownerPause ? { into: "pause" } : {}) });
+  }
+
+  /** a turn ran without this agent's decision (TurnClockOptions.onMissed): a missed turn for its life */
+  noteMissed(agentId: string) {
+    const id = this.lifeIdOf(agentId);
+    if (!id) return;
+    const acts = this.turns?.acts ?? 0;
+    this.extras.lives?.interrupt(id, (i) => {
+      i.missedTurns++;
+      i.lastMissedAct = acts;
+      i.lastMissedAt = Date.now();
+      checkMissedTurns(i);
+    });
+    this.log.write("outages.jsonl", { t: Date.now(), event: "missed-turn", agentId, lifeId: id, act: acts });
+  }
+
+  /** a hunger death within HUNGER_AFTER_TURNS act windows of a missed turn: the hunger may have built up while it couldn't act */
+  private checkHungerAfterMissed(agentId: string, playerId: number, reason: string) {
+    if (!/hunger/.test(reason) || !Number.isFinite(playerId)) return;
+    const id = this.lifeIdOf(agentId, playerId);
+    const rec = id ? this.extras.lives?.get(id) : null;
+    const last = rec?.interruptions?.lastMissedAct;
+    if (!id || last == null || (this.turns?.acts ?? 0) - last > HUNGER_AFTER_TURNS) return;
+    this.extras.lives?.interrupt(id, (i) => addReason(i, "hunger-after-missed-turns"));
+  }
+
+  /** a living character's connection dropped (agent.ts); with the turn clock the world holds until it is back */
+  private noteConnectionLost(a: Agent, playerId: number) {
+    const id = this.lifeIdOf(a.id, playerId);
+    if (id) this.extras.lives?.interrupt(id, (i) => void i.disconnects++);
+    this.log.write("outages.jsonl", { t: Date.now(), event: "connection-lost", agentId: a.id, playerId, lifeId: id });
+  }
+
+  /** a login gave an open life back (agent.ts): record what came back; a changed body or lost memory flags it */
+  private noteResumed(a: Agent, info: ResumeInfo) {
+    const id = this.lifeIdOf(a.id, info.playerId);
+    const missed = !info.sameProcess && !info.clean && this.crashedInWindow;
+    if (id) {
+      const acts = this.turns?.acts ?? 0;
+      this.extras.lives?.interrupt(id, (i) => {
+        // an agents-service restart is a lost connection too (the old process's sockets closed with it)
+        if (!info.sameProcess) i.disconnects++;
+        i.restored++;
+        i.stepsCut += info.stepsCut;
+        if (info.changed.length) addReason(i, "restored-changed");
+        if (info.memory === "lost") addReason(i, "memory-lost");
+        if (missed) {
+          i.missedTurns++;
+          i.lastMissedAct = acts;
+          i.lastMissedAt = Date.now();
+          checkMissedTurns(i);
+        }
+      });
+    }
+    this.log.write("outages.jsonl", { t: Date.now(), event: "reconnected", agentId: a.id, playerId: info.playerId, lifeId: id, sameProcess: info.sameProcess, changed: info.changed, memory: info.memory, stepsCut: info.stepsCut, clean: info.clean, ...(missed ? { missedTurn: true } : {}) });
+  }
+
+  /** the slot got another body while its character was out of reach: that life was not restored */
+  private noteNotRestored(a: Agent, playerId: number) {
+    const id = this.lifeIdOf(a.id, playerId);
+    if (id) this.extras.lives?.interrupt(id, (i) => addReason(i, "not-restored"));
+    this.log.write("outages.jsonl", { t: Date.now(), event: "not-restored", agentId: a.id, playerId, lifeId: id });
+  }
+
+  /** the coordinator's phase, on disk (research/turn-state.json): a restart can tell whether the old process died mid-window */
+  private writeTurnState(phase: string) {
+    writeTurnState(this.cfg.logDir, { phase, n: this.turns?.n ?? 0, t: Date.now() });
   }
 
   /** Pause (write the flag file) or resume (remove it); applied at once. Returns the new state. */
@@ -856,24 +1029,26 @@ export class Population implements SpeechSink {
     this.resumeNote(o, now);
     if (o.kind === "serving") {
       this.log.emitEvent("system", { text: `resumed: the mixed arm's pods serve the pinned adapters again after a ${Math.round((now - o.pausedAt) / 1000)}s pause; agents logging back in`, data: { pauseKind: "serving" } });
-      this.log.write("outages.jsonl", { t: now, event: "resumed", kind: "serving", since: o.since, pausedAt: o.pausedAt, resumedAt: now, flagged: o.flagged ?? false });
+      this.log.write("outages.jsonl", { t: now, event: "resumed", kind: "serving", since: o.since, pausedAt: o.pausedAt, resumedAt: now, flagged: o.flagged ?? false, lives: o.lives ?? 0 });
       return;
     }
     if (o.kind === "cut" || o.kind === "replies") {
       // no flags here: the pause itself lost no turns (see checkOutage)
       this.log.emitEvent("system", { text: `resumed: ${o.kind === "cut" ? "the thinking cut works" : "ordinary replies work"} again (probe ${o.probes ?? 0}) after a ${Math.round((now - o.pausedAt) / 1000)}s pause; agents logging back in`, data: { pauseKind: o.kind } });
-      this.log.write("outages.jsonl", { t: now, event: "resumed", kind: o.kind, since: o.since, failingSince: o.failingSince, pausedAt: o.pausedAt, resumedAt: now, probes: o.probes ?? 0, flagged: o.flagged ?? false });
+      this.log.write("outages.jsonl", { t: now, event: "resumed", kind: o.kind, since: o.since, failingSince: o.failingSince, pausedAt: o.pausedAt, resumedAt: now, probes: o.probes ?? 0, flagged: o.flagged ?? false, lives: o.lives ?? 0 });
       return;
     }
-    this.log.emitEvent("system", { text: `resumed: LLM provider recovered after ${Math.round((now - o.since) / 1000)}s; agents logging back in` });
+    this.log.emitEvent("system", { text: `resumed: LLM provider recovered after ${Math.round((now - o.since) / 1000)}s; ${this.turns ? "the world runs again" : "agents logging back in"}` });
     const suspended = this.suspendedNear(o.since, now);
-    this.log.write("outages.jsonl", { t: now, event: "resumed", kind: "provider", since: o.since, pausedAt: o.pausedAt, resumedAt: now, probes: o.probes ?? 0, affected: o.affected ?? 0, ...(suspended ? { hostSuspendedMs: suspended } : {}) });
+    this.log.write("outages.jsonl", { t: now, event: "resumed", kind: "provider", since: o.since, pausedAt: o.pausedAt, resumedAt: now, probes: o.probes ?? 0, affected: o.affected ?? 0, lives: o.lives ?? 0, frozen: !!this.turns, ...(suspended ? { hostSuspendedMs: suspended } : {}) });
   }
 
   /** every pause's end: one note with the totals (how long, lives flagged, probes, suspended time) */
   private resumeNote(o: OutagePause, now: number) {
-    // the provider's last stretch: anyone alive until the resume is flagged before the totals are counted
-    if ((o.kind ?? "provider") === "provider") this.flagLives(o.since, now, o);
+    // the provider's last stretch: anyone alive until the resume is flagged before the totals are counted (without the
+    // turn clock: the world ran on while nobody played); with it, every life lived through a frozen pause: recorded only
+    if ((o.kind ?? "provider") === "provider" && !this.turns) this.flagLives(o.since, now, o);
+    o.lives = this.notePauseLived(o.kind ?? "provider", o.pausedAt, now);
     const suspended = this.suspendedNear(o.since, now);
     this.cutAlert(`resumed after ${Math.round((now - o.pausedAt) / 60_000)} min: ${this.pauseLabel(o)}`,
       `The run resumed at ${new Date(now).toISOString()} after a pause of ${Math.round((now - o.pausedAt) / 60_000)} min (failing since ${new Date(o.failingSince ?? o.since).toISOString()}): ${o.reason}\n\nTotals: ${o.affected ?? 0} life/lives flagged outage (validForStudy false); ${o.probes ?? 0} probe(s).${suspended ? ` The host was suspended (asleep) for about ${Math.round(suspended / 60_000)} min of it.` : ""}`,
@@ -1104,11 +1279,12 @@ export class Population implements SpeechSink {
     if (this.halted || !this.started || this.outage?.kind === "serving") return;
     const now = Date.now();
     if (this.outage) return; // another pause is on; its resume checks the pods too
-    const text = `paused: the mixed arm's pods don't serve the pinned adapters (${reason}); agents disconnected until they do`;
+    const text = `paused: the mixed arm's pods don't serve the pinned adapters (${reason}); ${this.pauseHow()} until they do`;
     this.outage = { since, pausedAt: now, reason: text, kind: "serving", flagged: flag };
+    this.endHold(now);
     this.log.emitEvent("system", { text, data: { pauseKind: "serving", adapterError: true } });
     console.error(`run ${text}`);
-    for (const a of this.agents) a.conn?.close();
+    this.pauseAgents();
     if (flag) this.flagLives(since, now);
     this.log.write("outages.jsonl", { t: now, event: "paused", kind: "serving", since, pausedAt: now, flagged: flag, reason });
     Object.assign(this.servingWatch, { badSince: null, fails: 0, real: false, wrong: false });
@@ -1512,4 +1688,29 @@ export function thinkHooks(c: Pick<Config, "thinkTurn" | "thinkMaxConcurrent">, 
  */
 export function holdRule(healthOk: () => boolean): (plans: unknown[], deciding: number) => boolean {
   return (plans, deciding) => deciding > 0 && !healthOk() && !plans.some((p) => (p as { kind?: string } | null)?.kind === "reply");
+}
+
+/** research/turn-state.json: the turn coordinator's last phase (written at each change; "stopped" by a graceful stop) */
+export function turnStatePath(logDir: string): string {
+  return path.join(logDir, "research", "turn-state.json");
+}
+
+export function writeTurnState(logDir: string, st: { phase: string; n: number; t: number }) {
+  if (!logDir) return;
+  try {
+    const f = turnStatePath(logDir);
+    mkdirSync(path.dirname(f), { recursive: true });
+    writeFileSync(`${f}.tmp`, JSON.stringify(st));
+    renameSync(`${f}.tmp`, f);
+  } catch {
+    // best effort
+  }
+}
+
+export function readTurnState(logDir: string): { phase: string; n: number; t: number } | null {
+  try {
+    return JSON.parse(readFileSync(turnStatePath(logDir), "utf8"));
+  } catch {
+    return null;
+  }
 }

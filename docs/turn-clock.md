@@ -64,9 +64,8 @@ A `TurnCoordinator` in the Population replaces each agent's independent loop tim
 
 - **Decide phase:** every connected, alive agent that is not still busy executing a
   previous action list (e.g. mid-walk) and is not deliberately waiting gets one model
-  call. The phase ends when all replies are in, or at `TURN_DECIDE_TIMEOUT_S` (default 20);
-  late replies are dropped and that agent does nothing this turn ("you were too slow
-  to act this turn" in its next observation history).
+  call. The phase ends when all replies are in, or at `TURN_DECIDE_TIMEOUT_S` (default 20).
+  The act window opens only when every agent due this turn has its decision (see Failures).
 - **Act phase:** the coordinator raises the target by `TURN_GAME_S` and the agents start
   their action lists. The phase ends when the server reports the clock is paused at the
   target. Actions that need more game time (long walks) keep going in later act
@@ -141,10 +140,10 @@ time-scale.patch); local check: `server/tools/turn-clock-test.sh` (use a fresh r
   then write `target = g + TURN_GAME_S` from a fresh read (never from the last target, so
   a server restart mid-window is fine) and poll every 50 ms until
   `paused == 1 && g >= target - 0.001`. Act timeout: 4x the window + 5 s, then a system
-  event and the next turn (whose target again comes from the server's `g`, so the clock
-  never runs ahead). Nobody in the world, outage pause, daily cap, halt: no turns, no writes.
+  event, and no new turn until the server reports paused (a restarted server boots paused; the next target again comes
+  from the server's `g`, so the clock never runs ahead). Nobody in the world, outage pause, daily cap, halt: no turns, no writes.
 - **Eligible** to decide: alive, connected, not still running an earlier action list (a
-  walk, a `wait`), not still thinking from a timed-out decide phase. Babies (< 3): only
+  walk, a `wait`), not still waiting for a call, without a kept decision (see Failures). Babies (< 3): only
   with a salient event since their last decision, else every `BABY_IDLE_TURNS`. An agent
   that dies or disconnects mid-decide stops being waited for at once. Work from an earlier
   life never blocks a new one.
@@ -159,9 +158,9 @@ time-scale.patch); local check: `server/tools/turn-clock-test.sh` (use a fresh r
   etas, ages, decay timers, walk deadlines, the craft budget and "N turns ago" all count
   game time, and a turn is exactly `TURN_GAME_S * k` s of it. Arrival still uses
   done_moving.
-- **Stop** (halt, SIGTERM, hot update): the loop ends and writes nothing; the server runs to
-  the last target and holds there. A decide phase cut short by a stop drops the replies
-  without telling the agents they were slow.
+- **Stop** (halt, SIGTERM, hot update): the loop ends and cuts an open act window short by setting the
+  target to the current game time (the server holds where it is within its ~20 ms stat). A decide phase cut short by a
+  stop drops the replies without telling the agents anything.
 - **State.** `/api/state` `run.turn = { n, phase: idle|decide|act, decided, total,
   gameTime, target, busy, turnGameS }` (absent when off). No per-turn event (it would
   flood events.jsonl).
@@ -238,3 +237,57 @@ time-scale.patch); local check: `server/tools/turn-clock-test.sh` (use a fresh r
   hearer's next decision (turn N+1); walks of 8-10 tiles spanned 2-3 windows; killing and
   restarting the agents service reconnected all 4 characters to their open lives; a server
   restart resumed at the same game time (the coordinator logged one act timeout meanwhile).
+
+## Failures (2026-12-06)
+
+The rule: the world advances only when every life in it can take its turn. Any failure ends in the coordinator holding
+(no act window, the clock paused), not in disconnecting agents, and on recovery every agent continues its own life.
+
+- **Held turns.** After a decide phase, anyone due without a decision holds the turn: a call that failed or returned
+  nothing (an error, the call deadline, an adapter not ready), a call still running at `TURN_DECIDE_TIMEOUT_S`, or an
+  agent whose character is in the world but whose connection is down (`TurnStatus.away`). Decisions that did come in are
+  kept for the next act window (nothing moved since they were made), a reply that comes back late is kept the same way,
+  and the next decide phase (after `holdMs`, 5 s) asks only those still without one. A held turn tells nobody anything:
+  "you were too slow to act this turn" is said only when an act window really ran without the agent (in practice never).
+  A failed call puts the events it consumed back, so the next observation shows them again. The old `holdWhen` rule
+  (the model failing and nobody got a reply) still holds too.
+- **Freeze mid-window.** An agent going away while a window runs, and a stop, set the target to the current game time.
+- **Stalled server clock.** A clock that doesn't reach the target within the act timeout (4x the window + 5 s), or keeps
+  reporting running, holds the turns until it reports paused; a restarted server (it boots paused below the old target)
+  counts as paused after the timeout.
+- **Pauses** (provider outage, cut, replies, serving, owner): with the turn clock the coordinator just stops; connections
+  stay open (the server has no idle timeout; the client sends `KA` every 15 s anyway) and logins are held. A decide phase
+  that ends after a pause began opens no window; its decisions are kept.
+- **Lost connection.** The agent logs back in at once (250 ms, doubling to 5 s while the server refuses), keeps its
+  memory, and the world holds meanwhile. Steps of an action list that the drop cut off get one history line saying they
+  did not run; a step in flight says it was cut short.
+- **Agents-service restart.** Each agent saves its short-term state (`research/agent-state/<run>-<agent>.json`: history,
+  goal, thoughts, pending events, the steps left) after each act phase, before each action list and at a graceful stop;
+  a resumed life restores it (times shifted into the new process's game-paced clock) and is told about steps that were
+  cut. `research/turn-state.json` holds the coordinator's phase, so a restart knows whether the old process died with a
+  window open.
+- **Records and validity**: docs/data-format.md "outages.jsonl" and "Validity".
+
+Game seconds that can pass after each failure before the world stands still (k = TIME_SCALE):
+
+| failure | before (pilot code) | now |
+|---|---|---|
+| model unreachable or erroring, all agents | the window in progress, plus each turn whose decide phase ended while the shared provider health read ok (pilot: 1-2 windows of 2.4 s per failing stretch with every decision failed); then the outage pause, which disconnected every agent | the window in progress and at most one more whose decisions were all in before the failure: <= 4.8 s, no missed turn; the outage pause after `LLM_OUTAGE_PAUSE_S` freezes without disconnecting |
+| model failing for some agents | unbounded: the others' replies opened every window, the failing ones lost every turn | <= 4.8 s as above, then held until they have decisions |
+| model slower than the timeout | unbounded: late replies dropped, the agent told it was too slow; agents still thinking were not waited for, so windows ran without them | none without turns: turns go on at the model's pace, each with every decision |
+| agents-service graceful stop / restart | the rest of the window in progress (<= 2.4 s) with nobody acting; resumed lives lost their short-term memory | ~0.02 s / k (the target is set to the current game time); memory restored |
+| agents-service crash (SIGKILL, OOM) | <= 2.4 s; memory lost | <= 2.4 s (the window in progress; one missed turn per life only if a window was open); memory restored from the last save |
+| game-server crash or restart | the clock stops with the process | same; the world holds until every agent is back; players come back from player-saves |
+| host suspend / network loss | <= the window in progress | same (<= 2.4 s: the server's clock catches up to the open target on waking), then held |
+| backup or monitor dying | nothing (no dependency) | nothing: the world runs on (tested) |
+| one agent's connection dropping | the others played on: windows ran without it for the ~8 s of its reconnect | ~0.02 s / k (frozen at once), held until it is back |
+
+Checked by `npx tsx agents/src/tools/fault-inject.ts` (real agents on the fake TCP server `game/fakeServer.ts` with a
+local fake model; the cases other than the provider outage run in npm test, `src/faultinject.test.ts`).
+
+What a game-server crash loses (player-saves.patch, `mtsPlayerSaves=1`): with SIGTSTP (deploy/start.sh's stop) the save
+is exact. After `kill -9`, players roll back to the last periodic save (`mtsPlayerSavesIntervalSeconds`, 30 wall s, a few
+turns under the turn clock) while the map does not: an item picked up since is lost, one dropped since exists twice, a
+baby born since is gone. A save older than `mtsPlayerSavesMaxDowntimeSeconds` (30 min) is ignored (every life lost), and
+restored players who don't reconnect within `mtsPlayerSavesMaxWaitSeconds` (15 min, wall time) die. The agents record
+each reconnect (`reconnected` in outages.jsonl) and flag a life whose body came back changed.

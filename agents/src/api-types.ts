@@ -48,13 +48,14 @@ export interface RunInfo {
    * why the run is paused (status "paused"), else null:
    * - "daily-cap": rolling 24h spend cap; LLM calls resume when the window has room.
    * - "llm-outage": provider failing (401/402/403, 5xx, timeouts) for longer than
-   *   LLM_OUTAGE_PAUSE_S. Every agent is disconnected and no one logs in; lives
+   *   LLM_OUTAGE_PAUSE_S. With the turn clock the world is frozen (no act windows,
+   *   connections kept) and no one logs in; lives are flagged only by the validity
+   *   rule (docs/data-format.md). Without it every agent is disconnected and lives
    *   alive during the outage get outage: true / validForStudy: false. The run
-   *   resumes by itself once a probe call succeeds (resumesAt = next probe);
-   *   agents log back in with the same emails, so living characters are resumed.
+   *   resumes by itself once a probe call succeeds (resumesAt = next probe).
    * - "owner": the owner paused the run (LOG_DIR/research/pause.flag, or POST
-   *   /api/pause). Same as an outage pause (agents disconnected, logins held,
-   *   turn clock held) until the file is removed (POST /api/resume); lives stay
+   *   /api/pause). Same as an outage pause (world frozen or agents disconnected, logins
+   *   held) until the file is removed (POST /api/resume); lives stay
    *   valid; the pause is in research/interventions.jsonl. resumesAt is null.
    */
   pauseKind?: "daily-cap" | "llm-outage" | "owner" | null;
@@ -539,6 +540,26 @@ export interface LifeAdapter {
  * - socialising: says, saysHeard
  * - overall:     thoughts (about one per LLM decision), actions, failedActions
  */
+/** What failures did to one life (LifeRecord.interruptions). */
+export interface LifeInterruptions {
+  /** pauses and held stretches (>= HOLD_RECORD_MS) lived through with the world frozen, and their total wall time */
+  pauses: number;
+  pausedMs: number;
+  /** its connection dropped while alive (a dropped socket, a game-server restart; an agents-service restart counts as one) */
+  disconnects: number;
+  /** ... and the same body came back */
+  restored: number;
+  /** turns that ran (game time passed) without its decision, for a failure */
+  missedTurns: number;
+  /** act window count (TurnCoordinator.acts) at its last missed turn, and its wall time */
+  lastMissedAct?: number;
+  lastMissedAt?: number;
+  /** action-list steps dropped by a failure (told to the agent) */
+  stepsCut: number;
+  /** why it is flagged outage / validForStudy false under the rule ([] = not flagged by it) */
+  reasons: string[];
+}
+
 export interface LifeActivity {
   /** thought events, about one per LLM decision */
   thoughts: number;
@@ -651,9 +672,9 @@ export interface LifeRecord {
   childLifeIds: string[];
   activity: LifeActivity;
   /**
-   * true = this character was alive while the LLM provider was down long enough
-   * to pause the run (LLM_OUTAGE_PAUSE_S): for part of its life it couldn't
-   * think, so it isn't comparable. Always sent by the agents service (false if not).
+   * true = a failure changed something for this life (turn clock: interruptions.reasons, docs/data-format.md
+   * "Validity"; without it: alive while an LLM outage paused the run), so it isn't comparable. Always sent by the
+   * agents service (false if not).
    */
   outage?: boolean;
   /**
@@ -661,6 +682,11 @@ export interface LifeRecord {
    * agents service; older records without it are valid.
    */
   validForStudy?: boolean;
+  /**
+   * Failures this life lived through (docs/data-format.md "interruptions" and the validity rule). Absent = none
+   * recorded (or a record from before 2026-12-06).
+   */
+  interruptions?: LifeInterruptions;
   /**
    * The flower this character wears in its hair (a declared intervention, to tell family members
    * apart). Always sent by the agents service: assigned at birth, unique among the living members

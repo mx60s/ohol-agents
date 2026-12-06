@@ -3,20 +3,31 @@
 //
 // Each turn:
 //   1. decide: every eligible agent gets one model call, all at once, while the
-//      world is frozen. Ends when all replies are in, or at TURN_DECIDE_TIMEOUT_S
-//      (late replies are dropped; the agent's history says it was too slow).
+//      world is frozen. Ends when all replies are in, or at TURN_DECIDE_TIMEOUT_S.
 //   2. act: the target in mtsClockTarget.txt goes up by TURN_GAME_S, the agents
 //      run their action lists, and the phase ends when mtsClockNow.txt reports
 //      the clock paused at the target.
 //
+// The act window opens only when every agent that was due this turn has its
+// decision. Anyone whose call failed, is still running at the timeout, or
+// whose character is in the world but out of reach (connection lost, logging
+// back in: TurnStatus.away) holds the turn: no act window, the clock stays
+// paused, and the next decide phase (after holdMs) asks only those still
+// without a decision. Decisions already made are kept for the next act window
+// (the world has not moved since they were made); a reply that comes back
+// after the timeout is kept the same way. So no failure lets game time pass
+// without a living agent's turn (docs/turn-clock.md "Failures").
+//
 // Eligible = in the world (alive, connected), not still running an earlier
-// action list (a long walk, a `wait N`), and not still thinking from a decide
-// phase that timed out. A baby (age < 3) is eligible only when something
+// action list (a long walk, a `wait N`), not still waiting for a call, and
+// without a kept decision. A baby (age < 3) is eligible only when something
 // salient happened since its last decision, or every BABY_IDLE_TURNS turns.
 //
 // Nobody to play (no one in the world, run paused or halted): no turns, the
-// clock stays paused. stop() just ends the loop: the server runs to the target
-// already written and holds there.
+// clock stays paused. stop() ends the loop and, if an act window is open,
+// freezes the clock where it is (the target is set to the current game time).
+// A server clock that stops answering (no report, or running but never
+// reaching the target) holds the turns until it reports paused again.
 
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -78,6 +89,18 @@ export interface TurnStatus {
   baby: boolean;
   /** something salient happened since its last decision */
   news: boolean;
+  /** its character is alive in the world but out of reach (connection lost, logging back in): the world holds until it is back */
+  away?: boolean;
+}
+
+/** Why a turn was held (TurnClockOptions.onHold): per agent, what it lacked. */
+export interface HoldInfo {
+  /** the turn (TurnInfo.n) */
+  n: number;
+  /** agents without a decision: "failed" (the call failed or returned nothing), "timeout" (still running at TURN_DECIDE_TIMEOUT_S), "away" */
+  missing: { id: string; why: "failed" | "timeout" | "away" }[];
+  /** holdWhen said so (the model failing and nobody got a reply) */
+  rule: boolean;
 }
 
 /** One agent slot as the coordinator drives it (Agent implements it). */
@@ -88,7 +111,11 @@ export interface TurnAgent<P = unknown> {
   decideTurn(): Promise<P | null>;
   /** run the decided actions; may outlast the act window (steps wait for the next one via TurnLink.actWindow) */
   actTurn(plan: P): Promise<void>;
-  /** its reply missed the decide phase: it does nothing this turn */
+  /**
+   * Its decision came back after an act window had already run without it (only possible when the hold was bypassed:
+   * holdWhen never bypasses it, so in practice never): the decision is dropped and it is told so. Held turns say nothing:
+   * nothing moved.
+   */
   tooSlow(): void;
   /**
    * Thinking turns (agent/thinkturn.ts): true = it is eligible now and back from a thinking turn whose reply still has to
@@ -149,6 +176,12 @@ export interface TurnClockOptions {
   holdWhen?: (plans: unknown[], deciding: number) => boolean;
   /** wait before the next decide phase after a held turn (default 5 s) */
   holdMs?: number;
+  /** the phase changed (idle, decide, act): research/turn-state.json, so a restart knows whether a window was open */
+  onPhase?: (phase: TurnInfo["phase"]) => void;
+  /** each held turn, with who held it and why (outages.jsonl hold records) */
+  onHold?: (info: HoldInfo) => void;
+  /** a decision came back after an act window had run without it (tooSlow): a missed turn for its life (docs/data-format.md) */
+  onMissed?: (agent: TurnAgent, n: number) => void;
   /** problems worth a system event (server clock silent, act window timed out) */
   warn?: (text: string) => void;
   /** after each act window closes (turn n, game time reached): e.g. the positions log */
@@ -197,8 +230,13 @@ export class TurnCoordinator {
   private turnWaiters: Waiter[] = [];
   /** agent -> life of its unfinished action list */
   private busy = new Map<TurnAgent, number>();
-  /** agent -> life of its model call still in flight (decide phase timed out) */
-  private thinking = new Map<TurnAgent, number>();
+  /** agent -> its model call still in flight: life, act windows opened when it was asked, a token per call */
+  private thinking = new Map<TurnAgent, { life: number; acts: number; token: number }>();
+  /** decisions made while the world was frozen, kept until the next act window (held turns, late replies) */
+  private kept = new Map<TurnAgent, { life: number; plan: unknown }>();
+  /** asked this phase or earlier and came back with nothing (re-asked at the next decide phase) */
+  private failed = new Map<TurnAgent, number>();
+  private callToken = 0;
   /** agent -> life and turn of its last decision */
   private lastDecision = new Map<TurnAgent, { life: number; turn: number }>();
   private warned = new Set<string>();
@@ -224,8 +262,12 @@ export class TurnCoordinator {
     return this;
   }
 
-  /** Stop after the current step. Writes nothing: the server holds at the last target. */
+  /**
+   * Stop after the current step. An open act window is cut short: the target is set to the current game time, so the
+   * world stops at once instead of running to the end of the window with nobody acting.
+   */
   async stop() {
+    if (this.actOpen || this.running) this.freeze();
     this.stopped = true;
     this.actOpen = false;
     for (const r of this.openWaiters.splice(0)) r();
@@ -262,7 +304,11 @@ export class TurnCoordinator {
       acts: () => this.acts,
       heldTurns: () => this.held,
       actWindows: (n, wake) => this.actWindows(n, wake),
-      gameTime: () => this.gameTime(),
+      gameTime: () => {
+        // before the first turn (a restart resuming lives): read the server's report now
+        if (!this.last) this.read();
+        return this.gameTime();
+      },
     };
   }
 
@@ -297,6 +343,28 @@ export class TurnCoordinator {
     return this.lastNow;
   }
 
+  /**
+   * Freeze the clock now (stop, an agent out of reach mid-window): the target becomes the current game time (the server
+   * never moves its clock back, so it holds where it is within its ~20 ms stat). Best effort; returns the new target.
+   */
+  freeze(): number | null {
+    const r = this.port.read();
+    if (!r || r.paused || this.target == null) return null;
+    const t = Math.ceil(r.gameTime * 1000) / 1000;
+    if (t >= this.target) return null;
+    try {
+      this.port.writeTarget(t);
+    } catch {
+      return null;
+    }
+    this.target = t;
+    this.frozenTurns++;
+    return t;
+  }
+
+  /** act windows cut short by freeze() */
+  frozenTurns = 0;
+
   private read(): ClockReading | null {
     const r = this.port.read();
     if (!r) return null;
@@ -309,6 +377,16 @@ export class TurnCoordinator {
     this.lastReadAt = this.wall();
     if (this.target != null && r.paused && r.gameTime >= this.target - TARGET_EPS) this.running = false;
     return r;
+  }
+
+  private setPhase(p: TurnInfo["phase"]) {
+    if (p === this.phase) return;
+    this.phase = p;
+    try {
+      this.o.onPhase?.(p);
+    } catch (e) {
+      console.error("turn clock: onPhase failed", e);
+    }
   }
 
   private warnOnce(key: string, text: string) {
@@ -329,27 +407,28 @@ export class TurnCoordinator {
     while (!this.stopped) {
       const ready = this.agents().filter((a) => a.turnStatus().ready);
       if (!ready.length || this.o.paused?.()) {
-        this.phase = "idle";
+        this.setPhase("idle");
         this.decided = this.deciding = 0;
         await sleep(this.o.idleMs ?? 250);
         continue;
       }
       const r = this.read();
       if (!r) {
-        this.phase = "idle";
+        this.setPhase("idle");
         this.warnOnce("noclock", "turn clock: no report from the game server yet (mtsClockNow.txt); waiting");
         await sleep(this.o.idleMs ?? 250);
         continue;
       }
       if (!r.paused) {
-        // the clock is still running (to an earlier target): let it reach it first
-        await this.waitPaused(this.target ?? r.gameTime);
+        // the clock is still running (to an earlier target): let it reach it first; a clock that doesn't (stalled
+        // server) holds the turns: no decide phase until it reports paused
+        if (!(await this.waitPaused(this.target ?? r.gameTime))) continue;
         if (this.stopped) break;
       }
       this.warned.delete("noclock");
       await this.turn();
     }
-    this.phase = "idle";
+    this.setPhase("idle");
     this.actOpen = false;
   }
 
@@ -357,16 +436,30 @@ export class TurnCoordinator {
   async turn() {
     this.n++;
     await this.wakeWaiters();
-    const plans = await this.decide();
+    const { plans, missing } = await this.decide();
     if (this.stopped) return;
-    if (this.o.holdWhen?.([...plans.values()], this.deciding)) {
+    // paused meanwhile (an outage, the owner): no act window; the decisions stay kept for when it resumes
+    if (this.o.paused?.()) {
+      this.setPhase("idle");
+      return;
+    }
+    const rule = !!this.o.holdWhen?.([...plans.values()], this.deciding);
+    for (const a of this.agents()) if (a.turnStatus().away) missing.push({ id: a.id, why: "away" });
+    if (rule || missing.length) {
       this.held++;
-      this.phase = "idle";
-      this.warnOnce("held", "turn clock: no agent got a reply from the model this turn; the clock stays paused until one does");
+      this.setPhase("idle");
+      if (rule) this.warnOnce("held", "turn clock: no agent got a reply from the model this turn; the clock stays paused until one does");
+      else this.warnOnce("held-missing", `turn clock: ${missing.length} agent(s) without a decision (${[...new Set(missing.map((m) => m.why))].join(", ")}); the clock stays paused until every agent in the world has one`);
+      try {
+        this.o.onHold?.({ n: this.n, missing, rule });
+      } catch (e) {
+        console.error("turn clock: onHold failed", e);
+      }
       await sleep(this.o.holdMs ?? 5000);
       return;
     }
     this.warned.delete("held");
+    this.warned.delete("held-missing");
     await this.act(plans);
   }
 
@@ -386,7 +479,9 @@ export class TurnCoordinator {
   private eligible(a: TurnAgent): boolean {
     const s = a.turnStatus();
     if (!s.ready) return false;
-    if (this.busy.get(a) === s.life || this.thinking.get(a) === s.life) return false;
+    if (this.busy.get(a) === s.life || this.thinking.get(a)?.life === s.life || this.kept.get(a)?.life === s.life) return false;
+    // its last call failed: asked again whatever the baby rule says (it was due)
+    if (this.failed.get(a) === s.life) return true;
     if (s.baby && !s.news) {
       const last = this.lastDecision.get(a);
       if (last && last.life === s.life && this.n - last.turn < this.o.babyIdleTurns) return false;
@@ -394,9 +489,21 @@ export class TurnCoordinator {
     return true;
   }
 
-  private async decide(): Promise<Map<TurnAgent, unknown>> {
-    this.phase = "decide";
-    const eligible = this.agents().filter((a) => this.eligible(a));
+  /**
+   * The decide phase: ask every eligible agent, then wait (up to the timeout) for them and for calls still running from
+   * an earlier held phase. Returns the decisions for the act window (this phase's and those kept from held phases) and
+   * who is still without one.
+   */
+  private async decide(): Promise<{ plans: Map<TurnAgent, unknown>; missing: HoldInfo["missing"] }> {
+    this.setPhase("decide");
+    const all = this.agents();
+    // kept decisions of lives that ended (died, new login) are dropped; one whose agent is only away stays kept
+    for (const [a, k] of this.kept) {
+      const s = a.turnStatus();
+      if (s.life !== k.life || (!s.ready && !s.away)) this.kept.delete(a);
+    }
+    for (const [a, life] of this.failed) if (a.turnStatus().life !== life) this.failed.delete(a);
+    const eligible = all.filter((a) => this.eligible(a));
     // thinkers back this turn: their thinking calls first (bounded by each call's own deadline), then everyone's
     // decide phase with its full timeout; slow thinking costs wall time, never game time or a decision
     this.returnWaitMs = 0;
@@ -405,24 +512,41 @@ export class TurnCoordinator {
       const t0 = this.wall();
       await Promise.all(returning.map((a) => a.awaitReturn!().catch((e) => console.error(a.id, "think return failed", e))));
       this.returnWaitMs = this.wall() - t0;
-      if (this.stopped) return new Map();
+      if (this.stopped) return { plans: new Map(), missing: [] };
     }
-    const plans = new Map<TurnAgent, unknown>();
-    const waiting = new Map<TurnAgent, number>();
     this.decided = 0;
     this.deciding = eligible.length;
-    let open = true;
     for (const a of eligible) {
       const life = a.turnStatus().life;
-      waiting.set(a, life);
-      this.thinking.set(a, life);
+      const token = ++this.callToken;
+      const acts = this.acts;
+      this.failed.delete(a);
+      this.thinking.set(a, { life, acts, token });
       this.lastDecision.set(a, { life, turn: this.n });
       const done = (plan: unknown) => {
-        if (this.thinking.get(a) === life) this.thinking.delete(a);
-        if (!open || !waiting.has(a)) return; // late: dropped (tooSlow was called at the timeout)
-        waiting.delete(a);
+        if (this.thinking.get(a)?.token === token) this.thinking.delete(a);
+        const s = a.turnStatus();
+        // a new life, or gone (died, logged in again): the reply belongs to nobody
+        if (s.life !== life) return;
+        if (this.acts !== acts) {
+          // an act window ran since it was asked: its observation is stale; dropped, and it is told it missed that turn
+          if (s.ready && !this.stopped) {
+            a.tooSlow();
+            try {
+              this.o.onMissed?.(a, this.n);
+            } catch (e) {
+              console.error("turn clock: onMissed failed", e);
+            }
+          }
+          return;
+        }
         this.decided++;
-        if (plan != null) plans.set(a, plan);
+        if (plan != null) this.kept.set(a, { life, plan });
+        else {
+          this.failed.set(a, life);
+          // due again at once (a baby's idle rule doesn't apply to a turn it never got)
+          this.lastDecision.delete(a);
+        }
       };
       let p: Promise<unknown>;
       try {
@@ -435,24 +559,32 @@ export class TurnCoordinator {
         done(null);
       });
     }
+    // everyone still to hear from: this phase's calls and those still running from a held phase
+    const pending = () => [...this.thinking].filter(([a, t]) => {
+      const s = a.turnStatus();
+      return s.life === t.life && s.ready && t.acts === this.acts;
+    });
     const deadline = this.wall() + this.o.decideTimeoutMs;
-    while (waiting.size && !this.stopped) {
-      // gone (died, disconnected, logged in again): never wait for it
-      for (const [a, life] of waiting) {
-        const s = a.turnStatus();
-        if (!s.ready || s.life !== life) waiting.delete(a);
-      }
-      if (!waiting.size || this.wall() >= deadline) break;
+    while (!this.stopped && pending().length && this.wall() < deadline) {
       await sleep(Math.min(this.pollMs, Math.max(1, deadline - this.wall())));
     }
-    open = false;
-    // stopping (halt, restart) isn't the agents' fault: drop the replies silently
-    if (!this.stopped) for (const a of waiting.keys()) a.tooSlow();
-    return plans;
+    const plans = new Map<TurnAgent, unknown>();
+    const missing: HoldInfo["missing"] = [];
+    if (this.stopped) return { plans, missing };
+    for (const [a] of pending()) missing.push({ id: a.id, why: "timeout" });
+    for (const [a, life] of this.failed) {
+      const s = a.turnStatus();
+      if (s.life === life && s.ready) missing.push({ id: a.id, why: "failed" });
+    }
+    for (const [a, k] of this.kept) {
+      const s = a.turnStatus();
+      if (s.life === k.life && s.ready) plans.set(a, k.plan);
+    }
+    return { plans, missing };
   }
 
   private async act(plans: Map<TurnAgent, unknown>) {
-    this.phase = "act";
+    this.setPhase("act");
     const r = this.read() ?? this.last!;
     const target = Math.round((r.gameTime + this.o.turnGameS) * 1000) / 1000;
     try {
@@ -466,6 +598,7 @@ export class TurnCoordinator {
     this.target = target;
     this.running = true;
     this.lastReadAt = this.wall();
+    for (const a of plans.keys()) this.kept.delete(a);
     this.acts++;
     this.actOpen = true;
     for (const r of this.openWaiters.splice(0)) r();
@@ -489,6 +622,7 @@ export class TurnCoordinator {
     }
     await this.waitPaused(target);
     this.actOpen = false;
+    this.windowFrozen = false;
     try {
       this.o.onActEnd?.(this.n, this.last ? Math.round(this.last.gameTime * 1000) / 1000 : null);
     } catch (e) {
@@ -496,22 +630,36 @@ export class TurnCoordinator {
     }
   }
 
-  /** until the server reports paused at `target`, or the act timeout */
-  private async waitPaused(target: number) {
+  /** set once an open act window was frozen because an agent went out of reach */
+  private windowFrozen = false;
+
+  /**
+   * Until the server reports paused at the target (true), or the act timeout (false: a stalled or restarted server;
+   * the run loop then holds the turns until the clock reports paused). While a window runs, an agent going out of
+   * reach (TurnStatus.away) freezes the clock at once.
+   */
+  private async waitPaused(target: number): Promise<boolean> {
     const deadline = this.wall() + this.actTimeoutMs;
     while (!this.stopped) {
       await sleep(this.pollMs);
+      if (this.actOpen && !this.windowFrozen && this.agents().some((a) => a.turnStatus().away)) {
+        this.windowFrozen = true;
+        const t = this.freeze();
+        if (t != null) target = t;
+      }
       const r = this.read();
-      if (r && r.paused && r.gameTime >= target - TARGET_EPS) {
+      if (r && r.paused && (r.gameTime >= target - TARGET_EPS || this.wall() >= deadline)) {
+        // paused below the target after the timeout: the server restarted (it boots paused and ignores the old target)
         this.running = false;
         this.warned.delete("act");
-        return;
+        return true;
       }
       if (this.wall() >= deadline) {
-        this.warnOnce("act", `turn clock: the game clock didn't reach ${target.toFixed(1)} s within ${Math.round(this.actTimeoutMs / 1000)} s (last report: ${r ? `${r.gameTime.toFixed(1)} s, ${r.paused ? "paused" : "running"}` : "none"}); going on`);
+        this.warnOnce("act", `turn clock: the game clock didn't reach ${target.toFixed(1)} s within ${Math.round(this.actTimeoutMs / 1000)} s (last report: ${r ? `${r.gameTime.toFixed(1)} s, ${r.paused ? "paused" : "running"}` : "none"}); no new turn until it reports paused`);
         this.running = false;
-        return;
+        return false;
       }
     }
+    return true;
   }
 }

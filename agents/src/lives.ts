@@ -7,7 +7,7 @@
 // the mother's genotype and the civ's living adults. Whether they reach the model is decided elsewhere
 // (agent/router.ts); this file only records them.
 
-import type { DeathRecord, LifeActivity, LifeGenome, LifeRecord, LineageRecord, RunEvent, TraitSource, Traits } from "./api-types.ts";
+import type { DeathRecord, LifeActivity, LifeGenome, LifeInterruptions, LifeRecord, LineageRecord, RunEvent, TraitSource, Traits } from "./api-types.ts";
 import { config } from "./config.ts";
 import { canonicalFlower, isKnownFlower, pickFlower, type Flower } from "./flowers.ts";
 import { asTraits, drawGenome, genomeParamsFromEnv, lifeSeed, meanGenome, simplexFounder, type DrawContext, type GenomeParams } from "./traits.ts";
@@ -87,6 +87,30 @@ export function toRecord(l: LifeCore): LifeRecord {
     outage: l.outage === true,
     validForStudy: validForStudy(l),
   };
+}
+
+// ---------------------------------------------------------------------------
+// failures and the validity rule (docs/data-format.md "Validity")
+
+/** a life that missed this many turns (game time passed without its decision) in total is flagged */
+export const MISSED_TURNS_FLAG = 3;
+/** a hunger death this many act windows (one game year at TURN_GAME_S 2.4) or fewer after a missed turn is flagged */
+export const HUNGER_AFTER_TURNS = 25;
+/** a held stretch this long or longer counts as a pause lived through (shorter ones are ordinary slow turns) */
+export const HOLD_RECORD_MS = 10_000;
+
+export function emptyInterruptions(): LifeInterruptions {
+  return { pauses: 0, pausedMs: 0, disconnects: 0, restored: 0, missedTurns: 0, stepsCut: 0, reasons: [] };
+}
+
+/** add a reason once */
+export function addReason(i: LifeInterruptions, reason: string) {
+  if (!i.reasons.includes(reason)) i.reasons.push(reason);
+}
+
+/** the missed-turns part of the rule, applied after a change to the count */
+export function checkMissedTurns(i: LifeInterruptions) {
+  if (i.missedTurns >= MISSED_TURNS_FLAG) addReason(i, "missed-turns");
 }
 
 /** false = exclude from study analyses (alive during an LLM outage that paused the run) */
@@ -702,6 +726,23 @@ export class LifeBook {
    * (born by `to`, not dead or lost before `from`) as outage / not valid for
    * study. Returns the newly flagged lives.
    */
+  /**
+   * Record a failure's effect on one life (LifeRecord.interruptions); a reason from the rule flags it outage /
+   * validForStudy false. Returns the life, or null if unknown.
+   */
+  interrupt(lifeId: string, f: (i: LifeInterruptions) => void, now: number): LifeCore | null {
+    const l = this.lives.get(lifeId);
+    if (!l) return null;
+    const i = (l.interruptions ??= emptyInterruptions());
+    f(i);
+    if (i.reasons.length) {
+      l.outage = true;
+      l.validForStudy = false;
+    }
+    l.updatedAt = Math.max(l.updatedAt, now);
+    return l;
+  }
+
   markOutage(runId: string, from: number, to: number): LifeCore[] {
     const out: LifeCore[] = [];
     for (const l of this.lives.values()) {

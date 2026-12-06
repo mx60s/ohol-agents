@@ -391,10 +391,14 @@ Narrator outputs `{t, input, text, costUsd, latencyMs}`; `{t, dropped: true, fin
 ### outages.jsonl
 
 `{t, event: "paused", kind: "provider", since, reason, affected, hostSuspendedMs?}` /
-`{t, event: "resumed", kind: "provider", since, pausedAt, resumedAt, probes, affected, hostSuspendedMs?}` when an LLM
-provider outage paused the run (records written before 2026-12-06 have no `kind`, `probes` or `affected`). Lives alive
-from `since` (the first outage-class failure of a decision call) to the resume are flagged `outage`
-(`validForStudy: false`); `affected` counts them. `{t, event: "probe", kind: "provider", n, ok, detail, ms, nextAt?}`
+`{t, event: "resumed", kind: "provider", since, pausedAt, resumedAt, probes, affected, lives, frozen, hostSuspendedMs?}`
+when an LLM provider outage paused the run (records written before 2026-12-06 have no `kind`, `probes`, `affected`,
+`lives` or `frozen`). With the turn clock (`frozen: true`) the pause freezes the world: no act windows, connections stay
+open, nobody is flagged for the pause itself; `lives` counts the lives in the world that lived through it (each gets a
+pause in its `interruptions`), and lives are flagged only by the validity rule below. Without the turn clock the world
+runs on while nobody plays: agents disconnect, and lives alive from `since` (the first outage-class failure of a decision
+call) to the resume are flagged `outage` (`validForStudy: false`); `affected` counts them. The cut, replies and serving
+pauses below keep their own flags (bad replies, or play on the wrong weights, are not something a frozen world undoes). `{t, event: "probe", kind: "provider", n, ok, detail, ms, nextAt?}`
 per recovery probe (one tiny call whenever the backoff allows; `nextAt`: when the next may go). Life summaries (year
 lines) and thinking turns never count toward the outage clock (their own health: `/api/state` `stats.summaries`,
 `stats.thinkTurns`).
@@ -404,6 +408,27 @@ every 30 minutes while it lasts (`{t, event: "reminder", kind, pausedAt, pausedM
 here too), and a note with the totals when it resumes. The owner pause (pause.flag) is the owner's own act and sends
 none (interventions.jsonl records it); the daily spend pause (`DAILY_COST_USD`, not an outage record) sends an alert
 when it begins and when it ends.
+
+Turn-clock failure records (docs/turn-clock.md "Failures"):
+
+- `{t, event: "held", since, turns, missing, gameTime}`: the coordinator has withheld every act window for
+  `HOLD_RECORD_MS` (10 s) because some agents in the world had no decision; `missing` maps agent ids to why (`failed`:
+  the call failed or returned nothing, `timeout`: still running at `TURN_DECIDE_TIMEOUT_S`, `away`: its character is in
+  the world but its connection is down; `*`: the model failing and nobody got a reply). `{t, event: "unheld", since,
+  until, heldMs, turns, missing, lives, into?}` when it ends (an act window ran, or a pause began: `into: "pause"`).
+  Shorter holds are ordinary slow turns and are not written. A hold that lasts `LLM_OUTAGE_PAUSE_S` sends an alert.
+- `{t, event: "connection-lost", agentId, playerId, lifeId}`: a living character's connection dropped (a dropped socket,
+  a game-server restart). The world holds until it is back.
+- `{t, event: "reconnected", agentId, playerId, lifeId, sameProcess, changed, memory, stepsCut, clean, missedTurn?}`: a
+  login gave an open life back. `sameProcess` false = after an agents-service restart; `changed`: what differs from the
+  body as last seen (`position`, `food`, `held`; compared after a dropped connection, and after a restart whose state was
+  saved by a graceful stop); `memory`: `kept`, `restored` (from `research/agent-state/`), `lost`; `stepsCut`: action-list
+  steps that never ran (the agent is told so); `clean`: the old process stopped gracefully (the world was frozen at once);
+  `missedTurn`: the old process died with an act window open, so this life missed (part of) that turn.
+- `{t, event: "not-restored", agentId, playerId, lifeId}`: the slot got another body while its character was out of
+  reach.
+- `{t, event: "missed-turn", agentId, lifeId, act}`: an act window ran without this life's decision (its reply came back
+  after the window; the hold makes this rare).
 
 `{t, event: "host-suspended", from, to, suspendedMs}`: the wall clock ran ahead of the monotonic clock by 10 s or more
 between two 5-second checks, i.e. the host was suspended (a laptop asleep) from about `from` to `to`. A pause whose
@@ -478,6 +503,30 @@ and flags), and then over exactly that stretch (`flagged: true`). A shorter
 stretch (a quick alarm, or a false one) flags no life; the pause is still
 recorded. Analyses that want stricter filtering can use `failingSince`,
 `pausedAt` and the lives' turn records.
+
+### Validity (outage flags on the life record)
+
+A life record carries `outage` and `validForStudy` (false = exclude from study analyses) and, since 2026-12-06,
+`interruptions = {pauses, pausedMs, disconnects, restored, missedTurns, lastMissedAct?, lastMissedAt?, stepsCut,
+reasons}`: what failures did to it. With the turn clock a life is flagged `outage: true` / `validForStudy: false` only
+when something actually changed for it; `reasons` says what:
+
+- `missed-turns`: game time passed without its decision in `MISSED_TURNS_FLAG` (3) or more turns over its life. A
+  missed turn is an act window that ran while it was in the world and due, without its decision (a reply after the
+  window, an agents-service crash with a window open). 3 turns are 7.2 game s: a food pip lasts at least 23 game s here
+  (`minFoodDecrementSeconds` 5 + the new-player bonus 18), so fewer than 3 cost under a third of a pip.
+- `hunger-after-missed-turns`: it died of hunger within `HUNGER_AFTER_TURNS` (25, one game year) act windows of a missed
+  turn: the hunger may have built up while it could not act.
+- `restored-changed`: it came back after a lost connection or a restart with its body changed (position, food, held
+  item): a game-server rollback from a periodic save (player-saves.patch, after `kill -9`).
+- `memory-lost`: an agents-service restart resumed it without its saved short-term state.
+- `not-restored`: its connection dropped and the slot got another body instead of it.
+
+Not flagged: pauses and held stretches that froze the world (counted in `pauses`, `pausedMs`), a dropped connection that
+came back to the same body as it was, action-list steps dropped by a failure and told to the agent (`stepsCut`). Without
+the turn clock the old rule applies (alive during a provider outage pause: flagged). The cut, replies and serving pauses
+flag as described above. `npx tsx agents/src/tools/rescore-outages.ts <run dir>` applies this rule to a run's logs alone
+(for runs recorded before it existed).
 
 ### fieldnotes.jsonl
 

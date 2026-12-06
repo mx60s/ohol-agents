@@ -133,19 +133,86 @@ test("onActEnd runs once after each act window with the turn and the game time r
   for (const [n, g] of ends.slice(0, 3)) assert.ok(g != null && Math.abs(g - (1000 + 2.4 * n)) < 0.01, `turn ${n}: ${g}`);
 });
 
-test("a slow agent times out: its reply is dropped, it is told so, and it isn't asked again while still thinking", async () => {
+test("a slow agent past the timeout holds the turn: no act window, its late reply is kept and acted on, it is never told it was too slow", async () => {
+  const holds: string[][] = [];
   const h = harness({ decideTimeoutMs: 40 });
+  (h.coord as any).o.onHold = (i: { missing: { id: string; why: string }[] }) => holds.push(i.missing.map((m) => `${m.id}:${m.why}`));
   const fast = h.add("fast");
   const slow = h.add("slow");
   slow.decideMs = 120;
   h.coord.start();
-  await h.until(() => h.coord.n >= 4);
+  await h.until(() => slow.acted.length >= 1 && fast.acted.length >= 1);
+  const writesAtFirstAct = h.port.writes.length;
   await h.coord.stop();
-  assert.equal(slow.slow[0], 1);
-  assert.ok(!slow.acted.includes(1), "late plan not acted on");
-  // turn 2 was not held up by it: it was still thinking, so it was skipped
-  assert.ok(!slow.decided.includes(2));
-  assert.ok(fast.decided.includes(2) && fast.acted.includes(2));
+  assert.deepEqual(slow.slow, [], "a held turn tells nobody anything");
+  assert.deepEqual(holds[0], ["slow:timeout"]);
+  // turn 1's decisions (both) were acted on together in one window, after the slow reply came back
+  assert.equal(slow.acted[0], fast.acted[0]);
+  assert.equal(writesAtFirstAct, 1, "no act window ran while the slow reply was out");
+  // neither was asked again while its decision was kept or its call still running
+  assert.deepEqual(slow.decided.slice(0, 1), [1]);
+  assert.equal(fast.decided.filter((n) => n < slow.acted[0]).length, 1);
+});
+
+test("a failed call holds the turn and only that agent is asked again; the others keep their decisions", async () => {
+  const h = harness({ decideTimeoutMs: 200 });
+  const ok = h.add("ok");
+  const bad = h.add("bad");
+  let fails = 2;
+  bad.decideTurn = async function () {
+    this.decided.push(h.coord.n);
+    if (fails-- > 0) return null as unknown as string;
+    return `plan-${h.coord.n}`;
+  };
+  h.coord.start();
+  await h.until(() => bad.acted.length >= 1);
+  await h.coord.stop();
+  assert.equal(h.coord.held >= 2, true);
+  assert.deepEqual(ok.decided.slice(0, 1), [1], "asked once; its decision waited for the act window");
+  assert.equal(ok.acted[0], bad.acted[0]);
+  assert.deepEqual(bad.decided.slice(0, 3), [1, 2, 3]);
+  assert.equal(h.port.writes[0], 1002.4, "the first act window starts where the world stood");
+});
+
+test("an agent out of reach (away) holds the turns; one that goes away mid-window freezes the clock at once", async () => {
+  const h = harness();
+  h.port.speed = 2; // a 1.2 s act window
+  const a = h.add("a");
+  const b = h.add("b");
+  h.coord.start();
+  await h.until(() => h.coord.phase === "act" && h.port.target != null && h.port.gameTime < h.port.target - 1);
+  const target = h.port.target!;
+  b.status = { ...b.status, ready: false, away: true };
+  await h.until(() => h.port.paused);
+  assert.ok(h.port.gameTime < target - 0.5, `frozen at ${h.port.gameTime}, target was ${target}`);
+  const g = h.port.gameTime;
+  const writes = h.port.writes.length;
+  await sleep(80);
+  assert.equal(h.port.writes.length, writes, "no act window while b is away");
+  assert.equal(h.port.gameTime, g);
+  assert.ok(h.coord.held >= 1);
+  b.status = { ...b.status, ready: true, away: false, life: 2 };
+  await h.until(() => h.port.writes.length > writes);
+  await h.coord.stop();
+  assert.ok(a.acted.length >= 1);
+});
+
+test("a stalled server clock (running, never reaching the target) holds the turns until it reports paused", async () => {
+  const h = harness();
+  const a = h.add("a");
+  (h.coord as any).o.actTimeoutMs = 60;
+  h.coord.start();
+  await h.until(() => h.port.writes.length >= 1);
+  const stall = h.port.read.bind(h.port);
+  h.port.read = () => ({ gameTime: 1000.5, paused: false });
+  const n = h.coord.n;
+  await sleep(250);
+  assert.ok(h.coord.n <= n + 1, "no new turns while the clock is stuck");
+  assert.ok(h.warnings.some((w) => /no new turn until it reports paused/.test(w)));
+  h.port.read = stall;
+  await h.until(() => h.coord.n >= n + 2);
+  await h.coord.stop();
+  assert.ok(a.acted.length >= 2);
 });
 
 test("a busy walker skips decide phases until its action list finishes", async () => {
@@ -283,15 +350,18 @@ test("babies decide on salient events, else every BABY_IDLE_TURNS turns", async 
   assert.ok(baby.decided.some((t) => t > n && t < n + 3), "salient event: decides at once");
 });
 
-test("stop leaves the clock paused at the last target and writes nothing more", async () => {
+test("stop freezes an open act window where the clock is and writes nothing more", async () => {
   const h = harness();
+  h.port.speed = 2; // a 1.2 s act window
   h.add("a");
   h.coord.start();
-  await h.until(() => h.coord.n >= 3 && h.coord.phase === "act");
+  await h.until(() => h.coord.phase === "act" && h.port.target != null && h.port.gameTime < h.port.target - 1);
+  const target = h.port.target!;
   await h.coord.stop();
   assert.deepEqual(h.agents[0].slow, [], "nobody is told they were too slow because we stopped");
   const writes = h.port.writes.length;
   const last = h.port.writes[writes - 1];
+  assert.ok(last < target - 0.5, "the window was cut short");
   await sleep(40);
   assert.equal(h.port.writes.length, writes);
   assert.ok(h.port.paused);

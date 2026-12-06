@@ -37,6 +37,7 @@ import { CraftPlanner, craftBudgetMs, runCraft } from "../game/craft.ts";
 import { search, searchSection, searchSummary, type SearchResult } from "../game/search.ts";
 import { cleanText } from "../safety.ts";
 import type { TurnAgent, TurnLink, TurnStatus } from "../turnclock.ts";
+import { loadResumeState, resumeStatePath, saveResumeState, shiftResumeTimes, type ResumeState } from "./resumestate.ts";
 
 export { sanitizeAction, type Action };
 
@@ -131,6 +132,40 @@ export interface AgentHooks {
   cryHeld?: () => void;
   /** thinking turns: is the player with this id one of ours in a thinking turn now (others see it in PEOPLE) */
   thinkingNow?: (playerId: number) => boolean;
+  /** our living character's connection dropped (not a death, not a stop): with the turn clock the world holds until it is back */
+  connectionLost?(agent: Agent, playerId: number): void;
+  /** a login gave an open life back: whether its body and memory came back as they were (docs/data-format.md, interruptions) */
+  resumed?(agent: Agent, info: ResumeInfo): void;
+  /** the slot logged in to another body while its previous character was out of reach: that life was not restored */
+  notRestored?(agent: Agent, playerId: number): void;
+}
+
+/** What came back after a reconnect to an open life (AgentHooks.resumed). */
+export interface ResumeInfo {
+  playerId: number;
+  /** the same process (a dropped connection) or a new one (an agents-service restart) */
+  sameProcess: boolean;
+  /** what differs from the character as last seen: "position", "food", "held" ([] = as it was) */
+  changed: string[];
+  /** the short-term memory: kept (same process), restored (from the saved state), lost (no saved state) */
+  memory: "kept" | "restored" | "lost";
+  /** steps of an action list that were cut short and not run */
+  stepsCut: number;
+  /** the state was saved by a graceful stop (the world was frozen at once) */
+  clean: boolean;
+}
+
+/** an agent's body as last seen, for comparing after a reconnect */
+type BodyMark = { x: number; y: number; food: number; held: number };
+
+/** what differs between two body marks */
+export function bodyChanges(a: BodyMark | null, b: BodyMark | null): string[] {
+  if (!a || !b) return [];
+  const out: string[] = [];
+  if (a.x !== b.x || a.y !== b.y) out.push("position");
+  if (a.food !== b.food) out.push("food");
+  if (a.held !== b.held) out.push("held");
+  return out;
 }
 
 /** A thinking turn in progress (thinkturn.ts): its background call and when the agent comes back. */
@@ -342,6 +377,16 @@ export class Agent implements TurnAgent<TurnPlan> {
   /** player id of this slot's previous login in this process, and whether it died */
   private lastPlayerId: number | null = null;
   private lastDied = false;
+  /** our living character is out of reach (connection lost, logging back in): its player id, else null */
+  private awayFrom: number | null = null;
+  /** failed logins in a row while out of reach (reconnect backoff) */
+  private reconnectTries = 0;
+  /** the body when the connection dropped (compared after the reconnect) */
+  private lossMark: BodyMark | null = null;
+  /** steps of the running action list not yet run (saved with the resume state) */
+  private stepsLeft: string[] = [];
+  /** where this slot's short-term state is saved (resumestate.ts); null without a log dir */
+  private readonly stateFile: string | null;
   /** salient events since the last decision (see salience.ts) */
   private pending: Salient[] = [];
   private lastSnap: BodySnapshot | null = null;
@@ -433,6 +478,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.acq = new Acquaintances(cfg.logDir && cfg.runId ? knownNamesPath(cfg.logDir, cfg.runId, id) : null);
     this.kept = new KeptMemory(cfg.logDir && cfg.runId ? keptMemoryPath(cfg.logDir, cfg.runId, id) : null, cfg.memoryMaxEntries ?? KEPT_MAX);
     this.thinkCooldown = new ThinkCooldown(cfg.thinkTurn && cfg.logDir && cfg.runId ? thinkCooldownPath(cfg.logDir, cfg.runId, id) : null);
+    this.stateFile = cfg.logDir && cfg.runId ? resumeStatePath(cfg.logDir, cfg.runId, id) : null;
     const years = !!cfg.memoryYears && !cfg.memorySummary;
     this.mem = new YearMemory({
       mode: years ? "years" : "notes",
@@ -493,9 +539,65 @@ export class Agent implements TurnAgent<TurnPlan> {
   }
 
   stop() {
+    // a graceful stop: the turn clock freezes the world at once, so the saved state is exact
+    if (!this.stopped && this.status === "alive") this.saveState(true);
     this.stopped = true;
+    this.awayFrom = null;
     this.status = "waiting";
     this.conn?.close();
+  }
+
+  /** the body as it is now, or null */
+  private bodyMark(world: World | null = this.world): BodyMark | null {
+    const me = world?.self;
+    if (!world || !me) return null;
+    const [x, y] = world.posOf(me);
+    return { x, y, food: world.food, held: me.held?.id ?? 0 };
+  }
+
+  /** save this life's short-term state (resumestate.ts): after each act phase, before an action list, at a stop */
+  saveState(clean = false) {
+    const w = this.world;
+    const me = w?.self;
+    if (!this.stateFile || !w || !me || w.dead) return;
+    const st: ResumeState = {
+      v: 1, playerId: me.id, savedAt: Date.now(), now: w.now(), gameTime: this.hooks.turns?.gameTime?.() ?? null, clean,
+      body: this.bodyMark(w), history: this.history, historyN: this.historyN, goal: this.goal, goalSetAt: this.goalSetAt,
+      lastThought: this.lastThought, recentThoughts: this.recentThoughts, lastAction: this.lastAction, lastSaid: this.lastSaid,
+      lastSearch: this.lastSearch, pastLifeNotes: this.pastLifeNotes, lifeTurn0: this.lifeTurn0, stageAge: this.stageAge,
+      pending: this.pending, stepsLeft: this.stepsLeft,
+    };
+    saveResumeState(this.stateFile, st);
+  }
+
+  /**
+   * A new process resumed this life: its short-term state comes back from the save (times shifted into this process's
+   * game-paced clock). Steps that were cut short get one history line that says so. Returns what was restored.
+   */
+  private restoreState(world: World, playerId: number): { st: ResumeState | null; stepsCut: number } {
+    let st = loadResumeState(this.stateFile, playerId);
+    if (!st) return { st: null, stepsCut: 0 };
+    const k = this.cfg.timeScale && this.cfg.timeScale > 0 ? this.cfg.timeScale : 1;
+    st = shiftResumeTimes(st, world.now(), this.hooks.turns?.gameTime?.() ?? null, k);
+    this.history = st.history.slice(-HISTORY_MAX);
+    this.historyN = st.historyN;
+    this.goal = st.goal;
+    this.goalSetAt = st.goalSetAt;
+    this.lastThought = st.lastThought;
+    this.recentThoughts = st.recentThoughts;
+    this.lastAction = st.lastAction;
+    this.lastSaid = st.lastSaid;
+    this.lastSearch = st.lastSearch;
+    this.pastLifeNotes = st.pastLifeNotes;
+    this.lifeTurn0 = st.lifeTurn0;
+    this.pending = [...st.pending, ...this.pending].slice(-12);
+    const cut = st.stepsLeft.length;
+    if (cut) {
+      this.record(`(not done: ${st.stepsLeft.join(", ")})`, st.clean
+        ? "skipped: your play was interrupted before these steps ran; nothing in the world moved meanwhile"
+        : "your play was interrupted during these steps; some may not have run, and a moment may have passed without you acting: look again at where you are and what you hold", false);
+    }
+    return { st, stepsCut: cut };
   }
 
   /** Runs lives forever. */
@@ -512,7 +614,8 @@ export class Agent implements TurnAgent<TurnPlan> {
         console.error(this.id, e);
       }
       this.status = "waiting";
-      await sleep(5000);
+      // out of reach (connection lost): log back in quickly, backing off while the server doesn't take us
+      await sleep(this.awayFrom != null ? Math.min(5000, 250 * 2 ** this.reconnectTries++) : 5000);
     }
   }
 
@@ -636,6 +739,13 @@ export class Agent implements TurnAgent<TurnPlan> {
     const age = world.currentAge(me);
     // the server resumed a still-living body for our email: a reconnect, not a birth
     const sameAsBefore = this.lastPlayerId === me.id && !this.lastDied;
+    const awayFrom = this.awayFrom;
+    const lossMark = this.lossMark;
+    this.awayFrom = null;
+    this.lossMark = null;
+    this.reconnectTries = 0;
+    // out of reach, and the server gave us another body: the character we lost touch with was not given back
+    if (awayFrom != null && awayFrom !== me.id) this.hooks.notRestored?.(this, awayFrom);
     const hinted = this.hooks.reconnect?.(this, me.id, age);
     const resumed = hinted === undefined ? (sameAsBefore ? { lifeIndex: this.lifeIndex } : null) : hinted;
     this.lastPlayerId = me.id;
@@ -653,14 +763,22 @@ export class Agent implements TurnAgent<TurnPlan> {
     if (resumed) {
       this.lifeIndex = resumed.lifeIndex ?? Math.max(1, this.lifeIndex);
       this.status = "alive";
+      let memory: ResumeInfo["memory"] = "kept", mark = lossMark, stepsCut = 0, clean = false;
       if (!sameAsBefore) {
-        // a new process: this life's earlier turns are gone from memory (its saved year lines are reloaded)
+        // a new process: the year lines are reloaded, and the short-term state from the last save (resumestate.ts)
         this.mem.reset();
         if (this.yearsOn) this.mem.restoreYears(me.id);
         this.history = [];
         this.lastSearch = null;
         this.goal = null;
         this.goalSetAt = null;
+        const r = this.restoreState(world, me.id);
+        memory = r.st ? "restored" : "lost";
+        // only a graceful stop's save is exact; after a crash the body may have moved since the last save by its own
+        // actions (the game server kept running), so it is not compared
+        mark = r.st?.clean ? r.st.body : null;
+        stepsCut = r.stepsCut;
+        clean = r.st?.clean ?? false;
       }
       // a resumed life: its stage is read from the age at the next decision (steps already passed are not shown again)
       this.stageAge = null;
@@ -670,6 +788,7 @@ export class Agent implements TurnAgent<TurnPlan> {
         x: me.x, y: me.y, age: Math.round(age * 100) / 100, female: me.female, displayId: me.displayId,
       });
       this.log.write("lives.jsonl", { t: Date.now(), agentId: this.id, lifeIndex: this.lifeIndex, playerId: me.id, reconnect: true, x: me.x, y: me.y });
+      this.hooks.resumed?.(this, { playerId: me.id, sameProcess: sameAsBefore, changed: bodyChanges(mark, this.bodyMark(world)), memory, stepsCut, clean });
       this.route = this.hooks.openLife?.(this, me.id) ?? null;
       await this.playLife(world, conn);
       return;
@@ -719,12 +838,20 @@ export class Agent implements TurnAgent<TurnPlan> {
     }
     this.lastDied = world.dead;
     this.dropThinking();
-    if (!world.dead && !this.stopped) this.ev("system", `${this.id} lost connection`);
+    const lost = !world.dead && !this.stopped && world.selfId != null;
+    if (lost) {
+      // out of reach until we log back in: with the turn clock the world holds meanwhile (TurnStatus.away)
+      this.awayFrom = world.selfId;
+      this.lossMark = this.bodyMark(world);
+      this.saveState();
+      this.ev("system", `${this.id} lost connection`, { playerId: world.selfId, lostConnection: true });
+      this.hooks.connectionLost?.(this, world.selfId!);
+    }
     if (world.selfId != null) this.hooks.closeLife?.(this, world.selfId, world.dead);
     this.route = null;
     conn.close();
     this.status = "dead";
-    await sleep(3000);
+    if (!lost) await sleep(3000);
   }
 
   private poke() {
@@ -880,7 +1007,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     const w = this.world;
     const me = w?.self;
     const ready = this.alive && this.status === "alive" && !!me && !!this.body;
-    return { ready, life: this.lifeSeq, baby: ready && w!.currentAge(me!) < BABY_AGE, news: this.pending.length > 0 };
+    return { ready, life: this.lifeSeq, baby: ready && w!.currentAge(me!) < BABY_AGE, news: this.pending.length > 0, away: !ready && !this.stopped && this.awayFrom != null };
   }
 
   /** Decide phase (world frozen): the starving reflex or one model call. null = nothing to do this turn. */
@@ -909,9 +1036,10 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.body!.syncForce();
     if (plan.kind === "reflex") await this.reflex();
     else await this.apply(plan);
+    this.saveState();
   }
 
-  /** The decide phase ended before our reply: it is dropped. */
+  /** Our reply came back after an act window had run without us (TurnAgent.tooSlow; held turns never call it): it is dropped. */
   tooSlow() {
     this.decidedRound = -1;
     if (!this.alive) return;
@@ -990,6 +1118,8 @@ export class Agent implements TurnAgent<TurnPlan> {
       // a passed deadline (the reply never came) is a missed turn like any other: nothing reaches the agent;
       // with the turn clock the decide phase ends at the same time and the agent is told it was too slow
       this.log.write("llm.jsonl", { t: Date.now(), agentId: this.id, playerId: world.selfId, lifeIndex: this.lifeIndex, ...this.roundField(), ...this.thinkingField(), ...this.nudgeField(), error: String(e), ...(e instanceof LlmDeadlineError ? { deadline: true } : {}), ...this.callTags(route) });
+      // the model never answered this observation: what happened since the last decision is shown again next time
+      this.pending = [...consumed, ...this.pending].slice(-12);
       return null;
     }
     this.log.write("llm.jsonl", {
@@ -1183,12 +1313,24 @@ export class Agent implements TurnAgent<TurnPlan> {
       pendingSay = undefined;
       this.record(`say "${say}"`, await this.speakSpaced(say));
     };
+    const lostTouch = (from: number) => {
+      // the connection dropped mid-list: the rest never ran (the character stands as the world shows it after the reconnect)
+      if (this.stopped || from >= n || !this.conn?.closed) return;
+      this.record(`(not done: ${steps.slice(from).map(describeAction).join(", ")})`, "skipped: you lost touch with the world before these steps ran", false);
+    };
+    this.stepsLeft = steps.map(describeAction);
+    // a crash during the list leaves this save: the restart tells the agent the list was cut short
+    this.saveState();
     for (let i = 0; i < n; i++) {
+      this.stepsLeft = steps.slice(i).map(describeAction);
       // turn clock: a step starts only while the game clock runs (a long list spans act windows);
       // a search is a lookup, like the client's hint panel: it doesn't wait for one
       if (this.hooks.turns && steps[i].type !== "search") {
         await this.hooks.turns.actWindow();
-        if (!this.alive) break;
+        if (!this.alive) {
+          lostTouch(i);
+          break;
+        }
       }
       const action = steps[i];
       const desc = describeAction(action);
@@ -1208,6 +1350,9 @@ export class Agent implements TurnAgent<TurnPlan> {
         this.actionStartedAt = Infinity;
         this.stepNow = null;
       }
+      // the connection dropped during the step: what the result says may not be what happened
+      if (this.conn?.closed && !this.stopped) result = "cut short: you lost touch with the world during this step; look again at what you hold and where you are";
+      this.stepsLeft = steps.slice(i + 1).map(describeAction);
       // a thinking turn started (always the last step): recorded when it ends
       if (this.thinkStartedNow) {
         this.thinkStartedNow = false;
@@ -1221,7 +1366,11 @@ export class Agent implements TurnAgent<TurnPlan> {
       const timing = i === 0 ? { turnMs: startedAt - obsBuiltAt } : {};
       if (action.type !== "wait") this.ev("action", `${desc} -> ${result}`, { action, step: n > 1 ? i + 1 : undefined, steps: n > 1 ? n : undefined, ...timing, ...this.actionData(before) });
       if (pendingSay && i >= pendingSay.after) await sayDeferred();
-      if (i === n - 1 || !this.alive) break;
+      if (i === n - 1) break;
+      if (!this.alive) {
+        lostTouch(i + 1);
+        break;
+      }
       const rest = steps.slice(i + 1).map(describeAction).join(", ");
       const event = this.pending.find((p) => p.t >= listStart && this.interrupts(p));
       const failed = stepFailed(result) && action.type !== "search";
@@ -1235,6 +1384,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     // the list stopped before the pickup: still say it
     await sayDeferred();
     for (const note of notes) this.record("(actions list)", note);
+    if (!this.stopped) this.stepsLeft = [];
   }
 
   // --- life stages (LIFE_STAGES=1; lifestages.ts)

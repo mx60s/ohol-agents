@@ -12,7 +12,7 @@
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import type { LifeAdapter, LifeLogResponse, LifeRecord, LineageRecord, DeathRecord, RunEvent, TraitSource } from "./api-types.ts";
+import type { LifeAdapter, LifeInterruptions, LifeLogResponse, LifeRecord, LineageRecord, DeathRecord, RunEvent, TraitSource } from "./api-types.ts";
 import { LifeBook, computeLineages, possiblyAlive, toDeath, toRecord, type LifeCore } from "./lives.ts";
 import { genomeParamsFromEnv, type GenomeParams } from "./traits.ts";
 import { firstNameKey, surnameOf } from "./agent/naming.ts";
@@ -261,6 +261,15 @@ export class LifeStore {
     for (const l of flagged) this.dirty.add(l.lifeId);
     this.flush();
     return flagged.length;
+  }
+
+  /** Record a failure's effect on a life (LifeBook.interrupt); written at once. Returns the record, or null. */
+  interrupt(lifeId: string, f: (i: LifeInterruptions) => void): LifeRecord | null {
+    const l = this.book.interrupt(lifeId, f, this.now());
+    if (!l) return null;
+    this.dirty.add(lifeId);
+    this.flush();
+    return this.get(lifeId);
   }
 
   /** Append changed records to the journal. */
