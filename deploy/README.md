@@ -432,9 +432,14 @@ The laptop job below can keep running as a second copy; it is no longer the only
 world dir that already holds a game world when this `RUN_ID`'s run is not being resumed (e.g. a dev world left on the
 volume): move it aside with `fly ssh console -a artificial-selection -C "mv /data/world /data/world.old"`.
 
-**When a start is refused** the start is retried twice (the machine restarts after a 30 s, then 60 s wait); the same
-refusal a third time parks it (`deploy/study/launch-park.sh` exits 0, which the on-failure restart policy leaves stopped,
-so it is not billed as running). No monitor runs then, so each refusal sends an alert through the mail chain (at most one
+**When a start is refused**, `deploy/study/launch-park.sh` reads launch-checks' verdict line. A refusal that may pass by
+itself (a pod not answering or still booting, a probe through the pods or the backup check failing: the verdict names the
+probe, "(mode-probe above)" etc.) is checked again in place after 30 s, doubling to 10 min, for as long as it lasts: the
+machine is not restarted, so an outage at boot is ridden out like one during the run. A configuration refusal (anything
+else: uncommitted changes, a wrong build, a placeholder pod id, ...) is retried twice (the machine restarts after a 30 s,
+then 60 s wait); the same one a third time parks it (exit 0, which the on-failure restart policy leaves stopped,
+so it is not billed as running). The restart policy is `retries = 10` within Fly's 5-minute window, so game-server crash
+restarts spread over a long study don't use it up. No monitor runs then, so each refusal sends an alert through the mail chain (at most one
 an hour for the same reason; `agents/src/tools/launch-alert.ts`). The Fly health
 checks allow 300 s after boot for the launch probes. **Set up an outside uptime check** as well (any external monitor,
 e.g. a free uptime service), polling `https://artificial-selection.fly.dev/api/state` every few minutes and alerting the

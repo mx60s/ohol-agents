@@ -103,10 +103,17 @@ kill_timeout = "60s"
 # start.sh restarts a crashed agents service itself (the world stays up) and
 # exits non-zero only if the game server dies; then bring the machine back.
 # Exit 0 (a stop, or a refused start parked by deploy/study/launch-park.sh after
-# the same refusal 3 times) leaves the machine stopped.
+# the same configuration refusal 3 times) leaves the machine stopped. A refusal
+# that may pass by itself (a pod down at boot, a probe failing) is checked again
+# inside run-world.sh with a backoff (30 s to 10 min) and never restarts the
+# machine. Fly counts restarts within a 5-minute window (docs.fly.io, "Machine
+# restart policy": "up to max_retries ... times within a 5-minute window"), so
+# game-server crashes spread over a long study never use it up; only a crash
+# loop (10 in 5 minutes) leaves the machine stopped. The fly.toml key is
+# `retries` (flyctl's appconfig Restart struct); `max_retries` was not read.
 [[restart]]
   policy = "on-failure"
-  max_retries = 50
+  retries = 10
 
 [[vm]]
   # up to 40 agents + the game server: 2 dedicated CPUs

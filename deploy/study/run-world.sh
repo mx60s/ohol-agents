@@ -88,34 +88,41 @@ if [ "$mode" = --print-env ]; then
   patches="(not checked with --print-env)"
 else
   refusal="$(mktemp)"
-  checks="$(STUDY_ENV_FILES="$HERE/shared.env:$HERE/$arm.env${extra:+:$extra}" THINK_CUT="$(envval LLM_THINK_CUT)" CUT_BASE="$(envval LLM_BASE_URL)" CUT_PODS="$(envval LLM_PODS)" \
-    CUT_KEY_FILE="$(envval LLM_API_KEY_FILE)" CUT_IDLE_S="$(envval LLM_THINK_CUT_IDLE_S)" CUT_ARM="$(envval STUDY_ARM)" \
-    CUT_MIXER_KEY_FILE="$(envval MIXER_API_KEY_FILE)" CUT_MIXER_SET="$(envval MIXER_SET)" \
-    ADAPTER_NAME="$(envval CONTROL_ADAPTER)" ADAPTER_SOURCE="$(envval CONTROL_ADAPTER_SOURCE)" \
-    ADAPTER_EXPECT_B_SHA256="$(envval CONTROL_ADAPTER_EXPECT_B_SHA256)" ADAPTER_EXPECT_SCALE="$(envval CONTROL_ADAPTER_EXPECT_SCALE)" \
-    ADAPTER_ALLOW_CANDIDATE="$(envval CONTROL_ADAPTER_ALLOW_CANDIDATE)" ADAPTER_LOG_DIR="$(envval LOG_DIR)" ADAPTER_NEW_RUN="$(envval NEW_RUN)" \
-    ADAPTER_THINK_BUDGET="$(envval LLM_REASONING_MAX_TOKENS)" \
-    MIXED_POLES_B_SHA256="$(envval MIXED_POLES_B_SHA256)" MIXED_A0_SHA256="$(envval MIXED_A0_SHA256)" \
-    MIXED_SCALING_VERSION="$(envval MIXED_SCALING_VERSION)" MIXED_SCALING_SHA256="$(envval MIXED_SCALING_SHA256)" MIXER_URL="$(envval MIXER_URL)" \
-    MIXED_ISOLATION_AUDIT="$(envval MIXED_ISOLATION_AUDIT)" \
-    WORLD_CHECK_DIR="$(envval WORLD_DIR)" WORLD_MAP_SEED="$(envval MAP_SEED)" WORLD_RUN_ID="$(envval RUN_ID)" \
-    BACKUP="$(envval BACKUP)" BACKUP_HF_OWNER="$(envval BACKUP_HF_OWNER)" BACKUP_HF_REPO="$(envval BACKUP_HF_REPO)" \
-    BACKUP_HF_ENDPOINT="$(envval BACKUP_HF_ENDPOINT)" HF_TOKEN_FILE="$(envval HF_TOKEN_FILE)" \
-    MAIL_SMTP_USER_FILE="$(envval SMTP_USER_FILE)" MAIL_SMTP_PASS_FILE="$(envval SMTP_PASS_FILE)" MAIL_ALERT_EMAIL_TO_FILE="$(envval ALERT_EMAIL_TO_FILE)" \
-    "$HERE/launch-checks.sh" "$REPO" "$build" "$app_root" 2> >(tee "$refusal" >&2))" || {
-    # a refused start (on Fly the machine then restarts and refuses again, with no monitor running): one alert through
-    # the owner's mail chain, at most one an hour for the same reason (agents/src/tools/launch-alert.ts). The same
-    # refusal three times in a row parks the machine (launch-park.sh: exit 0, which Fly's on-failure policy leaves
-    # stopped); before that each retry backs off
+  park_state="$(envval LOG_DIR)"; park_state="${park_state:-${data:-/data}/logs}/research/launch-refusals.txt"
+  # a refused start: one alert through the owner's mail chain (agents/src/tools/launch-alert.ts: at most one an hour for
+  # the same reason), then launch-park.sh decides. A refusal that may pass by itself (a pod down at boot, a probe failing)
+  # is checked again here after a capped backoff (30 s doubling to 10 min), as long as it takes, without restarting the
+  # machine. A configuration refusal gives up this start (exit 1: on Fly the machine restarts after a backoff), and the
+  # same one three times in a row parks the machine (exit 0, which Fly's on-failure policy leaves stopped)
+  while :; do
+    checks="$(STUDY_ENV_FILES="$HERE/shared.env:$HERE/$arm.env${extra:+:$extra}" THINK_CUT="$(envval LLM_THINK_CUT)" CUT_BASE="$(envval LLM_BASE_URL)" CUT_PODS="$(envval LLM_PODS)" \
+      CUT_KEY_FILE="$(envval LLM_API_KEY_FILE)" CUT_IDLE_S="$(envval LLM_THINK_CUT_IDLE_S)" CUT_ARM="$(envval STUDY_ARM)" \
+      CUT_MIXER_KEY_FILE="$(envval MIXER_API_KEY_FILE)" CUT_MIXER_SET="$(envval MIXER_SET)" \
+      ADAPTER_NAME="$(envval CONTROL_ADAPTER)" ADAPTER_SOURCE="$(envval CONTROL_ADAPTER_SOURCE)" \
+      ADAPTER_EXPECT_B_SHA256="$(envval CONTROL_ADAPTER_EXPECT_B_SHA256)" ADAPTER_EXPECT_SCALE="$(envval CONTROL_ADAPTER_EXPECT_SCALE)" \
+      ADAPTER_ALLOW_CANDIDATE="$(envval CONTROL_ADAPTER_ALLOW_CANDIDATE)" ADAPTER_LOG_DIR="$(envval LOG_DIR)" ADAPTER_NEW_RUN="$(envval NEW_RUN)" \
+      ADAPTER_THINK_BUDGET="$(envval LLM_REASONING_MAX_TOKENS)" \
+      MIXED_POLES_B_SHA256="$(envval MIXED_POLES_B_SHA256)" MIXED_A0_SHA256="$(envval MIXED_A0_SHA256)" \
+      MIXED_SCALING_VERSION="$(envval MIXED_SCALING_VERSION)" MIXED_SCALING_SHA256="$(envval MIXED_SCALING_SHA256)" MIXER_URL="$(envval MIXER_URL)" \
+      MIXED_ISOLATION_AUDIT="$(envval MIXED_ISOLATION_AUDIT)" \
+      WORLD_CHECK_DIR="$(envval WORLD_DIR)" WORLD_MAP_SEED="$(envval MAP_SEED)" WORLD_RUN_ID="$(envval RUN_ID)" \
+      BACKUP="$(envval BACKUP)" BACKUP_HF_OWNER="$(envval BACKUP_HF_OWNER)" BACKUP_HF_REPO="$(envval BACKUP_HF_REPO)" \
+      BACKUP_HF_ENDPOINT="$(envval BACKUP_HF_ENDPOINT)" HF_TOKEN_FILE="$(envval HF_TOKEN_FILE)" \
+      MAIL_SMTP_USER_FILE="$(envval SMTP_USER_FILE)" MAIL_SMTP_PASS_FILE="$(envval SMTP_PASS_FILE)" MAIL_ALERT_EMAIL_TO_FILE="$(envval ALERT_EMAIL_TO_FILE)" \
+      "$HERE/launch-checks.sh" "$REPO" "$build" "$app_root" 2> >(tee "$refusal" >&2))" && break
     sleep 1
     env -i "${vars[@]}" bash -c "cd '$REPO/agents' && exec npx tsx src/tools/launch-alert.ts --reason-file '$refusal'" >&2 || true
-    park_state="$(envval LOG_DIR)"; park_state="${park_state:-${data:-/data}/logs}/research/launch-refusals.txt"
-    park=0
-    "$HERE/launch-park.sh" "$refusal" "$park_state" && park=1 || true
+    verdict=0
+    decision="$("$HERE/launch-park.sh" "$refusal" "$park_state")" || verdict=$?
+    if [ "$verdict" = 2 ]; then
+      sleep "$(printf '%s\n' "$decision" | sed -n 's/^retry //p' | head -n 1 | grep -E '^[0-9]+$' || echo 30)"
+      : > "$refusal"
+      continue
+    fi
     rm -f "$refusal"
-    exit $((1 - park))
-  }
-  park_state="$(envval LOG_DIR)"; park_state="${park_state:-${data:-/data}/logs}/research/launch-refusals.txt"
+    [ "$verdict" = 0 ] && exit 0
+    exit 1
+  done
   "$HERE/launch-park.sh" --clear "$park_state" || true
   rm -f "$refusal"
   commit="$(printf '%s\n' "$checks" | sed -n 's/^commit //p')"

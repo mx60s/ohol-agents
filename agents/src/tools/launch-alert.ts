@@ -46,7 +46,7 @@ async function main() {
     return;
   }
   const r = await runAlert(logDir, runId, "the study world refused to start",
-    `deploy/study/run-world.sh ${process.env.STUDY_ARM ?? "?"}: launch-checks.sh refused the start. The world is not running${process.env.FLY_APP_NAME ? ` (Fly app ${process.env.FLY_APP_NAME}: the machine restarts and refuses again; this alert repeats at most hourly)` : ""}.\n\n${reason}`,
+    `deploy/study/run-world.sh ${process.env.STUDY_ARM ?? "?"}: launch-checks.sh refused the start. The world is not running${process.env.FLY_APP_NAME ? ` (Fly app ${process.env.FLY_APP_NAME}: a refusal that may pass by itself, such as a pod not answering, is checked again with a backoff up to 10 minutes, for as long as it lasts; a configuration refusal restarts the machine and parks it after 3; this alert repeats at most hourly)` : ""}.\n\n${reason}`,
     prev?.suppressed ? { repeatsSuppressedBefore: prev.suppressed } : null);
   console.error(`launch refusal alert sent via ${r.via}${r.errors.length ? ` (${r.errors.join("; ")})` : ""}`);
 }
