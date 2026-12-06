@@ -42,6 +42,8 @@ export interface PromptOptions {
   rememberWording?: "examples";
   /** GOAL_WORDING: the "goal" field's words (GOAL_FIELD); absent = today's */
   goalWording?: "owner";
+  /** PROMPT_FACTS=1: how things and babies pass between people, after the arms-full line (PROMPT_FACT_LINES) */
+  promptFacts?: boolean;
   /** OBS_TRIMS=1: the explanation of YOUR LAST ACTIONS, said once here instead of in every view (historyNoteLine) */
   historyNote?: string;
   /** thinking turns (THINK_TURN=1, thinkturn.ts): the "think" action line; absent = no such action */
@@ -98,6 +100,16 @@ export function thinkSuffix(t: ThinkPromptOptions): string {
   return `You are spending this turn thinking. Your body stands still for ${plural(t.turns, "turn")} while the world goes on; take as long as you need. You won't run out of food in that time: it is less than one food pip, and anything urgent pulls you out at once. Nothing is done while you think; you act again when you come back. It is good to end by setting a goal${t.rememberMax > 0 ? " and/or remembering something for later" : ""}.
 Reply with JSON only: {"thought":"one short sentence","goal":"optional: what you are working on now"${remember}}`;
 }
+
+/**
+ * PROMPT_FACTS=1 (off by default): one sentence added to the instructions after the arms-full line, true in this game
+ * (server.cpp: nothing can be taken from another player's hands, a carried baby included; give puts what you hold, a
+ * baby too, on a tile next to the other person, who picks it up)
+ */
+export const PROMPT_FACT_LINES = {
+  anchor: "While you carry a baby your arms are full: put the baby down to pick up or use anything else.",
+  passing: "You pass something to another person by putting it down next to them (give does this, also with a baby); nobody can take anything, or a baby, out of someone else's hands.",
+};
 
 /** OBS_TRIMS=1: the explanation of YOUR LAST ACTIONS (observe.ts shortTermNote), once in the system prompt */
 export function historyNoteLine(shown: number, yearLines: number, v2: boolean): string {
@@ -284,7 +296,9 @@ export function thinkingLimitLine(tokens: number): string {
 }
 
 export function buildSystemPrompt(clock: TurnClock, o: PromptOptions): string {
-  const p = buildBaseSystemPrompt(clock, o);
+  let p = buildBaseSystemPrompt(clock, o);
+  // PROMPT_FACTS: what a baby's F is for and when it's no longer needed, and how things (and babies) pass between people
+  if (o.promptFacts) p = p.replace(PROMPT_FACT_LINES.anchor, `${PROMPT_FACT_LINES.anchor} ${PROMPT_FACT_LINES.passing}`);
   const withNote = o.historyNote ? `${p}\n\n${o.historyNote}` : p;
   return o.thinkingLimit && o.thinkingLimit > 0 ? `${withNote}\n\n${thinkingLimitLine(o.thinkingLimit)}` : withNote;
 }
@@ -339,7 +353,7 @@ If an action fails, read why and try something different.`;
 const cache = new Map<string, string>();
 
 /** The system prompt for this config (cached: identical on every call). */
-export function systemPromptFor(cfg: object & ThinkPromptCfg & { craftMacro?: boolean; actionListMax?: number; foodBonusS?: number; promptBaseline?: "new" | "playbook"; testerGoals?: readonly string[]; promptThinkingLimit?: boolean; llmReasoningCap?: boolean; llmReasoningMaxTokens?: number; rememberWording?: string; goalWording?: string; obsTrims?: boolean; obsActions?: number; obsLayout?: string; memoryYears?: boolean; memorySummary?: boolean; memoryYearLines?: number }, personality?: string | null, who: { child?: boolean } = {}): string {
+export function systemPromptFor(cfg: object & ThinkPromptCfg & { craftMacro?: boolean; actionListMax?: number; foodBonusS?: number; promptBaseline?: "new" | "playbook"; testerGoals?: readonly string[]; promptThinkingLimit?: boolean; llmReasoningCap?: boolean; llmReasoningMaxTokens?: number; rememberWording?: string; goalWording?: string; promptFacts?: boolean; obsTrims?: boolean; obsActions?: number; obsLayout?: string; memoryYears?: boolean; memorySummary?: boolean; memoryYearLines?: number }, personality?: string | null, who: { child?: boolean } = {}): string {
   const clock = turnClock(cfg);
   const baseline = cfg.promptBaseline ?? "new";
   // the craft macro is on by default only with the playbook (config.ts does the same)
@@ -347,6 +361,7 @@ export function systemPromptFor(cfg: object & ThinkPromptCfg & { craftMacro?: bo
   if (cfg.testerGoals?.length) o.tester = true;
   if (cfg.rememberWording === "examples") o.rememberWording = "examples";
   if (cfg.goalWording === "owner") o.goalWording = "owner";
+  if (cfg.promptFacts) o.promptFacts = true;
   if (cfg.obsTrims) o.historyNote = historyNoteLine(cfg.obsActions ?? 30, cfg.memoryYears && !cfg.memorySummary ? Math.max(1, Math.floor(cfg.memoryYearLines ?? 2)) : 0, cfg.obsLayout === "v2");
   if (personality) o.personality = personality;
   // the thinking budget line: only when switched on and a token budget is in force
@@ -354,7 +369,7 @@ export function systemPromptFor(cfg: object & ThinkPromptCfg & { craftMacro?: bo
   // a child under 3 can't think at length: its action list has no think line (one prompt for all children, one for the rest)
   const think = who.child ? null : thinkPromptOptions(cfg);
   if (think) o.think = think;
-  const key = `${clock.cycleMs}|${clock.timeScale}|${o.craft}|${o.actionListMax}|${o.foodBonusS}|${o.baseline}|${o.tester === true}|${o.personality ?? ""}|${o.thinkingLimit ?? ""}${o.rememberWording ? `|rw:${o.rememberWording}` : ""}${o.goalWording ? `|gw:${o.goalWording}` : ""}${o.historyNote ? `|hn:${o.historyNote}` : ""}${think ? `|think:${think.turns},${think.cooldownTurns},${think.rememberMax},${think.danger}` : ""}`;
+  const key = `${clock.cycleMs}|${clock.timeScale}|${o.craft}|${o.actionListMax}|${o.foodBonusS}|${o.baseline}|${o.tester === true}|${o.personality ?? ""}|${o.thinkingLimit ?? ""}${o.rememberWording ? `|rw:${o.rememberWording}` : ""}${o.goalWording ? `|gw:${o.goalWording}` : ""}${o.promptFacts ? "|facts" : ""}${o.historyNote ? `|hn:${o.historyNote}` : ""}${think ? `|think:${think.turns},${think.cooldownTurns},${think.rememberMax},${think.danger}` : ""}`;
   let p = cache.get(key);
   if (!p) cache.set(key, (p = buildSystemPrompt(clock, o)));
   return p;

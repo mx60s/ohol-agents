@@ -233,6 +233,8 @@ export interface Stats {
    * Life summaries (year lines), counted outside the shared provider health (agent/llm.ts SummaryHealth): calls,
    * failures, failures in a row, the last error, the last success, since when they fail
    */
+  /** BABY_CRY_WHEN_NURSED=0: nursed babies' hunger cries not uttered (this process) */
+  cryHeld?: number;
   summaries?: { calls: number; failures: number; consecutiveFailures: number; lastError: string | null; lastOkAt: number | null; failingSince: number | null };
   /** the thinking cut's own steps (sentence/paragraph modes; null in mode hard): totals, the recent window, failing */
   thinkCut?: {

@@ -160,7 +160,7 @@ export function othersWoundEvents(w: World, gd: GameData, seen: Map<number, numb
   return out;
 }
 
-function isHungryBabyCry(text: string): boolean {
+export function isHungryBabyCry(text: string): boolean {
   return /^F+\b/i.test(text.trim()) && text.trim().length <= 3;
 }
 
@@ -186,6 +186,8 @@ export function speechEvent(w: World, h: Heard, now = Date.now(), ref: PersonRef
         return { reason: text, urgent: !nursing, t: now, key: `cry:${sp!.id}`, notWhileThinking: true };
       }
       if (carrier && nursing && d <= HEAR_RADIUS) return { reason: `${babyRef(ref, h.speakerId)} says "${h.text}" (in ${ref(carrier.id)}'s arms, being nursed)`, urgent: false, t: now };
+      if (carrier && !nursing && mine) return { reason: `your baby #${sp!.id} says "${h.text}" (in ${ref(carrier.id)}'s arms, but ${ref(carrier.id)} can't nurse: only a woman aged 14 to 40 can)`, urgent: true, t: now, key: `cry:${sp!.id}` };
+      if (carrier && !nursing && d <= HEAR_RADIUS && !iAmBaby) return { reason: `${babyRef(ref, h.speakerId)} says "${h.text}" (hungry, in ${ref(carrier.id)}'s arms; ${ref(carrier.id)} can't nurse)`, urgent: false, t: now };
     }
     if (mine) return { reason: `your baby #${sp!.id} says "${h.text}" (hungry; holding it nurses it)`, urgent: true, t: now, key: `cry:${sp!.id}`, ...(me.held.id === -sp!.id ? { notWhileThinking: true } : {}) };
     if (!iAmBaby && d <= HEAR_RADIUS) return { reason: `${babyRef(ref, h.speakerId)} says "${h.text}" (hungry) ${d} tiles away`, urgent: false, t: now };

@@ -46,6 +46,9 @@ export interface ThinkCounts {
   nudgesShown: number;
   nudgesFollowed: number;
   nudgesSkipped: number;
+  /** THINK_NUDGE_ON_REPEAT: repeat nudges shown, and thinking turns started on them */
+  repeatShown: number;
+  repeatFollowed: number;
 }
 
 /**
@@ -85,7 +88,7 @@ export function thoughtExcerpt(text: string, max = THINK_PARTIAL_CHARS): string 
 
 export class ThinkGate {
   private holders = new Set<object>();
-  private c: Omit<ThinkCounts, "running"> = { started: 0, kept: 0, interrupted: 0, "interrupted-kept": 0, deadline: 0, unreadable: 0, error: 0, dropped: 0, refusedFull: 0, refusedAdapter: 0, returnWaits: 0, returnWaitMs: 0, nudgesShown: 0, nudgesFollowed: 0, nudgesSkipped: 0 };
+  private c: Omit<ThinkCounts, "running"> = { started: 0, kept: 0, interrupted: 0, "interrupted-kept": 0, deadline: 0, unreadable: 0, error: 0, dropped: 0, refusedFull: 0, refusedAdapter: 0, returnWaits: 0, returnWaitMs: 0, nudgesShown: 0, nudgesFollowed: 0, nudgesSkipped: 0, repeatShown: 0, repeatFollowed: 0 };
 
   /** max: thinkers at once; 0 = no cap */
   constructor(readonly max: number) {}
@@ -107,10 +110,11 @@ export class ThinkGate {
   }
 
   /** the thinking nudge: one shown, followed (a thinking turn started on that decision) or skipped */
-  nudge(what: "shown" | "followed" | "skipped", n = 1) {
+  nudge(what: "shown" | "followed" | "skipped" | "repeatShown" | "repeatFollowed", n = 1) {
     if (what === "shown") this.c.nudgesShown += n;
     else if (what === "followed") this.c.nudgesFollowed += n;
-    else this.c.nudgesSkipped += n;
+    else if (what === "skipped") this.c.nudgesSkipped += n;
+    else this.c[what] += n;
   }
 
   ended(outcome: ThinkOutcome, returnWaitMs = 0) {

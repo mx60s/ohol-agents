@@ -80,7 +80,7 @@ const setAge = (g: FakeGame, age: number) => {
 // --- life stages
 
 test("life stages: the facts behind the lines (carry < 5 by 10+, fed by women 14-40, hands from 3) and one line per step and sex", () => {
-  assert.deepEqual(STAGE_STEPS.map((s) => s.age), [3, 5, 10, 14, 40]);
+  assert.deepEqual(STAGE_STEPS.map((s) => s.age), [3, 5, 10, 14, 40, 45]);
   assert.deepEqual(stepsCrossed(2.9, 5.1).map((s) => s.age), [3, 5]);
   assert.deepEqual(stepsCrossed(3, 4.9), []);
   const at = (a: number) => STAGE_STEPS.find((s) => s.age === a)!;
@@ -89,7 +89,7 @@ test("life stages: the facts behind the lines (carry < 5 by 10+, fed by women 14
   assert.match(stageLine(at(14), true)!, /^Today, you grew from a child into an adult\. From now on you can have children/);
   assert.equal(stageLine(at(14), false), "Today, you grew from a child into an adult.", "a man is never told he will have children");
   assert.equal(stageLine(at(40), false), null);
-  assert.match(stageLine(at(40), true)!, /no more children/);
+  assert.equal(stageLine(at(40), true), "Today you turned 40. You can no longer have babies or nurse them; a younger woman must hold a hungry baby.");
 });
 
 test("LIFE_STAGES=1: at 3 the line comes under JUST HAPPENED once, the goal is cleared, earlier thoughts hidden; notes kept unless CLEAR_NOTES", async () => {
@@ -279,10 +279,9 @@ test("RESULT_HINTS=1: around a carried baby the results say what the game allows
     return g;
   };
   const clock = { cycleMs: 2400, timeScale: 1 };
-  // (4) the baby's own food line
+  // (4) the baby's own food line is unchanged (the owner: babies are not told anything new)
   const baby = mk(40);
-  assert.match(foodLine(baby.world, clock), /STARVING - say F so a woman picks you up\. You are being nursed by #14/, "today: both at once");
-  assert.equal(foodLine(baby.world, clock, undefined, true), `Food: 2/${baby.world.foodCapacity}. You are in #14's arms and she is nursing you: your food doesn't drain while she holds you, so there is no need to say F.`);
+  assert.match(foodLine(baby.world, clock), /STARVING - say F so a woman picks you up\. You are being nursed by #14/);
   // (5) the cry, as the mother and as a bystander hear it
   const cry = { t: 0, speakerId: 40, x: 0, y: 0, text: "F" } as never;
   const mother = mk(14);
@@ -302,4 +301,65 @@ test("RESULT_HINTS=1: around a carried baby the results say what the game allows
   assert.match((bg as unknown as { babyPickupWhy(id: number): string }).babyPickupWhy(40), /in #14's arms: a carried baby can't be taken; #14 would have to put the baby down first/);
   const off = new Body(mother.conn, mother.world, gd);
   assert.match(await off.useOnPerson(40), /put the baby down first\)$/, "off: today's text");
+});
+
+test("PROMPT_FACTS=1: the passing sentence after the arms-full line; off = unchanged", async () => {
+  const { PROMPT_FACT_LINES } = await import("./prompt.ts");
+  const plain = systemPromptFor({ ...base });
+  const on = systemPromptFor({ ...base, promptFacts: true });
+  assert.ok(plain.includes(PROMPT_FACT_LINES.anchor));
+  assert.ok(on.includes(`${PROMPT_FACT_LINES.anchor} ${PROMPT_FACT_LINES.passing}`));
+  assert.equal(on.replace(` ${PROMPT_FACT_LINES.passing}`, ""), plain);
+});
+
+test("BABY_CRY_WHEN_NURSED=0: a nursed baby's bare F is not uttered (history says so, counted); held by a man it is; default unchanged", async () => {
+  const carry = (g: FakeGame, carrierFemale: boolean) => {
+    const c = g.world.players.get(2)!;
+    c.female = carrierFemale;
+    c.held = { ...c.held, id: -1 };
+  };
+  const replies = ['{"say":"F","action":{"type":"jump"}}', '{"action":{"type":"jump"}}'];
+  const R = rig({ babyCryWhenNursed: false }, replies, 1, true);
+  setAge(R.game, 1);
+  carry(R.game, true);
+  let held = 0;
+  (R.A.hooks as Record<string, unknown>).cryHeld = () => void held++;
+  await run(R, () => R.calls.length >= 2);
+  assert.match(R.calls[1].obs, /say "F" -> not said: you are being nursed/);
+  assert.equal(held, 1);
+  assert.ok(R.events.some((e) => e.data?.cryHeld));
+  const M = rig({ babyCryWhenNursed: false }, replies, 1, true);
+  setAge(M.game, 1);
+  carry(M.game, false);
+  await run(M, () => M.calls.length >= 2);
+  assert.match(M.calls[1].obs, /say "F" -> said "F"/, "a man can't nurse: the cry is informative");
+  const D = rig({}, replies, 1, true);
+  setAge(D.game, 1);
+  carry(D.game, true);
+  await run(D, () => D.calls.length >= 2);
+  assert.match(D.calls[1].obs, /say "F" -> said "F"/, "default: as before");
+});
+
+test("THINK_NUDGE_ON_REPEAT=3: after three identical turns that changed nothing the hint says so; taken, the think says what was repeated", async () => {
+  const think = { thinkTurn: true, thinkTurns: 1, thinkTokens: 1800, thinkAnswerTokens: 500, thinkCooldownTurns: 25, thinkMaxConcurrent: 0, thinkDeadlineMs: 5000, thinkModel: "route", thinkRememberMax: 2, llmThinkCutIdleMs: 60000 };
+  const use = '{"action":{"type":"use","x":3,"y":3}}';
+  const thinkReply = '{"action":{"type":"think"}}';
+  const R = rig({ ...think, thinkNudgeOnRepeat: 3 }, [use, use, use, thinkReply, '{"action":{"type":"jump"}}']);
+  const thinkCalls: string[] = [];
+  const llm = R.A.llm as { chat: (m: ChatMessage[], o?: ChatOptions) => Promise<unknown> };
+  const orig = llm.chat;
+  llm.chat = async (m, o = {}) => {
+    if (o.isolated) {
+      thinkCalls.push(String(m[m.length - 1].content));
+      return { text: '{"thought":"try something else","goal":"find another way"}', promptTokens: 0, completionTokens: 0, costUsd: 0, latencyMs: 1, model: "fake", finishReason: "stop" };
+    }
+    return orig(m, o);
+  };
+  await run(R, () => R.lines.some((l) => l.kind === "think") && R.calls.length >= 5);
+  const shown = R.calls.findIndex((c) => /You have tried the same thing 3 turns in a row and nothing has changed\. It may help to stop and think: call "think" this round\./.test(c.obs));
+  assert.equal(shown, 3, "after the third failed use");
+  const t = R.lines.find((l) => l.kind === "think")!;
+  assert.equal(t.trigger, "repeat");
+  assert.match(thinkCalls[0], /You have been doing the same thing \(use \(3, 3\)\) for 3 turns, and nothing has changed\./);
+  assert.ok(R.lines.filter((l) => l.observation && l.kind == null).some((l) => l.repeatNudge === true));
 });

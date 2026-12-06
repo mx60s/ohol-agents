@@ -135,3 +135,15 @@ export function thinkNudgeProblems(c: NudgeCfg & { thinkTurn?: boolean; turnCloc
   if (!(c.thinkNudgeText ?? "").trim()) out.push("THINK_NUDGE_TEXT is empty");
   return out;
 }
+
+/**
+ * THINK_NUDGE_ON_REPEAT (off by default): the line that replaces the hint after N identical turns that changed nothing,
+ * in two wordings (THINK_NUDGE_REPEAT_WORDING a|b), and the sentence added to the thinking call's prompt.
+ */
+export const REPEAT_TEXT = {
+  line: (wording: "a" | "b", n: number, desc: string) =>
+    wording === "b"
+      ? `For ${n} turns you have done the same thing (${desc}) and nothing has changed. You could stop and think it over ("think").`
+      : `You have tried the same thing ${n} turns in a row and nothing has changed. It may help to stop and think: call "think" this round.`,
+  thinkSentence: (desc: string, n: number) => `You have been doing the same thing (${desc}) for ${n} turns, and nothing has changed.`,
+};

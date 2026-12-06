@@ -42,9 +42,16 @@ export const STAGE_STEPS: StageStep[] = [
     male: "Today, you grew from a child into an adult.",
   },
   {
+    // server.cpp isFertileAge: female and 14 <= age <= 40, for both giving birth and nursing a held baby
     age: 40, kind: "other",
-    female: "Today you turned 40: you will have no more children, and a baby you carry is no longer fed by being held.",
+    female: "Today you turned 40. You can no longer have babies or nurse them; a younger woman must hold a hungry baby.",
     male: null,
+  },
+  {
+    // server.cpp computeFoodCapacity: age (rounded) + 4 up to 16 years (20), from 44 it is 64 - age, at least 4
+    age: 45, kind: "other",
+    female: "Today you turned 45: your stomach has begun to shrink, and from now on it holds one less food each year.",
+    male: "Today you turned 45: your stomach has begun to shrink, and from now on it holds one less food each year.",
   },
 ];
 

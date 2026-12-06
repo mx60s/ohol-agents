@@ -18,6 +18,11 @@ import { buildObservation, locationSpeaker, seenText, thingName, THOUGHTS_SHOWN 
 import { Acquaintances, PeopleView, knownNamesPath, rememberedName } from "./people.ts";
 import { nudgeAssignment, NudgeSchedule, NUDGE_MIN_AGE, type NudgeAssignment } from "./thinknudge.ts";
 import { stageLine, stepsCrossed } from "./lifestages.ts";
+import { REPEAT_TEXT } from "./thinknudge.ts";
+import { isHungryBabyCry } from "./salience.ts";
+
+/** BABY_CRY_WHEN_NURSED=0: the baby's history line for a cry it didn't utter (say "F" -> this) */
+export const BABY_CRY_HELD_RESULT = "not said: you are being nursed";
 import { nearDuplicate } from "./kept.ts";
 import { trimObservation } from "./trims.ts";
 import { foodBonusOf, REMEMBER_TEXT, systemPromptFor, thinkPromptOptions, thinkSuffix, THINK_TEXT } from "./prompt.ts";
@@ -122,6 +127,8 @@ export interface AgentHooks {
   closeLife?(agent: Agent, playerId: number, died: boolean): void;
   /** thinking turns (THINK_TURN=1): this world's limit on thinkers at once and their counts (thinkturn.ts) */
   thinkGate?: ThinkGate;
+  /** BABY_CRY_WHEN_NURSED=0: a nursed baby's cry was not uttered (counted in /api/state stats.cryHeld) */
+  cryHeld?: () => void;
   /** thinking turns: is the player with this id one of ours in a thinking turn now (others see it in PEOPLE) */
   thinkingNow?: (playerId: number) => boolean;
 }
@@ -154,7 +161,7 @@ interface ThinkJob {
   /** recorded and released (kept, interrupted, dropped, ...) */
   ended: boolean;
   /** THINK_NUDGE=1: started on a decision that showed the nudge, or not */
-  trigger?: "nudge" | "voluntary";
+  trigger?: "nudge" | "voluntary" | "repeat";
 }
 
 
@@ -368,6 +375,13 @@ export class Agent implements TurnAgent<TurnPlan> {
   /** the thinking nudge (THINK_NUDGE=1, thinknudge.ts): this life's group and schedule, and whether the latest decision showed it */
   private nudgeLife: { key: string; assignment: NudgeAssignment; schedule: NudgeSchedule | null } | null = null;
   private nudgeShown = false;
+  /**
+   * THINK_NUDGE_ON_REPEAT (N > 0): the run of identical first steps that changed nothing (failed, did nothing, or a wait
+   * not spent being nursed), the round its nudge was last shown, and whether the latest decision showed it
+   */
+  private repeatRun: { key: string; desc: string; n: number } | null = null;
+  private repeatNudgeAt = -Infinity;
+  private repeatShown: { desc: string; n: number } | null = null;
   /** counts lives (logins); the turn coordinator ignores work left over from an earlier one */
   private lifeSeq = 0;
   /** whom this character knows by name (people.ts), saved per agent for the current life */
@@ -963,7 +977,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.seen = seenSnapshot(world, world.now());
     const child = world.currentAge(me) < BABY_AGE;
     // THINK_NUDGE=1: on a nudge's decision its line takes the hint line's place
-    const nudge = this.nudgeLine();
+    const nudge = this.nudgeLine() ?? this.repeatNudgeLine();
     const hint = nudge ?? this.thinkHintLine();
     const messages: ChatMessage[] = [
       { role: "system", content: systemPromptFor(this.cfg, this.hooks.personality?.(me.id) ?? null, { child }) },
@@ -993,8 +1007,8 @@ export class Agent implements TurnAgent<TurnPlan> {
   }
 
   /** THINK_NUDGE=1: decision lines say whether the nudge was shown on that decision */
-  private nudgeField(): { nudge?: boolean } {
-    return this.cfg.thinkNudge ? { nudge: this.nudgeShown } : {};
+  private nudgeField(): { nudge?: boolean; repeatNudge?: boolean } {
+    return { ...(this.cfg.thinkNudge ? { nudge: this.nudgeShown } : {}), ...((this.cfg.thinkNudgeOnRepeat ?? 0) > 0 ? { repeatNudge: !!this.repeatShown } : {}) };
   }
 
   /** decision lines (replies, errors, held turns) made with LLM_ORDINARY_THINKING=off say so */
@@ -1200,6 +1214,7 @@ export class Agent implements TurnAgent<TurnPlan> {
         break;
       }
       this.record(stepLabel(desc, i, n), result);
+      if (i === 0) this.noteRepeat(action, desc, result);
       const noop = this.body?.lastNoop;
       if (noop && RELAYED_TRIES.has(action.type)) this.hooks.triedNothing?.(this, noop);
       // turnMs (calibration): observation built -> the reply's first action dispatched
@@ -1255,6 +1270,48 @@ export class Agent implements TurnAgent<TurnPlan> {
     }
   }
 
+  // --- the repeat nudge (THINK_NUDGE_ON_REPEAT=N; off at 0)
+
+  /**
+   * After a decision's first step: count identical first steps (type and target) that changed nothing: a failed step
+   * or one that did nothing (steps.ts stepFailed, Body.lastNoop), or a wait (except a baby under 3 waiting in someone's
+   * arms). Productive repeats (a forage or pick that worked, legs of one walk) reset the count.
+   */
+  private noteRepeat(action: Action, desc: string, result: string) {
+    if (!((this.cfg.thinkNudgeOnRepeat ?? 0) > 0)) return;
+    const w = this.world;
+    const me = w?.self;
+    if (!w || !me) return;
+    const key = action.type === "wait" ? "wait" : desc;
+    const heldBaby = w.currentAge(me) < BABY_AGE && !!w.carrierOf(me);
+    const counts = action.type === "wait" ? !heldBaby : stepFailed(result) || !!this.body?.lastNoop;
+    if (!counts) this.repeatRun = null;
+    else if (this.repeatRun?.key === key) this.repeatRun.n++;
+    else this.repeatRun = { key, desc: action.type === "wait" ? "waiting" : desc, n: 1 };
+  }
+
+  /**
+   * THINK_NUDGE_ON_REPEAT: after N such repeats, when thinking is available by every rule but the ordinary cooldown, and
+   * at most once every THINK_NUDGE_REPEAT_GAP rounds, the hint line says so and suggests thinking (REPEAT_TEXT). Nothing
+   * for children under 3 (they can't think; a waiting baby mostly has nothing else to do). Recorded like the nudge.
+   */
+  private repeatNudgeLine(): string | null {
+    this.repeatShown = null;
+    const N = this.cfg.thinkNudgeOnRepeat ?? 0;
+    const w = this.world;
+    const me = w?.self;
+    if (!(N > 0) || !this.thinkOn || !w || !me || w.currentAge(me) < BABY_AGE) return null;
+    const run = this.repeatRun;
+    if (!run || run.n < N) return null;
+    if (this.thinkBlock(this.obsUrgent, true)) return null;
+    const round = this.round();
+    if (round - this.repeatNudgeAt < (this.cfg.thinkNudgeRepeatGap ?? 15)) return null;
+    this.repeatNudgeAt = round;
+    this.repeatShown = { desc: run.desc, n: run.n };
+    this.hooks.thinkGate?.nudge("repeatShown");
+    return REPEAT_TEXT.line(this.cfg.thinkNudgeRepeatWording === "b" ? "b" : "a", run.n, run.desc);
+  }
+
   /** OBS_LAYOUT=v2: the world time of this life's turn 0 (turn = age x 25), fixed at its first observation */
   private lifeTurn0Of(world: World): number {
     if (this.lifeTurn0 == null) {
@@ -1299,14 +1356,14 @@ export class Agent implements TurnAgent<TurnPlan> {
    * its arms cried within the last 3 rounds, or the cooldown. `urgentNow`: the decision's observation showed an urgent
    * event.
    */
-  private thinkBlock(urgentNow: boolean): { note: string; refusal: string } | null {
+  private thinkBlock(urgentNow: boolean, ignoreCooldown = false): { note: string; refusal: string } | null {
     const w = this.world!;
     if (this.tooHurtToThink()) return { note: THINK_TEXT.notNowHurt, refusal: THINK_TEXT.refusedHurt };
     if (this.tooHungryToThink()) return { note: THINK_TEXT.notNowHungry, refusal: THINK_TEXT.refusedHungry };
     const unsafe = urgentNow || this.pending.some((p) => p.urgent && !p.notWhileThinking) || dangerKeysNear(w, this.gd, this.cfg.dangerAlertTiles ?? 5).size > 0;
     if (unsafe) return { note: THINK_TEXT.notNowUnsafe, refusal: THINK_TEXT.refusedUnsafe };
     if (this.babyCryRound != null && this.round() - this.babyCryRound <= 3) return { note: THINK_TEXT.notNowBaby, refusal: THINK_TEXT.refusedBaby };
-    const left = this.thinkRoundsLeft();
+    const left = ignoreCooldown ? 0 : this.thinkRoundsLeft();
     if (left > 0) return { note: THINK_TEXT.notNowCooldown(Math.max(1, this.cfg.thinkCooldownTurns - left), left), refusal: THINK_TEXT.refusedCooldown(left) };
     return null;
   }
@@ -1387,7 +1444,9 @@ export class Agent implements TurnAgent<TurnPlan> {
     const w = this.world!;
     const me = w.self!;
     if (w.currentAge(me) < BABY_AGE) return THINK_TEXT.refusedYoung;
-    const block = this.thinkBlock(this.obsUrgent);
+    // a repeat nudge may be taken inside the ordinary cooldown (its own gap is THINK_NUDGE_REPEAT_GAP)
+    const repeat = this.repeatShown;
+    const block = this.thinkBlock(this.obsUrgent, !!repeat);
     if (block) return block.refusal;
     // the life's own model, as its ordinary turns: wait a little for its adapter as a decision does (never another model)
     let route: LifeRoute | null = null;
@@ -1406,7 +1465,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     const observation = this.observation(w, this.pending.map((p) => p.reason), false);
     const messages: ChatMessage[] = [
       { role: "system", content: systemPromptFor(this.cfg, this.hooks.personality?.(me.id) ?? null) },
-      { role: "user", content: `${observation}\n\n${thinkSuffix(t)}` },
+      { role: "user", content: `${observation}\n\n${repeat ? `${REPEAT_TEXT.thinkSentence(repeat.desc, repeat.n)}\n\n` : ""}${thinkSuffix(t)}` },
     ];
     const now = Date.now();
     const job: ThinkJob = {
@@ -1414,9 +1473,10 @@ export class Agent implements TurnAgent<TurnPlan> {
       observation, obsWorldT: w.now(), route,
       abort: new AbortController(), release: slot.release, callStartedAt: now, deadline: now + this.cfg.thinkDeadlineMs,
       promise: Promise.resolve(), done: false, ended: false, partial: "", partialTokens: 0,
-      ...(this.cfg.thinkNudge ? { trigger: this.nudgeShown ? "nudge" as const : "voluntary" as const } : {}),
+      ...(this.cfg.thinkNudge || (this.cfg.thinkNudgeOnRepeat ?? 0) > 0 ? { trigger: repeat ? "repeat" as const : this.nudgeShown ? "nudge" as const : "voluntary" as const } : {}),
     };
     if (job.trigger === "nudge") this.hooks.thinkGate?.nudge("followed");
+    if (job.trigger === "repeat") this.hooks.thinkGate?.nudge("repeatFollowed");
     const model = this.cfg.thinkModel;
     const routeOpt = route ? { route: model === "route" ? route : { model, baseUrl: route.baseUrl, pod: route.pod ?? null } } : model !== "route" ? { model } : {};
     // one streamed request, no cut; a timed-out attempt is never re-sent (the attempt timeout is the deadline), a 5xx or
@@ -1644,6 +1704,17 @@ export class Agent implements TurnAgent<TurnPlan> {
       this.lastSayAt = Date.now();
     }
     const me = this.world?.self;
+    // BABY_CRY_WHEN_NURSED=0: a baby under 3 in the arms of a woman who nurses it (server isFertileAge: 14-40) doesn't
+    // utter its bare hunger cry (the cry event's own test, salience.ts isHungryBabyCry): nobody hears it, no cry event
+    if (me && this.cfg.babyCryWhenNursed === false && isHungryBabyCry(text) && this.world!.currentAge(me) < BABY_AGE) {
+      const c = this.world!.carrierOf(me);
+      const ca = c ? this.world!.currentAge(c) : 0;
+      if (c && c.female && ca >= 14 && ca <= 40) {
+        this.hooks.cryHeld?.();
+        this.ev("system", `${this.id}: cry not uttered (nursed by #${c.id})`, { cryHeld: true, carrier: c.id, text });
+        return BABY_CRY_HELD_RESULT;
+      }
+    }
     const leaderBefore = me ? this.world!.leaders.get(me.id) : undefined;
     const said = this.speak(text);
     if (!me || !/^said "I FOLLOW\b/.test(said)) return said;

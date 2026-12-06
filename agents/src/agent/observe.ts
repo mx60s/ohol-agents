@@ -189,13 +189,10 @@ function nursedBy(w: World, p: Player): Player | null {
 }
 
 /** The food line: "Food: 9/20, hungry. 1 pip per ~1 turn (cold); lasts about 9 turns." */
-export function foodLine(w: World, clock: TurnClock, pv?: PeopleView, resultHints = false): string {
+export function foodLine(w: World, clock: TurnClock, pv?: PeopleView): string {
   const me = w.self!;
   const baby = w.currentAge(me) < 3;
   const nurse = nursedBy(w, me);
-  // RESULT_HINTS: a baby being nursed is not told to cry for a pickup (holding stops its food draining; crying changes
-  // nothing while it is held). The pilot: a nursed baby said "F" every other turn and its family looped around it
-  if (resultHints && nurse && baby) return `Food: ${w.food}/${w.foodCapacity}. You are in ${pv ? pv.ref(nurse.id) : `#${nurse.id}`}'s arms and she is nursing you: your food doesn't drain while she holds you, so there is no need to say F.`;
   const label = w.food <= (baby ? 2 : 3) ? (baby ? ", STARVING - say F so a woman picks you up" : ", STARVING - EAT NOW") : w.food <= w.foodCapacity * 0.4 ? ", hungry" : "";
   if (nurse && w.currentAge(me) < 3) return `Food: ${w.food}/${w.foodCapacity}${label}. You are being nursed by ${pv ? pv.ref(nurse.id) : `#${nurse.id}`}: your food doesn't drain while she holds you.`;
   // right after birth the server hasn't sent our drain time yet; don't guess optimistically
@@ -261,7 +258,7 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
   if (age < 3) L.push(`You are a baby: you can't feed yourself or walk far, and can barely talk. A woman must carry you.`);
   const carrier = w.carrierOf(me);
   L.push(`Age ${ageText(age, 1)} of at most 60. At (${pos[0]}, ${pos[1]})${carrier ? `, carried by ${pv.ref(carrier.id)}` : ""}, ${here ? BIOMES[here.biome] ?? `biome ${here.biome}` : "unknown biome"}${here && here.floor ? `, on ${gd.name(here.floor)}` : ""}.`);
-  L.push(foodLine(w, clock, pv, o.resultHints === true));
+  L.push(foodLine(w, clock, pv));
   // the client's yum slips: "+N" bonus food beside the food bar, and the "Nx" chain slip
   const yum = [w.yumBonus > 0 ? `Bonus food stored: +${w.yumBonus}.` : "", w.yumMultiplier > 0 ? `Yum chain: ${w.yumMultiplier}x.` : ""].filter(Boolean).join(" ");
   if (yum && PARITY) L.push(yum);
@@ -299,7 +296,9 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
     // the client's hover on someone of another family: "AT WAR" / "AT PEACE" (WR)
     const war = PARITY && rel === "other family" ? w.warWith(p.eveId) : null;
     if (war) rel = `${rel}, at ${war}`;
-    const held = p.held.id && !gd.condition(p.held.id) ? `, holding ${heldText(w, gd, p, pv)}` : "";
+    // RESULT_HINTS: a person carrying a baby who can't nurse it (a man, a girl under 14, a woman over 40) says so
+    const cantNurse = o.resultHints && p.held.id < 0 && !(p.female && w.currentAge(p) >= FERTILE_MIN && w.currentAge(p) <= FERTILE_MAX) ? " (can't nurse it: only a woman aged 14 to 40 can)" : "";
+    const held = p.held.id && !gd.condition(p.held.id) ? `, holding ${heldText(w, gd, p, pv)}${cantNurse}` : "";
     const by = w.carrierOf(p);
     const pp = w.posOf(p, now);
     // clothing is on their body for anyone to see

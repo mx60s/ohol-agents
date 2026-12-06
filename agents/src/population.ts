@@ -232,6 +232,8 @@ export class Population implements SpeechSink {
   private positionsTimer: NodeJS.Timeout | null = null;
   /** non-null while LLM calls are paused by the daily cap (for pause/resume events) */
   private pausedFor: string | null = null;
+  /** BABY_CRY_WHEN_NURSED=0: nursed babies' cries not uttered */
+  cryHeld = 0;
   /** the daily-spend pause (DAILY_COST_USD): when it began, for its resume note */
   private spendPausedAt: number | null = null;
   /** host-suspend detection (checkClock): the last wall and monotonic readings, and the suspends seen (newest last) */
@@ -398,6 +400,7 @@ export class Population implements SpeechSink {
     this.thinkGate = think.thinkGate ?? null;
     const hooks = {
       ...think,
+      cryHeld: () => void this.cryHeld++,
       beforeLogin: (a: Agent) => this.logins.beforeLogin(a.id, a.lifeIndex === 0),
       flowerOf: (pid: number) => this.extras.lives?.flowerLabel(pid) ?? null,
       graves: this.graves,
@@ -1479,6 +1482,7 @@ export class Population implements SpeechSink {
         thinkCut: this.cfg.llmThinkCut !== "hard" ? this.llm.cutHealth.status() : null,
         replies: this.llm.replyHealth.status(),
         summaries: this.llm.summaryHealth.status(),
+        ...(this.cfg.babyCryWhenNursed === false ? { cryHeld: this.cryHeld } : {}),
         ...(this.thinkGate ? { thinkTurns: { ...this.thinkGate.counts(), calls: this.llm.isolatedCalls, callFailures: this.llm.isolatedFailures } } : {}),
         // the off-site backup (BACKUP=hf): the uploader's own status file (backup/backup.ts), null before its first cycle
         ...(this.cfg.backup?.mode === "hf" ? { backup: readBackupStatus(this.cfg.logDir) } : {}),

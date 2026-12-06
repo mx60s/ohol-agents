@@ -582,6 +582,10 @@ export const config = {
   lifeStages: env.LIFE_STAGES === "1",
   /** RESULT_HINTS=1: result lines and texts that say what the game allows around carried babies (body.ts, observe.ts foodLine, salience.ts) */
   resultHints: env.RESULT_HINTS === "1",
+  /** PROMPT_FACTS=1: two lines of game facts in the instructions (prompt.ts PROMPT_FACT_LINES: a baby's F; passing things) */
+  promptFacts: env.PROMPT_FACTS === "1",
+  /** BABY_CRY_WHEN_NURSED=0: a baby's bare hunger cry is not uttered while a woman who can nurse it carries it (default 1: as before) */
+  babyCryWhenNursed: env.BABY_CRY_WHEN_NURSED !== "0",
   lifeStagesClearNotes: env.LIFE_STAGES_CLEAR_NOTES === "1",
   waitWake: (env.WAIT_WAKE ?? "").trim() || "all",
   obsYouCould: env.OBS_YOU_COULD !== "0",
@@ -602,6 +606,14 @@ export const config = {
   thinkNudgeEveryTurns: env.THINK_NUDGE_EVERY_TURNS ? Math.floor(Number(env.THINK_NUDGE_EVERY_TURNS)) : 50,
   thinkNudgeText: (env.THINK_NUDGE_TEXT ?? "").trim() || THINK_NUDGE_TEXT,
   thinkNudgeShare: env.THINK_NUDGE_SHARE ? Number(env.THINK_NUDGE_SHARE) : 1,
+  /**
+   * THINK_NUDGE_ON_REPEAT=N (0 = off): after N identical first steps that changed nothing (failed, did nothing, or a
+   * wait), the hint line says so and suggests thinking (thinknudge.ts REPEAT_TEXT; wording THINK_NUDGE_REPEAT_WORDING
+   * a|b), at most once every THINK_NUDGE_REPEAT_GAP rounds (15); it may be taken inside the ordinary cooldown
+   */
+  thinkNudgeOnRepeat: env.THINK_NUDGE_ON_REPEAT ? Math.max(0, Math.floor(Number(env.THINK_NUDGE_ON_REPEAT))) : 0,
+  thinkNudgeRepeatGap: env.THINK_NUDGE_REPEAT_GAP ? Math.max(1, Math.floor(Number(env.THINK_NUDGE_REPEAT_GAP))) : 15,
+  thinkNudgeRepeatWording: (env.THINK_NUDGE_REPEAT_WORDING ?? "").trim() || "a",
   // --- turn-based clock (lockstep; docs/turn-clock.md). Needs the game server's mtsTurnClock=1.
   /** 1 = the game clock runs only in act windows the agents service opens (TurnCoordinator, turnclock.ts) */
   turnClock: env.TURN_CLOCK === "1",
