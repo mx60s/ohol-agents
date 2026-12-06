@@ -127,6 +127,14 @@ Families stay linked because `parentID`, `lineage`, `lineageEveID` and the ances
 
 This keeps the world from filling with abandoned bodies when the agents service comes back with different emails. With `0`, they stay as stock disconnected players until they starve or age out.
 
+### A restored player ending itself (DIE)
+
+A player restored from a save may end itself with `DIE` at any age (stock `DIE` is a baby's SIDS only; `mtsEndRestored`
+in the DIE handler): it dies as a disconnected player (death reason `disconnected`, no lineage ban, no SIDS list). The
+agents service sends it when the body it was handed back belongs to a life it saw die after the save was taken (a kill
+-9 within the save interval rolls such a death back): agents/src/agent/agent.ts `endRolledBack`, docs/turn-clock.md
+"Failures". A player that logged in once is no longer waited for, so `mtsPlayerSavesMaxWaitSeconds` would not end it.
+
 A save older than `mtsPlayerSavesMaxDowntimeSeconds` (default 1800 s of real time) is ignored as a whole and renamed `playerSaves.txt.stale`. It is one snapshot, so its entries all have the same age.
 
 ### Risks and limits
