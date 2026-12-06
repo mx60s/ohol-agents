@@ -1,7 +1,8 @@
 # Pilot: does a thinking turn change what an agent does afterwards?
 
 In replays of old game turns, agents chose a thinking turn on only 3-6% of the turns where the hint offered one, and it is
-not known whether thinking changes what they do next. The pilot tests both in a real game on the laptop: the study's
+not known whether thinking changes what they do next. The pilot tests both in a real game, on its own Fly app ("On Fly" below; the laptop path further down is for short
+local tries only: a laptop that sleeps drops the world's network and invalidates the run): the study's
 control world (plain base Qwen3-32B, ordinary turns without thinking, thinking turns with the hint) plus the thinking
 nudge for half the lives (`THINK_NUDGE=1`, `THINK_NUDGE_SHARE=0.5`; docs/turn-clock.md "The thinking nudge"). Nudged
 and un-nudged lives share one world, so they can be compared directly.
@@ -11,6 +12,67 @@ file: EXTRA_ENV_FILE"). It changes only: the nudge (on, every 50 rounds, half th
 (`MONITOR_EMAIL=file`, `ALLOW_FILE_ONLY_ALERTS=1`), no off-site backup (`BACKUP=off`, `ALLOW_NO_BACKUP=1`), run id
 `pilot-nudge` with label "Pilot · thinking nudge · Qwen3-32B", the pod, ports 8015 (game) and 8799 (API, viewer), and
 folders under `~/ohol-pilot/`. Everything else is the study's control arm.
+
+## On Fly (the pilot host)
+
+The pilot runs on the Fly app `artificial-selection-pilot` (volume `pilot_data`, sjc, performance-2x 4 GB), from the same
+image and start path as the study's worlds (deploy/README.md "Study worlds on Fly"). `fly.pilot.toml` runs
+`EXTRA_ENV_FILE=pilot.env:fly-pilot.env run-world.sh control`: this file's settings, then `deploy/study/fly-pilot.env`,
+which only moves things to the machine (key files in `/run/secrets/`, the image's game server, data under `/data/pilot`,
+port 8787). The app, its volume and its secrets exist: `LLM_API_KEY_B64` (the serving key), `OPENROUTER_API_KEY_B64`,
+`CONTROL_TOKEN_B64` (its own token, kept on the laptop in `~/.config/ohol/pilot_control_token`) and `HF_TOKEN_B64`. No
+mail: alerts land in `/data/pilot/logs/research/monitor-outbox/`. The machine is stopped until a pilot starts.
+
+**Start** (from a clean checkout of `traits`; the pod serves the base model as in "Before the first start"):
+
+```sh
+cd ~/ohol-stream-traits
+POD=<pod id>
+sed -i '' "s/PILOT_POD_1/$POD/g" deploy/study/pilot.env
+git commit -qm "pilot: serving pod $POD" deploy/study/pilot.env
+deploy/study/fly-deploy.sh pilot                    # builds, updates the machine; a stopped machine stays stopped
+fly machine list -a artificial-selection-pilot      # note the machine id
+fly machine start <machine id> -a artificial-selection-pilot
+fly logs -a artificial-selection-pilot              # study-diff, launch checks, mode probe, then start.sh
+```
+
+The first start makes a fresh world in `/data/pilot` and a new run; later starts (a restart, a redeploy, `fly machine
+start`) resume it after the same checks. If the checks refuse, the machine restarts and refuses again every ~10 s, billed
+as running, until stopped: read `fly logs`, stop it, fix, deploy, start. To use another pod later, replace the id in
+`pilot.env`, commit, `deploy/study/fly-deploy.sh pilot` (the run resumes).
+
+**Watch, pause, stop, report:**
+
+```sh
+APP=artificial-selection-pilot
+curl -s https://$APP.fly.dev/api/state | jq '{status: .run.status, turn: .run.turn.n, alive: .stats.alive, think: .stats.thinkTurns}'
+open https://$APP.fly.dev/                                            # the viewer
+fly ssh console -a $APP -C "tail -n 40 /data/pilot/logs/monitor.out"
+fly ssh console -a $APP -C "ls /data/pilot/logs/research/monitor-outbox"
+auth() { printf 'Authorization: Bearer %s\n' "$(cat ~/.config/ohol/pilot_control_token)"; }
+curl -s -X POST -H @<(auth) https://$APP.fly.dev/api/pause           # and /api/resume
+fly machine stop <machine id> -a $APP                                 # stop, resumable (fly machine start resumes)
+curl -s -X POST -H @<(auth) https://$APP.fly.dev/api/halt            # end the run, then stop the machine
+fly ssh console -a $APP -C "sh -c 'cd /app/agents && npx tsx src/tools/pilot-report.ts --log-dir /data/pilot/logs --notes /tmp/think-notes.txt && cat /tmp/think-notes.txt'" | tee ~/ohol-pilot/report-fly.txt
+fly ssh console -a $APP -C "tar czf /tmp/pilot.tgz -C /data pilot" && fly ssh sftp get /tmp/pilot.tgz ~/ohol-pilot/pilot-$(date +%F).tgz -a $APP
+```
+
+Stop the pod and the machine when the pilot is over. Running, the host costs about $79/month (performance-2x 4 GB in sjc)
+plus the volume ($0.15/GB/month); stopped, only the volume and a few cents of root filesystem. The pilot has no off-site
+backup (`BACKUP=off`): copy `/data/pilot` off as above, and note that past `LOG_MAX_TOTAL_MB` (28 GB, about 9 days at
+36 agents) the log cap deletes the oldest rotated logs. A second pilot: change `RUN_ID` and the `/data/pilot` paths in
+`fly-pilot.env` (or move `/data/pilot` aside), commit, deploy.
+
+**Smoke test of the host, no GPU** (`fly.smoke.toml`, on the same app and volume, data in `/data/smoke`): the machine
+starts the fake vLLM pod (`agents/src/tools/fake-llm.ts --vllm`) and then the pilot's start path with
+`deploy/study/fly-smoke.env` on top (run id `pilot-smoke`), so the image, the secrets as files, study-diff, every launch
+check (pinned server sources, resume check, mode probe), the world, the monitor and `/api/state` are exercised; play is
+random. `deploy/study/fly-deploy.sh smoke`, `fly machine start <id> -a artificial-selection-pilot`, watch, `fly machine
+stop`, then redeploy the pilot (`fly-deploy.sh pilot`) before a real pilot; `fly ssh console -a artificial-selection-pilot
+-C "rm -rf /data/smoke"` removes its data.
+
+The sections below run the pilot on the laptop (`~/ohol-pilot/`, ports 8015 and 8799): for short local tries only. The
+report, the data layout and the stats are the same on Fly, under `/data/pilot/` instead of `~/ohol-pilot/data/`.
 
 ## Before the first start (once)
 

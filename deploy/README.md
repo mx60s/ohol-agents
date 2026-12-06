@@ -1,7 +1,8 @@
 # Deploying the always-on world to Fly.io
 
 A single Fly app (`artificial-selection`) runs one machine with both processes,
-which talk over `127.0.0.1`. `deploy/start.sh` supervises them:
+which talk over `127.0.0.1`. (The mixed study world and the pilot each have their own such app: see "Study worlds on Fly:
+control, pilot, mixed".) `deploy/start.sh` supervises them:
 
 | process | port | data |
 | --- | --- | --- |
@@ -284,6 +285,115 @@ is a shell builtin; `base64` reads the file). Before the first study start fill 
 More secrets, for the alert mail (docs/monitor.md "Email"): `SMTP_USER_B64` -> `/run/secrets/smtp_user`,
 `SMTP_PASS_B64` -> `/run/secrets/smtp_pass`, `ALERT_EMAIL_TO_B64` -> `/run/secrets/alert_email_to`.
 
+### Study worlds on Fly: control, pilot, mixed
+
+Every world that has to stay up runs on its own Fly app with its own volume, never on a laptop (a laptop that sleeps drops
+the world's network and invalidates its data). All of them use the same image (`deploy/Dockerfile`), the same start path
+(`deploy/study/run-world.sh`: study-diff, `launch-checks.sh`, `start.sh`, the distress monitor and the backup process), the
+same secrets-as-files layout and the same machine (performance-2x, 4 GB, sjc); a world differs only in its Fly config's
+app, volume and entrypoint (`agents/src/tools/study-config.test.ts` checks the configs agree on everything else):
+
+| world | config | app | volume | entrypoint (arm + overlays) |
+| --- | --- | --- | --- | --- |
+| control (study) | `fly.toml` | `artificial-selection` | `as_data` | `run-world.sh control` |
+| mixed (study) | `fly.mixed.toml` | `artificial-selection-mixed` | `mixed_data` | `run-world.sh mixed` |
+| pilot | `fly.pilot.toml` | `artificial-selection-pilot` | `pilot_data` | `control` + `pilot.env:fly-pilot.env` (data in `/data/pilot`) |
+| host smoke test | `fly.smoke.toml` | `artificial-selection-pilot` | `pilot_data` | the pilot + `fly-smoke.env`, fake vLLM pod in the machine (data in `/data/smoke`) |
+
+The configs outside the control app set `auto_start_machines = false`, so a stopped world stays stopped when something
+(an uptime check, a viewer) requests its URL; `fly.toml` still has `true`. The pilot configs carry no mail `[[files]]`
+(a pilot alerts to its outbox only), because Fly will not start a machine whose `[[files]]` name a secret the app lacks.
+
+**Deploy** only with `deploy/study/fly-deploy.sh <world>` (`control`, `pilot`, `smoke`, `mixed`), from a clean checkout of
+`traits`. It reads the arm and the overlays from the config's entrypoint and refuses: uncommitted changes; a placeholder
+pod id (`CONTROL_POD_n`, `MIXED_POD_n`, `PILOT_POD_n`) in the world's effective `LLM_BASE_URL` / `LLM_PODS`; `NEW_RUN=1` in
+any of its files; a failing study-diff with its overlays; `--app` / `--config` in the extra arguments; and the control app
+(`artificial-selection`) unless `--allow-control` is given. Extra arguments go to `fly deploy`. A deploy to a stopped
+machine updates it and leaves it stopped (`fly machine start` then starts the new version).
+
+**Create an app, its volume and its secrets** (here the mixed world; for the pilot replace `mixed` by `pilot`). Each secret
+is read from a key file by `base64` and printed by the shell builtin `printf` into `fly secrets import`'s stdin, so no
+key is ever a command's argument:
+
+```sh
+APP=artificial-selection-mixed
+fly apps create $APP --org personal
+fly ips allocate-v4 --shared -a $APP && fly ips allocate-v6 -a $APP   # first deploy may fail to allocate them itself
+fly volumes create mixed_data -a $APP --size 3 --region sjc --snapshot-retention 7 -y
+(umask 077; openssl rand -hex 24 > ~/.config/ohol/mixed_control_token)   # this world's control token, only on the laptop
+b64() { base64 < "$1" | tr -d '\n'; }
+{ printf 'LLM_API_KEY_B64=%s\n' "$(b64 ~/.config/ohol/serving_api_key)"
+  printf 'OPENROUTER_API_KEY_B64=%s\n' "$(b64 ~/.config/ohol/openrouter_api_key)"
+  printf 'CONTROL_TOKEN_B64=%s\n' "$(b64 ~/.config/ohol/mixed_control_token)"
+  printf 'HF_TOKEN_B64=%s\n' "$(b64 ~/.config/ohol/hf_token)"
+  printf 'SMTP_USER_B64=%s\n' "$(b64 ~/.config/ohol/smtp_user)"          # study worlds only (mail alerts)
+  printf 'SMTP_PASS_B64=%s\n' "$(b64 ~/.config/ohol/smtp_pass)"
+  printf 'ALERT_EMAIL_TO_B64=%s\n' "$(b64 ~/.config/ohol/alert_email_to)"; } | fly secrets import --stage -a $APP
+fly secrets list -a $APP                 # names and digests only
+```
+
+**Fill in at staging (mixed world)**, then commit: the pod ids in `deploy/study/mixed.env` (`MIXED_POD_1` in `LLM_PODS`
+and `LLM_BASE_URL`, one entry per pod with its `mixer` URL); `BACKUP_HF_OWNER` in `shared.env` (the backup repo's owner,
+see "Off-site backup" below; both worlds share the line); optionally `POD_LAUNCH_FLAGS`. The adapter identity
+(`MIXED_POLES_B_SHA256`, `MIXED_A0_SHA256`, `MIXED_SCALING_*`, `MIXER_SET`) is already pinned in `shared.env`, and the launch's
+`mixed-probe.ts` refuses pods that don't serve exactly it. Then `deploy/study/fly-deploy.sh mixed`. The mixed and control
+worlds share region, machine and image, so neither arm gets a faster host.
+
+**Watch** (`APP` as above; the mixed and control worlds keep their data in `/data`, the pilot in `/data/pilot`):
+
+```sh
+fly status -a $APP; fly checks list -a $APP
+fly logs -a $APP                                       # the start's checks, start.sh, agents, game server
+curl -s https://$APP.fly.dev/api/state | jq '{run: .run.id, status: .run.status, turn: .run.turn.n, alive: .stats.alive}'
+fly ssh console -a $APP -C "tail -n 40 /data/logs/monitor.out"
+fly ssh console -a $APP -C "ls /data/logs/research/monitor-outbox"
+fly ssh console -a $APP -C "sh -c 'du -sh /data/*; df -h /data'"
+```
+
+Set up an **outside uptime check** on `https://<app>.fly.dev/api/state` for each world (any external monitor, every few
+minutes, alert when it fails or `run.status` is not `running`): Fly's own checks only mark the machine, they alert nobody,
+and a world whose start is refused never gets as far as its own monitor.
+
+**Pause, resume, stop** (the control token from `~/.config/ohol/<world>_control_token`; the header is built by `printf`,
+not put on curl's command line):
+
+```sh
+auth() { printf 'Authorization: Bearer %s\n' "$(cat ~/.config/ohol/mixed_control_token)"; }
+curl -s -X POST -H @<(auth) https://$APP.fly.dev/api/pause         # the world holds, lives kept
+curl -s -X POST -H @<(auth) https://$APP.fly.dev/api/resume
+fly ssh console -a $APP -C "touch /data/logs/research/pause.flag"  # the owner pause flag (rm to resume)
+fly machine list -a $APP; fly machine stop <machine id> -a $APP     # stop, resumable: start.sh stops agents, then the server
+fly machine start <machine id> -a $APP                              # resumes the run (the launch checks run again)
+curl -s -X POST -H @<(auth) https://$APP.fly.dev/api/halt          # END the run (not resumed); then stop the machine
+```
+
+A machine restart (crash, host maintenance, `fly machine restart`, a redeploy) stops the agents and the game server
+cleanly when it can (SIGTERM, 60 s), then boots, runs every launch check again and resumes the same run, as after a laptop
+restart; every living character ends with a game server restart, as `start.sh` documents. A start the checks refuse exits 1
+and the machine restarts at once: it refuses again about every 10 s, indefinitely, billed as a running machine, writing one
+alert per hour to the outbox (or by mail) and a line per attempt to `fly logs`. Stop the machine, fix, deploy, start.
+
+**Data and reports.** Run the report on the machine and keep the output locally, or copy the logs off:
+
+```sh
+fly ssh console -a artificial-selection-pilot -C "sh -c 'cd /app/agents && npx tsx src/tools/pilot-report.ts --log-dir /data/pilot/logs --notes /tmp/think-notes.txt; cat /tmp/think-notes.txt'" | tee ~/ohol-pilot/report-fly.txt
+fly ssh console -a $APP -C "tar czf /tmp/logs.tgz -C /data logs" && fly ssh sftp get /tmp/logs.tgz ./logs-$APP-$(date +%F).tgz -a $APP
+fly volumes snapshots create <vol id> -a $APP                       # before anything risky; daily ones are kept 7 days
+```
+
+**Tear down** (only after copying what matters; the volume and its snapshots go with the app):
+
+```sh
+fly machine destroy <machine id> -a $APP --force      # the volume survives
+fly volumes destroy <vol id> -a $APP                  # the data is gone
+fly apps destroy $APP                                 # app, machines, volumes, secrets, IPs
+```
+
+**Cost per world** (Fly price list, sjc multiplier 1.192): performance-2x 4 GB running $66.00 × 1.192 ≈ $79/month; stopped,
+the root filesystem only ($0.15/GB/month, about $0.02 for this ~100 MB image); the volume $0.15/GB/month provisioned (3 GB
+$0.45, growing with auto-extend by about 3 GB a day at 36 agents, so about $4.50/month at 30 GB); snapshots $0.08/GB/month
+past the first 10 GB; egress $0.02/GB. A world running a month with a full volume: about $85-90.
+
 ### Off-site backup (staging checklist)
 
 The study backs its run data up to a private Hugging Face dataset repo by itself (`BACKUP=hf` in shared.env;
@@ -299,8 +409,8 @@ docs/backup.md), so no laptop has to be awake. Before the first study start:
    it.
 3. **Give it to the world as a file.** On Fly, the secret `HF_TOKEN_B64` (fly.toml `[[files]]` writes it to
    `/run/secrets/hf_token`, control.env `HF_TOKEN_FILE`):
-   `printf 'HF_TOKEN_B64=%s\n' "$(base64 < ~/.config/ohol/hf_token)" | fly secrets import --stage`. Locally (mixed.env)
-   the file `~/.config/ohol/hf_token`.
+   `printf 'HF_TOKEN_B64=%s\n' "$(base64 < ~/.config/ohol/hf_token)" | fly secrets import --stage -a <app>`, for each
+   world's app (mixed.env names the same file, `/run/secrets/hf_token`, on its own app).
 4. **Fill in the owner.** In `deploy/study/shared.env` replace `BACKUP_HF_OWNER=FILL_AT_STAGING` with the repo's owner
    and commit. The start refuses while it is the placeholder.
 5. **Check it.** `cd agents && BACKUP=hf BACKUP_HF_OWNER=<owner> BACKUP_HF_REPO=ohol-study-logs
@@ -511,8 +621,8 @@ releases. If a bad release corrupted data, restore a snapshot as above.
 ## Stop / tear down
 
 ```sh
-fly scale count 0             # stop the world (the volume is still billed)
-fly scale count 1             # bring it back
+fly machine stop <machine id>  # stop the world (the volume is still billed); fly machine start <id> brings it back
+# (fly scale count 0 destroys the machine; the next deploy creates a new one on the same volume)
 fly apps destroy artificial-selection   # deletes the machine and volumes: back up first
 ```
 
