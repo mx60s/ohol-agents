@@ -96,3 +96,30 @@ test("mode-probe.ts end to end against a fake pod, with the world's env files", 
   }
 });
 
+
+test("the host smoke test's fake vLLM pod (fake-llm.ts --vllm) passes the mode probe with the smoke world's files", async () => {
+  const { startFakeLlm } = await import("./fake-llm.ts");
+  const fake = startFakeLlm({ vllm: true, jsonErrorRate: 0 });
+  const port = await fake.ready;
+  const dir = mkdtempSync(path.join(tmpdir(), "smokeprobe-"));
+  try {
+    writeFileSync(path.join(dir, "key"), "k\n");
+    // fly-smoke.env's pod is 127.0.0.1:8791 on the machine; here a free port, and a key file outside /run/secrets
+    const base = `http://127.0.0.1:${port}/v1`;
+    writeFileSync(path.join(dir, "local.env"), `LLM_PODS=[{"name":"fake1","llm":"${base}"}]\nLLM_BASE_URL=${base}\nLLM_API_KEY_FILE=${path.join(dir, "key")}\nLOG_DIR=${path.join(dir, "logs")}\n`);
+    const files = ["shared.env", "control.env", "pilot.env", "fly-pilot.env", "fly-smoke.env"].map((f) => path.join(study, f)).concat(path.join(dir, "local.env")).join(":");
+    const out = await new Promise<{ status: number | null; out: string }>((resolve) => {
+      const c = spawn(process.execPath, ["--import", "tsx", path.join(agents, "src/tools/mode-probe.ts"), "--env-files", files, "--deadline-s", "20"], { cwd: agents, env: { ...process.env, OHOL_NO_DOTENV: "1" } });
+      let o = "";
+      c.stdout.on("data", (d: Buffer) => (o += d));
+      c.stderr.on("data", (d: Buffer) => (o += d));
+      c.on("close", (status: number | null) => resolve({ status, out: o }));
+    });
+    assert.equal(out.status, 0, out.out);
+    assert.match(out.out, /ordinary decision: .* 0 reasoning tokens[\s\S]*thinking turn: [\s\S]*life summary: [\s\S]*MODE PROBE OK \(1 endpoint\)/);
+    assert.match(readFileSync(path.join(study, "fly-smoke.env"), "utf8"), /^LLM_BASE_URL=http:\/\/127\.0\.0\.1:8791\/v1$/m);
+  } finally {
+    fake.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

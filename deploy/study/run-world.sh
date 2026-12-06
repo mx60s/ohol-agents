@@ -8,8 +8,9 @@
 #
 #   deploy/study/run-world.sh mixed|control [--check | --print-env]
 #   EXTRA_ENV_FILE=deploy/study/pilot.env deploy/study/run-world.sh control      # a third file on top (a pilot run)
+#   EXTRA_ENV_FILE=deploy/study/pilot.env:deploy/study/fly-pilot.env ...         # several, in order (the pilot on Fly)
 #
-# EXTRA_ENV_FILE (read from the calling shell, the only setting that is): a settings file inside this checkout loaded
+# EXTRA_ENV_FILE (read from the calling shell, the only setting that is): a settings file (or several, ":"-separated) inside this checkout loaded
 # after the arm file, so it may change anything (docs/pilot.md). study-diff applies it to both arms, the resume check
 # and the mode probe read it, its contents go into STUDY_SETTINGS_SHA256 and the world's environment records
 # EXTRA_ENV_FILE=<path>, so settings.json shows a run started with it.
@@ -27,14 +28,23 @@ arm="${1:-}"
 mode="${2:-}"
 [ "$arm" = mixed ] || [ "$arm" = control ] || { echo "usage: $0 mixed|control [--check|--print-env]" >&2; exit 2; }
 
-extra=""
+# EXTRA_ENV_FILE may name several files separated by ":" (loaded in that order, each inside this checkout): a pilot on
+# Fly is EXTRA_ENV_FILE=deploy/study/pilot.env:deploy/study/fly-pilot.env (the pilot's play settings, then the host's
+# paths and secret files). $extra is the colon-joined list of absolute paths, $extras the same as an array.
+extras=()
 if [ -n "${EXTRA_ENV_FILE:-}" ]; then
-  case "$EXTRA_ENV_FILE" in /*) extra="$EXTRA_ENV_FILE" ;; *) extra="$(pwd)/$EXTRA_ENV_FILE" ;; esac
-  [ -f "$extra" ] || { echo "EXTRA_ENV_FILE=$EXTRA_ENV_FILE: no such file" >&2; exit 2; }
-  extra="$(cd "$(dirname "$extra")" && pwd)/$(basename "$extra")"
-  # inside this checkout only: the clean-tree check then covers it, so the recorded commit says what ran
-  case "$extra" in "$REPO"/*) ;; *) echo "EXTRA_ENV_FILE=$extra is outside $REPO: put it in the checkout (deploy/study/) and commit it" >&2; exit 2 ;; esac
+  IFS=: read -r -a parts <<< "$EXTRA_ENV_FILE"
+  for f in ${parts[@]+"${parts[@]}"}; do
+    [ -z "$f" ] && continue
+    case "$f" in /*) ;; *) f="$(pwd)/$f" ;; esac
+    [ -f "$f" ] || { echo "EXTRA_ENV_FILE=$EXTRA_ENV_FILE: no such file: $f" >&2; exit 2; }
+    f="$(cd "$(dirname "$f")" && pwd)/$(basename "$f")"
+    # inside this checkout only: the clean-tree check then covers it, so the recorded commit says what ran
+    case "$f" in "$REPO"/*) ;; *) echo "EXTRA_ENV_FILE=$f is outside $REPO: put it in the checkout (deploy/study/) and commit it" >&2; exit 2 ;; esac
+    extras+=("$f")
+  done
 fi
+extra="$(IFS=:; echo "${extras[*]-}")"
 (cd "$REPO/agents" && npx tsx src/tools/study-config.ts diff ${extra:+--extra "$extra"} >&2) || { echo "study-diff failed: not starting" >&2; exit 1; }
 [ "$mode" = --check ] && exit 0
 
@@ -58,7 +68,8 @@ load() {
 }
 load "$HERE/shared.env"
 load "$HERE/$arm.env"
-if [ -n "$extra" ]; then load "$extra"; vars+=("EXTRA_ENV_FILE=$extra"); fi
+for f in ${extras[@]+"${extras[@]}"}; do load "$f"; done
+if [ -n "$extra" ]; then vars+=("EXTRA_ENV_FILE=$extra"); fi
 envval() { local k="$1" kv v=""; for kv in "${vars[@]}"; do [ "${kv%%=*}" = "$k" ] && v="${kv#*=}"; done; printf '%s' "$v"; }
 # a leading ~/ in the world's directories means the calling user's home (pilot.env keeps no home path in the repo)
 for k in DATA_DIR WORLD_DIR LOG_DIR APP_ROOT STUDY_OHOL_BUILD MTS_CLOCK_DIR; do
@@ -105,7 +116,7 @@ else
 fi
 vars+=("IMAGE_APP_DIR=$REPO" "SERVER_DIR=$REPO/server" "AGENTS_DIR=$REPO/agents" "VIEWER_DIST=$REPO/viewer/dist" "OHOL_BUILD=$build")
 vars+=("STUDY_COMMIT=$commit" "STUDY_PATCHES_SHA256=$patches")
-vars+=("STUDY_SETTINGS_SHA256=$(cat "$HERE/shared.env" "$HERE/$arm.env" ${extra:+"$extra"} | (sha256sum 2>/dev/null || shasum -a 256) | cut -d' ' -f1)")
+vars+=("STUDY_SETTINGS_SHA256=$(cat "$HERE/shared.env" "$HERE/$arm.env" ${extras[@]+"${extras[@]}"} | (sha256sum 2>/dev/null || shasum -a 256) | cut -d' ' -f1)")
 
 if [ "$mode" = --print-env ]; then
   for kv in "${vars[@]}"; do

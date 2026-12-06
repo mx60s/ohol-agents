@@ -110,9 +110,12 @@ test("run-world.sh starts from an empty environment: a stray MAX_LIVES or OHOL_S
   // the control world runs on Fly with the image's game server (control.env STUDY_OHOL_BUILD=/opt/ohol); the code paths are the checkout's
   for (const [k, v] of [["IMAGE_APP_DIR", repo], ["AGENTS_DIR", `${repo}/agents`], ["SERVER_DIR", `${repo}/server`], ["VIEWER_DIST", `${repo}/viewer/dist`], ["OHOL_BUILD", "/opt/ohol"]])
     assert.ok(r.stdout.includes(`\n${k}=${v}\n`), `${k}=${v}`);
-  // without STUDY_OHOL_BUILD (the mixed arm file) the server comes from the checkout's .ohol-build
+  // the mixed world runs on Fly too (fly.mixed.toml), with the image's game server
   const m = spawnSync("bash", [path.join(study, "run-world.sh"), "mixed", "--print-env"], { env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" }, encoding: "utf8" });
-  assert.ok(m.stdout.includes(`\nOHOL_BUILD=${repo}/.ohol-build\n`), m.stderr);
+  assert.ok(m.stdout.includes("\nOHOL_BUILD=/opt/ohol\n"), m.stderr);
+  // without STUDY_OHOL_BUILD (pilot.env on the laptop empties it) the server comes from the checkout's .ohol-build
+  const lap = spawnSync("bash", [path.join(study, "run-world.sh"), "mixed", "--print-env"], { env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", EXTRA_ENV_FILE: path.join(study, "pilot.env") }, encoding: "utf8" });
+  assert.ok(lap.stdout.includes(`\nOHOL_BUILD=${repo}/.ohol-build\n`), lap.stderr);
   assert.doesNotMatch(r.stdout, /STUDY_ALLOW_DIRTY/);
   assert.match(r.stdout, /OPENROUTER_API_KEY_FILE=<set>/);
 });
@@ -226,7 +229,7 @@ test("the distress monitor's settings are shared: smtp and the outbox with the m
   for (const k of ["SMTP_USER_FILE", "SMTP_PASS_FILE", "ALERT_EMAIL_TO_FILE"]) assert.equal(e.secrets[k], "file", k);
   for (const k of ["smtpPass", "emailTo", "smtpUser"]) assert.match(m[k], /^<(un)?set>$/, `${k} recorded only as set/unset`);
   for (const f of [files.shared, files.mixed, files.control]) assert.doesNotMatch(readFileSync(f, "utf8"), /@[a-z0-9-]+\.[a-z]{2,}/i, "no address committed");
-  assert.match(m.pauseCommand, /\/data\/mixed\/logs\/research\/pause.flag/);
+  assert.match(m.pauseCommand, /^fly ssh console -a artificial-selection-mixed -C "touch \/data\/logs\/research\/pause.flag"$/);
   assert.ok(d.allowed.some((x) => x.path === "monitor.pauseCommand"));
   // a file-only transport is refused unless accepted explicitly; smtp without its files is refused
   const dir = mkdtempSync(path.join(tmpdir(), "mail-"));
@@ -506,10 +509,78 @@ test("launch-checks.sh refuses to play a new run on an old game world, and any w
   }
 });
 
-test("fly-deploy.sh refuses an image whose control world still has the placeholder pod id (it would refuse to start in a loop)", () => {
-  const r = spawnSync("bash", [path.join(study, "fly-deploy.sh")], { encoding: "utf8", env: { PATH: process.env.PATH ?? "" } });
-  assert.equal(r.status, 1);
-  assert.match(r.stderr, /placeholder pod id \(CONTROL_POD_n\)/);
+test("fly-deploy.sh: the control app only with --allow-control; a placeholder pod id in the world's effective files refuses (it would refuse to start in a loop)", () => {
+  const deploy = (...args: string[]) => spawnSync("bash", [path.join(study, "fly-deploy.sh"), ...args], { encoding: "utf8", env: { PATH: process.env.PATH ?? "" } });
+  const none = deploy();
+  assert.equal(none.status, 2);
+  assert.match(none.stderr, /usage: .*control\|pilot\|smoke\|mixed/);
+  const ctl = deploy("control");
+  assert.equal(ctl.status, 1);
+  assert.match(ctl.stderr, /control app \(artificial-selection\): refusing without --allow-control/);
+  const ctlOk = deploy("control", "--allow-control");
+  assert.equal(ctlOk.status, 1);
+  assert.match(ctlOk.stderr, /control world .* placeholder pod id/);
+  const pilot = deploy("pilot");
+  assert.equal(pilot.status, 1);
+  assert.match(pilot.stderr, /pilot world \(fly\.pilot\.toml: .*pilot\.env deploy\/study\/fly-pilot\.env\) still has a placeholder pod id/);
+  const mixed = deploy("mixed");
+  assert.equal(mixed.status, 1);
+  assert.match(mixed.stderr, /mixed world \(fly\.mixed\.toml: deploy\/study\/shared\.env deploy\/study\/mixed\.env\) still has a placeholder pod id/);
+  const app = deploy("pilot", "--app", "artificial-selection");
+  assert.equal(app.status, 2);
+  assert.match(app.stderr, /decides the app/);
+});
+
+test("the Fly configs: one per world, each its own app and volume, the arm and overlays only in the entrypoint, everything else as fly.toml", () => {
+  const root = path.resolve(study, "../..");
+  const read = (f: string) => readFileSync(path.join(root, f), "utf8");
+  // comments, blank lines, and the three lines that may differ
+  const norm = (t: string) => t.split("\n").filter((l) => l.trim() && !l.trim().startsWith("#"))
+    .map((l) => l.replace(/^app = .*/, "app = X").replace(/^(\s*)entrypoint = .*/, "$1entrypoint = X").replace(/^(\s*)source = .*/, "$1source = X")).join("\n");
+  const want = norm(read("fly.toml"));
+  const line = (t: string, re: RegExp) => (re.exec(t) ?? [])[1];
+  const seen = new Map<string, string>();
+  for (const [f, app, vol, arm, extra] of [
+    ["fly.toml", "artificial-selection", "as_data", "control", undefined],
+    ["fly.pilot.toml", "artificial-selection-pilot", "pilot_data", "control", "/app/deploy/study/pilot.env:/app/deploy/study/fly-pilot.env"],
+    ["fly.smoke.toml", "artificial-selection-pilot", "pilot_data", "control", "/app/deploy/study/pilot.env:/app/deploy/study/fly-pilot.env:/app/deploy/study/fly-smoke.env"],
+    ["fly.mixed.toml", "artificial-selection-mixed", "mixed_data", "mixed", undefined],
+  ] as const) {
+    const t = read(f);
+    assert.equal(norm(t), want, `${f} differs from fly.toml outside app, entrypoint and volume`);
+    assert.equal(line(t, /^app = "([^"]+)"/m), app, f);
+    assert.equal(line(t, /^\s*source = "([^"]+)"/m), vol, f);
+    const entry = line(t, /^\s*entrypoint = (.*)$/m)!;
+    assert.match(entry, new RegExp(`/app/deploy/study/run-world\\.sh(", "| )${arm}"`), f);
+    assert.equal(line(entry, /EXTRA_ENV_FILE=([^" ]+)/), extra, f);
+    for (const x of (extra ?? "").split(":").filter(Boolean)) assert.ok(readFileSync(path.join(root, x.replace(/^\/app\//, ""))), x);
+    // a volume belongs to one app
+    if (seen.has(vol)) assert.equal(seen.get(vol), app, `${vol} in two apps`);
+    seen.set(vol, app);
+  }
+  // the study's two worlds on different apps and volumes
+  assert.notEqual(line(read("fly.toml"), /^app = "([^"]+)"/m), line(read("fly.mixed.toml"), /^app = "([^"]+)"/m));
+});
+
+test("the Fly host layers set only paths, ports, key files and pause commands; the pilot on Fly keeps every play setting of pilot.env", () => {
+  const host = parseEnvFile(path.join(study, "fly-pilot.env"));
+  const hostKeys = new Set(["LLM_API_KEY_FILE", "OPENROUTER_API_KEY_FILE", "CONTROL_TOKEN_FILE", "STUDY_OHOL_BUILD", "DATA_DIR", "WORLD_DIR", "LOG_DIR", "GAME_PORT", "PORT", "MONITOR_PAUSE_COMMAND", "MONITOR_RESUME_COMMAND", "MONITOR_LOG_LINK"]);
+  for (const k of Object.keys(host)) assert.ok(hostKeys.has(k), `fly-pilot.env sets ${k}`);
+  const pilot = path.join(study, "pilot.env"), fly = path.join(study, "fly-pilot.env");
+  assert.deepEqual(diffArms(files.shared, files.mixed, files.control, [pilot, fly]).unexpected, []);
+  assert.deepEqual(diffArms(files.shared, files.mixed, files.control, `${pilot}:${fly}`).inconsistent, []);
+  const lap = (effective([files.shared, files.control, pilot]) as any).config, onFly = (effective([files.shared, files.control, pilot, fly]) as any).config;
+  for (const k of Object.keys(lap)) if (!["logDir", "port", "oholPort", "clockDir"].includes(k)) assert.deepEqual(onFly[k], lap[k], k);
+  assert.equal(onFly.logDir, "/data/pilot/logs");
+  assert.equal(onFly.port, 8787);
+  // the smoke test: the fake pod in the machine, its own run id and folder, never a pilot's
+  const smoke = (effective([files.shared, files.control, pilot, fly, path.join(study, "fly-smoke.env")]) as any).config;
+  assert.equal(smoke.runId, "pilot-smoke");
+  assert.equal(smoke.logDir, "/data/smoke/logs");
+  assert.equal(smoke.llmBaseUrl, "http://127.0.0.1:8791/v1");
+  // the mixed world on Fly: its key files from the app's secrets, the volume at /data
+  const mixed = parseEnvFile(files.mixed);
+  assert.deepEqual([mixed.LLM_API_KEY_FILE, mixed.HF_TOKEN_FILE, mixed.DATA_DIR, mixed.STUDY_OHOL_BUILD], ["/run/secrets/llm_api_key", "/run/secrets/hf_token", "/data", "/opt/ohol"]);
 });
 
 test("the pilot overlay (EXTRA_ENV_FILE=pilot.env): on both arms the check passes; the control world gets the nudge for half the lives, outbox alerts, no backup, pilot- ids", () => {
@@ -550,9 +621,22 @@ test("run-world.sh EXTRA_ENV_FILE: loaded last, recorded, ~/ paths expanded; a f
   assert.equal(last("RUN_ID"), "RUN_ID=pilot-nudge");
   assert.equal(last("LOG_DIR"), "LOG_DIR=/home/someone/ohol-pilot/data/logs");
   assert.equal(last("THINK_NUDGE_SHARE"), "THINK_NUDGE_SHARE=0.5");
+  // several files, ":"-separated, loaded in order and recorded as given
+  const two = `${path.join(study, "pilot.env")}:${path.join(study, "fly-pilot.env")}`;
+  const r2 = spawnSync("bash", [path.join(study, "run-world.sh"), "control", "--print-env"], { env: { ...env, EXTRA_ENV_FILE: two }, encoding: "utf8" });
+  assert.equal(r2.status, 0, r2.stderr);
+  const last2 = (k: string) => r2.stdout.split("\n").filter((l) => l.startsWith(`${k}=`)).at(-1);
+  assert.equal(last2("EXTRA_ENV_FILE"), `EXTRA_ENV_FILE=${two}`);
+  assert.equal(last2("RUN_ID"), "RUN_ID=pilot-nudge");
+  assert.equal(last2("LOG_DIR"), "LOG_DIR=/data/pilot/logs");
+  assert.equal(last2("LLM_API_KEY_FILE"), "LLM_API_KEY_FILE=<set>");
+  assert.match(r2.stderr, /with pilot\.env \+ fly-pilot\.env on top of both/);
   const outside = mkdtempSync(path.join(tmpdir(), "extra-"));
   try {
     writeFileSync(path.join(outside, "x.env"), "RUN_ID=x\n");
+    const o2 = spawnSync("bash", [path.join(study, "run-world.sh"), "control", "--print-env"], { env: { ...env, EXTRA_ENV_FILE: `${path.join(study, "pilot.env")}:${path.join(outside, "x.env")}` }, encoding: "utf8" });
+    assert.equal(o2.status, 2, "one file of the list outside the checkout");
+    assert.match(o2.stderr, /outside .*commit it/);
     const o = spawnSync("bash", [path.join(study, "run-world.sh"), "control", "--print-env"], { env: { ...env, EXTRA_ENV_FILE: path.join(outside, "x.env") }, encoding: "utf8" });
     assert.equal(o.status, 2);
     assert.match(o.stderr, /outside .*commit it/);

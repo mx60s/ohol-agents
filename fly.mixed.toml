@@ -1,0 +1,104 @@
+# Fly.io config for the study's mixed civilisation: app artificial-selection-mixed, volume mixed_data.
+# The world is deploy/study/run-world.sh mixed: shared.env then mixed.env, nothing else (no overlay), so it differs from
+# the control world (fly.toml) only in the arm file. Fill in the pod ids in mixed.env and the backup owner in shared.env
+# before the first deploy (deploy/README.md "Study worlds on Fly", staging checklist).
+# The same image, start path, secrets-as-files, volume layout, checks and machine as fly.toml (the control world); only
+# the app, its volume and the entrypoint differ (agents/src/tools/study-config.test.ts checks that the fly*.toml files
+# agree on everything else). Deploy only with deploy/study/fly-deploy.sh <name>; commands in deploy/README.md
+# "Study worlds on Fly". Secrets (base64, set from local key files with `fly secrets import`, never in this file):
+# LLM_API_KEY_B64, OPENROUTER_API_KEY_B64, CONTROL_TOKEN_B64, HF_TOKEN_B64 and, for mail alerts, SMTP_USER_B64,
+# SMTP_PASS_B64, ALERT_EMAIL_TO_B64 (each [[files]] entry below writes one to /run/secrets/).
+app = "artificial-selection-mixed"
+primary_region = "sjc"
+# start.sh traps SIGTERM: agents stop first (research snapshot), then the
+# game server quits gracefully. Leave time for both before the hard kill.
+# SIGUSR1 restarts only the agents service (deploy/hot-update.sh).
+kill_signal = "SIGTERM"
+kill_timeout = "60s"
+
+[build]
+  dockerfile = "deploy/Dockerfile"
+
+# The world is one civilisation of the study (docs/study-config.md): the entrypoint runs
+# deploy/study/run-world.sh <arm>, which checks both arms (npm run study-diff), loads
+# deploy/study/shared.env then <arm>.env, and starts deploy/start.sh. Every setting that affects play is in
+# those files, so [env] is left empty on purpose: a value here would reach the world without the arm check.
+[experimental]
+  entrypoint = ["/app/deploy/study/run-world.sh", "mixed"]
+
+[env]
+
+[[files]]
+  guest_path = "/run/secrets/llm_api_key"
+  secret_name = "LLM_API_KEY_B64"
+
+[[files]]
+  guest_path = "/run/secrets/openrouter_api_key"
+  secret_name = "OPENROUTER_API_KEY_B64"
+
+[[files]]
+  guest_path = "/run/secrets/study_control_token"
+  secret_name = "CONTROL_TOKEN_B64"
+
+[[files]]
+  guest_path = "/run/secrets/smtp_user"
+  secret_name = "SMTP_USER_B64"
+
+[[files]]
+  guest_path = "/run/secrets/smtp_pass"
+  secret_name = "SMTP_PASS_B64"
+
+[[files]]
+  guest_path = "/run/secrets/alert_email_to"
+  secret_name = "ALERT_EMAIL_TO_B64"
+
+[[files]]
+  guest_path = "/run/secrets/hf_token"
+  secret_name = "HF_TOKEN_B64"
+
+[[mounts]]
+  source = "mixed_data"
+  destination = "/data"
+  initial_size = "3gb"
+  snapshot_retention = 7
+  # grow the volume instead of filling it (game logs + research data only grow)
+  auto_extend_size_threshold = 80
+  auto_extend_size_increment = "1GB"
+  auto_extend_size_limit = "40GB"
+
+[http_service]
+  internal_port = 8787
+  force_https = true
+  # the world must keep running with nobody watching
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+  [http_service.concurrency]
+    # SSE clients (/api/stream) hold a connection each
+    type = "connections"
+    soft_limit = 500
+    hard_limit = 1000
+
+  [[http_service.checks]]
+    grace_period = "300s"
+    interval = "30s"
+    timeout = "5s"
+    method = "GET"
+    path = "/health"
+
+  [[http_service.checks]]
+    grace_period = "300s"
+    interval = "60s"
+    timeout = "10s"
+    method = "GET"
+    path = "/api/state"
+
+# start.sh restarts a crashed agents service itself (the world stays up) and
+# exits non-zero only if the game server dies; then bring the machine back
+[[restart]]
+  policy = "always"
+
+[[vm]]
+  # up to 40 agents + the game server: 2 dedicated CPUs
+  size = "performance-2x"
+  memory = "4gb"

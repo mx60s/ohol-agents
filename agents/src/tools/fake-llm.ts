@@ -2,7 +2,7 @@
 // tests of the agents service, the calibration harness and bench-endpoint
 // without paid calls.
 //
-//   npx tsx src/tools/fake-llm.ts [--port 8791] [--latency-ms 800] [--json-error-rate 0.05] [--fail 402]
+//   npx tsx src/tools/fake-llm.ts [--port 8791] [--latency-ms 800] [--json-error-rate 0.05] [--fail 402] [--vllm]
 //   LLM_BASE_URL=http://127.0.0.1:8791 LLM_API_KEY=x npm run dev
 //
 // Replies with a random simple action (forage / wait / jump) in the agents'
@@ -12,6 +12,11 @@
 // it at runtime. With "stream": true in the request it answers as SSE like
 // OpenRouter: a reasoning delta at once, content after the latency, then a
 // usage chunk and [DONE].
+//
+// --vllm: answer like the study's self-hosted vLLM pod as the launch's mode probe (mode-probe.ts) checks it, so a
+// study world can start on it (deploy/study/fly-smoke.env, a host smoke test): no reasoning when the request sends
+// chat_template_kwargs.enable_thinking false (ordinary turns), reasoning plus a thinking reply ("thought", "goal") when
+// thinking is on (thinking turns), plain text without response_format (life summaries, year lines), no `provider`.
 
 import http from "node:http";
 
@@ -31,6 +36,8 @@ export interface FakeLlmOptions {
    * observation, the rest forage
    */
   mixed?: boolean;
+  /** --vllm: thinking only when enable_thinking isn't false, plain text without response_format (see the header) */
+  vllm?: boolean;
   /** called with each request body and the reply sent (test drivers) */
   onCall?: (n: number, body: any, reply: { say?: string; action: Record<string, unknown> }) => void;
 }
@@ -79,27 +86,32 @@ export function startFakeLlm(o: FakeLlmOptions = {}) {
           say = r < 0.34 ? `HI C${calls}` : undefined;
           action = r >= 0.34 && r < 0.67 && at ? { type: "go", x: Number(at[1]) + d(), y: Number(at[2]) + d() } : r < 0.34 ? { type: "jump" } : { type: "forage" };
         }
-        const reply = { thought: "fake model: keep eating", say, action };
+        const thinking = !o.vllm || body.chat_template_kwargs?.enable_thinking !== false;
+        const plainText = o.vllm && !body.response_format;
+        const reply: { thought: string; say?: string; action: Record<string, unknown>; goal?: string } = { thought: "fake model: keep eating", say, action };
+        if (o.vllm && thinking) reply.goal = "fake model: find food";
         o.onCall?.(calls, body, reply);
-        const content = rnd() < (o.jsonErrorRate ?? 0) ? "I would like to forage now." : JSON.stringify(reply);
-        const reasoning = "Fake reasoning: food is low, so forage.";
+        const content = plainText ? "Age 20-21: (fake model) I picked berries and stayed near my family."
+          : rnd() < (o.jsonErrorRate ?? 0) ? "I would like to forage now." : JSON.stringify(reply);
+        const reasoning = thinking ? "Fake reasoning: food is low, so forage." : undefined;
         const usage = {
           prompt_tokens: Math.round(promptChars / 4), completion_tokens: 60, cost: 0,
           prompt_tokens_details: { cached_tokens: Math.round(promptChars / 8), cache_write_tokens: 0 },
-          completion_tokens_details: { reasoning_tokens: 40 },
+          completion_tokens_details: { reasoning_tokens: thinking ? 40 : 0 },
         };
         const model = body.model ?? "fake";
+        const provider = o.vllm ? {} : { provider: FAKE_PROVIDER };
         if (!body.stream) {
           setTimeout(() => {
             res.setHeader("content-type", "application/json");
-            res.end(JSON.stringify({ model, provider: FAKE_PROVIDER, choices: [{ message: { role: "assistant", content, reasoning }, finish_reason: "stop" }], usage }));
+            res.end(JSON.stringify({ model, ...provider, choices: [{ message: { role: "assistant", content, ...(reasoning ? { reasoning } : {}) }, finish_reason: "stop" }], usage }));
           }, rest);
           return;
         }
         res.setHeader("content-type", "text/event-stream");
         res.write(": OPENROUTER PROCESSING\n\n");
-        const send = (c: object) => res.write(`data: ${JSON.stringify({ model, provider: FAKE_PROVIDER, ...c })}\n\n`);
-        send({ choices: [{ delta: { role: "assistant", reasoning } }] });
+        const send = (c: object) => res.write(`data: ${JSON.stringify({ model, ...provider, ...c })}\n\n`);
+        send({ choices: [{ delta: { role: "assistant", ...(reasoning ? { reasoning } : {}) } }] });
         setTimeout(() => {
           const half = Math.ceil(content.length / 2);
           send({ choices: [{ delta: { content: content.slice(0, half) } }] });
@@ -130,7 +142,7 @@ if (process.argv[1]?.endsWith("fake-llm.ts")) {
   };
   const f = startFakeLlm({
     port: opt("port", 8791), latencyMs: opt("latency-ms", 800), ttftMs: opt("ttft-ms", 200),
-    jsonErrorRate: opt("json-error-rate", 0.05), failStatus: opt("fail", 200), mixed: a.includes("--mixed"),
+    jsonErrorRate: opt("json-error-rate", 0.05), failStatus: opt("fail", 200), mixed: a.includes("--mixed"), vllm: a.includes("--vllm"),
   });
   f.ready.then((port) => console.log(`fake LLM provider on http://127.0.0.1:${port} (OpenAI-compatible /chat/completions)`));
 }

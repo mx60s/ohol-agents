@@ -64,13 +64,13 @@ if [ -n "${WORLD_CHECK_DIR:-}" ]; then
   fi
   if [ -d "$wd" ]; then
     if [ -n "${WORLD_MAP_SEED:-}" ] && [ -s "$wd/biomeRandSeed.txt" ] && [ "$(tr -s ' \n' ' ' < "$wd/biomeRandSeed.txt" | sed 's/ *$//')" != "$WORLD_MAP_SEED" ]; then
-      echo "the game world in $wd has terrain seed $(tr -s ' \n' ' ' < "$wd/biomeRandSeed.txt"), not MAP_SEED=$WORLD_MAP_SEED: refusing to play on other land. Move the world aside (mv $wd $wd.old-\$(date +%Y%m%d%H%M); on Fly: fly ssh console -a artificial-selection -C 'mv $wd $wd.old'), then start again" >&2
+      echo "the game world in $wd has terrain seed $(tr -s ' \n' ' ' < "$wd/biomeRandSeed.txt"), not MAP_SEED=$WORLD_MAP_SEED: refusing to play on other land. Move the world aside (mv $wd $wd.old-\$(date +%Y%m%d%H%M); on Fly: fly ssh console -a <the world's app> -C 'mv $wd $wd.old'), then start again" >&2
       exit 1
     fi
     if [ "$resuming" = 0 ]; then
       found="$( (cd "$wd" && ls -1 map.db playerSaves.txt *.db 2>/dev/null || true) | sort -u | tr '\n' ' ')"
       if [ -n "$found" ]; then
-        echo "$wd already holds a game world ($found) but no run of RUN_ID=${WORLD_RUN_ID:-?} is being resumed: a new run would play on that old map, its graves and saved characters. Move the world aside (mv $wd $wd.old-\$(date +%Y%m%d%H%M); on Fly: fly ssh console -a artificial-selection -C 'mv $wd $wd.old'), then start again" >&2
+        echo "$wd already holds a game world ($found) but no run of RUN_ID=${WORLD_RUN_ID:-?} is being resumed: a new run would play on that old map, its graves and saved characters. Move the world aside (mv $wd $wd.old-\$(date +%Y%m%d%H%M); on Fly: fly ssh console -a <the world's app> -C 'mv $wd $wd.old'), then start again" >&2
         exit 1
       fi
     fi

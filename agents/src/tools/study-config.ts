@@ -4,6 +4,7 @@
 //   npm run study-diff                       # deploy/study/shared.env + mixed.env vs shared.env + control.env
 //   npx tsx src/tools/study-config.ts diff <shared.env> <a.env> <b.env>
 //   npx tsx src/tools/study-config.ts diff --extra deploy/study/pilot.env   # an overlay on top of both arms (EXTRA_ENV_FILE)
+//   npx tsx src/tools/study-config.ts diff --extra deploy/study/pilot.env:deploy/study/fly-pilot.env   # several, in order
 //   npx tsx src/tools/study-config.ts dump <file.env>...        # one effective configuration as JSON
 //   npx tsx src/tools/study-config.ts runs <run dir A>/settings.json <run dir B>/settings.json   # two launched runs
 //
@@ -219,13 +220,14 @@ export function consistency(e: any): string[] {
 }
 
 /**
- * extra: an overlay applied on top of both arms (EXTRA_ENV_FILE, e.g. deploy/study/pilot.env for a pilot run): it may set
- * anything, and the same file goes on both sides, so the comparison still finds any difference between the arm files.
+ * extra: an overlay applied on top of both arms (EXTRA_ENV_FILE, e.g. deploy/study/pilot.env for a pilot run; several files
+ * in order as an array or ":"-separated): it may set anything, and the same files go on both sides, so the comparison still
+ * finds any difference between the arm files.
  */
-export function diffArms(shared: string, armA: string, armB: string, extra?: string): StudyDiff {
+export function diffArms(shared: string, armA: string, armB: string, extra?: string | string[]): StudyDiff {
   const badArmKeys: string[] = [];
   for (const f of [armA, armB]) for (const k of Object.keys(parseEnvFile(f))) if (!ARM_KEYS.has(k)) badArmKeys.push(`${path.basename(f)}: ${k}`);
-  const over = extra ? [extra] : [];
+  const over = (Array.isArray(extra) ? extra : extra ? [extra] : []).flatMap((x) => x.split(":")).filter(Boolean);
   const ea = effective([shared, armA, ...over]), eb = effective([shared, armB, ...over]);
   const inconsistent = [...consistency(ea).map((x) => `${path.basename(armA)}: ${x}`), ...consistency(eb).map((x) => `${path.basename(armB)}: ${x}`)];
   const a = flatten(ea);
@@ -315,12 +317,12 @@ async function main() {
   }
   if (cmd === "diff" || cmd === undefined) {
     const d = path.join(repo, "deploy/study");
-    // --extra <file>: the overlay run-world.sh got as EXTRA_ENV_FILE, applied on top of both arms
-    const xi = args.indexOf("--extra");
-    const extra = xi >= 0 ? args.splice(xi, 2)[1] : undefined;
+    // --extra <file>[:<file>...] (repeatable): the overlays run-world.sh got as EXTRA_ENV_FILE, applied in order on top of both arms
+    const extra: string[] = [];
+    for (let xi = args.indexOf("--extra"); xi >= 0; xi = args.indexOf("--extra")) extra.push(...args.splice(xi, 2)[1].split(":").filter(Boolean));
     const [shared, a, b] = args.length ? args : [path.join(d, "shared.env"), path.join(d, "mixed.env"), path.join(d, "control.env")];
     const res = diffArms(shared, a, b, extra);
-    console.log(`compared ${res.compared} effective settings of ${path.basename(a)} and ${path.basename(b)} (on ${path.basename(shared)}${extra ? `, with ${path.basename(extra)} on top of both` : ""})`);
+    console.log(`compared ${res.compared} effective settings of ${path.basename(a)} and ${path.basename(b)} (on ${path.basename(shared)}${extra.length ? `, with ${extra.map((x) => path.basename(x)).join(" + ")} on top of both` : ""})`);
     for (const x of res.allowed) console.log(`  allowed     ${x.path}: ${x.a} | ${x.b}`);
     for (const x of res.unexpected) console.log(`  DIFFERENT   ${x.path}: ${x.a} | ${x.b}`);
     for (const k of res.badArmKeys) console.log(`  NOT AN ARM SETTING  ${k} (move it to ${path.basename(shared)})`);
@@ -347,7 +349,7 @@ async function main() {
     console.log(`RESUME CHECK OK (${RESUME_FIELDS.length} settings)`);
     return;
   }
-  throw new Error("usage: study-config.ts [diff [--extra overlay.env] [shared a b] | dump files... | resume-check shared.env:arm.env[:overlay.env]]");
+  throw new Error("usage: study-config.ts [diff [--extra overlay.env[:overlay2.env]] [shared a b] | dump files... | resume-check shared.env:arm.env[:overlay.env]]");
 }
 
 if (process.argv[1]?.endsWith("study-config.ts")) await main();
