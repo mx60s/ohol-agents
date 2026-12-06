@@ -105,7 +105,7 @@ function normRun(v: unknown): RunInfo {
     haltReason: strOrNull(r.haltReason),
     limits: { maxGeneration: num(lim.maxGeneration), maxLives: num(lim.maxLives), maxRuntimeMin: num(lim.maxRuntimeMin), maxCostUsd: num(lim.maxCostUsd) },
     continuous: r.continuous === true,
-    pauseKind: r.pauseKind === "daily-cap" || r.pauseKind === "llm-outage" ? r.pauseKind : null,
+    pauseKind: r.pauseKind === "daily-cap" || r.pauseKind === "llm-outage" || r.pauseKind === "held" || r.pauseKind === "owner" ? r.pauseKind : null,
     pauseReason: strOrNull(r.pauseReason),
     resumesAt: numOrNull(r.resumesAt),
     dailySpend: ds ? { last24hUsd: num(ds.last24hUsd), capUsd: num(ds.capUsd) } : undefined,

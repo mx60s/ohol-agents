@@ -434,7 +434,8 @@ Before every start (run-world.sh passes the world's env files to launch-checks.s
   when the world goes on without it (naming the agent, the life and the error), and listed in `/api/state`
   `study.failed`.
 - **The bound on a held world** (both arms, shared.env): `TURN_STUCK_HOLD_S=120`, `TURN_STUCK_REHOLD_S=10`,
-  `TURN_AWAY_HOLD_S=300`, `TURN_STUCK_RETRY_S=30`. The cause decides, not how many agents are missing
+  `TURN_AWAY_HOLD_S=300`, `TURN_STUCK_RETRY_S=30`, `TURN_SLOW_AFTER=3`, and the held-share alert
+  `TURN_HELD_ALERT_SHARE=0.5`, `TURN_HELD_ALERT_WINDOW_S=600`. The cause decides, not how many agents are missing
   (docs/turn-clock.md "Failures"):
   - a transport failure (network, timeout, 5xx, 429, the backoff) holds with no bound, lets nobody go and counts on the
     provider's health; held `LLM_OUTAGE_PAUSE_S` (60 s), the run reports paused (`pauseKind` `held`) with an alert that
@@ -443,11 +444,18 @@ Before every start (run-world.sh passes the world's env files to launch-checks.s
     first time in that life and `TURN_STUCK_REHOLD_S` every later time (a decision does not give the long hold back),
     then the world goes on without that life, each window a missed turn for it, however many lives this is (a lone
     survivor too); one whose character is out of reach while the game server answers: `TURN_AWAY_HOLD_S` per absence;
+  - one life whose calls time out 3 times (`TURN_SLOW_AFTER`) in one held stretch while the model server answers the
+    others (another agent's call or the outage pause's probe) is its own cause from then on in that life, bounded as
+    above, alerted as timing out while the server answers others; timeouts shared by several agents stay an outage;
+  - the world held more than half the wall time over 10 minutes sends an alert naming the agents that held it most
+    (a slow agent that does reply holds every round it is late);
   - when two or more lives fail for their own causes and nobody else is playing, nobody is let go: the world holds and
     the run reports paused after `LLM_OUTAGE_PAUSE_S` (a bad deploy). With `LLM_OUTAGE_PAUSE_S` (60) below
     `TURN_STUCK_HOLD_S` (120) the alerts about a long hold come before any life is let go.
-  - A decision whose prompt is refused as longer than the model's context (16384 tokens on the study pods) is sent once
-    more on a shorter observation before any of this (`contextTrimmed` in llm.jsonl). The longest prompt in the pilot was
+  - A decision whose prompt is refused as longer than the model's context (16384 tokens on the study pods,
+    `LLM_MAX_MODEL_LEN=16384` in shared.env: the launch's mode-probe records each pod's `max_model_len` and refuses a pod
+    that serves another, so both arms play with the same room) is sent once more on a shorter observation before any of
+    this (`contextTrimmed` in llm.jsonl, on the decision's events and counted on the life record). The longest prompt in the pilot was
     about 6,600 tokens against the 12,384 a 4,000-token decision leaves.
 - **The pole set is frozen for a run.** With the pinned identity (the study), every registration and 409 rebuild
   checks the pod's reported hashes and scaling spec against the pin (above); a pinned value that differs fails the

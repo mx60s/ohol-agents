@@ -638,6 +638,8 @@ export interface LifeRecord {
   agentId: string;
   /** that slot's life count within the run (1-based) */
   lifeIndex: number | null;
+  /** decisions this life made on the context guard's shorter observation (its prompt was over the model's context); absent = none */
+  contextTrimmed?: number;
   /** in-game player id (unique per game server process, not globally) */
   playerId: number;
   /** in-game name, updated when named; null if never named */

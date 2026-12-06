@@ -24,6 +24,8 @@ export const FAKE_PROVIDER = "FakeHost";
 
 export interface FakeLlmOptions {
   port?: number;
+  /** the context length GET /v1/models reports (default 16384) */
+  maxModelLen?: number;
   latencyMs?: number;
   /** extra ms before the first streamed token (the rest of latencyMs comes after it) */
   ttftMs?: number;
@@ -54,6 +56,8 @@ export function startFakeLlm(o: FakeLlmOptions = {}) {
     req.on("data", (c) => (raw += c));
     req.on("end", () => {
       const url = new URL(req.url ?? "/", "http://x");
+      // vLLM's model list: the served id and the context length (the launch's mode-probe checks it against LLM_MAX_MODEL_LEN)
+      if (req.method === "GET" && url.pathname.endsWith("/models")) return res.end(JSON.stringify({ data: [{ id: "m", object: "model", max_model_len: o.maxModelLen ?? 16384 }] }));
       if (url.pathname === "/fail") {
         fail = Number(url.searchParams.get("status") ?? 200);
         return res.end(JSON.stringify({ fail }));

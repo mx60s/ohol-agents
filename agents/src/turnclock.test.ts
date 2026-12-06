@@ -683,3 +683,64 @@ test("a decision kept through a held turn is dropped and asked again when the ag
   assert.deepEqual(discarded, ["plan-1"]);
   assert.equal(mother.acted[0], slow.acted[0]);
 });
+
+test("one life always past its deadline while the server answers others: after TURN_SLOW_AFTER timeouts its own cause, bounded; shared timeouts stay an outage", async () => {
+  for (const nSlow of [1, 2]) {
+    const stuck: StuckInfo[] = [];
+    const own: string[] = [];
+    let answers = false;
+    const h = harness({ extra: { stuckHoldMs: 60, stuckRetryMs: 10, slowAfter: 3, serverAnswersSince: () => answers, onOwnCause: (a, on) => own.push(`${a.id}:${on}`), onStuck: (i) => stuck.push(i) } });
+    h.add("ok1");
+    h.add("ok2");
+    const slow = Array.from({ length: nSlow }, (_, i) => {
+      const f = failing(h, `slow${i}`, "failed");
+      (f.a as TurnAgent).lastTimedOut = () => true;
+      return f;
+    });
+    h.coord.start();
+    await h.until(() => slow.every((f) => f.a.decided.length >= 4));
+    assert.equal(own.length, 0, "not while the server answers nobody");
+    assert.equal(h.port.writes.length, 0);
+    answers = true;
+    await sleep(250);
+    if (nSlow === 1) {
+      assert.deepEqual(own, ["slow0:true"]);
+      assert.equal(stuck.length, 1);
+      assert.equal(stuck[0].why, "slow");
+      assert.ok(h.port.writes.length > 0, "the world goes on without it");
+      // a decision: no longer its own cause
+      slow[0].st.fixed = true;
+      await h.until(() => own.length === 2);
+      assert.deepEqual(own, ["slow0:true", "slow0:false"]);
+    } else {
+      assert.equal(own.length, 0, "two agents timing out: an outage");
+      assert.equal(stuck.length, 0);
+      assert.equal(h.port.writes.length, 0);
+    }
+    await h.coord.stop();
+  }
+});
+
+test("hold allowances survive a restart: a life whose long hold was spent gets the short one after it", async () => {
+  const h1 = harness({ extra: { stuckHoldMs: 80, reholdMs: 20, stuckRetryMs: 10 } });
+  h1.add("ok");
+  const { a: bad1 } = failing(h1, "bad", "refused");
+  bad1.status = { ...bad1.status, char: 7 };
+  h1.coord.start();
+  await h1.until(() => h1.port.writes.length >= 1);
+  await h1.coord.stop();
+  const saved = JSON.parse(JSON.stringify(h1.coord.exportHolds()));
+  assert.equal(saved["bad|c7"].used, true);
+  assert.ok(saved["bad|c7"].totalMs >= 70);
+  const stuck: StuckInfo[] = [];
+  const h2 = harness({ extra: { stuckHoldMs: 80, reholdMs: 20, stuckRetryMs: 10, onStuck: (i) => stuck.push(i) } });
+  h2.coord.seedCounters({ lifeHolds: saved });
+  h2.add("ok");
+  const { a: bad2 } = failing(h2, "bad", "refused");
+  bad2.status = { ...bad2.status, char: 7 };
+  h2.coord.start();
+  await h2.until(() => stuck.length === 1);
+  await h2.coord.stop();
+  assert.equal(stuck[0].boundMs, 20, "the short hold: the long one was spent before the restart");
+  assert.ok((stuck[0].lifeHeldMs ?? 0) >= 90, "held time continues");
+});

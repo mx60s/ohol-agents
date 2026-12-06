@@ -9,7 +9,7 @@ import type { GameData } from "../game/gameData.ts";
 import { PEOPLE_RADIUS, type Config } from "../config.ts";
 import type { EventLog } from "../events.ts";
 import type { AgentView } from "../api-types.ts";
-import { contextLengthError, describeLlmError, lifeCauseError, Llm, LlmDeadlineError, llmLogFields, type ChatMessage, type ChatOptions, type LlmResult } from "./llm.ts";
+import { contextLengthError, describeLlmError, lifeCauseError, Llm, LlmDeadlineError, LlmStreamError, llmLogFields, type ChatMessage, type ChatOptions, type LlmResult } from "./llm.ts";
 import { ThinkCooldown, thinkCooldownPath, readThinkReply, thoughtExcerpt, THINK_PARTIAL_MIN_TOKENS, THINK_POINTER_CHARS, type ThinkGate, type ThinkOutcome } from "./thinkturn.ts";
 import { isLostModelError, type LifeRoute, type LifeRouteHandle } from "./router.ts";
 import { YearMemory, summaryMaxTokens, yearLinesPath, YEAR_LINE_REPLY_TOKENS, type YearLine } from "./memory.ts";
@@ -245,7 +245,7 @@ export type TurnPlan = { kind: "reflex" } | Decision;
 
 /** What the model said, parsed (or why it couldn't be). */
 type Decision =
-  | { kind: "reply"; reply: Record<string, any>; obsBuiltAt: number; obsWorldT?: number; consumed?: Salient[] }
+  | { kind: "reply"; reply: Record<string, any>; obsBuiltAt: number; obsWorldT?: number; consumed?: Salient[]; trimmed?: boolean }
   | { kind: "unparseable"; reason: string; cut: boolean; consumed?: Salient[] };
 
 /** Per-process memory of models that ignore the reasoning cap (see cappedDecision). */
@@ -417,6 +417,12 @@ export class Agent implements TurnAgent<TurnPlan> {
   private lastReflexAt = 0;
   /** turn clock: why the last decideTurn() returned null, and the problem's text (TurnAgent.whyNone / lastProblem) */
   private noneWhy: "failed" | "adapter" | "refused" = "failed";
+  /** the decision being acted on was made on the context guard's shorter observation (action events say so) */
+  private decisionTrimmed = false;
+  /** the last decision call failed by timing out (its deadline, an attempt timeout, a stalled stream): TurnAgent.lastTimedOut */
+  private timedOut = false;
+  /** the turn clock counts this life's timeouts as its own cause (TurnClockOptions.onOwnCause): its calls stay off the shared health */
+  ownCauseCalls = false;
   private problem: string | null = null;
   /** act windows the world went on without us since our last decision (TurnAgent.missedTurn): told at the next one */
   private missedSince = 0;
@@ -502,9 +508,9 @@ export class Agent implements TurnAgent<TurnPlan> {
    * the hard deadline (ms epoch) of the decision it belongs to, retries included (LLM_CALL_DEADLINE_S).
    */
   private lifeLlm(route: LifeRoute | null, deadline?: number): Pick<Llm, "chat"> {
-    if (!route && deadline == null) return this.llm;
+    if (!route && deadline == null && !this.ownCauseCalls) return this.llm;
     return {
-      chat: (m: ChatMessage[], o: ChatOptions = {}) => this.llm.chat(m, { ...o, ...(route ? { route } : {}), ...(deadline != null ? { deadline } : {}) })
+      chat: (m: ChatMessage[], o: ChatOptions = {}) => this.llm.chat(m, { ...o, ...(route ? { route } : {}), ...(deadline != null ? { deadline } : {}), ...(this.ownCauseCalls ? { ownCause: true } : {}) })
         .catch((e) => {
           this.noteLostRoute(e, route);
           throw e;
@@ -1176,6 +1182,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.decidedRound = this.hooks.turns?.n?.() ?? -1;
     this.bornSinceDecision = false;
     this.noneWhy = "failed";
+    this.timedOut = false;
     // the world went on without us for some turns (we could not act): said once, truthfully, before this observation
     if (this.missedSince > 0) {
       const n = this.missedSince;
@@ -1197,6 +1204,11 @@ export class Agent implements TurnAgent<TurnPlan> {
   /** TurnAgent.whyNone: why the last decideTurn() returned null ("refused" / "adapter": this life's own cause; "failed": transport) */
   whyNone(): "failed" | "adapter" | "refused" {
     return this.noneWhy;
+  }
+
+  /** TurnAgent.lastTimedOut: the last decision call failed by timing out */
+  lastTimedOut(): boolean {
+    return this.timedOut;
   }
 
   /** TurnAgent.lastProblem: the last error behind a missing decision */
@@ -1245,6 +1257,7 @@ export class Agent implements TurnAgent<TurnPlan> {
 
   /** Runs the reflex; false = no food in reach (then the model decides, e.g. to travel). */
   private async reflex(): Promise<boolean> {
+    this.decisionTrimmed = false;
     this.lastReflexAt = this.world!.now();
     const before = this.actionContext();
     const r = await this.body!.forage();
@@ -1323,6 +1336,7 @@ export class Agent implements TurnAgent<TurnPlan> {
       // the provider refused this request for what it is (a 4xx: an over-long prompt, invalid weights): this life's own
       // cause, bounded by the turn clock; anything else is transport (an outage, no bound)
       this.noneWhy = lifeCauseError(e) ? "refused" : "failed";
+      this.timedOut = e instanceof LlmDeadlineError || (e instanceof LlmStreamError && e.kind === "stalled") || describeLlmError(e) === "timed out";
       return null;
     }
     this.log.write("llm.jsonl", {
@@ -1337,7 +1351,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.llm.replyHealth?.record("single", parsed.ok && !cutOff, parsed.ok ? "reply cut off (finish reason length)" : parsed.reason);
     if (this.llm.replyHealth) this.llm.replyHealth.sample = messages;
     if (!parsed.ok) return { kind: "unparseable", reason: parsed.reason, cut: llmRes.finishReason === "length", consumed };
-    return { kind: "reply", reply: parsed.value as Record<string, any>, obsBuiltAt, obsWorldT, consumed };
+    return { kind: "reply", reply: parsed.value as Record<string, any>, obsBuiltAt, obsWorldT, consumed, ...(trimmedFor ? { trimmed: true } : {}) };
   }
 
   /** THINK_NUDGE=1: decision lines say whether the nudge was shown on that decision */
@@ -1420,7 +1434,9 @@ export class Agent implements TurnAgent<TurnPlan> {
     }
     // model output is untrusted: it reaches the public API, the stream and other prompts
     const reply = d.reply;
-    this.applyThought(cleanText(reply.thought, 400), d.obsWorldT ?? this.world?.now() ?? Date.now());
+    // the context guard shortened this decision's observation: marked on its thought and its action events
+    this.decisionTrimmed = !!d.trimmed;
+    this.applyThought(cleanText(reply.thought, 400), d.obsWorldT ?? this.world?.now() ?? Date.now(), true);
     this.applyGoal(cleanText(reply.goal, 200), d.obsWorldT ?? this.world?.now() ?? Date.now());
     // tester mode: "issue" (the model reporting a problem with the game or its controls)
     if (this.cfg.testerGoals?.length) this.logIssue(parseIssue(reply));
@@ -1460,12 +1476,18 @@ export class Agent implements TurnAgent<TurnPlan> {
   }
 
   /** a reply's thought: the recent thoughts shown each turn, and a thought event */
-  private applyThought(thought: string, at: number) {
-    if (!thought) return;
+  private applyThought(thought: string, at: number, decision = false) {
+    const mark = decision && this.decisionTrimmed ? { contextTrimmed: true } : undefined;
+    // (a decision on a shortened observation is counted on its life once: on its thought event, or without a thought on a
+    // system event; lives.ts)
+    if (!thought) {
+      if (mark) this.ev("system", `${this.id} decided on a shortened observation (its prompt was over the model's context)`, mark);
+      return;
+    }
     this.lastThought = thought;
     this.recentThoughts.push({ t: at, text: thought });
     if (this.recentThoughts.length > THOUGHTS_SHOWN) this.recentThoughts.shift();
-    this.ev("thought", thought);
+    this.ev("thought", thought, mark);
   }
 
   /** a reply's goal: kept when new (true = it changed) */
@@ -2163,7 +2185,7 @@ export class Agent implements TurnAgent<TurnPlan> {
 
   private actionData(before: { from: [number, number] | null; heldBefore: string | null }) {
     const me = this.world?.self;
-    return { ...before, to: me ? this.world!.posOf(me) : null, heldAfter: me ? this.body?.heldName(true) ?? null : null };
+    return { ...before, to: me ? this.world!.posOf(me) : null, heldAfter: me ? this.body?.heldName(true) ?? null : null, ...(this.decisionTrimmed ? { contextTrimmed: true } : {}) };
   }
 
   /** an action and its result for the history; also the note-taker's transcript unless transcript is false */

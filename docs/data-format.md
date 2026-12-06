@@ -127,7 +127,9 @@ hint. A nudge given up on (no decision with thinking available within half the p
 (`nudgeRound`/`dueRound`: act-window counts from game time, not the process's `round`).
 `contextTrimmed: "<the provider's error>"` on a decision line (a reply or a failed call): the first request was refused
 as longer than the model's context, and this observation is the shorter one the context guard sent once more at once (the
-last 8 history lines, 5 memories, the last thought; docs/turn-clock.md "Failures").
+last 8 history lines, 5 memories, the last thought; docs/turn-clock.md "Failures"). The decision's events carry it too:
+`contextTrimmed: true` in the `data` of its `thought` event and of each of its `action` events (a decision without a
+thought: one `system` event with it), and the life record counts such decisions (`contextTrimmed`, absent = none).
 
 Thinking turns (`THINK_TURN=1`, `agents/src/agent/thinkturn.ts`) have `kind: "think"`, one line when the turn ends:
 `{t, kind: "think", agentId, playerId, lifeIndex, round, startRound, endRound, roundsOut, heldRounds, outcome, returnWaitMs, callMs, observation, reply?, set?, notDone?, interruptedBy?, error?, ...}`.
@@ -423,7 +425,8 @@ Turn-clock failure records (docs/turn-clock.md "Failures"):
 - `{t, event: "held", since, turns, missing, gameTime}`: the coordinator has withheld every act window for
   `HOLD_RECORD_MS` (10 s) because some agents in the world had no decision; `missing` maps agent ids to why (`failed`:
   the call failed in transport or returned nothing, `timeout`: still running at `TURN_DECIDE_TIMEOUT_S`, `refused`: the
-  provider refused that life's request (a 4xx), `adapter`: its adapter was not ready or failed for good (mixed arm),
+  provider refused that life's request (a 4xx), `slow`: that life's calls keep timing out while the provider answers the
+  others (`TURN_SLOW_AFTER` timeouts in one held stretch; its own cause from then on in that life), `adapter`: its adapter was not ready or failed for good (mixed arm),
   `away`: its character is in the world but its connection is down or, after a restart, it is not back in its body yet;
   `*`: the model failing and nobody got a reply). `{t, event: "unheld", since, until, heldMs, turns, missing, lives,
   into?}` when it ends (an act window ran, or a pause began: `into: "pause"`). Shorter holds are ordinary slow turns and
@@ -433,8 +436,11 @@ Turn-clock failure records (docs/turn-clock.md "Failures"):
   "held", cause, since, pausedAt, turns, missing, failing, fine, reason}` (`failing` / `fine`: agents in the world failing
   and fine) and `{t, event: "resumed", kind: "held", cause, since, pausedAt, resumedAt, heldMs, turns, into?}`; meanwhile
   `/api/state` says `status: "paused"`, `pauseKind: "held"`.
+- `{t, event: "held-share", windowMs, heldMs, share, top: [{id, why, ms}]}`: the world was held more than
+  `TURN_HELD_ALERT_SHARE` of the wall time over the last `TURN_HELD_ALERT_WINDOW_S` (`share`); `top`: the agents that held
+  it most in that window, by cause (alert sent; at most one per window).
 - `{t, event: "without", agentId, lifeId, why, since, heldMs, boundMs, lifeHeldMs?, error}`: this life's own cause
-  (`refused`, `adapter`) or its absence (`away`) held the world past its bound (`boundMs`: `TURN_STUCK_HOLD_S` for a
+  (`refused`, `adapter`, `slow`) or its absence (`away`) held the world past its bound (`boundMs`: `TURN_STUCK_HOLD_S` for a
   life's first hold, `TURN_STUCK_REHOLD_S` for every later one, `TURN_AWAY_HOLD_S` for one away): the world goes on
   without it (alert sent; `heldMs`: this hold; `lifeHeldMs`: everything this life's own failures have held the world;
   `error`: what failed). Each act window from then on that runs while it is in

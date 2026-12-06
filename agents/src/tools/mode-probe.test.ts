@@ -36,6 +36,7 @@ test("mode-probe.ts end to end against a fake pod, with the world's env files", 
     let b = "";
     req.on("data", (d) => (b += d));
     req.on("end", () => {
+      if (req.method === "GET" && req.url?.endsWith("/models")) return r.end(JSON.stringify({ data: [{ id: "m", max_model_len: 16384 }] }));
       const body = JSON.parse(b);
       bodies.push(body);
       const off = body.chat_template_kwargs?.enable_thinking === false;
@@ -122,4 +123,12 @@ test("the host smoke test's fake vLLM pod (fake-llm.ts --vllm) passes the mode p
     fake.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("the pods' context: recorded per pod, and a pod serving another length than LLM_MAX_MODEL_LEN is refused", async () => {
+  const { modelLenCheck } = await import("./mode-probe.ts");
+  assert.deepEqual(modelLenCheck({ data: [{ id: "m", max_model_len: 16384 }] }, 16384), { len: 16384, problem: null });
+  assert.match(String(modelLenCheck({ data: [{ id: "m", max_model_len: 32768 }] }, 16384).problem), /32768, not the pinned LLM_MAX_MODEL_LEN 16384/);
+  assert.match(String(modelLenCheck({ data: [{ id: "m" }] }, 16384).problem), /not reported/);
+  assert.equal(modelLenCheck({ data: [{ id: "m", max_model_len: 8192 }] }, 0).problem, null, "not pinned: recorded only");
 });

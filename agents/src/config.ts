@@ -214,6 +214,8 @@ export const config = {
   /** the agents' model as shown on the site and in records, when LLM_MODEL is a short served id (vLLM "m") */
   llmModelName: env.LLM_MODEL_NAME || llmModel,
   llmMaxTokens: num("LLM_MAX_TOKENS", 2000),
+  /** the serving pods' context (vLLM --max-model-len), pinned in the study (shared.env): the launch's mode-probe refuses a pod that differs; 0 = not pinned */
+  llmMaxModelLen: Math.max(0, Math.floor(num("LLM_MAX_MODEL_LEN", 0))),
   /**
    * Game clock slowdown k (TIME_SCALE, default 1 = stock). The server runs its
    * whole game clock k x slower (server/patches/time-scale.patch; server/run.sh
@@ -649,6 +651,17 @@ export const config = {
   turnStuckReholdMs: Math.max(0, num("TURN_STUCK_REHOLD_S", 10)) * 1000,
   turnAwayHoldMs: Math.max(1, num("TURN_AWAY_HOLD_S", 300)) * 1000,
   turnStuckRetryMs: Math.max(1, num("TURN_STUCK_RETRY_S", 30)) * 1000,
+  /**
+   * One life whose calls time out this many times in one held stretch while the provider answers the others: its own
+   * cause from then on in that life (the bounds above apply); timeouts shared by several agents stay an outage
+   */
+  turnSlowAfter: Math.max(1, Math.floor(num("TURN_SLOW_AFTER", 3))),
+  /**
+   * The held-share alert: the world held (no act window) for more than TURN_HELD_ALERT_SHARE of the wall time over the last
+   * TURN_HELD_ALERT_WINDOW_S names the agents that held it most and why (at most one alert per window)
+   */
+  turnHeldAlertShare: Math.min(1, Math.max(0, num("TURN_HELD_ALERT_SHARE", 0.5))),
+  turnHeldAlertWindowMs: Math.max(60, num("TURN_HELD_ALERT_WINDOW_S", 600)) * 1000,
   // --- model call deadlines (llmCallLimits below; README "Model call deadlines")
   ...llmCallLimits,
   /** the game server's run dir, where mtsClockTarget.txt / mtsClockNow.txt live (deploy/start.sh exports it) */

@@ -372,6 +372,12 @@ fly machine start <machine id> -a $APP                              # resumes th
 curl -s -X POST -H @<(auth) https://$APP.fly.dev/api/halt          # END the run (not resumed); then stop the machine
 ```
 
+**A held world** (`pauseKind` `held` in `/api/state`, alert "paused: world held"): the turn clock keeps asking the agents
+without a decision and resumes by itself the moment every agent has one, so a pod that recovers for a minute lets the
+world run on. To keep it frozen while you investigate, set the owner pause (`/api/pause` or the `pause.flag` above): it
+holds until you remove it, and resuming re-checks the served adapters. Then look at the alert's list (who is failing
+and why), `outages.jsonl` (`held`, `paused` kind `held`, `held-share`) and `llm.jsonl` errors for those agents.
+
 A machine restart (crash, host maintenance, `fly machine restart`, a redeploy) stops the agents and the game server
 cleanly when it can (SIGTERM, 60 s), then boots, runs every launch check again and resumes the same run, as after a laptop
 restart; every living character ends with a game server restart, as `start.sh` documents. A start the checks refuse exits 1

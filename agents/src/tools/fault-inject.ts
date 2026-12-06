@@ -234,7 +234,7 @@ interface Fault {
    * the world goes on without these agents after the bound (they held the world at most this long, wall ms): checked by
    * the clock standing still until then and moving after, a "without" record for each, missed turns for them only, no pause
    */
-  boundedFor?: { agents: string[]; ms: number; why: string };
+  boundedFor?: { agents: string[]; ms: number; why: string; within?: number; pausesFirst?: boolean };
   /**
    * a hold with no bound: the clock stands still for the whole fault however long, nobody is gone on without, no missed
    * turn, and a recorded pause of one of these kinds ("held:outage", "held:systemic", "provider") began
@@ -267,9 +267,10 @@ function failCalls(a: Agent, on: () => boolean, err: () => Error = () => new Err
  * does): 400 / 422 = a refusal of that life's request, 503 = a transport failure. Returns how to end it; `onSet` gets a
  * switch to turn it on and off again later.
  */
-async function refuseFor(w: World, ids: string[], status: number, onSet?: (set: (on: boolean) => void) => void): Promise<() => Promise<void>> {
+async function refuseFor(w: World, ids: string[], status: number, onSet?: (set: (on: boolean) => void) => void, latencyMs?: number): Promise<() => Promise<void>> {
   const bad = fakeProvider();
   bad.st.status = status;
+  if (latencyMs != null) bad.st.latencyMs = latencyMs;
   const url = await bad.ready;
   const saved = new Map<string, unknown>();
   const set = (on: boolean) => {
@@ -417,6 +418,23 @@ const CASES: Record<string, Fault> = {
     agents: 8, holdMs: STUCK_HOLD_MS + 2000, allowGameS: 4.8, unbounded: { pause: ["held:outage", "provider"] },
     inject: (w) => refuseFor(w, ["a04"], 503),
     check: (w, _b, t0) => (rowsSince(w, t0, "paused").length ? [] : ["no pause recorded"]),
+  },
+  "slow-agent": {
+    // one agent of five always passes its call deadline (its calls hang) while the model server answers the others: at
+    // first an outage (held, the provider's pause and its probe), but after TURN_SLOW_AFTER (3) timeouts in the held
+    // stretch with the server answering, it is that life's own cause: bounded, then the world goes on without it, alerted
+    // as timing out while the server answers others. (A timeout shared by several agents stays an outage: model-errors-some,
+    // host-suspend.)
+    agents: 5, holdMs: 45_000, allowGameS: 4.8,
+    boundedFor: { agents: ["a03"], ms: STUCK_HOLD_MS, why: "slow", within: 44_000, pausesFirst: true }, mayMiss: ["a03"],
+    inject: (w) => refuseFor(w, ["a03"], 200, undefined, 600_000),
+    expectFlags: (w) => missedFlags(w, ["a03"]),
+    check: (w, _b, t0) => {
+      const out: string[] = [];
+      const row = rowsSince(w, t0, "without").find((o) => o.agentId === "a03");
+      if (row && !/time out while the model server answers the others/.test(String(row.error))) out.push(`the "without" record does not say its calls time out while the server answers others: ${row.error}`);
+      return out;
+    },
   },
   "same-life-twice": {
     // a02 is refused (400), held TURN_STUCK_HOLD_S, then decides again; refused again in the same life, it is let go after
@@ -728,7 +746,7 @@ async function runCase(w: World, name: string): Promise<CaseResult> {
     if (movedAt == null) problems.push(`the world never went on without ${b.agents.join(", ")} (held ${f.holdMs} ms, bound ${b.ms} ms)`);
     else {
       if (movedAt < b.ms - 300) problems.push(`the world went on after ${movedAt} ms, before the ${b.ms} ms bound`);
-      if (movedAt > b.ms + 3000) problems.push(`the world went on only after ${movedAt} ms (bound ${b.ms} ms)`);
+      if (movedAt > (b.within ?? b.ms + 3000)) problems.push(`the world went on only after ${movedAt} ms (bound ${b.ms} ms${b.within ? `, allowed ${b.within} ms` : ""})`);
       notes.push(`world held ${movedAt} ms (bound ${b.ms} ms), game s before it stood still: ${Math.round((gAtSettle - g0) * 1000) / 1000}`);
     }
     // (the window in progress and at most one more whose decisions were all in before the failure)
@@ -742,7 +760,7 @@ async function runCase(w: World, name: string): Promise<CaseResult> {
     const others = missedRows.filter((o) => !b.agents.includes(String(o.agentId)));
     if (others.length) problems.push(`missed turns for other agents: ${others.map((o) => o.agentId).join(", ")}`);
     const paused = rowsSince(w, t0, "paused");
-    if (paused.length) problems.push(`a bounded hold paused the run: ${JSON.stringify(paused)}`);
+    if (paused.length && !b.pausesFirst) problems.push(`a bounded hold paused the run: ${JSON.stringify(paused)}`);
   } else if (f.unbounded) {
     // held for the whole fault, past every per-life bound: never released, no missed turn, a recorded pause
     if (gameSAfterFault > f.allowGameS + 1e-6) problems.push(`game time ran on ${gameSAfterFault} s after the fault (allowed ${f.allowGameS})`);

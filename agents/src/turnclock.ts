@@ -126,16 +126,16 @@ export interface TurnStatus {
  * why an agent due this turn has no decision: "failed" (the call failed in transport: network, timeout, 5xx, 429, the
  * shared backoff), "timeout" (still running at TURN_DECIDE_TIMEOUT_S), "refused" (the provider refused this life's
  * request: a 4xx such as an over-long prompt or invalid weights), "adapter" (its adapter not ready or failed for good:
- * mixed arm), "away"
+ * mixed arm), "away", "slow" (its calls keep timing out while the provider answers the others: TurnClockOptions.slowAfter)
  */
-export type MissingWhy = "failed" | "timeout" | "away" | "adapter" | "refused";
+export type MissingWhy = "failed" | "timeout" | "away" | "adapter" | "refused" | "slow";
 
 /** how a missing decision holds the world: "outage" with no bound, "life" and "away" bounded per life */
 export type HoldClass = "outage" | "life" | "away";
 
 /** the cause decides the bound, never the number of agents missing */
 export function holdClassOf(why: MissingWhy, unreachable = false): HoldClass {
-  if (why === "refused" || why === "adapter") return "life";
+  if (why === "refused" || why === "adapter" || why === "slow") return "life";
   if (why === "away") return unreachable ? "outage" : "away";
   return "outage";
 }
@@ -197,6 +197,8 @@ export interface TurnAgent<P = unknown> {
   whyNone?(): "failed" | "adapter" | "refused";
   /** the last problem behind a missing decision, for the alert (an error text) */
   lastProblem?(): string | null;
+  /** its last decideTurn() returned null because the call timed out (deadline, attempt timeout, stalled stream) */
+  lastTimedOut?(): boolean;
   /** a kept decision is dropped unused (TurnStatus.stale): what its observation consumed is shown again */
   discard?(plan: P): void;
   /**
@@ -276,6 +278,17 @@ export interface TurnClockOptions {
   onStuck?: (info: StuckInfo) => void;
   /** it is back: it has a decision again, is back in its body, its failure became an outage, or its life ended */
   onBack?: (info: StuckInfo) => void;
+  /**
+   * One life's timeouts as its own cause: when it is the only agent failing in transport, its calls have timed out this
+   * many times in one held stretch (no act window between), and serverAnswersSince says the provider answered since the
+   * first of them (a probe, the others' calls), its failure counts as its own ("slow") from then on in that life, with the
+   * life bounds; timeouts shared by several agents stay an outage (default 3)
+   */
+  slowAfter?: number;
+  /** the provider answered a call (anyone's, a probe) after this ms epoch */
+  serverAnswersSince?: (t: number) => boolean;
+  /** on = this agent's failures are now its own cause (its calls must stay off the shared provider health); off = no longer */
+  onOwnCause?: (agent: TurnAgent, on: boolean) => void;
   /** after each held turn whose hold counted toward life bounds: this agent's life held the world `ms` more (per-life held time) */
   onLifeHeld?: (agent: TurnAgent, ms: number, why: MissingWhy) => void;
   /** problems worth a system event (server clock silent, act window timed out) */
@@ -340,6 +353,13 @@ export class TurnCoordinator {
    */
   private lifeHolds = new Map<TurnAgent, LifeHold>();
   private awayHolds = new Map<TurnAgent, { key: string; ms: number; since: number }>();
+  /** timeouts of each agent's calls in the held stretch now (reset by an act window), and the lives whose timeouts are their own */
+  private timeouts = new Map<TurnAgent, { key: string; n: number; since: number }>();
+  private slowLives = new Map<TurnAgent, string>();
+  /** hold allowances saved before a restart, by "<agent id>|<character key>" (seedCounters) */
+  private seededHolds = new Map<string, { used: boolean; totalMs: number; slow?: boolean }>();
+  /** held ms per agent and cause, since this process started (the held-share alert) */
+  heldMsByAgent: Record<string, Record<string, number>> = {};
   private decided = 0;
   private deciding = 0;
   private stopped = false;
@@ -360,7 +380,7 @@ export class TurnCoordinator {
   /** asked this phase or earlier and came back with nothing (re-asked at the next decide phase) */
   private failed = new Map<TurnAgent, number>();
   /** why its last call came back with nothing */
-  private failedWhy = new Map<TurnAgent, "failed" | "adapter" | "refused">();
+  private failedWhy = new Map<TurnAgent, "failed" | "adapter" | "refused" | "slow">();
   private callToken = 0;
   /** agent -> life and turn of its last decision */
   private lastDecision = new Map<TurnAgent, { life: number; turn: number }>();
@@ -514,8 +534,10 @@ export class TurnCoordinator {
   frozenTurns = 0;
 
   /** a restarted process continues the run's held-time counters (research/turn-state.json) */
-  seedCounters(c: { heldMs?: number; heldMsBy?: Record<string, number>; missedTurns?: number } | null | undefined) {
+  seedCounters(c: { heldMs?: number; heldMsBy?: Record<string, number>; missedTurns?: number; lifeHolds?: Record<string, { used?: boolean; totalMs?: number; slow?: boolean }> } | null | undefined) {
     if (!c) return;
+    // each life's hold allowance (its long hold spent, its held time; its timeouts its own) continues across a restart
+    for (const [k, v] of Object.entries(c.lifeHolds ?? {})) if (v && typeof v === "object") this.seededHolds.set(k, { used: v.used === true, totalMs: Number(v.totalMs) || 0, slow: v.slow === true });
     if (Number.isFinite(c.heldMs)) this.heldMs += c.heldMs!;
     for (const [k, v] of Object.entries(c.heldMsBy ?? {})) if (Number.isFinite(v)) this.heldMsBy[k] = (this.heldMsBy[k] ?? 0) + v;
     if (Number.isFinite(c.missedTurns)) this.missedTurns += c.missedTurns!;
@@ -607,6 +629,7 @@ export class TurnCoordinator {
       if (s.away && !this.releasedNow(a, s)) missing.push({ id: a.id, why: "away" });
     }
     const byId = new Map(all.map((a) => [a.id, a] as [string, TurnAgent]));
+    this.noteSlow(missing, byId, rule);
     const classOf = (m: { id: string; why: MissingWhy }) => holdClassOf(m.why, !!byId.get(m.id)?.turnStatus().unreachable);
     // the cause decides: any outage-class failure (or the rule) holds the world with no bound and releases nobody
     const outage = rule || missing.some((m) => classOf(m) === "outage");
@@ -705,6 +728,10 @@ export class TurnCoordinator {
       if (systemic) for (const r of releasedLife) causes.add(r.why);
       if (rule) causes.add("model");
       for (const c of causes) this.heldMsBy[c] = (this.heldMsBy[c] ?? 0) + ms;
+      for (const m of systemic ? [...holding, ...releasedLife] : holding) {
+        const by = (this.heldMsByAgent[m.id] ??= {});
+        by[m.why] = (by[m.why] ?? 0) + ms;
+      }
       // a turn held for bounded causes alone counts toward each holder's bound and its life's held time; one an outage
       // or the safety net holds anyway counts toward nobody's
       if (cause === "bounded") {
@@ -771,11 +798,65 @@ export class TurnCoordinator {
     }
   }
 
-  /** this agent's hold budget for its current life (a new character: a new budget) */
+  /**
+   * A life whose calls keep timing out while the provider answers the others: its failure becomes its own cause ("slow").
+   * Only when it is the only agent failing in transport this turn; rewrites its entry in `missing`.
+   */
+  private noteSlow(missing: HoldInfo["missing"], byId: Map<string, TurnAgent>, rule: boolean) {
+    for (const m of missing) {
+      const a = byId.get(m.id);
+      if (a && this.slowLives.get(a) === this.keyOf(a.turnStatus()) && (m.why === "failed" || m.why === "timeout")) m.why = "slow";
+    }
+    if (rule) return;
+    const transport = missing.filter((m) => holdClassOf(m.why, !!byId.get(m.id)?.turnStatus().unreachable) === "outage");
+    if (transport.length !== 1) return;
+    const m = transport[0];
+    const a = byId.get(m.id);
+    if (!a || (m.why !== "failed" && m.why !== "timeout")) return;
+    const key = this.keyOf(a.turnStatus());
+    const t = this.timeouts.get(a);
+    if (!t || t.key !== key || t.n < (this.o.slowAfter ?? 3) || !this.o.serverAnswersSince?.(t.since)) return;
+    this.slowLives.set(a, key);
+    m.why = "slow";
+    try {
+      this.o.onOwnCause?.(a, true);
+    } catch (e) {
+      console.error("turn clock: onOwnCause failed", e);
+    }
+    this.o.warn?.(`turn clock: ${a.id}'s calls timed out ${t.n} times while the model server answered others: its own cause from now on in this life (bounded like a refused request)`);
+  }
+
+  /** its timeouts are no longer its own (a decision, another life) */
+  private clearSlow(a: TurnAgent) {
+    const key = this.slowLives.get(a);
+    if (key == null) return;
+    this.slowLives.delete(a);
+    const seed = this.seededHolds.get(`${a.id}|${key}`);
+    if (seed) seed.slow = false;
+    try {
+      this.o.onOwnCause?.(a, false);
+    } catch (e) {
+      console.error("turn clock: onOwnCause failed", e);
+    }
+  }
+
+  /** this agent's hold budget for its current life (a new character: a new budget; one saved before a restart: that one) */
   private lifeHold(a: TurnAgent, key: string): LifeHold {
     let lh = this.lifeHolds.get(a);
-    if (!lh || lh.key !== key) this.lifeHolds.set(a, (lh = { key, used: false, since: null, epMs: 0, totalMs: 0 }));
+    if (!lh || lh.key !== key) {
+      const seed = this.seededHolds.get(`${a.id}|${key}`);
+      this.lifeHolds.set(a, (lh = { key, used: seed?.used ?? false, since: null, epMs: 0, totalMs: seed?.totalMs ?? 0 }));
+    }
     return lh;
+  }
+
+  /** each life's hold allowance, by "<agent id>|<character key>", for research/turn-state.json (seedCounters reads it back) */
+  exportHolds(): Record<string, { used: boolean; totalMs: number; slow?: boolean }> {
+    const out: Record<string, { used: boolean; totalMs: number; slow?: boolean }> = {};
+    for (const [k, v] of this.seededHolds) out[k] = v;
+    for (const [a, lh] of this.lifeHolds) out[`${a.id}|${lh.key}`] = { used: lh.used, totalMs: Math.round(lh.totalMs), ...(this.slowLives.get(a) === lh.key ? { slow: true } : {}) };
+    for (const [a, key] of this.slowLives) out[`${a.id}|${key}`] ??= { used: false, totalMs: 0, slow: true };
+    return out;
   }
 
   /** wall ms this agent's current life has held the world for its own causes (0 if none) */
@@ -835,6 +916,19 @@ export class TurnCoordinator {
     }
     // budgets of lives that ended go; an absence ends when the agent is back in its body
     for (const [a, h] of [...this.lifeHolds]) if (h.key !== this.keyOf(a.turnStatus())) this.lifeHolds.delete(a);
+    for (const [a, key] of [...this.slowLives]) if (key !== this.keyOf(a.turnStatus())) this.clearSlow(a);
+    // a life whose timeouts were its own before a restart: still its own
+    if (this.seededHolds.size) for (const a of all) {
+      const key = this.keyOf(a.turnStatus());
+      if (this.slowLives.get(a) !== key && this.seededHolds.get(`${a.id}|${key}`)?.slow) {
+        this.slowLives.set(a, key);
+        try {
+          this.o.onOwnCause?.(a, true);
+        } catch (e) {
+          console.error("turn clock: onOwnCause failed", e);
+        }
+      }
+    }
     for (const [a, h] of [...this.awayHolds]) {
       const s = a.turnStatus();
       if (h.key !== this.keyOf(s) || !s.away) this.awayHolds.delete(a);
@@ -859,12 +953,20 @@ export class TurnCoordinator {
       this.failed.delete(a);
       this.thinking.set(a, { life, acts, token });
       this.lastDecision.set(a, { life, turn: this.n });
+      const callAt = this.wall();
       const done = (plan: unknown) => {
         if (this.thinking.get(a)?.token === token) this.thinking.delete(a);
         const s = a.turnStatus();
         // a new life, or gone (died, logged in again): the reply belongs to nobody
         if (s.life !== life) return;
-        const why = plan == null ? a.whyNone?.() ?? "failed" : null;
+        let why: "failed" | "adapter" | "refused" | "slow" | null = plan == null ? a.whyNone?.() ?? "failed" : null;
+        if (plan == null && why === "failed" && a.lastTimedOut?.()) {
+          const key = this.keyOf(s);
+          const t = this.timeouts.get(a);
+          if (!t || t.key !== key) this.timeouts.set(a, { key, n: 1, since: callAt });
+          else t.n++;
+          if (this.slowLives.get(a) === key) why = "slow";
+        }
         // a decision: the model works for it again (the world waits for it from now on); its hold in progress ends, but the
         // life's long hold stays spent
         if (plan != null) {
@@ -874,6 +976,8 @@ export class TurnCoordinator {
             lh.epMs = 0;
           }
           this.unrelease(a);
+          this.clearSlow(a);
+          this.timeouts.delete(a);
         } else if (holdClassOf(why!) === "outage" && this.released.has(a)) {
           // gone on without for its own cause, now failing in transport: an outage holds the world for everyone, it too
           this.unrelease(a);
@@ -951,6 +1055,8 @@ export class TurnCoordinator {
     this.lastReadAt = this.wall();
     for (const a of plans.keys()) this.kept.delete(a);
     this.acts++;
+    // a held stretch is over: timeouts are counted afresh
+    this.timeouts.clear();
     // agents the world goes on without: this window is a missed turn for each one in the world without a decision
     for (const [a, r] of this.released) {
       const s = a.turnStatus();

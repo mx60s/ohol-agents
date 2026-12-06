@@ -53,7 +53,7 @@ export interface RunInfo {
    *   resumes by itself once a probe call succeeds (resumesAt = next probe);
    *   agents log back in with the same emails, so living characters are resumed.
    */
-  pauseKind?: "daily-cap" | "llm-outage" | null;
+  pauseKind?: "daily-cap" | "llm-outage" | "held" | "owner" | null;
   haltReason: string | null;
   /** maxCostUsd 0 = no per-run cap. In continuous mode the generation/lives/runtime limits are ignored. */
   limits: { maxGeneration: number; maxLives: number; maxRuntimeMin: number; maxCostUsd: number };

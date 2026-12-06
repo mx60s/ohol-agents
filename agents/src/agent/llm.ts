@@ -255,6 +255,8 @@ export class LlmHealth {
   private probing = false;
   /** first outage-class failure (see isOutageStatus) of the current failing streak */
   private outageStart: number | null = null;
+  /** ms epoch of the last successful call (any caller, a probe included): the provider answers */
+  lastSuccessAt: number | null = null;
 
   constructor(private now: () => number = Date.now) {}
 
@@ -277,6 +279,7 @@ export class LlmHealth {
   }
 
   success() {
+    this.lastSuccessAt = this.now();
     if (!this.ok) this.since = this.now();
     this.ok = true;
     this.failures = 0;
@@ -583,7 +586,8 @@ export class Llm {
     // a request the provider refused for what it is (a 400 for an over-long observation, a 422): this caller's problem, the
     // same for every retry, so no backoff for everyone and no outage clock. Everything else (network, timeouts, 5xx, 429,
     // 401-404) is the provider's: the shared health, the backoff and the outage clock (docs/turn-clock.md "Failures")
-    if (lifeCauseError(lastErr)) this.health.release();
+    // ownCause: this life's calls time out while the provider answers the others (turn clock: its own cause, bounded)
+    if (lifeCauseError(lastErr) || opts.ownCause) this.health.release();
     else this.health.failure(lastErr);
     throw lastErr;
   }
@@ -759,6 +763,12 @@ export interface ChatOptions {
    * in isolatedCalls / isolatedFailures instead. Refused (LlmUnavailableError) while the others back off. Thinking turns.
    */
   isolated?: boolean;
+  /**
+   * The caller's failures are its own (turn clock: a life whose calls keep timing out while the provider answers the
+   * others, TurnClockOptions.onOwnCause): a failure releases the probe slot instead of starting a backoff or the outage
+   * clock; a success still counts.
+   */
+  ownCause?: boolean;
   /**
    * "summary": a life summary (year line). Like isolated it never touches the shared provider health or counters (a slow
    * or failed summary neither starts a backoff nor counts toward the outage pause) and is refused while the others back

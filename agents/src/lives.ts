@@ -590,6 +590,11 @@ export class LifeBook {
         break;
       case "thought":
         life.activity.thoughts++;
+        // a decision made on the context guard's shorter observation (the prompt was over the model's context)
+        if (ev.data?.contextTrimmed === true) life.contextTrimmed = (life.contextTrimmed ?? 0) + 1;
+        break;
+      case "system":
+        if (ev.data?.contextTrimmed === true) life.contextTrimmed = (life.contextTrimmed ?? 0) + 1;
         break;
       case "say": {
         if (cueOfSay(ev.text)) break; // an emote, not speech

@@ -218,3 +218,51 @@ test("a hold with no bound (an outage, the safety net) that lasts LLM_OUTAGE_PAU
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("held-share alert: held over half the wall time in the window names the agents that held it most; at most one per window", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "heldshare-"));
+  const alerts: { subject: string; body: string }[] = [];
+  try {
+    const cfg: Config = { ...config, logDir: dir, runId: "v", llmBaseUrl: "http://127.0.0.1:9", llmApiKey: "k", llmModel: "m", continuous: true, turnClock: true, turnHeldAlertShare: 0.5, turnHeldAlertWindowMs: 600_000 };
+    const log = new EventLog(dir, "v");
+    const pop = new Population(cfg, {} as GameData, log, { alert: (subject: string, body: string) => void alerts.push({ subject, body }) } as never);
+    pop.started = true;
+    pop.agents.push({ id: "a03", stop: () => {}, lastProblem: () => "call deadline passed", turnStatus: () => ({ ready: true, life: 1, baby: false, news: false }) } as never);
+    const turns = { heldMs: 0, heldMsByAgent: {} as Record<string, Record<string, number>> };
+    (pop as unknown as { turns: unknown }).turns = turns;
+    const t0 = 1_800_000_000_000;
+    // 40% held: no alert
+    for (let s = 0; s <= 600; s += 5) {
+      turns.heldMs = s * 400;
+      turns.heldMsByAgent = { a03: { timeout: s * 300 }, a01: { refused: s * 100 } };
+      pop.checkHeldShare(t0 + s * 1000);
+    }
+    assert.equal(alerts.length, 0);
+    // then 70% held for a window: one alert, naming a03 first with its cause and error
+    for (let s = 605; s <= 1500; s += 5) {
+      turns.heldMs = 600 * 400 + (s - 600) * 700;
+      turns.heldMsByAgent = { a03: { timeout: 600 * 300 + (s - 600) * 600 }, a01: { refused: 600 * 100 + (s - 600) * 100 } };
+      pop.checkHeldShare(t0 + s * 1000);
+    }
+    // (15 min of data: the window crosses 50% once the held stretch began, then at most one more a window later)
+    assert.equal(alerts.length, 2, alerts.map((a) => a.subject).join());
+    assert.match(alerts[1].subject, /world held 7\d% of the last 10 min/);
+    assert.match(alerts[1].body, /a03 \(timeout: call deadline passed\): \d+ s, a01 \(refused\)/);
+    const rows = readFileSync(path.join(log.dir, "outages.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    assert.ok(rows.some((r) => r.event === "held-share" && r.top[0].id === "a03"));
+    (pop as unknown as { turns: unknown }).turns = null;
+    pop.halt("over");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a decision on the context guard's shorter observation is counted on its life (contextTrimmed)", () => {
+  const book = new LifeBook({ gameClockLags: true, traitSource: "mock" } as never);
+  const t0 = 1_800_000_000_000;
+  book.apply("r", { t: t0, kind: "birth", agentId: "a01", playerId: 7, text: "", data: { playerId: 7, eve: true, age: 14 } } as never);
+  book.apply("r", { t: t0 + 1, kind: "thought", agentId: "a01", playerId: 7, text: "eat", data: { contextTrimmed: true } } as never);
+  book.apply("r", { t: t0 + 2, kind: "thought", agentId: "a01", playerId: 7, text: "walk" } as never);
+  book.apply("r", { t: t0 + 3, kind: "system", agentId: "a01", playerId: 7, text: "decided on a shortened observation", data: { contextTrimmed: true } } as never);
+  assert.equal(book.get("r:7")!.contextTrimmed, 2);
+});

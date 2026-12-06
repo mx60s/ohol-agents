@@ -327,3 +327,15 @@ test("personalityShort / personalitySlot", () => {
   assert.ok(s >= 0 && s < 3);
   assert.equal(personalitySlot("not listed", null), s, "stable without the list");
 });
+
+test("a held world and an owner pause are labelled as such, never as the daily spend cap", async () => {
+  const { thinkingState, lostInThought, thinkingLabel } = await import("../src/shared/runStatus.ts");
+  const ago = () => "1 min";
+  const run = (o) => ({ status: "paused", pauseReason: "x", resumesAt: null, llmStatus: { ok: true }, ...o });
+  assert.equal(thinkingLabel(thinkingState(run({ pauseKind: "held" })), ago, 0), "paused: the world is held (an agent has no decision)");
+  assert.equal(lostInThought(run({ pauseKind: "held" }), 0), true);
+  assert.equal(thinkingLabel(thinkingState(run({ pauseKind: "owner" })), ago, 0), "paused by the owner");
+  assert.equal(lostInThought(run({ pauseKind: "owner" }), 0), false);
+  assert.equal(normState({ run: { id: "r", status: "paused", pauseKind: "held" }, agents: [], players: [] }).run.pauseKind, "held");
+  assert.equal(normState({ run: { id: "r", status: "paused", pauseKind: "owner" }, agents: [], players: [] }).run.pauseKind, "owner");
+});

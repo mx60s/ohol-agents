@@ -136,6 +136,9 @@ A day of play gives a few generations and, with about 18 nudged lives alive at a
   (resume: `rm ~/ohol-pilot/data/logs/research/pause.flag`). The same with the API:
   `curl -s -X POST -H @<(printf 'Authorization: Bearer %s\n' "$(cat ~/.config/ohol/study_control_token)") localhost:8799/api/pause`
   (and `/api/resume`).
+- **A held world** (`/api/state` `pauseKind: "held"`, alert "paused: world held"): it resumes by itself as soon as every
+  agent has a decision. To keep it frozen while you look into it, set the owner pause above; it holds until you remove
+  it. The alert names who is failing and why; `outages.jsonl` and `llm.jsonl` have the details.
 - **Stop, resumable**: Ctrl-C in the terminal running `run-world.sh` (start.sh stops the agents, then the game server,
   cleanly). Start again with the same command to resume.
 - **End the run**: `curl -s -X POST -H @<(printf 'Authorization: Bearer %s\n' "$(cat ~/.config/ohol/study_control_token)") localhost:8799/api/halt`,

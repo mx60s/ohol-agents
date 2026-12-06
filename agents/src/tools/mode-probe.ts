@@ -94,6 +94,13 @@ export function probePrompt(cfg: Config): ChatMessage[] {
   ];
 }
 
+/** a pod's GET /v1/models against the pinned context (LLM_MAX_MODEL_LEN; 0 = not pinned): the length it serves and a problem, if any */
+export function modelLenCheck(j: unknown, pin: number): { len: number | null; problem: string | null } {
+  const data = ((j as { data?: { max_model_len?: unknown }[] } | null)?.data ?? []) as { max_model_len?: unknown }[];
+  const len = data.map((m) => Number(m.max_model_len)).find((n) => Number.isFinite(n) && n > 0) ?? null;
+  return { len, problem: pin && len !== pin ? `serves max_model_len ${len ?? "(not reported)"}, not the pinned LLM_MAX_MODEL_LEN ${pin}` : null };
+}
+
 async function main() {
   const arg = (k: string, d?: string) => {
     const i = process.argv.indexOf(`--${k}`);
@@ -121,6 +128,21 @@ async function main() {
   console.log(`settings: ordinary thinking ${cfg.llmOrdinaryThinking}${cfg.llmOrdinaryThinking === "off" ? ` (max_tokens ${cfg.llmReplyMaxTokens})` : ` (cut ${cfg.llmThinkCut})`}; thinking turns ${t ? `on (${cfg.thinkTokens} + ${cfg.thinkAnswerTokens} tokens)` : "off"}; life summaries ${summaries ? (cfg.memoryYears && !cfg.memorySummary ? "year lines" : "notes") : "off"}`);
   const tally = new ProbeTally();
   const fail = (m: string) => tally.fail(m);
+  // the pods' context: the room an observation has (prompt + max_tokens <= max_model_len). Recorded per pod, and with the
+  // study's pin (LLM_MAX_MODEL_LEN in shared.env, so both arms pin the same) a pod that serves another is refused
+  const pin = cfg.llmMaxModelLen ?? 0;
+  if (cfg.studyArm && !pin) fail("LLM_MAX_MODEL_LEN is not pinned (shared.env): the arms could play with different context lengths");
+  for (const base of bases) {
+    try {
+      const res = await fetch(`${base}/models`, { headers: { authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(deadlineS * 1000) });
+      if (!res.ok) throw new Error(`HTTP ${res.status} from /models`);
+      const { len, problem } = modelLenCheck(await res.json(), pin);
+      console.log(`${base}: max_model_len ${len ?? "not reported"}${pin ? ` (pinned ${pin})` : ""}`);
+      if (problem) fail(`${base}: ${problem}`);
+    } catch (e) {
+      tally.failOn(`${base}: GET /models: ${String((e as Error)?.message ?? e).slice(0, 200)}`, e);
+    }
+  }
   for (const base of bases) {
     let model = cfg.studyArm === "control" && cfg.controlAdapter ? cfg.controlAdapter.name : cfg.llmModel;
     let release: (() => Promise<void>) | null = null;

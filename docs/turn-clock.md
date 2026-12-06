@@ -136,7 +136,8 @@ time-scale.patch); local check: `server/tools/turn-clock-test.sh` (use a fresh r
 `TURN_CLOCK=1`, `TURN_GAME_S` (2.4), `TURN_DECIDE_TIMEOUT_S` (20), `BABY_IDLE_TURNS` (10),
 `MTS_CLOCK_DIR` (default `$WORLD_DIR`, else `.ohol-run`; deploy/start.sh exports it), and the bound on a held world
 (see Failures): `TURN_STUCK_HOLD_S` (120), `TURN_STUCK_REHOLD_S` (10), `TURN_AWAY_HOLD_S` (300), `TURN_STUCK_RETRY_S` (30),
-with `LLM_OUTAGE_PAUSE_S` (60 in the study) for when a hold with no bound becomes a recorded pause.
+`TURN_SLOW_AFTER` (3), with `LLM_OUTAGE_PAUSE_S` (60 in the study) for when a hold with no bound becomes a recorded pause,
+and the held-share alert's `TURN_HELD_ALERT_SHARE` (0.5) and `TURN_HELD_ALERT_WINDOW_S` (600).
 
 - **Turn loop.** With someone in the world and the run playing: read `mtsClockNow.txt`
   (none yet: wait, one system event); if it says running, wait until it pauses; decide;
@@ -261,12 +262,21 @@ missing decision does depends on its **cause**, never on how many agents are mis
 |---|---|---|---|
 | transport (`failed`, `timeout`) | network error, connection refused, timeout or the call deadline, a broken stream, 5xx, 429, 408, 401-404, the shared backoff refusing the call | no bound, for any number of agents, one included | nobody is let go. The failures count on the shared provider health: backoff, outage clock, the provider's outage pause after `LLM_OUTAGE_PAUSE_S` as before. Held that long, the run also reports paused (`pauseKind` `held`, outages.jsonl `paused` kind `held`, an alert with how many agents are failing and how many are fine): a human should look. It resumes by itself when every agent has a decision |
 | the life's own (`refused`, `adapter`) | a 4xx refusal of that life's request (an over-long prompt, a 413, a 422 for invalid weights, a 404 for an agent model the mixer doesn't know); mixed arm: its adapter failed for good, its genome resolved to nothing, or its adapter still not ready after its own wait | the life's first such hold up to `TURN_STUCK_HOLD_S` (120 s); every later one in the same life `TURN_STUCK_REHOLD_S` (10 s). A decision in between does not give the long hold back | the world goes on without that life, however many lives this is and whatever the world's size (a lone survivor too): an alert naming life and error, a missed turn per act window, asked again every `TURN_STUCK_RETRY_S` (30 s). Never on the shared health |
+| one life always timing out while the server answers the others (`slow`) | it is the only agent failing in transport, its calls timed out `TURN_SLOW_AFTER` (3) times in one held stretch, and the provider answered a call since the first of them (another agent's, or the outage pause's probe) | from then on in that life, as the life's own cause above (its first hold `TURN_STUCK_HOLD_S`, later ones `TURN_STUCK_REHOLD_S`); its calls stay off the shared health | as above; the alert says its calls time out while the model server answers the others. A decision ends it. Timeouts shared by two or more agents stay an outage |
 | away while the game server answers (`away`) | a slot whose login the server turns away, a slot not back in its body after a restart | `TURN_AWAY_HOLD_S` (300 s) per absence | as above |
 | away while the game server does not answer | every login attempt refused at the TCP level or timed out: the server is down | no bound | as transport (with nobody in the world ready there are no turns at all) |
 
 - **Counting hold time.** Held time counts toward a life's bound only on turns held for bounded causes alone: a turn an
   outage holds anyway costs no life its allowance, and nobody is let go while an outage holds. Each life's own held
-  time is recorded: `heldWorldMs` in its `interruptions`, and `lifeHeldMs` in the `without` record.
+  time is recorded: `heldWorldMs` in its `interruptions`, and `lifeHeldMs` in the `without` record. The allowances (the
+  long hold spent, the held time, a life whose timeouts are its own) are kept in `research/turn-state.json` and continue
+  across an agents-service restart.
+- **The held-share alert.** A slow agent that does get its replies holds turns too, which no other alert names. When the
+  world has been held (no act window) for more than `TURN_HELD_ALERT_SHARE` (50 %) of the wall time over the last
+  `TURN_HELD_ALERT_WINDOW_S` (10 min), an alert names the agents that held it most, with the cause and their last error
+  (outages.jsonl `held-share`), at most once per window, and not while a pause already says the world is frozen.
+- **Keeping a held world frozen.** A held world resumes by itself as soon as every agent has a decision. To keep it frozen
+  while you investigate, set the owner pause (`POST /api/pause` or `research/pause.flag`); it holds until removed.
 - **The safety net.** When two or more lives are failing for their own causes and nobody else in the world is playing
   (no decision in hand, no action list running), nobody is let go: the world holds rather than run with nobody playing
   (a bad deploy, a template every request trips on). After `LLM_OUTAGE_PAUSE_S` this is a recorded pause (`pauseKind`
@@ -309,7 +319,8 @@ missing decision does depends on its **cause**, never on how many agents are mis
   food tick between the freeze and the save is no longer read as a rollback. A body saved mid-walk is compared along that
   walk: anywhere on its saved path (its start, then each tile the server gave for it; one tile of slack) is the same
   walk, not a change; a point elsewhere in the walk's bounding box is a change.
-  `research/turn-state.json` holds the coordinator's phase and the run's held-time counters, so a restart knows whether
+  `research/turn-state.json` holds the coordinator's phase, the run's held-time counters and each life's hold allowance
+  (`counters.lifeHolds`, by `<agent id>|<character>`), so a restart knows whether
   the old process died with a window open and continues the counters.
 - **Restored slots.** After a restart of either process (a resumed run), each slot with an open life counts as away until
   it logs in to that body, or the server gives it another (then the life is `not-restored`); bounded by

@@ -272,6 +272,9 @@ export class Population implements SpeechSink {
   private crashedInWindow = false;
   /** the last look for restored bodies that belong to no open life (admitRestoredOrphans) */
   private orphansCheckedAt = 0;
+  /** the held-share alert's samples (TurnCoordinator held counters every 5 s) and when it last fired */
+  private heldSamples: { t: number; heldMs: number; by: Record<string, Record<string, number>> }[] = [];
+  private heldShareAlertAt: number | null = null;
   /** "agentId|playerId" already counted as births (a reconnect after a pause re-announces the same body) */
   private bornPlayers = new Set<string>();
   readonly logins: LoginScheduler;
@@ -425,6 +428,10 @@ export class Population implements SpeechSink {
         onStuck: (info) => this.noteStuck(info),
         onBack: (info) => this.noteBack(info),
         onLifeHeld: (a, ms) => this.noteLifeHeld((a as Agent).id, ms),
+        slowAfter: c.turnSlowAfter,
+        // the provider answered since t: the last success of any call (another agent's decision, a probe)
+        serverAnswersSince: (t) => (this.llm.health.lastSuccessAt ?? 0) > t,
+        onOwnCause: (a, on) => void ((a as Agent).ownCauseCalls = on),
         onPhase: (phase) => this.writeTurnState(phase),
         onActEnd: (n, gameTime) => {
           this.endHold();
@@ -589,6 +596,7 @@ export class Population implements SpeechSink {
     if (this.llm.overRunBudget) return this.halt(`spent $${this.llm.totalCost.toFixed(2)} (limit $${this.cfg.maxCostUsd})`);
     const paused = this.llm.pausedReason;
     this.checkClock();
+    this.checkHeldShare();
     if (paused && !this.pausedFor) {
       this.log.emitEvent("system", { text: `paused: ${paused}` });
       this.spendPausedAt = Date.now();
@@ -1049,6 +1057,42 @@ export class Population implements SpeechSink {
     return this.hold?.paused?.reason ?? null;
   }
 
+  /**
+   * The held-share alert (every 5 s, from checkLimits): the world held (no act window) for more than TURN_HELD_ALERT_SHARE
+   * of the wall time over the last TURN_HELD_ALERT_WINDOW_S, e.g. one agent always slower than the decide timeout. Names
+   * the agents that held it most in that window and why; at most one alert per window.
+   */
+  checkHeldShare(now = Date.now()) {
+    const t = this.turns;
+    if (!t || !this.started || this.halted) return;
+    const win = this.cfg.turnHeldAlertWindowMs;
+    const share = this.cfg.turnHeldAlertShare;
+    if (!(share > 0) || !(win > 0)) return;
+    const snap = { t: now, heldMs: t.heldMs, by: JSON.parse(JSON.stringify(t.heldMsByAgent)) as Record<string, Record<string, number>> };
+    this.heldSamples.push(snap);
+    while (this.heldSamples.length > 1 && this.heldSamples[1].t <= now - win) this.heldSamples.shift();
+    const first = this.heldSamples[0];
+    // a whole window observed; not while a pause already says the world is frozen
+    if (now - first.t < win * 0.95 || this.outage || this.ownerPause || this.heldPauseReason) return;
+    if (this.heldShareAlertAt != null && now - this.heldShareAlertAt < win) return;
+    const held = snap.heldMs - first.heldMs;
+    const frac = held / (now - first.t);
+    if (frac <= share) return;
+    this.heldShareAlertAt = now;
+    const rows: { id: string; why: string; ms: number }[] = [];
+    for (const [id, by] of Object.entries(snap.by)) for (const [why, ms] of Object.entries(by)) {
+      const d = ms - (first.by[id]?.[why] ?? 0);
+      if (d > 0) rows.push({ id, why, ms: d });
+    }
+    rows.sort((a, b) => b.ms - a.ms);
+    const top = rows.slice(0, 5).map((r) => `${r.id} (${r.why}${this.problemOf(r.id, r.why)}): ${Math.round(r.ms / 1000)} s`).join(", ");
+    const mins = Math.round((now - first.t) / 60_000);
+    const text = `the world was held ${Math.round(frac * 100)}% of the last ${mins} min (alert above ${Math.round(share * 100)}%, TURN_HELD_ALERT_SHARE); most held by: ${top || "no agent (the model failing for everyone)"}`;
+    this.log.emitEvent("system", { text, data: { heldShare: Math.round(frac * 1000) / 1000, windowMs: now - first.t, top: rows.slice(0, 5) } });
+    this.log.write("outages.jsonl", { t: now, event: "held-share", windowMs: now - first.t, heldMs: Math.round(held), share: Math.round(frac * 1000) / 1000, top: rows.slice(0, 5).map((r) => ({ ...r, ms: Math.round(r.ms) })) });
+    this.cutAlert(`world held ${Math.round(frac * 100)}% of the last ${mins} min`, `${text}. No game time passes while it is held, so no life is harmed, but every round takes that much longer in wall time. At most one such alert every ${Math.round(win / 60_000)} min.`, { share: frac, top: rows.slice(0, 5) });
+  }
+
   /** this agent's own failure held the world `ms` more (TurnClockOptions.onLifeHeld): counted on its life */
   private noteLifeHeld(agentId: string, ms: number) {
     const a = this.agents.find((x) => x.id === agentId);
@@ -1103,7 +1147,9 @@ export class Population implements SpeechSink {
     const a = info.agent as Agent;
     const st = typeof a.turnStatus === "function" ? a.turnStatus() : null;
     const lifeId = this.lifeIdOf(a.id, st?.char ?? null);
-    const problem = info.why === "away" ? "its character is in the world but it is not connected to it" : a.lastProblem?.() ?? info.why;
+    const problem = info.why === "away" ? "its character is in the world but it is not connected to it"
+      : info.why === "slow" ? `its calls time out while the model server answers the others (${a.lastProblem?.() ?? "timed out"})`
+      : a.lastProblem?.() ?? info.why;
     const bound = info.boundMs ?? (info.why === "away" ? this.cfg.turnAwayHoldMs : this.cfg.turnStuckHoldMs);
     const which = info.why === "away" ? "TURN_AWAY_HOLD_S, per absence" : bound === this.cfg.turnStuckHoldMs ? "TURN_STUCK_HOLD_S, its life's first hold" : "TURN_STUCK_REHOLD_S: its life had held the world before";
     this.log.write("outages.jsonl", { t: now, event: "without", agentId: a.id, lifeId, why: info.why, since: info.since, heldMs: info.heldMs, boundMs: bound, ...(info.lifeHeldMs != null ? { lifeHeldMs: info.lifeHeldMs } : {}), error: problem });
@@ -1191,7 +1237,7 @@ export class Population implements SpeechSink {
   /** the coordinator's phase, on disk (research/turn-state.json): a restart can tell whether the old process died mid-window */
   private writeTurnState(phase: string) {
     const t = this.turns;
-    writeTurnState(this.cfg.logDir, { phase, n: t?.n ?? 0, t: Date.now(), ...(t ? { counters: { heldMs: t.heldMs, heldMsBy: t.heldMsBy, missedTurns: t.missedTurns } } : {}) });
+    writeTurnState(this.cfg.logDir, { phase, n: t?.n ?? 0, t: Date.now(), ...(t ? { counters: { heldMs: t.heldMs, heldMsBy: t.heldMsBy, missedTurns: t.missedTurns, lifeHolds: t.exportHolds?.() } } : {}) });
   }
 
   /** Pause (write the flag file) or resume (remove it); applied at once. Returns the new state. */
@@ -1899,6 +1945,8 @@ export interface TurnCounters {
   heldMs?: number;
   heldMsBy?: Record<string, number>;
   missedTurns?: number;
+  /** each life's hold allowance by "<agent id>|<character key>": its long hold spent, its held time, its timeouts its own */
+  lifeHolds?: Record<string, { used: boolean; totalMs: number; slow?: boolean }>;
 }
 
 export function writeTurnState(logDir: string, st: { phase: string; n: number; t: number; counters?: TurnCounters }) {
