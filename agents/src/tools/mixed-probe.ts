@@ -39,12 +39,25 @@
 //    G1 is registered as "launch-probe:<pod>", the id and genome mode-probe.ts uses next (the mixer's registration is
 //    idempotent). Probe agents left by a crashed earlier probe are deleted first; every probe agent is deleted at the
 //    end, and the probe fails if any is still listed.
-// Exit 0 when nothing is refused; else 1. Keys are read from files and never printed.
+// Exit 0 when nothing is refused; 75 when every failure was a pod or mixer that could not be reached, was not ready
+// (vLLM starting, the canary or the worker not ok yet, an audit running) or timed out (probe-exit.ts: launch-park.sh
+// checks again in place); else 1 (reached, and the answer was wrong: identity, hash, mode or scaling: configuration).
+// Keys are read from files and never printed.
 
 import { readFileSync } from "node:fs";
 import { fetchMixerHealth, mixedIdentityProblems, parseMixedIdentity, type MixedIdentity } from "../agent/mixed-identity.ts";
 import { scaleWeights, weightDifferences, type ScalingSpec } from "../agent/scaling.ts";
 import { adapterEffect, resumedSettingsProblems, type Completion } from "./adapter-probe.ts";
+import { probeExitCode, transientProbeError } from "./probe-exit.ts";
+
+/**
+ * A soft identity problem (mixed-identity.ts) that is "not ready yet" (vLLM starting, the canary or the worker not ok, an
+ * audit still running): transient. The other soft ones (an older mixer or plugin, the audit's batch-invariant server) are
+ * what the pod runs, a configuration matter.
+ */
+export function softIsTransient(p: string): boolean {
+  return !/older mixer|older plugin|VLLM_BATCH_INVARIANT/.test(p);
+}
 
 /** an effect: mean |d log-prob| above EFFECT_MIN_ABS and above NOISE_FACTOR x the relevant noise (adapter-probe.ts) */
 export const EFFECT_MIN_ABS = 0.05;
@@ -153,13 +166,16 @@ export interface ProbeOptions {
 }
 
 /** The whole probe; lines to print and the number of failures. */
-export async function runMixedProbe(o: ProbeOptions): Promise<{ lines: string[]; failed: number }> {
+export async function runMixedProbe(o: ProbeOptions): Promise<{ lines: string[]; failed: number; transient: number; exitCode: number }> {
   const lines: string[] = [];
   let failed = 0;
-  const fail = (m: string) => {
+  let transient = 0;
+  const fail = (m: string, t = false) => {
     failed++;
-    lines.push(`FAIL ${m}`);
+    if (t) transient++;
+    lines.push(`FAIL ${m}${t ? " (transient: could not reach / not ready)" : ""}`);
   };
+  const failOn = (m: string, e: unknown) => fail(m, transientProbeError(e));
   const f = o.fetchFn ?? fetch;
   const timeoutMs = o.timeoutMs ?? 180_000;
   const model = o.model ?? "base";
@@ -184,12 +200,13 @@ export async function runMixedProbe(o: ProbeOptions): Promise<{ lines: string[];
     try {
       const c = mixedIdentityProblems(await fetchMixerHealth(pod.mixer!, f, timeoutMs), pin);
       for (const x of c.found) lines.push(`${tag} found ${x}`);
-      for (const p of [...c.hard, ...c.soft]) fail(`${tag} ${p}`);
+      for (const p of c.hard) fail(`${tag} ${p}`);
+      for (const p of c.soft) fail(`${tag} ${p}`, softIsTransient(p));
       if (c.hard.length || c.soft.length) continue;
       spec = c.spec;
       lines.push(`${tag} identity matches the pin`);
     } catch (e) {
-      fail(`${tag} GET /health: ${String((e as Error)?.message ?? e).slice(0, 200)}`);
+      failOn(`${tag} GET /health: ${String((e as Error)?.message ?? e).slice(0, 200)}`, e);
       continue;
     }
     if (!spec) {
@@ -206,7 +223,7 @@ export async function runMixedProbe(o: ProbeOptions): Promise<{ lines: string[];
         lines.push(`${tag} deleted a leftover probe agent ${r.id}`);
       }
     } catch (e) {
-      fail(`${tag} GET /agents: ${String((e as Error)?.message ?? e).slice(0, 200)}`);
+      failOn(`${tag} GET /agents: ${String((e as Error)?.message ?? e).slice(0, 200)}`, e);
       continue;
     }
     const register = async (name: string, coefficients: Record<string, number>) => {
@@ -245,7 +262,7 @@ export async function runMixedProbe(o: ProbeOptions): Promise<{ lines: string[];
       const gr = genomesDiffer(b1, b2, g1a, g1b, g2);
       (gr.ok ? lines.push.bind(lines) : fail)(`${tag} c. G1 vs G2: ${gr.detail}`);
     } catch (e) {
-      fail(`${tag} ${String((e as Error)?.message ?? e).slice(0, 300)}`);
+      failOn(`${tag} ${String((e as Error)?.message ?? e).slice(0, 300)}`, e);
     } finally {
       for (const id of ids) await call(`${pod.mixer}/agents/${encodeURIComponent(id)}`, o.mixerKey, "DELETE").catch(() => {});
       const left = (((await call(`${pod.mixer}/agents`, o.mixerKey, "GET").catch(() => null))?.agents ?? []) as { id: string }[]).filter((x) => ids.includes(x.id));
@@ -253,7 +270,7 @@ export async function runMixedProbe(o: ProbeOptions): Promise<{ lines: string[];
     }
   }
   lines.push(failed ? `MIXED PROBE FAILED (${failed})` : `MIXED PROBE OK: ${mixers.length} pod${mixers.length > 1 ? "s" : ""} serve the pinned identity; adapters reach the model, the zero genome is base, genomes differ, weights follow the spec and the cap binds`);
-  return { lines, failed };
+  return { lines, failed, transient, exitCode: probeExitCode(failed, transient) };
 }
 
 async function main() {
@@ -286,13 +303,13 @@ async function main() {
     const f = arg(k);
     return f ? readFileSync(home(f), "utf8").trim() : "";
   };
-  const { lines, failed } = await runMixedProbe({
+  const { lines, exitCode } = await runMixedProbe({
     pods, pin, llmKey: keyOf("key-file"), mixerKey: keyOf("mixer-key-file") || keyOf("key-file"), model: arg("model", "base"),
     timeoutMs: Number(arg("timeout-s", "180")) * 1000, logDir: arg("log-dir") ? home(arg("log-dir")!) : undefined, newRun: arg("new-run", "0") === "1",
     noResumeCheck: arg("no-resume-check", "0") === "1",
   });
   for (const l of lines) console.log(l);
-  process.exit(failed ? 1 : 0);
+  process.exit(exitCode);
 }
 
 if (process.argv[1]?.endsWith("mixed-probe.ts")) await main();

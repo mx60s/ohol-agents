@@ -38,6 +38,11 @@
 # - LLM_THINK_CUT is sentence or paragraph (THINK_CUT=...) and the cut's two steps fail against the configured pods
 #   (agents/src/tools/cut-probe.ts; in the control arm on the adapter's model name).
 set -euo pipefail
+# the tag at the end of a probe's verdict line, for launch-park.sh: a probe exits 75 when every failure was "could not
+# reach / not ready / timed out" (agents/src/tools/probe-exit.ts): [transient], checked again in place; any other failure
+# means it reached the service and the answer was wrong (identity, hash, mode, scaling, a refused key): [config], parked
+# after three in a row
+probe_tag() { if [ "${1:-1}" = 75 ]; then echo "[transient]"; else echo "[config]"; fi; }
 repo="$1"; build="$2"; app_root="$3"
 # the alert mail's files (run-world.sh passes the arm's SMTP_USER_FILE, SMTP_PASS_FILE, ALERT_EMAIL_TO_FILE as MAIL_*):
 # each one set must exist and not be empty, or the run's alerts would silently reach nobody
@@ -97,10 +102,12 @@ if [ "${BACKUP:-off}" = hf ]; then
     echo "BACKUP=hf but HF_TOKEN_FILE (${HF_TOKEN_FILE:-unset}) is missing or empty (on Fly: set the secret HF_TOKEN_B64; locally: write the file)" >&2
     exit 1
   fi
-  if ! out="$(cd "${CUT_PROBE_DIR:-$repo/agents}" && BACKUP="$BACKUP" BACKUP_HF_OWNER="${BACKUP_HF_OWNER:-}" BACKUP_HF_REPO="${BACKUP_HF_REPO:-}" \
-      BACKUP_HF_ENDPOINT="${BACKUP_HF_ENDPOINT:-}" HF_TOKEN_FILE="$tf" OHOL_NO_DOTENV=1 npx tsx src/tools/backup.ts check 2>&1)"; then
+  rc=0
+  out="$(cd "${CUT_PROBE_DIR:-$repo/agents}" && BACKUP="$BACKUP" BACKUP_HF_OWNER="${BACKUP_HF_OWNER:-}" BACKUP_HF_REPO="${BACKUP_HF_REPO:-}" \
+      BACKUP_HF_ENDPOINT="${BACKUP_HF_ENDPOINT:-}" HF_TOKEN_FILE="$tf" OHOL_NO_DOTENV=1 npx tsx src/tools/backup.ts check 2>&1)" || rc=$?
+  if [ "$rc" != 0 ]; then
     printf '%s\n' "$out" | sed 's/^/[backup-check] /' >&2
-    echo "the backup repo can't be used (backup-check above): refusing to start" >&2
+    echo "the backup repo can't be used (backup-check above): refusing to start $(probe_tag "$rc")" >&2
     exit 1
   fi
   printf '%s\n' "$out" | tail -1 | sed 's/^/[backup-check] /' >&2
@@ -157,13 +164,15 @@ fi
 cut_model=""
 if [ "${CUT_ARM:-}" = control ] && [ -n "${ADAPTER_NAME:-}" ]; then
   probe_dir="${ADAPTER_PROBE_DIR:-${CUT_PROBE_DIR:-$repo/agents}}"
-  if ! out="$(cd "$probe_dir" && OHOL_NO_DOTENV=1 npx tsx src/tools/adapter-probe.ts --base "${CUT_BASE:-}" ${CUT_PODS:+--pods "$CUT_PODS"} \
+  rc=0
+  out="$(cd "$probe_dir" && OHOL_NO_DOTENV=1 npx tsx src/tools/adapter-probe.ts --base "${CUT_BASE:-}" ${CUT_PODS:+--pods "$CUT_PODS"} \
       --key-file "${CUT_KEY_FILE:-}" --name "$ADAPTER_NAME" --source "${ADAPTER_SOURCE:-}" \
       --expect-b-sha256 "${ADAPTER_EXPECT_B_SHA256:-}" --expect-scale "${ADAPTER_EXPECT_SCALE:-}" --allow-candidate "${ADAPTER_ALLOW_CANDIDATE:-0}" \
       --manifest "${ADAPTER_MANIFEST-$HOME/ohol-traits/adapters/manifest.json}" ${ADAPTER_LOG_DIR:+--log-dir "$ADAPTER_LOG_DIR"} \
-      --new-run "${ADAPTER_NEW_RUN:-0}" --think-budget "${ADAPTER_THINK_BUDGET:-600}" 2>&1)"; then
+      --new-run "${ADAPTER_NEW_RUN:-0}" --think-budget "${ADAPTER_THINK_BUDGET:-600}" 2>&1)" || rc=$?
+  if [ "$rc" != 0 ]; then
     printf '%s\n' "$out" | sed 's/^/[adapter-probe] /' >&2
-    echo "CONTROL_ADAPTER=$ADAPTER_NAME (${ADAPTER_SOURCE:-}), but the pods don't serve it as pinned (adapter-probe above): refusing to start the control" >&2
+    echo "CONTROL_ADAPTER=$ADAPTER_NAME (${ADAPTER_SOURCE:-}), but the pods don't serve it as pinned (adapter-probe above): refusing to start the control $(probe_tag "$rc")" >&2
     exit 1
   fi
   printf '%s\n' "$out" | grep -E '^(pinned|manifest|no manifest|run |NEW_RUN|ADAPTER PROBE)' | sed 's/^/[adapter-probe] /' >&2
@@ -172,8 +181,10 @@ elif [ "${CUT_ARM:-}" = control ]; then
   # no fixed adapter: the control arm runs plain base. The pods are not probed for an adapter (said in the launch output);
   # a run being resumed must also have been started without one
   probe_dir="${ADAPTER_PROBE_DIR:-${CUT_PROBE_DIR:-$repo/agents}}"
-  if ! out="$(cd "$probe_dir" && OHOL_NO_DOTENV=1 npx tsx src/tools/adapter-probe.ts --none 1 ${ADAPTER_LOG_DIR:+--log-dir "$ADAPTER_LOG_DIR"} \
-      --new-run "${ADAPTER_NEW_RUN:-0}" 2>&1)"; then
+  rc=0
+  out="$(cd "$probe_dir" && OHOL_NO_DOTENV=1 npx tsx src/tools/adapter-probe.ts --none 1 ${ADAPTER_LOG_DIR:+--log-dir "$ADAPTER_LOG_DIR"} \
+      --new-run "${ADAPTER_NEW_RUN:-0}" 2>&1)" || rc=$?
+  if [ "$rc" != 0 ]; then
     printf '%s\n' "$out" | sed 's/^/[adapter-probe] /' >&2
     echo "CONTROL_ADAPTER is unset, but the run being resumed was started with one (adapter-probe above): refusing to start the control" >&2
     exit 1
@@ -191,13 +202,15 @@ if [ "${CUT_ARM:-}" = mixed ]; then
     echo "STUDY_ARM=mixed without a pinned adapter identity (MIXED_POLES_B_SHA256 and the other MIXED_* settings in shared.env): refusing to start the mixed arm" >&2
     exit 1
   fi
-  if ! out="$(cd "$probe_dir" && OHOL_NO_DOTENV=1 npx tsx src/tools/mixed-probe.ts ${CUT_PODS:+--pods "$CUT_PODS"} \
+  rc=0
+  out="$(cd "$probe_dir" && OHOL_NO_DOTENV=1 npx tsx src/tools/mixed-probe.ts ${CUT_PODS:+--pods "$CUT_PODS"} \
       ${CUT_BASE:+--base "$CUT_BASE"} ${MIXER_URL:+--mixer "$MIXER_URL"} --key-file "${CUT_KEY_FILE:-}" --mixer-key-file "${CUT_MIXER_KEY_FILE:-}" \
       --set "${CUT_MIXER_SET:-}" --poles-b-sha256 "$MIXED_POLES_B_SHA256" --a0-sha256 "${MIXED_A0_SHA256:-}" \
       --scaling-version "${MIXED_SCALING_VERSION:-}" --scaling-sha256 "${MIXED_SCALING_SHA256:-}" --isolation-audit "${MIXED_ISOLATION_AUDIT:-0}" \
-      ${STUDY_ENV_FILES:+--no-resume-check 1} ${ADAPTER_LOG_DIR:+--log-dir "$ADAPTER_LOG_DIR"} --new-run "${ADAPTER_NEW_RUN:-0}" 2>&1)"; then
+      ${STUDY_ENV_FILES:+--no-resume-check 1} ${ADAPTER_LOG_DIR:+--log-dir "$ADAPTER_LOG_DIR"} --new-run "${ADAPTER_NEW_RUN:-0}" 2>&1)" || rc=$?
+  if [ "$rc" != 0 ]; then
     printf '%s\n' "$out" | sed 's/^/[mixed-probe] /' >&2
-    echo "the pods don't serve the mixed arm's pinned adapter identity, or adapters don't reach the model (mixed-probe above): refusing to start the mixed arm" >&2
+    echo "the pods don't serve the mixed arm's pinned adapter identity, or adapters don't reach the model (mixed-probe above): refusing to start the mixed arm $(probe_tag "$rc")" >&2
     exit 1
   fi
   printf '%s\n' "$out" | sed 's/^/[mixed-probe] /' >&2
@@ -210,15 +223,19 @@ fi
 # pinned identity too (mixedIdentity in RESUME_FIELDS)
 if [ -n "${STUDY_ENV_FILES:-}" ]; then
   probe_dir="${CUT_PROBE_DIR:-$repo/agents}"
-  if ! out="$(cd "$probe_dir" && OHOL_NO_DOTENV=1 npx tsx src/tools/study-config.ts resume-check "$STUDY_ENV_FILES" 2>&1)"; then
+  rc=0
+  out="$(cd "$probe_dir" && OHOL_NO_DOTENV=1 npx tsx src/tools/study-config.ts resume-check "$STUDY_ENV_FILES" 2>&1)" || rc=$?
+  if [ "$rc" != 0 ]; then
     printf '%s\n' "$out" | sed 's/^/[resume-check] /' >&2
     echo "the run being resumed was started with other settings (resume-check above): refusing to start" >&2
     exit 1
   fi
   printf '%s\n' "$out" | grep -E '^RESUME CHECK' | sed 's/^/[resume-check] /' >&2
-  if ! out="$(cd "$probe_dir" && OHOL_NO_DOTENV=1 npx tsx src/tools/mode-probe.ts --env-files "$STUDY_ENV_FILES" 2>&1)"; then
+  rc=0
+  out="$(cd "$probe_dir" && OHOL_NO_DOTENV=1 npx tsx src/tools/mode-probe.ts --env-files "$STUDY_ENV_FILES" 2>&1)" || rc=$?
+  if [ "$rc" != 0 ]; then
     printf '%s\n' "$out" | sed 's/^/[mode-probe] /' >&2
-    echo "the agents' model calls don't work as configured against the pods (mode-probe above): refusing to start" >&2
+    echo "the agents' model calls don't work as configured against the pods (mode-probe above): refusing to start $(probe_tag "$rc")" >&2
     exit 1
   fi
   printf '%s\n' "$out" | sed 's/^/[mode-probe] /' >&2
@@ -231,11 +248,13 @@ fi
 # CUT_PROBE_DIR: the agents dir to run the probe from (default <repo>/agents).
 if [ -n "${THINK_CUT:-}" ] && [ "$THINK_CUT" != hard ]; then
   probe_dir="${CUT_PROBE_DIR:-$repo/agents}"
-  if ! out="$(cd "$probe_dir" && OHOL_NO_DOTENV=1 npx tsx src/tools/cut-probe.ts --base "${CUT_BASE:-}" ${CUT_PODS:+--pods "$CUT_PODS"} \
+  rc=0
+  out="$(cd "$probe_dir" && OHOL_NO_DOTENV=1 npx tsx src/tools/cut-probe.ts --base "${CUT_BASE:-}" ${CUT_PODS:+--pods "$CUT_PODS"} \
       --key-file "${CUT_KEY_FILE:-}" --idle-s "${CUT_IDLE_S:-60}" ${CUT_ARM:+--arm "$CUT_ARM"} ${cut_model:+--model "$cut_model"} \
-      ${CUT_MIXER_KEY_FILE:+--mixer-key-file "$CUT_MIXER_KEY_FILE"} ${CUT_MIXER_SET:+--mixer-set "$CUT_MIXER_SET"} 2>&1)"; then
+      ${CUT_MIXER_KEY_FILE:+--mixer-key-file "$CUT_MIXER_KEY_FILE"} ${CUT_MIXER_SET:+--mixer-set "$CUT_MIXER_SET"} 2>&1)" || rc=$?
+  if [ "$rc" != 0 ]; then
     printf '%s\n' "$out" | sed 's/^/[cut-probe] /' >&2
-    echo "LLM_THINK_CUT=$THINK_CUT, but the thinking cut's two steps don't work against the configured pods (cut-probe above): refusing to start" >&2
+    echo "LLM_THINK_CUT=$THINK_CUT, but the thinking cut's two steps don't work against the configured pods (cut-probe above): refusing to start $(probe_tag "$rc")" >&2
     exit 1
   fi
   printf '%s\n' "$out" | tail -1 | sed 's/^/[cut-probe] /' >&2

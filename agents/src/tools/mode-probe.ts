@@ -33,6 +33,7 @@ import { effective, parseEnvFile } from "./study-config.ts";
 import { SAMPLE_YEAR } from "./adapter-probe.ts";
 import type { Config } from "../config.ts";
 import { G1, launchProbeId } from "./mixed-probe.ts";
+import { ProbeTally } from "./probe-exit.ts";
 
 /** reasoning tokens a thinking turn may use past THINK_TOKENS (the server's budget ends the thought within a few) */
 export const THINK_MARGIN_TOKENS = 64;
@@ -118,11 +119,8 @@ async function main() {
   const t = thinkPromptOptions(cfg);
   const summaries = !!cfg.memorySummary || !!cfg.memoryYears;
   console.log(`settings: ordinary thinking ${cfg.llmOrdinaryThinking}${cfg.llmOrdinaryThinking === "off" ? ` (max_tokens ${cfg.llmReplyMaxTokens})` : ` (cut ${cfg.llmThinkCut})`}; thinking turns ${t ? `on (${cfg.thinkTokens} + ${cfg.thinkAnswerTokens} tokens)` : "off"}; life summaries ${summaries ? (cfg.memoryYears && !cfg.memorySummary ? "year lines" : "notes") : "off"}`);
-  let failed = 0;
-  const fail = (m: string) => {
-    failed++;
-    console.log(`FAIL ${m}`);
-  };
+  const tally = new ProbeTally();
+  const fail = (m: string) => tally.fail(m);
   for (const base of bases) {
     let model = cfg.studyArm === "control" && cfg.controlAdapter ? cfg.controlAdapter.name : cfg.llmModel;
     let release: (() => Promise<void>) | null = null;
@@ -140,7 +138,7 @@ async function main() {
         model = (await mc.register(id, G1, cfg.mixerSet)).model;
         release = async () => void (await mc.release(id).catch((e) => fail(`releasing the probe agent ${id}: ${String(e).slice(0, 120)}`)));
       } catch (e) {
-        fail(`${base}: registering a probe agent on ${mixer} failed: ${String(e).slice(0, 200)}`);
+        tally.failOn(`${base}: registering a probe agent on ${mixer} failed: ${String(e).slice(0, 200)}`, e);
         continue;
       }
     }
@@ -155,7 +153,7 @@ async function main() {
           console.log(`${what}: ${Date.now() - t0} ms, finish ${r.finishReason}, ${r.completionTokens} completion tokens, ${r.reasoningTokens ?? 0} reasoning tokens, reasoning ${(r.reasoningText ?? "").length} chars; reply ${JSON.stringify(r.text.slice(0, 120))}`);
           for (const p of problems) fail(`${base} ${what}: ${p}`);
         } catch (e) {
-          fail(`${base} ${what}: ${String(e).slice(0, 200)}`);
+          tally.failOn(`${base} ${what}: ${String(e).slice(0, 200)}`, e);
         }
       };
       await run("ordinary decision", (llm, deadline) => decisionCall({ chat: (m, o = {}) => llm.chat(m, { ...o, deadline }) }, messages, { ...cfg, llmModel: model }, { uncapped: new Set(), strikes: new Map() }), (r) => ordinaryProblems(r, cfg));
@@ -172,8 +170,8 @@ async function main() {
       await release?.();
     }
   }
-  console.log(failed ? `MODE PROBE FAILED (${failed})` : `MODE PROBE OK (${bases.length} endpoint${bases.length > 1 ? "s" : ""})`);
-  process.exit(failed ? 1 : 0);
+  console.log(tally.failed ? `MODE PROBE FAILED (${tally.failed}${tally.transient === tally.failed ? ", every one transient" : ""})` : `MODE PROBE OK (${bases.length} endpoint${bases.length > 1 ? "s" : ""})`);
+  process.exit(tally.exitCode);
 }
 
 if (process.argv[1]?.endsWith("mode-probe.ts")) await main();

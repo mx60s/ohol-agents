@@ -24,6 +24,7 @@ import { decisionCall } from "../agent/agent.ts";
 import { parseReply, checkActions } from "../agent/reply.ts";
 import { systemPromptFor } from "../agent/prompt.ts";
 import type { Config } from "../config.ts";
+import { ProbeTally, transientProbeError } from "./probe-exit.ts";
 
 const arg = (k: string, d?: string) => {
   const i = process.argv.indexOf(`--${k}`);
@@ -71,11 +72,9 @@ const user = [
   "What do you do next? Reply with JSON only.",
 ].join("\n");
 const messages = [{ role: "system" as const, content: system }, { role: "user" as const, content: user }];
-let failed = 0;
-const fail = (m: string) => {
-  failed++;
-  console.log(`FAIL ${m}`);
-};
+const tally = new ProbeTally();
+const fail = (m: string) => tally.fail(m);
+const failOn = (m: string, e: unknown) => tally.failOn(m, e);
 
 async function probe(base: string) {
   console.log(`== ${base}`);
@@ -95,7 +94,7 @@ async function probe(base: string) {
         }),
       });
       const tHead = Date.now() - t0;
-      if (!res.ok) fail(`streamed request: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
+      if (!res.ok) tally.fail(`streamed request: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`, transientProbeError(new Error(`HTTP ${res.status}`)));
       else {
         const times: number[] = [];
         let finish: string | null = null;
@@ -127,7 +126,7 @@ async function probe(base: string) {
         if (gaps.length && Math.max(...gaps) > idleS * 1000) fail(`a gap of ${Math.max(...gaps)} ms exceeds LLM_THINK_CUT_IDLE_S=${idleS}`);
       }
     } catch (e) {
-      fail(`streamed request: ${String(e).slice(0, 200)}`);
+      failOn(`streamed request: ${String(e).slice(0, 200)}`, e);
     } finally {
       clearTimeout(timer);
     }
@@ -149,7 +148,7 @@ async function probe(base: string) {
         release = async () => void (await mc.release(id).catch((e) => fail(`releasing the probe agent ${id}: ${String(e).slice(0, 120)}`)));
         console.log(`adapter: probe agent registered on ${mixer} as ${adapter}`);
       } catch (e) {
-        fail(`mixed arm: registering a probe agent on ${mixer} failed: ${String(e).slice(0, 200)}`);
+        failOn(`mixed arm: registering a probe agent on ${mixer} failed: ${String(e).slice(0, 200)}`, e);
       }
     }
   }
@@ -175,7 +174,7 @@ async function probe(base: string) {
       if (!valid) fail(`decision ${k}: reply not a valid action: ${r.text.slice(0, 120)}`);
       return { m, end: tc?.end ?? null };
     } catch (e) {
-      fail(`decision ${k} (${m}): ${String(e).slice(0, 200)}`);
+      failOn(`decision ${k} (${m}): ${String(e).slice(0, 200)}`, e);
       return { m, end: null };
     }
   };
@@ -195,5 +194,5 @@ async function probe(base: string) {
   }
 }
 for (const b of bases) await probe(b);
-console.log(failed ? `PROBE FAILED (${failed})` : `PROBE OK (${bases.length} endpoint${bases.length > 1 ? "s" : ""}): streaming passes through; both steps work; replies valid`);
-process.exit(failed ? 1 : 0);
+console.log(tally.failed ? `PROBE FAILED (${tally.failed}${tally.transient === tally.failed ? ", every one transient" : ""})` : `PROBE OK (${bases.length} endpoint${bases.length > 1 ? "s" : ""}): streaming passes through; both steps work; replies valid`);
+process.exit(tally.exitCode);

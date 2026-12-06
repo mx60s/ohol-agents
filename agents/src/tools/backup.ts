@@ -16,6 +16,7 @@ import { Hub } from "../backup/hub.ts";
 import { restoreRun } from "../backup/restore.ts";
 import { backupPlaceholder, backupProblems, backupSettings } from "../backup/settings.ts";
 import { runAlert } from "../runalert.ts";
+import { PROBE_TRANSIENT_EXIT, transientProbeError } from "./probe-exit.ts";
 
 const home = (p: string) => p.replace(/^~(?=\/|$)/, process.env.HOME ?? "~");
 
@@ -98,6 +99,7 @@ async function main() {
 if (process.argv[1]?.endsWith("backup.ts")) {
   main().catch((e) => {
     console.error(`[backup] ${(e as Error)?.message ?? e}`);
-    process.exit(1);
+    // check (launch-checks.sh): the Hub could not be reached or timed out = transient (launch-park.sh checks again in place)
+    process.exit(process.argv[2] === "check" && transientProbeError(e) ? PROBE_TRANSIENT_EXIT : 1);
   });
 }

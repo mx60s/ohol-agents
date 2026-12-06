@@ -1,6 +1,8 @@
 // deploy/study/launch-park.sh: a configuration refusal is retried (exit 1) until the same one comes LAUNCH_PARK_AFTER
 // times in a row, then it parks (exit 0: Fly's on-failure restart policy leaves the machine stopped). A refusal that may
-// pass by itself (a pod down, a probe failing) is never parked: exit 2 with a capped, doubling wait to check again in place.
+// pass by itself (a probe that could not reach a pod, found it not ready or timed out: its verdict tagged "[transient]")
+// is never parked: exit 2 with a capped, doubling wait to check again in place. A probe that reached the pod and got the
+// wrong answer ("[config]": an identity or hash mismatch) parks like any configuration refusal.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -48,19 +50,19 @@ test("launch-park.sh: a configuration refusal: two retries, then the same one pa
   }
 });
 
-test("launch-park.sh: a pod down or a probe failing is never parked: exit 2, checked again after 30 s doubling to 10 min", () => {
+test("launch-park.sh: a probe that could not reach a pod is never parked: exit 2, checked again after 30 s doubling to 10 min", () => {
   const { dir, refusal, state, run } = setup();
   try {
     const waits: number[] = [];
     for (let i = 0; i < 8; i++) {
       // latencies and model text in the probe output differ every time; the verdict names the probe
-      writeFileSync(refusal, `mode-probe: pod1 HTTP 0 (connect ECONNREFUSED) after ${1000 + i} ms\nthe agents' model calls don't work as configured against the pods (mode-probe above): refusing to start\n`);
+      writeFileSync(refusal, `mode-probe: pod1 HTTP 0 (connect ECONNREFUSED) after ${1000 + i} ms\nthe agents' model calls don't work as configured against the pods (mode-probe above): refusing to start [transient]\n`);
       const r = run(refusal, state);
       assert.equal(r.status, 2, r.stderr);
       waits.push(Number(r.stdout.match(/^retry (\d+)$/m)![1]));
     }
     assert.deepEqual(waits, [30, 60, 120, 240, 480, 600, 600, 600]);
-    for (const v of ["the pods don't serve the mixed arm's pinned adapter identity, or adapters don't reach the model (mixed-probe above): refusing to start the mixed arm", "the backup repo can't be used (backup-check above): refusing to start"]) {
+    for (const v of ["the pods don't serve the mixed arm's pinned adapter identity, or adapters don't reach the model (mixed-probe above): refusing to start the mixed arm [transient]", "the backup repo can't be used (backup-check above): refusing to start [transient]"]) {
       writeFileSync(refusal, `${v}\n`);
       assert.equal(run(refusal, state).status, 2);
     }
@@ -68,6 +70,25 @@ test("launch-park.sh: a pod down or a probe failing is never parked: exit 2, che
     writeFileSync(refusal, "server/sources.env does not pin every game server source by a 40-hex commit (FILL AT STAGING?): refusing to start\n");
     assert.equal(run(refusal, state).status, 1);
     assert.match(readFileSync(state, "utf8"), /^config [0-9a-f]{64} 1\n$/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("launch-park.sh: a probe that reached the pod and got the wrong answer (identity, hash) is configuration: parked after three", () => {
+  const { dir, refusal, state, run } = setup();
+  try {
+    for (const v of [
+      "the pods don't serve the mixed arm's pinned adapter identity, or adapters don't reach the model (mixed-probe above): refusing to start the mixed arm [config]",
+      "CONTROL_ADAPTER=concise (concise/x), but the pods don't serve it as pinned (adapter-probe above): refusing to start the control [config]",
+      // an untagged probe verdict (an older launch-checks.sh) is configuration too: never retried forever
+      "the agents' model calls don't work as configured against the pods (mode-probe above): refusing to start",
+    ]) {
+      writeFileSync(refusal, `[mixed-probe] FAIL pod1: B sha256 of O_high is 1a2b..., not the pinned 9f8e...\n${v}\n`);
+      assert.equal(run(refusal, state).status, 1, v);
+      assert.equal(run(refusal, state).status, 1, v);
+      assert.equal(run(refusal, state).status, 0, `parked: ${v}`);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

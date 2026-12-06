@@ -3,12 +3,19 @@
 # this start, or park.
 #
 #   deploy/study/launch-park.sh <refusal file> <state file>
-#       exit 2, stdout "retry <seconds>": a refusal that may pass by itself (a pod unreachable or still booting, a probe
-#               through the pods or the backup check failing): run-world.sh waits that long and runs the checks again in
-#               place, for as long as it takes (30 s doubling to 10 min: LAUNCH_TRANSIENT_BASE_S, LAUNCH_TRANSIENT_MAX_S).
-#               The machine is not restarted, so neither a 9 s restart loop nor Fly's restart budget is involved, and an
-#               outage at boot is ridden out like an outage during the run.
-#       exit 1: a configuration refusal (it won't pass by itself), not yet LAUNCH_PARK_AFTER times: give up this start
+#       exit 2, stdout "retry <seconds>": a refusal that may pass by itself: a probe (adapter-probe, mixed-probe,
+#               mode-probe, cut-probe, the backup check) could not reach a pod or the Hub, found it not ready yet, or timed
+#               out; launch-checks.sh ends such a verdict line with "[transient]" (the probe exited 75,
+#               agents/src/tools/probe-exit.ts). run-world.sh waits that long and runs the checks again in place, for as
+#               long as it takes (30 s doubling to 10 min: LAUNCH_TRANSIENT_BASE_S, LAUNCH_TRANSIENT_MAX_S). The machine
+#               is not restarted, so neither a 9 s restart loop nor Fly's restart budget is involved, and an outage at
+#               boot is ridden out like an outage during the run. Its HTTP service is not up meanwhile; that is safe on
+#               Fly: failing http_service checks only take a machine out of routing, they never restart or stop it
+#               ("your Machines won't automatically restart or stop due to failing their health checks",
+#               docs.fly.io/reference/health-checks), and auto_stop_machines is "off" in every fly*.toml.
+#       exit 1: a configuration refusal (it won't pass by itself: everything else, including a probe that reached the
+#               pod and got the wrong answer, an identity, hash, mode or scaling mismatch, "[config]"), not yet
+#               LAUNCH_PARK_AFTER times: give up this start
 #               (on Fly after LAUNCH_RETRY_S x the count, so the machine restarts every minute or two, not every 9 s).
 #       exit 0: the same configuration refusal LAUNCH_PARK_AFTER times in a row (default 3): park. run-world.sh exits 0,
 #               and the Fly apps' restart policy (on-failure) leaves a machine that exited 0 stopped, so it costs
@@ -34,10 +41,11 @@ reason="$(grep -v '^[[:space:]]*$' "$refusal" 2>/dev/null | tail -n 1 || true)"
 norm="$(printf '%s' "$reason" | tr '[:upper:]' '[:lower:]' | tr -s '[:space:]' ' ' | sed -e 's/[0-9]/0/g' -e 's/^ //' -e 's/ $//')"
 sha="$(printf '%s\n' "$norm" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -d' ' -f1)"
 
-# refusals that may pass by themselves: the checks that call out to the pods or the backup host (launch-checks.sh says
-# "(<probe> above)" in its verdict line for each of them)
+# refusals that may pass by themselves: a probe that could not reach a pod or the Hub, found it not ready or timed out
+# (launch-checks.sh tags its verdict line "[transient]"); a probe that reached it and got the wrong answer is "[config]",
+# like every other refusal
 kind=config
-if printf '%s' "$norm" | grep -Eq '\((adapter-probe|mixed-probe|mode-probe|cut-probe|backup-check) above\)'; then kind=transient; fi
+if printf '%s' "$norm" | grep -Eq '\[transient\]$'; then kind=transient; fi
 
 prev_kind="" prev_sha="" prev_n=0
 if [ -f "$state" ]; then read -r prev_kind prev_sha prev_n < "$state" || true; fi

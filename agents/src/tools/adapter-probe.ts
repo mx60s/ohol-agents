@@ -23,12 +23,15 @@
 //    that writes JSON right after its thought would break every json-false call;
 // 4. --log-dir: the run that a start would resume (LOG_DIR/research/current-run.json, not halted, unless --new-run 1)
 //    recorded another control adapter (or none) in its settings.json.
-// Exit 0 when nothing is refused; else 1. The key is read from the file and never printed.
+// Exit 0 when nothing is refused; 75 when every failure was a pod that could not be reached, was not ready or timed out
+// (probe-exit.ts: launch-park.sh checks again in place); else 1 (a wrong answer: configuration). The key is read from
+// the file and never printed.
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { servedAdapter, type ServedModel } from "../agent/served-adapter.ts";
 import { YEAR_LINE_SYSTEM, isJsonReply, yearLineInput } from "../agent/memory.ts";
+import { ProbeTally } from "./probe-exit.ts";
 
 export { parseServedDir, servedAdapter } from "../agent/served-adapter.ts";
 
@@ -193,11 +196,8 @@ async function main() {
     console.error("usage: adapter-probe.ts --base <url>/v1 --key-file <file> --name <served name> --source <manifest key> --expect-b-sha256 <64 hex> --expect-scale <x> [--manifest file] [--allow-candidate 1] [--log-dir dir] [--pods json]");
     process.exit(2);
   }
-  let failed = 0;
-  const fail = (m: string) => {
-    failed++;
-    console.log(`FAIL ${m}`);
-  };
+  const tally = new ProbeTally();
+  const fail = (m: string) => tally.fail(m);
   console.log(`pinned: ${name} = ${source}, B ${pin.bSha256.slice(0, 12)}..., scale ${pin.scale}${allowCandidate ? " (candidate allowed)" : ""}`);
   // 0. the local manifest, when there is one, must agree with the pins
   const manifestFile = arg("manifest");
@@ -256,12 +256,12 @@ async function main() {
       for (const p of new Set(ft)) fail(`${base}: ${p} (${ft.filter((x) => x === p).length} of 5)`);
       if (e.ok && !ft.length) console.log(`${base}: ${name} served from ${models.find((x) => x.id === name)?.root}; ${e.detail}; 5 year lines are text`);
     } catch (e) {
-      fail(`${base}: ${String((e as Error)?.message ?? e).slice(0, 300)}`);
+      tally.failOn(`${base}: ${String((e as Error)?.message ?? e).slice(0, 300)}`, e);
     }
   }
-  if (failed) {
-    console.log(`ADAPTER PROBE FAILED (${failed})`);
-    process.exit(1);
+  if (tally.failed) {
+    console.log(`ADAPTER PROBE FAILED (${tally.failed}${tally.transient === tally.failed ? ", every one transient" : ""})`);
+    process.exit(tally.exitCode);
   }
   console.log(`ADAPTER PROBE OK: ${name} (${source}, B ${pin.bSha256.slice(0, 12)}..., scale ${pin.scale}) is served as pinned, changes the output and writes year lines as text on ${bases.length} endpoint${bases.length > 1 ? "s" : ""}`);
   process.exit(0);
