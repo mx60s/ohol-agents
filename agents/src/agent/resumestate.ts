@@ -24,8 +24,8 @@ export interface ResumeState {
   /** the body is exactly as the world had it when play stopped (a graceful stop, or the moment the connection dropped) */
   bodyExact?: boolean;
   /** where the character stood, its food and what it held: compared with the world after the restart */
-  /** walk: a walk in flight at the save (its start and destination; x,y is the destination) */
-  body: { x: number; y: number; food: number; held: number; walk?: { from: [number, number]; to: [number, number] } | null } | null;
+  /** walk: a walk in flight at the save (its start, destination and the path's tiles; x,y is the destination) */
+  body: { x: number; y: number; food: number; held: number; walk?: { from: [number, number]; to: [number, number]; path?: [number, number][] } | null } | null;
   history: { t: number; action: string; result: string; n?: number }[];
   historyN: number;
   goal: string | null;

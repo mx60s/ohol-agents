@@ -125,6 +125,9 @@ calls included, has `nudge: true|false`: whether this decision's observation end
 hint. A nudge given up on (no decision with thinking available within half the period) writes one line
 `{t, kind: "nudge", outcome: "skipped", agentId, playerId, lifeIndex, round?, nudgeRound, dueRound, nudgeGroup}`
 (`nudgeRound`/`dueRound`: act-window counts from game time, not the process's `round`).
+`contextTrimmed: "<the provider's error>"` on a decision line (a reply or a failed call): the first request was refused
+as longer than the model's context, and this observation is the shorter one the context guard sent once more at once (the
+last 8 history lines, 5 memories, the last thought; docs/turn-clock.md "Failures").
 
 Thinking turns (`THINK_TURN=1`, `agents/src/agent/thinkturn.ts`) have `kind: "think"`, one line when the turn ends:
 `{t, kind: "think", agentId, playerId, lifeIndex, round, startRound, endRound, roundsOut, heldRounds, outcome, returnWaitMs, callMs, observation, reply?, set?, notDone?, interruptedBy?, error?, ...}`.
@@ -419,17 +422,25 @@ Turn-clock failure records (docs/turn-clock.md "Failures"):
 
 - `{t, event: "held", since, turns, missing, gameTime}`: the coordinator has withheld every act window for
   `HOLD_RECORD_MS` (10 s) because some agents in the world had no decision; `missing` maps agent ids to why (`failed`:
-  the call failed or returned nothing, `adapter`: its adapter was not ready (mixed arm), `timeout`: still running at
-  `TURN_DECIDE_TIMEOUT_S`, `away`: its character is in the world but its connection is down or, after a restart, it is
-  not back in its body yet; `*`: the model failing and nobody got a reply). `{t, event: "unheld", since, until, heldMs,
-  turns, missing, lives, into?}` when it ends (an act window ran, or a pause began: `into: "pause"`). Shorter holds are
-  ordinary slow turns and are not written. A hold that lasts `LLM_OUTAGE_PAUSE_S` sends an alert (it says whether the
-  hold is shared, with no bound, or a few agents, each bounded).
-- `{t, event: "without", agentId, lifeId, why, since, heldMs, error}`: only a few agents were missing while the others
-  were fine, and this one held the world past its bound (`TURN_STUCK_HOLD_S`; `TURN_AWAY_HOLD_S` when `why` is `away`):
-  the world goes on without it (alert sent; `error`: what failed). Each act window from then on that runs while it is in
+  the call failed in transport or returned nothing, `timeout`: still running at `TURN_DECIDE_TIMEOUT_S`, `refused`: the
+  provider refused that life's request (a 4xx), `adapter`: its adapter was not ready or failed for good (mixed arm),
+  `away`: its character is in the world but its connection is down or, after a restart, it is not back in its body yet;
+  `*`: the model failing and nobody got a reply). `{t, event: "unheld", since, until, heldMs, turns, missing, lives,
+  into?}` when it ends (an act window ran, or a pause began: `into: "pause"`). Shorter holds are ordinary slow turns and
+  are not written. A hold that lasts `LLM_OUTAGE_PAUSE_S` sends an alert. If what holds it has no bound (docs/turn-clock.md
+  "Failures": a transport failure or the game server unreachable, `cause: "outage"`; two or more lives failing for their
+  own causes with nobody else playing, `cause: "systemic"`), it is also a recorded pause: `{t, event: "paused", kind:
+  "held", cause, since, pausedAt, turns, missing, failing, fine, reason}` (`failing` / `fine`: agents in the world failing
+  and fine) and `{t, event: "resumed", kind: "held", cause, since, pausedAt, resumedAt, heldMs, turns, into?}`; meanwhile
+  `/api/state` says `status: "paused"`, `pauseKind: "held"`.
+- `{t, event: "without", agentId, lifeId, why, since, heldMs, boundMs, lifeHeldMs?, error}`: this life's own cause
+  (`refused`, `adapter`) or its absence (`away`) held the world past its bound (`boundMs`: `TURN_STUCK_HOLD_S` for a
+  life's first hold, `TURN_STUCK_REHOLD_S` for every later one, `TURN_AWAY_HOLD_S` for one away): the world goes on
+  without it (alert sent; `heldMs`: this hold; `lifeHeldMs`: everything this life's own failures have held the world;
+  `error`: what failed). Each act window from then on that runs while it is in
   the world without a decision is a `missed-turn`. `{t, event: "back", agentId, lifeId, why, since, missed, ended}` when
-  it has a decision again, is back in its body, or (`ended: true`) its life ended meanwhile.
+  it has a decision again, is back in its body, its call failed in transport (held again as an outage), or (`ended:
+  true`) its life ended meanwhile.
 - `{t, event: "connection-lost", agentId, playerId, lifeId}`: a living character's connection dropped (a dropped socket,
   a game-server restart). The world holds until it is back.
 - `{t, event: "reconnected", agentId, playerId, lifeId, sameProcess, changed, memory, stepsCut, clean, missedTurn?}`: a
@@ -449,8 +460,10 @@ Turn-clock failure records (docs/turn-clock.md "Failures"):
   within its save interval). The body is ended at once (DIE; `ended: false` = the server refused, an alert says so); the
   dead record is unchanged, nothing is merged into it, and the slot's next login waits as after that death.
 - `{t, event: "restored-orphan", agentId, playerId, openLife}`: the game server's player saves hold a body for this
-  slot's email that is not its open life (`openLife`: the open life's id, or null): the slot logs in at once to end it
-  (`rollback-body`), at the start of a resumed run or after a game-server restart.
+  slot's email that is not its open life (`openLife`: the open life's id, or null): the slot logs in once, reconnect-only,
+  to end it (`rollback-body`); without such a body the server creates nothing. Only at the start of a resumed run or
+  after a game-server restart (a login attempt found nothing listening), never after a connection lost while the
+  server ran.
 
 `{t, event: "host-suspended", from, to, suspendedMs}`: the wall clock ran ahead of the monotonic clock by 10 s or more
 between two 5-second checks, i.e. the host was suspended (a laptop asleep) from about `from` to `to`. A pause whose
@@ -530,7 +543,8 @@ recorded. Analyses that want stricter filtering can use `failingSince`,
 
 A life record carries `outage` and `validForStudy` (false = exclude from study analyses) and, since 2026-12-06,
 `interruptions = {pauses, pausedMs, disconnects, restored, missedTurns, lastMissedGameS?, lastMissedAt?, stepsCut,
-reasons}`: what failures did to it (`lastMissedGameS`: the server's game time of its last missed turn; records before
+heldWorldMs?, reasons}`: what failures did to it (`heldWorldMs`: wall ms its own failures, a refused request or its
+adapter, held the world, over its life; not a reason to flag it) (`lastMissedGameS`: the server's game time of its last missed turn; records before
 2026-12-06 have `lastMissedAct`, an act count that restarted at 0 with each agents-service process). With the turn clock a life is flagged `outage: true` / `validForStudy: false` only
 when something actually changed for it; `reasons` says what:
 

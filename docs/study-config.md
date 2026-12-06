@@ -133,11 +133,10 @@ as the study's choice, that was the earlier design.
   study-diff: deadline <= `TURN_DECIDE_TIMEOUT_S`, attempt x (1 + timeout retries) <= deadline. A timed-out
   request is never re-sent (its GPU work would be lost); 5xx and network errors are still retried within the
   deadline. In llm.jsonl a retried call has `retries: [{outcome: "timeout"|"error", status, ms, error}]`; a call
-  that hit its deadline is `{error, deadline: true}`. When the deadline passes the call has failed: the turn is held and the agent asked again
-  (docs/turn-clock.md "Failures": a few agents failing hold the world at most `TURN_STUCK_HOLD_S`, then it goes on
-  without them); counted in `/api/state` `stats.llmDeadlineAborts` and `stats.llmAttemptTimeouts`. The failure also
-  starts the provider's usual 2 s backoff, unless only a few agents are failing while the others are fine (their calls
-  are then kept off the shared health). 30 s since ordinary turns answer without thinking (measured replies 1.4-5 s, rounds 3.6-4.6 s at 36
+  that hit its deadline is `{error, deadline: true}`. When the deadline passes the call has failed in transport: the
+  turn is held with no bound and the agent asked again (docs/turn-clock.md "Failures": a transport failure is an outage
+  however few agents it hits); counted in `/api/state` `stats.llmDeadlineAborts` and `stats.llmAttemptTimeouts`. The
+  failure also starts the provider's usual 2 s backoff. 30 s since ordinary turns answer without thinking (measured replies 1.4-5 s, rounds 3.6-4.6 s at 36
   agents), so one stalled request no longer holds every agent for two minutes; the outage pause (`LLM_OUTAGE_PAUSE_S`
   60) then sees two failed calls before it pauses, and the cut and reply probes use the same 30 s. Thinking turns keep
   `THINK_DEADLINE_S` (120) and life summaries (year lines, which think) keep 120 s of their own (`SUMMARY_DEADLINE_MS`
@@ -424,8 +423,8 @@ Before every start (run-world.sh passes the world's env files to launch-checks.s
   `ADAPTER_WAIT_S` (15) for the adapter before it is held; with the turn clock the world waits too, so while
   any life is pending every turn of the mixed world is up to 15 s longer (a newborn's registration: up to
   `TRAIT_MOTHER_WAIT_S`, 30 s, plus the mixer; a lost registration: until it is redone). The control arm never waits.
-  The hold is bounded like any one agent's failure (`TURN_STUCK_HOLD_S`, 120 s per life, then the world goes on without
-  it), and the wall time each world spends held is counted (`/api/state` `run.turn.heldMs` / `heldMsBy.adapter`,
+  The hold is bounded like any life's own failure (`TURN_STUCK_HOLD_S`, 120 s the first time in a life,
+  `TURN_STUCK_REHOLD_S`, 10 s, every later time; then the world goes on without it), and the wall time each world spends held is counted (`/api/state` `run.turn.heldMs` / `heldMsBy.adapter`,
   positions.jsonl `heldMs`). Held time moves no game time, so **compare the arms at equal game time**, never at equal
   wall time.
 - **A permanent adapter failure** (400/422 from the mixer, the mixer answering the base model, or a pole set that
@@ -434,11 +433,22 @@ Before every start (run-world.sh passes the world's env files to launch-checks.s
   will starve. It is alerted at once (`ALERT: adapter for ... FAILED permanently` as a system event and on stderr), again
   when the world goes on without it (naming the agent, the life and the error), and listed in `/api/state`
   `study.failed`.
-- **The bound on a held world** (both arms, shared.env): `TURN_STUCK_AGENTS=2`, `TURN_STUCK_SHARE=0.1`,
-  `TURN_STUCK_HOLD_S=120`, `TURN_AWAY_HOLD_S=300`, `TURN_STUCK_RETRY_S=30`. A shared failure (more agents missing than
-  that, or nobody else fine) holds with no bound and pauses the run after `LLM_OUTAGE_PAUSE_S`; a few failing agents
-  each hold the world at most `TURN_STUCK_HOLD_S` (`TURN_AWAY_HOLD_S` for one whose character is out of reach), then the
-  world goes on without them, each window a missed turn for their lives (docs/turn-clock.md "Failures").
+- **The bound on a held world** (both arms, shared.env): `TURN_STUCK_HOLD_S=120`, `TURN_STUCK_REHOLD_S=10`,
+  `TURN_AWAY_HOLD_S=300`, `TURN_STUCK_RETRY_S=30`. The cause decides, not how many agents are missing
+  (docs/turn-clock.md "Failures"):
+  - a transport failure (network, timeout, 5xx, 429, the backoff) holds with no bound, lets nobody go and counts on the
+    provider's health; held `LLM_OUTAGE_PAUSE_S` (60 s), the run reports paused (`pauseKind` `held`) with an alert that
+    says how many agents are failing and how many are fine, and the provider's outage pause starts as before;
+  - a life's own failure (a 4xx refusal of its request, its adapter) holds the world at most `TURN_STUCK_HOLD_S` the
+    first time in that life and `TURN_STUCK_REHOLD_S` every later time (a decision does not give the long hold back),
+    then the world goes on without that life, each window a missed turn for it, however many lives this is (a lone
+    survivor too); one whose character is out of reach while the game server answers: `TURN_AWAY_HOLD_S` per absence;
+  - when two or more lives fail for their own causes and nobody else is playing, nobody is let go: the world holds and
+    the run reports paused after `LLM_OUTAGE_PAUSE_S` (a bad deploy). With `LLM_OUTAGE_PAUSE_S` (60) below
+    `TURN_STUCK_HOLD_S` (120) the alerts about a long hold come before any life is let go.
+  - A decision whose prompt is refused as longer than the model's context (16384 tokens on the study pods) is sent once
+    more on a shorter observation before any of this (`contextTrimmed` in llm.jsonl). The longest prompt in the pilot was
+    about 6,600 tokens against the 12,384 a 4,000-token decision leaves.
 - **The pole set is frozen for a run.** With the pinned identity (the study), every registration and 409 rebuild
   checks the pod's reported hashes and scaling spec against the pin (above); a pinned value that differs fails the
   registration instead of building from other pole files. Without a pin, the mixer's pole-file signature (file size

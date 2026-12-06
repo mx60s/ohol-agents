@@ -9,7 +9,7 @@ import type { GameData } from "../game/gameData.ts";
 import { PEOPLE_RADIUS, type Config } from "../config.ts";
 import type { EventLog } from "../events.ts";
 import type { AgentView } from "../api-types.ts";
-import { describeLlmError, Llm, LlmDeadlineError, llmLogFields, type ChatMessage, type ChatOptions, type LlmResult } from "./llm.ts";
+import { contextLengthError, describeLlmError, lifeCauseError, Llm, LlmDeadlineError, llmLogFields, type ChatMessage, type ChatOptions, type LlmResult } from "./llm.ts";
 import { ThinkCooldown, thinkCooldownPath, readThinkReply, thoughtExcerpt, THINK_PARTIAL_MIN_TOKENS, THINK_POINTER_CHARS, type ThinkGate, type ThinkOutcome } from "./thinkturn.ts";
 import { isLostModelError, type LifeRoute, type LifeRouteHandle } from "./router.ts";
 import { YearMemory, summaryMaxTokens, yearLinesPath, YEAR_LINE_REPLY_TOKENS, type YearLine } from "./memory.ts";
@@ -84,7 +84,8 @@ export function personAt(w: World, x: number, y: number, seen?: Map<number, [num
 /** Optional hooks from Population (see logins.ts). */
 export interface AgentHooks {
   /** awaited before every login: starting setup, respawn delay, run paused */
-  beforeLogin?(agent: Agent): Promise<void>;
+  /** resolves when the slot may log in; "end-body" = log in reconnect-only (RLOGIN) to end a rolled-back body, then go on as before */
+  beforeLogin?(agent: Agent): Promise<"end-body" | void>;
   /** label of the flower a player wears ("blue daisy"), shown in observations */
   flowerOf?: (playerId: number) => string | null;
   /**
@@ -159,13 +160,37 @@ export interface ResumeInfo {
   stepsCut: number;
   /** the state was saved by a graceful stop (the world was frozen at once) */
   clean: boolean;
+  /** while out of reach a login attempt got no answer at all (connection refused): the game server was down, i.e. restarted */
+  serverDown?: boolean;
 }
 
 /**
  * An agent's body as last seen, for comparing after a reconnect. `walk`: a walk was in flight (its start and destination;
  * x,y is then the destination, as the client tracks its own walk).
  */
-type BodyMark = { x: number; y: number; food: number; held: number; walk?: { from: [number, number]; to: [number, number] } | null };
+type BodyMark = { x: number; y: number; food: number; held: number; walk?: { from: [number, number]; to: [number, number]; path?: [number, number][] } | null };
+
+/** the tiles a walk passes, in order: its start, then each point of its path (or, without one, its destination) */
+function walkPoints(w: NonNullable<BodyMark["walk"]>): [number, number][] {
+  return [w.from, ...(w.path?.length ? w.path : [w.to])];
+}
+
+/** (x, y) lies on the walk: within one tile (either axis) of a tile on the line through its points */
+export function onWalkPath(w: NonNullable<BodyMark["walk"]>, x: number, y: number): boolean {
+  const pts = walkPoints(w);
+  if (pts.length === 1) return Math.max(Math.abs(x - pts[0][0]), Math.abs(y - pts[0][1])) <= 1;
+  for (let i = 1; i < pts.length; i++) {
+    const [ax, ay] = pts[i - 1];
+    const [bx, by] = pts[i];
+    const n = Math.max(1, Math.abs(bx - ax), Math.abs(by - ay));
+    for (let k = 0; k <= n; k++) {
+      const px = Math.round(ax + ((bx - ax) * k) / n);
+      const py = Math.round(ay + ((by - ay) * k) / n);
+      if (Math.max(Math.abs(x - px), Math.abs(y - py)) <= 1) return true;
+    }
+  }
+  return false;
+}
 
 /**
  * What differs between two body marks. A walk in flight when the first mark was taken: a position anywhere along it
@@ -175,10 +200,8 @@ type BodyMark = { x: number; y: number; food: number; held: number; walk?: { fro
 export function bodyChanges(a: BodyMark | null, b: BodyMark | null): string[] {
   if (!a || !b) return [];
   const out: string[] = [];
-  const onWalk = (w: NonNullable<BodyMark["walk"]>) =>
-    b.x >= Math.min(w.from[0], w.to[0]) - 1 && b.x <= Math.max(w.from[0], w.to[0]) + 1 &&
-    b.y >= Math.min(w.from[1], w.to[1]) - 1 && b.y <= Math.max(w.from[1], w.to[1]) + 1;
-  if ((a.x !== b.x || a.y !== b.y) && !(a.walk && onWalk(a.walk))) out.push("position");
+  // a body saved mid-walk may come back anywhere along that walk's path (one tile of slack), not anywhere in its box
+  if ((a.x !== b.x || a.y !== b.y) && !(a.walk && onWalkPath(a.walk, b.x, b.y))) out.push("position");
   if (a.food !== b.food) out.push("food");
   if (a.held !== b.held) out.push("held");
   return out;
@@ -354,6 +377,9 @@ export function decisionCall(
 const BABY_AGE = 3;
 /** action results kept (the observation shows the last 15) */
 const HISTORY_MAX = 40;
+/** the context guard's shorter observation: history lines and memories shown */
+const OBS_SHORT_HISTORY = 8;
+const OBS_SHORT_MEMORY = 5;
 /** turn clock: wall ms between our SAY messages (the server's flood gap is 1 wall s) */
 const SAY_GAP_MS = 1100;
 
@@ -390,14 +416,12 @@ export class Agent implements TurnAgent<TurnPlan> {
   private wake: (() => void) | null = null;
   private lastReflexAt = 0;
   /** turn clock: why the last decideTurn() returned null, and the problem's text (TurnAgent.whyNone / lastProblem) */
-  private noneWhy: "failed" | "adapter" = "failed";
+  private noneWhy: "failed" | "adapter" | "refused" = "failed";
   private problem: string | null = null;
   /** act windows the world went on without us since our last decision (TurnAgent.missedTurn): told at the next one */
   private missedSince = 0;
   /** a baby was born to us since our last decision (TurnStatus.stale: a decision kept through a hold is asked again) */
   private bornSinceDecision = false;
-  /** one of a few agents failing while the others are fine (TurnClockOptions.onSolo): our calls stay off the shared health */
-  soloCalls = false;
   /** ending a rolled-back body of a dead life (endRolledBack): its death is not a life's death */
   private endingBody = false;
   /** a step of the running action list started and its result is not recorded yet (listCut: "cut short") */
@@ -410,6 +434,10 @@ export class Agent implements TurnAgent<TurnPlan> {
   private awayFrom: number | null = null;
   /** failed logins in a row while out of reach (reconnect backoff) */
   private reconnectTries = 0;
+  /** out of reach, and the last login attempt got no answer from the game server (refused, timed out): it is down */
+  private awayUnreachable = false;
+  /** out of reach, and some login attempt since was refused at the TCP level (nothing listening): the server restarted */
+  private serverDownSeen = false;
   /** the body when the connection dropped (compared after the reconnect) */
   private lossMark: BodyMark | null = null;
   /** steps of the running action list not yet run (saved with the resume state) */
@@ -474,12 +502,9 @@ export class Agent implements TurnAgent<TurnPlan> {
    * the hard deadline (ms epoch) of the decision it belongs to, retries included (LLM_CALL_DEADLINE_S).
    */
   private lifeLlm(route: LifeRoute | null, deadline?: number): Pick<Llm, "chat"> {
-    // turn clock: caller = whose failure it is (LlmHealth.forgive); solo = one of a few failing agents, kept off the shared
-    // provider health (TurnClockOptions.onSolo)
-    const turns = !!this.hooks.turns;
-    if (!route && deadline == null && !turns) return this.llm;
+    if (!route && deadline == null) return this.llm;
     return {
-      chat: (m: ChatMessage[], o: ChatOptions = {}) => this.llm.chat(m, { ...(turns ? { caller: this.id, ...(this.soloCalls ? { solo: true } : {}) } : {}), ...o, ...(route ? { route } : {}), ...(deadline != null ? { deadline } : {}) })
+      chat: (m: ChatMessage[], o: ChatOptions = {}) => this.llm.chat(m, { ...o, ...(route ? { route } : {}), ...(deadline != null ? { deadline } : {}) })
         .catch((e) => {
           this.noteLostRoute(e, route);
           throw e;
@@ -597,7 +622,9 @@ export class Agent implements TurnAgent<TurnPlan> {
     const me = world?.self;
     if (!world || !me) return null;
     const [x, y] = world.posOf(me);
-    const walk = me.moving && me.move ? { from: [me.move.from[0], me.move.from[1]] as [number, number], to: [x, y] as [number, number] } : null;
+    const walk = me.moving && me.move
+      ? { from: [me.move.from[0], me.move.from[1]] as [number, number], to: [x, y] as [number, number], path: me.move.path.map((p) => [p[0], p[1]] as [number, number]) }
+      : null;
     return { x, y, food: world.food, held: me.held?.id ?? 0, ...(walk ? { walk } : {}) };
   }
 
@@ -650,13 +677,21 @@ export class Agent implements TurnAgent<TurnPlan> {
   /** Runs lives forever. */
   async run() {
     while (!this.stopped) {
+      let endBody = false;
       if (this.hooks.beforeLogin) {
-        await this.hooks.beforeLogin(this);
+        endBody = (await this.hooks.beforeLogin(this)) === "end-body";
         if (this.stopped) break;
       }
       try {
-        await this.live();
+        await this.live(endBody);
       } catch (e) {
+        // out of reach and the game server did not answer at all (connection refused, closed or timed out before any
+        // login reply): the server is down, an outage for the turn clock (no bound); a login it answered is not
+        if (this.awayFrom != null) {
+          this.awayUnreachable = !/^(login (REJECTED|NO_LIFE_TOKENS|SERVER_FULL|SHUTDOWN)|no self PU after login)$/.test((e as Error)?.message ?? "");
+          // nothing listening at all: the game server process was down (a restart), not one connection lost
+          if ((e as { code?: string })?.code === "ECONNREFUSED") this.serverDownSeen = true;
+        }
         this.log.emitEvent("system", { agentId: this.id, text: `life crashed: ${(e as Error).message}` });
         console.error(this.id, e);
       }
@@ -717,7 +752,11 @@ export class Agent implements TurnAgent<TurnPlan> {
     }
   }
 
-  private async live() {
+  /**
+   * One login and the life it gives. endBody: reconnect-only (RLOGIN): the server hands back a body it holds for our
+   * email or answers REJECTED (nothing is created); whatever body comes back that is no open life of ours is ended.
+   */
+  private async live(endBody = false) {
     this.status = "connecting";
     this.lifeSeq++;
     const gd = this.gd;
@@ -750,7 +789,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.obsUrgent = false;
     this.babyCryRound = null;
     this.woundsSeen = new Map();
-    const conn = new Connection({ host: this.cfg.oholHost, port: this.cfg.oholPort, email: this.email });
+    const conn = new Connection({ host: this.cfg.oholHost, port: this.cfg.oholPort, email: this.email, ...(endBody ? { reconnect: true } : {}) });
     conn.on("message", (raw) => {
       try {
         world.handle(parseMessage(raw));
@@ -790,13 +829,18 @@ export class Agent implements TurnAgent<TurnPlan> {
     const sameAsBefore = this.lastPlayerId === me.id && !this.lastDied;
     const awayFrom = this.awayFrom;
     const lossMark = this.lossMark;
+    const serverDown = this.serverDownSeen;
+    this.serverDownSeen = false;
     this.awayFrom = null;
+    this.awayUnreachable = false;
     this.lossMark = null;
     this.reconnectTries = 0;
     // out of reach, and the server gave us another body: the character we lost touch with was not given back
     if (awayFrom != null && awayFrom !== me.id) this.hooks.notRestored?.(this, awayFrom);
     const hinted = this.hooks.reconnect?.(this, me.id, age);
     if (hinted && "ended" in hinted) return this.endRolledBack(world, conn, me.id, hinted.ended);
+    // a login only meant to end a body: a body that is no open life of ours is ended too, never played as a new life
+    if (endBody && !hinted && !sameAsBefore) return this.endRolledBack(world, conn, me.id, "(unknown)");
     const resumed = hinted === undefined ? (sameAsBefore ? { lifeIndex: this.lifeIndex } : null) : hinted;
     this.lastPlayerId = me.id;
     this.lastDied = false;
@@ -838,7 +882,7 @@ export class Agent implements TurnAgent<TurnPlan> {
         x: me.x, y: me.y, age: Math.round(age * 100) / 100, female: me.female, displayId: me.displayId,
       });
       this.log.write("lives.jsonl", { t: Date.now(), agentId: this.id, lifeIndex: this.lifeIndex, playerId: me.id, reconnect: true, x: me.x, y: me.y });
-      this.hooks.resumed?.(this, { playerId: me.id, sameProcess: sameAsBefore, changed: bodyChanges(mark, this.bodyMark(world)), memory, stepsCut, clean });
+      this.hooks.resumed?.(this, { playerId: me.id, sameProcess: sameAsBefore, changed: bodyChanges(mark, this.bodyMark(world)), memory, stepsCut, clean, ...(serverDown ? { serverDown: true } : {}) });
       this.route = this.hooks.openLife?.(this, me.id) ?? null;
       await this.playLife(world, conn);
       return;
@@ -1119,6 +1163,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     return {
       ready, life: this.lifeSeq, baby: ready && w!.currentAge(me!) < BABY_AGE, news: this.pending.length > 0, away,
       char: away ? this.awayFrom ?? w?.selfId ?? null : ready ? me!.id : null, stale: this.bornSinceDecision,
+      ...(away && this.awayUnreachable ? { unreachable: true } : {}),
     };
   }
 
@@ -1139,15 +1184,18 @@ export class Agent implements TurnAgent<TurnPlan> {
     }
     this.body.syncForce();
     if (this.reflexDue()) return { kind: "reflex" };
+    // no call possible now: the run's spend cap or the daily cap (the run pauses for it), or the shared backoff after
+    // provider failures (an outage: the world holds)
     if (this.llm.overBudget) {
-      this.problem = "the spend cap stopped model calls";
+      const stopped = this.llm.overRunBudget ? "the run's spend cap (MAX_COST_USD) stopped model calls" : this.llm.pausedReason ? `model calls are paused: ${this.llm.pausedReason}` : null;
+      this.problem = stopped ?? `the model is backing off after provider errors (last: ${this.llm.health?.status().lastError ?? "unknown"})`;
       return null;
     }
     return this.think();
   }
 
-  /** TurnAgent.whyNone: why the last decideTurn() returned null */
-  whyNone(): "failed" | "adapter" {
+  /** TurnAgent.whyNone: why the last decideTurn() returned null ("refused" / "adapter": this life's own cause; "failed": transport) */
+  whyNone(): "failed" | "adapter" | "refused" {
     return this.noneWhy;
   }
 
@@ -1238,7 +1286,7 @@ export class Agent implements TurnAgent<TurnPlan> {
       else this.mem.tick(world.now(), world.currentAge(me));
     }
     const obsWorldT = world.now();
-    const obs = this.observation(world, alerts, true);
+    let obs = this.observation(world, alerts, true);
     const obsBuiltAt = Date.now(); // turn timing for calibration: observation built -> action dispatched
     // what the model is about to see; checked again when its action runs (staleness)
     this.seen = seenSnapshot(world, world.now());
@@ -1251,21 +1299,37 @@ export class Agent implements TurnAgent<TurnPlan> {
       { role: "user", content: obs + (hint ? `\n\n${hint}` : "") + "\n\nWhat do you do next? Reply with JSON only." },
     ];
     let llmRes: LlmResult | undefined;
+    /** the context guard: the provider refused the observation as too long; this is its error, and a shorter one was sent */
+    let trimmedFor: string | null = null;
     try {
-      llmRes = await this.decide(messages, route, deadline);
+      try {
+        llmRes = await this.decide(messages, route, deadline);
+      } catch (e0) {
+        if (!contextLengthError(e0)) throw e0;
+        // the prompt plus the reply's budget is over the model's context: the same decision once more, at once and within
+        // the same deadline, on a shorter observation (fewer history lines and memories); recorded, never a held turn
+        trimmedFor = describeLlmError(e0);
+        obs = this.observation(world, alerts, true, true);
+        messages[1] = { role: "user", content: obs + (hint ? `\n\n${hint}` : "") + "\n\nWhat do you do next? Reply with JSON only." };
+        llmRes = await this.decide(messages, route, deadline);
+      }
     } catch (e) {
       // a passed deadline (the reply never came) is a failed call like any other: nothing reaches the agent; with the
-      // turn clock the turn is held and it is asked again (bounded: TurnClockOptions.stuckHoldMs)
-      this.log.write("llm.jsonl", { t: Date.now(), agentId: this.id, playerId: world.selfId, lifeIndex: this.lifeIndex, ...this.roundField(), ...this.thinkingField(), ...this.nudgeField(), error: String(e), ...(e instanceof LlmDeadlineError ? { deadline: true } : {}), ...this.callTags(route) });
+      // turn clock the turn is held and it is asked again (docs/turn-clock.md "Failures": the cause decides the bound)
+      this.log.write("llm.jsonl", { t: Date.now(), agentId: this.id, playerId: world.selfId, lifeIndex: this.lifeIndex, ...this.roundField(), ...this.thinkingField(), ...this.nudgeField(), error: String(e), ...(e instanceof LlmDeadlineError ? { deadline: true } : {}), ...(trimmedFor ? { contextTrimmed: trimmedFor } : {}), ...this.callTags(route) });
       // the model never answered this observation: what happened since the last decision is shown again next time
       this.pending = [...consumed, ...this.pending].slice(-12);
       this.problem = describeLlmError(e);
+      // the provider refused this request for what it is (a 4xx: an over-long prompt, invalid weights): this life's own
+      // cause, bounded by the turn clock; anything else is transport (an outage, no bound)
+      this.noneWhy = lifeCauseError(e) ? "refused" : "failed";
       return null;
     }
     this.log.write("llm.jsonl", {
       t: Date.now(), agentId: this.id, playerId: world.selfId, lifeIndex: this.lifeIndex, ...this.roundField(),
       ...this.thinkingField(), ...this.nudgeField(),
       observation: obs, reply: llmRes.text, ...llmLogFields(llmRes, this.log.dir ?? null), finishReason: llmRes.finishReason,
+      ...(trimmedFor ? { contextTrimmed: trimmedFor } : {}),
     });
     const parsed = parseReply(llmRes.text);
     // the ordinary replies' alarm: unreadable or cut off counts as failed (a parser or grammar fault can't run unnoticed)
@@ -1305,22 +1369,24 @@ export class Agent implements TurnAgent<TurnPlan> {
    * The observation as the model sees it (no side effects: nothing consumed, no memory tick): the world, then (thinking
    * turns on, `cooldownNote`) when it can next think at length, then the given alerts under JUST HAPPENED.
    */
-  private observation(world: World, alerts: string[], cooldownNote: boolean): string {
+  private observation(world: World, alerts: string[], cooldownNote: boolean, short = false): string {
     const body = this.body!;
     const me = world.self!;
     let obs = buildObservation(world, this.gd, {
       recipeHints: this.cfg.recipeHints,
-      history: this.history,
-      search: searchSection(this.lastSearch),
-      pastLifeNotes: this.pastLifeNotes,
-      memory: this.memory,
-      kept: this.kept.entries,
-      years: this.yearLines,
-      yearLinesShown: this.yearsOn ? Math.max(1, Math.floor(this.cfg.memoryYearLines ?? 2)) : 0,
+      // short: the context guard's retry after the provider refused the prompt as too long: the latest few history lines,
+      // memories and thoughts only (OBS_SHORT_*); the world itself is shown in full
+      history: short ? this.history.slice(-OBS_SHORT_HISTORY) : this.history,
+      search: short ? null : searchSection(this.lastSearch),
+      pastLifeNotes: short ? [] : this.pastLifeNotes,
+      memory: short ? this.memory.slice(-OBS_SHORT_MEMORY) : this.memory,
+      kept: short ? this.kept.entries.slice(-OBS_SHORT_MEMORY) : this.kept.entries,
+      years: short ? this.yearLines.slice(-1) : this.yearLines,
+      yearLinesShown: this.yearsOn ? (short ? 1 : Math.max(1, Math.floor(this.cfg.memoryYearLines ?? 2))) : 0,
       goal: this.goal,
       goalSetAt: this.goalSetAt,
       lastThought: this.lastThought,
-      recentThoughts: this.recentThoughts,
+      recentThoughts: short ? this.recentThoughts.slice(-1) : this.recentThoughts,
       foodSources: body.foodSources(),
       clock: this.clock,
       now: world.now(),
@@ -1332,7 +1398,7 @@ export class Agent implements TurnAgent<TurnPlan> {
       testTask: this.hooks.testTask?.(me.id) ?? null,
       ...(this.hooks.thinkingNow ? { thinking: this.hooks.thinkingNow } : {}),
       ...(this.cfg.obsLayout === "v2" ? { layout: "v2" as const, lifeTurn0: this.lifeTurn0Of(world) } : {}),
-      ...((this.cfg.obsActions ?? 30) !== 30 ? { actionsShown: this.cfg.obsActions } : {}),
+      ...(short ? { actionsShown: OBS_SHORT_HISTORY } : (this.cfg.obsActions ?? 30) !== 30 ? { actionsShown: this.cfg.obsActions } : {}),
       ...(this.cfg.obsYouCould === false ? { youCould: false } : {}),
       ...(this.cfg.resultHints ? { resultHints: true } : {}),
     });

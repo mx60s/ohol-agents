@@ -150,7 +150,7 @@ export class FakeOholServer implements ClockPort {
     return false;
   }
 
-  /** turn this email's logins away (the socket closes at once) for `ms` wall ms */
+  /** turn this email's logins away (REJECTED, then the socket closes) for `ms` wall ms */
   refuseLogins(email: string, ms: number) {
     this.refused.set(email, Date.now() + ms);
   }
@@ -280,8 +280,14 @@ export class FakeOholServer implements ClockPort {
         if (!me) {
           const [cmd, , email] = msg.split(/\s+/);
           if (cmd !== "LOGIN" && cmd !== "RLOGIN") continue;
+          // a login turned away: the server answers REJECTED and closes (as the stock server does)
           if ((this.refused.get(email) ?? 0) > Date.now()) {
-            sock.destroy();
+            sock.end("REJECTED\n#");
+            return;
+          }
+          // RLOGIN: reconnect only; no living body for the email = REJECTED, nothing created (as the stock server does)
+          if (cmd === "RLOGIN" && ![...this.players.values()].some((x) => x.alive && x.email === email)) {
+            sock.end("REJECTED\n#");
             return;
           }
           me = this.login(email, sock);

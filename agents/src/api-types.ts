@@ -57,8 +57,12 @@ export interface RunInfo {
    *   /api/pause). Same as an outage pause (world frozen or agents disconnected, logins
    *   held) until the file is removed (POST /api/resume); lives stay
    *   valid; the pause is in research/interventions.jsonl. resumesAt is null.
+   * - "held": turn clock only: the world has been held for LLM_OUTAGE_PAUSE_S by a cause with no bound (a transport
+   *   failure, the game server unreachable, or every life left failing for its own cause: docs/turn-clock.md
+   *   "Failures"). The world is frozen; the agents without a decision are asked again and the world resumes by itself
+   *   once every agent has one. resumesAt is null.
    */
-  pauseKind?: "daily-cap" | "llm-outage" | "owner" | null;
+  pauseKind?: "daily-cap" | "llm-outage" | "owner" | "held" | null;
   haltReason: string | null;
   /** maxCostUsd 0 = no per-run cap. In continuous mode the generation/lives/runtime limits are ignored. */
   limits: { maxGeneration: number; maxLives: number; maxRuntimeMin: number; maxCostUsd: number };
@@ -575,6 +579,8 @@ export interface LifeInterruptions {
   lastMissedAt?: number;
   /** action-list steps dropped by a failure (told to the agent) */
   stepsCut: number;
+  /** wall ms its own failures (a refused request, its adapter: life causes) held the world, over its life (the hold budget) */
+  heldWorldMs?: number;
   /** why it is flagged outage / validForStudy false under the rule ([] = not flagged by it) */
   reasons: string[];
 }

@@ -86,6 +86,10 @@ export interface CaseResult {
 }
 
 interface World {
+  /** agents in this world */
+  n: number;
+  /** closed when the case ends (extra fake providers) */
+  closers?: (() => void)[];
   dir: string;
   cfg: Config;
   srv: FakeOholServer;
@@ -102,11 +106,14 @@ const DEBUG = !!process.env.FAULT_DEBUG;
 const N_AGENTS = 3;
 /** game s per wall s of the fake server's clock (--speed; 1 = real speed) */
 let SPEED = 24;
-/** the bound for one agent failing while the others are fine / for one away, in this small world (wall ms) */
+/** a life's first hold for its own cause, every later one in the same life, and one absence, in this small world (wall ms) */
 const STUCK_HOLD_MS = 4000;
+const REHOLD_MS = 1000;
 const AWAY_HOLD_MS = 6000;
+/** LLM_OUTAGE_PAUSE_S here: a hold with no bound becomes a recorded pause after this long */
+const OUTAGE_PAUSE_MS = 1500;
 
-async function makeWorld(): Promise<World> {
+async function makeWorld(n = N_AGENTS): Promise<World> {
   const dir = mkdtempSync(path.join(tmpdir(), "fault-inject-"));
   const srv = new FakeOholServer({ speed: SPEED, foodS: 40, food: 20, maxWaitMs: 600_000 });
   const port = await srv.start();
@@ -115,16 +122,16 @@ async function makeWorld(): Promise<World> {
   const cfg: Config = {
     ...config, logDir: dir, runId: RUN, oholHost: "127.0.0.1", oholPort: port, llmBaseUrl: base, llmApiKey: "x", llmModel: "fake",
     overheadBaseUrl: base, overheadApiKey: "x", llmStream: false, llmReasoningCap: false, llmPromptCache: false, llmMaxTokens: 400,
-    agentCount: N_AGENTS, initialEves: N_AGENTS, joinStaggerMs: 50, joinJitter: 0, respawnDelayMinMs: 60_000, respawnDelayMaxMs: 60_000,
+    agentCount: n, initialEves: n, joinStaggerMs: 50, joinJitter: 0, respawnDelayMinMs: 60_000, respawnDelayMaxMs: 60_000,
     turnClock: true, turnGameS: 2.4, timeScale: 1, turnDecideTimeoutMs: 400, clockDir: dir,
-    turnStuckAgents: 2, turnStuckShare: 0.1, turnStuckHoldMs: STUCK_HOLD_MS, turnAwayHoldMs: AWAY_HOLD_MS, turnStuckRetryMs: 1000, babyIdleTurns: 10, llmCallDeadlineMs: 3000, llmAttemptTimeoutMs: 3000,
-    llmTimeoutRetries: 0, llmOutagePauseMs: 1500, continuous: true, narratorIntervalMs: 0, memorySummary: false, memoryYears: false,
+    turnStuckHoldMs: STUCK_HOLD_MS, turnStuckReholdMs: REHOLD_MS, turnAwayHoldMs: AWAY_HOLD_MS, turnStuckRetryMs: 1000, babyIdleTurns: 10, llmCallDeadlineMs: 3000, llmAttemptTimeoutMs: 3000,
+    llmTimeoutRetries: 0, llmOutagePauseMs: OUTAGE_PAUSE_MS, continuous: true, narratorIntervalMs: 0, memorySummary: false, memoryYears: false,
     thinkTurn: false, thinkNudge: false, studyArm: null, founderGraceYears: 0, maxCostUsd: 0, dailyCostUsd: 0, actionListMax: 2,
     lifeStages: false, craftMacro: false, maxRuntimeMin: 1e9, maxLives: 1e9, maxGeneration: 1e9,
   } as Config;
   const gd = new GameData();
   const health = new LlmHealth();
-  const w = { dir, cfg, srv, prov, gd, health } as World;
+  const w = { n, dir, cfg, srv, prov, gd, health } as World;
   startPop(w, false);
   return w;
 }
@@ -163,7 +170,7 @@ async function until(pred: () => boolean, ms: number, what: string) {
 }
 
 const agents = (w: World) => w.pop.agents as Agent[];
-const readyAll = (w: World) => agents(w).length === N_AGENTS && agents(w).every((a) => a.turnStatus().ready);
+const readyAll = (w: World) => agents(w).length === w.n && agents(w).every((a) => a.turnStatus().ready);
 
 /** who is alive as which player, memory markers, and counts */
 function snap(w: World) {
@@ -201,6 +208,8 @@ function flagged(w: World): Record<string, string[]> {
 }
 
 interface Fault {
+  /** agents in the world (default N_AGENTS) */
+  agents?: number;
   /** cause the failure; returns how to end it */
   inject(w: World): Promise<() => Promise<void>> | (() => Promise<void>);
   /** how long the failure lasts (ms) */
@@ -221,10 +230,15 @@ interface Fault {
   /** turns go on (slowly) through it: each with every agent's decision; checked by no missed turns instead of a frozen clock */
   slowTurns?: boolean;
   /**
-   * the world goes on without one agent after the bound (it held the world at most this long, wall ms): checked by the
-   * clock standing still until then and moving after, missed turns recorded for that agent only
+   * the world goes on without these agents after the bound (they held the world at most this long, wall ms): checked by
+   * the clock standing still until then and moving after, a "without" record for each, missed turns for them only, no pause
    */
-  boundedFor?: { agent: string; ms: number; why: string };
+  boundedFor?: { agents: string[]; ms: number; why: string };
+  /**
+   * a hold with no bound: the clock stands still for the whole fault however long, nobody is gone on without, no missed
+   * turn, and a recorded pause of one of these kinds ("held:outage", "held:systemic", "provider") began
+   */
+  unbounded?: { pause: string[] };
   /** these agents' lives may change (a rollback case): skip the intact-life checks for them */
   changes?: string[];
   /** missed turns are expected for these agents */
@@ -247,6 +261,43 @@ function failCalls(a: Agent, on: () => boolean, err: () => Error = () => new Err
   });
 }
 
+/**
+ * These agents' calls go to a provider that answers `status` (sharing the world's provider health, as the real client
+ * does): 400 / 422 = a refusal of that life's request, 503 = a transport failure. Returns how to end it; `onSet` gets a
+ * switch to turn it on and off again later.
+ */
+async function refuseFor(w: World, ids: string[], status: number, onSet?: (set: (on: boolean) => void) => void): Promise<() => Promise<void>> {
+  const bad = fakeProvider();
+  bad.st.status = status;
+  const url = await bad.ready;
+  const saved = new Map<string, unknown>();
+  const set = (on: boolean) => {
+    for (const id of ids) {
+      const a = agents(w).find((x) => x.id === id)! as unknown as { llm: unknown };
+      if (on) {
+        if (!saved.has(id)) saved.set(id, a.llm);
+        a.llm = new Llm({ ...w.cfg, llmBaseUrl: url }, undefined, w.health);
+      } else if (saved.has(id)) {
+        a.llm = saved.get(id);
+        saved.delete(id);
+      }
+    }
+  };
+  set(true);
+  onSet?.(set);
+  (w.closers ??= []).push(() => bad.close());
+  return async () => set(false);
+}
+
+/** the shared provider health was never touched (no backoff, no outage clock, no outage pause) */
+function healthUntouched(w: World): string[] {
+  const out: string[] = [];
+  const h = w.health.status();
+  if (!h.ok || h.retryAt != null) out.push(`the shared health was poisoned: ${JSON.stringify(h)}`);
+  if (w.pop.outage) out.push(`an outage pause started: ${w.pop.outage.reason}`);
+  return out;
+}
+
 /** an agent's character's player id */
 const pidOf = (w: World, id: string) => agents(w).find((a) => a.id === id)?.world?.selfId ?? null;
 /** an agent's current life id */
@@ -264,7 +315,9 @@ const CASES: Record<string, Fault> = {
     },
   },
   "model-errors-some": {
-    holdMs: 1500, allowGameS: 4.8,
+    // two of three agents' calls fail in transport (not a refusal of their request): an outage, held with no bound and
+    // nobody released, even past the per-life bound; the recorded pause begins after LLM_OUTAGE_PAUSE_S
+    holdMs: STUCK_HOLD_MS + 1500, allowGameS: 4.8, unbounded: { pause: ["held:outage"] },
     inject: (w) => {
       let on = true;
       for (const a of agents(w).slice(1)) failCalls(a, () => on);
@@ -307,7 +360,7 @@ const CASES: Record<string, Fault> = {
     // the same, but the slot stays out longer than TURN_AWAY_HOLD_S: the world waits that long, then goes on without it
     // (each window a missed turn for its life, which is flagged); when it is back, the world waits for it again
     holdMs: AWAY_HOLD_MS + 4000, allowGameS: 4.8, sameMemory: true,
-    boundedFor: { agent: "a02", ms: AWAY_HOLD_MS, why: "away" }, mayMiss: ["a02"],
+    boundedFor: { agents: ["a02"], ms: AWAY_HOLD_MS, why: "away" }, mayMiss: ["a02"],
     inject: async (w) => {
       await stopPop(w);
       w.srv.refuseLogins(`${RUN}-a02@mts.local`, AWAY_HOLD_MS + 4000);
@@ -321,25 +374,103 @@ const CASES: Record<string, Fault> = {
     // world waits TURN_STUCK_HOLD_S for it, then goes on without it; the shared health is never touched (no backoff for
     // the others or for newborns, no outage pause)
     holdMs: STUCK_HOLD_MS + 4000, allowGameS: 4.8,
-    boundedFor: { agent: "a02", ms: STUCK_HOLD_MS, why: "failed" }, mayMiss: ["a02"],
-    inject: async (w) => {
-      const bad = fakeProvider();
-      bad.st.status = 400;
-      const url = await bad.ready;
-      const a = agents(w).find((x) => x.id === "a02")! as unknown as { llm: unknown };
-      const real = a.llm;
-      a.llm = new Llm({ ...w.cfg, llmBaseUrl: url }, undefined, w.health);
-      return async () => {
-        a.llm = real;
-        bad.close();
-      };
+    boundedFor: { agents: ["a02"], ms: STUCK_HOLD_MS, why: "refused" }, mayMiss: ["a02"],
+    inject: (w) => refuseFor(w, ["a02"], 400),
+    expectFlags: (w) => ({ [lifeOf(w, "a02")!]: "missed-turns" }),
+    check: (w) => healthUntouched(w),
+  },
+  "refused-three-of-many": {
+    // three of eight agents get a 400 (over-long observations): each is its own life's cause, bounded, however many
+    // there are; the old count ("more than 2 missing is shared") froze this world for good
+    agents: 8, holdMs: STUCK_HOLD_MS + 4000, allowGameS: 4.8,
+    boundedFor: { agents: ["a02", "a05", "a07"], ms: STUCK_HOLD_MS, why: "refused" }, mayMiss: ["a02", "a05", "a07"],
+    inject: (w) => refuseFor(w, ["a02", "a05", "a07"], 400),
+    expectFlags: (w) => Object.fromEntries(["a02", "a05", "a07"].map((id) => [lifeOf(w, id)!, "missed-turns"])),
+    check: (w) => healthUntouched(w),
+  },
+  "refused-lone-agent": {
+    // the last life in the world gets a 400: bounded too (a lone survivor), the world goes on without it
+    agents: 1, holdMs: STUCK_HOLD_MS + 4000, allowGameS: 4.8,
+    boundedFor: { agents: ["a01"], ms: STUCK_HOLD_MS, why: "refused" }, mayMiss: ["a01"],
+    inject: (w) => refuseFor(w, ["a01"], 400),
+    expectFlags: (w) => ({ [lifeOf(w, "a01")!]: "missed-turns" }),
+    check: (w) => healthUntouched(w),
+  },
+  "partial-503-few-due": {
+    // one agent of eight gets 503s (an overloaded pod behind it): a transport failure, so an outage whatever the count:
+    // held with no bound past the per-life bound, nobody released or forgiven, the shared health fed, a recorded pause
+    agents: 8, holdMs: STUCK_HOLD_MS + 2000, allowGameS: 4.8, unbounded: { pause: ["held:outage", "provider"] },
+    inject: (w) => refuseFor(w, ["a04"], 503),
+    check: (w, _b, t0) => (rowsSince(w, t0, "paused").length ? [] : ["no pause recorded"]),
+  },
+  "same-life-twice": {
+    // a02 is refused (400), held TURN_STUCK_HOLD_S, then decides again; refused again in the same life, it is let go after
+    // TURN_STUCK_REHOLD_S: a decision does not give the long hold back; its held time adds up on the life
+    holdMs: STUCK_HOLD_MS + 3000, allowGameS: 4.8,
+    boundedFor: { agents: ["a02"], ms: STUCK_HOLD_MS, why: "refused" }, mayMiss: ["a02"],
+    inject: (w) => {
+      const W = w as World & { refuse?: (on: boolean) => void };
+      return refuseFor(w, ["a02"], 400, (set) => (W.refuse = set));
     },
     expectFlags: (w) => ({ [lifeOf(w, "a02")!]: "missed-turns" }),
-    check: (w) => {
+    check: async (w, _b, t0) => {
       const out: string[] = [];
-      const h = w.health.status();
-      if (!h.ok || h.retryAt != null) out.push(`the shared health was poisoned: ${JSON.stringify(h)}`);
-      if (w.pop.outage) out.push(`an outage pause started: ${w.pop.outage.reason}`);
+      const W = w as World & { refuse?: (on: boolean) => void };
+      // (the end of the fault restored its model: it decided again; now the same life is refused once more)
+      await until(() => rowsSince(w, t0, "back").some((o) => o.agentId === "a02"), 15_000, "a02 back");
+      const t1 = Date.now();
+      W.refuse!(true);
+      try {
+        await until(() => rowsSince(w, t0, "without").filter((o) => o.agentId === "a02").length === 2, 15_000, "a02 gone on without again");
+      } catch (e) {
+        out.push((e as Error).message);
+      }
+      const ms = Date.now() - t1;
+      W.refuse!(false);
+      const rows = rowsSince(w, t0, "without").filter((o) => o.agentId === "a02");
+      if (rows[1] && rows[1].boundMs !== REHOLD_MS) out.push(`the second hold had bound ${rows[1].boundMs}, not TURN_STUCK_REHOLD_S ${REHOLD_MS}`);
+      if (ms > REHOLD_MS + 2500 || ms >= STUCK_HOLD_MS) out.push(`the second hold lasted ${ms} ms (TURN_STUCK_REHOLD_S ${REHOLD_MS} ms)`);
+      if (rows[1] && !(Number(rows[1].lifeHeldMs) > Number(rows[0].lifeHeldMs))) out.push(`the life's held time did not add up: ${rows.map((r) => r.lifeHeldMs).join(" -> ")}`);
+      const rec = w.lives.get(lifeOf(w, "a02")!);
+      if (!((rec?.interruptions?.heldWorldMs ?? 0) >= STUCK_HOLD_MS)) out.push(`the life record's heldWorldMs is ${rec?.interruptions?.heldWorldMs}`);
+      await until(() => rowsSince(w, t0, "back").filter((o) => o.agentId === "a02").length === 2, 15_000, "a02 back again").catch((e) => out.push((e as Error).message));
+      out.push(...healthUntouched(w));
+      return out;
+    },
+  },
+  "all-life-failing": {
+    // every agent's requests are refused (a bad deploy: a template or weights every request trips on): no life is let go
+    // while nobody else plays, the world holds (the safety net) and a recorded pause begins after LLM_OUTAGE_PAUSE_S
+    holdMs: STUCK_HOLD_MS + 2000, allowGameS: 4.8, unbounded: { pause: ["held:systemic"] },
+    inject: (w) => refuseFor(w, ["a01", "a02", "a03"], 422),
+    check: (w, _b, t0) => [...healthUntouched(w), ...(rowsSince(w, t0, "resumed").some((o) => o.kind === "held") ? [] : ["the held pause never resumed"])],
+  },
+  "death-then-reconnect": {
+    // a03 dies (its body still in the server's last periodic save, written before the death), then a02's connection drops
+    // and it reconnects in the same process, the game server never restarted: the saves are not scanned, nobody logs in
+    // out of turn, and a03's next life waits for its respawn delay (no baby, no extra Eve)
+    holdMs: 0, allowGameS: 1.2, changes: ["a03"],
+    prepare: async (w) => {
+      const W = w as World & { deadPid?: number };
+      writeFileSync(path.join(w.dir, "playerSaves.txt"), playerSavesText(w.srv.save()));
+      const pid = pidOf(w, "a03")!;
+      W.deadPid = pid;
+      w.srv.kill(pid);
+      await until(() => [...w.lives.book.lives.values()].some((l) => l.playerId === pid && l.diedAt != null), 10_000, "a03's death recorded");
+      await windows(w, 1);
+    },
+    inject: (w) => {
+      w.srv.drop(`${RUN}-a02@mts.local`);
+      return async () => {};
+    },
+    check: async (w, _b, t0) => {
+      await until(() => rowsSince(w, t0, "reconnected").some((o) => o.agentId === "a02"), 10_000, "a02 reconnected").catch(() => {});
+      await sleep(2000);
+      const out: string[] = [];
+      const orphan = rowsSince(w, t0, "restored-orphan");
+      if (orphan.length) out.push(`the saves were scanned after a same-process reconnect: ${JSON.stringify(orphan)}`);
+      const a03 = [...w.srv.players.values()].filter((p) => p.alive && p.email === `${RUN}-a03@mts.local`);
+      if (a03.length) out.push(`a03 logged in before its respawn delay (player ${a03.map((p) => p.id).join(", ")})`);
       return out;
     },
   },
@@ -347,7 +478,7 @@ const CASES: Record<string, Fault> = {
     // the mixed arm's router marks one life's adapter failed for good (router.fail; or its genome resolved to nothing): the
     // life is never played on another model; the world waits TURN_STUCK_HOLD_S for it, then goes on without it
     holdMs: STUCK_HOLD_MS + 4000, allowGameS: 4.8,
-    boundedFor: { agent: "a02", ms: STUCK_HOLD_MS, why: "adapter" }, mayMiss: ["a02"],
+    boundedFor: { agents: ["a02"], ms: STUCK_HOLD_MS, why: "adapter" }, mayMiss: ["a02"],
     inject: (w) => {
       const a = agents(w).find((x) => x.id === "a02")! as unknown as { route: unknown };
       a.route = { lifeId: "x", route: () => null, wait: async () => null, held: () => {}, problem: () => "adapter failed permanently: injected 422" };
@@ -577,9 +708,9 @@ async function runCase(w: World, name: string): Promise<CaseResult> {
     if (n < 1) problems.push("no act window ran while the model was slow (the case's guarantee is that turns go on)");
     notes.push(`${n} act windows while slow, each with every agent's decision`);
   } else if (f.boundedFor) {
-    // frozen until the bound for the one agent, then the world goes on without it
+    // frozen until the bound for those agents, then the world goes on without them
     const b = f.boundedFor;
-    if (movedAt == null) problems.push(`the world never went on without ${b.agent} (held ${f.holdMs} ms, bound ${b.ms} ms)`);
+    if (movedAt == null) problems.push(`the world never went on without ${b.agents.join(", ")} (held ${f.holdMs} ms, bound ${b.ms} ms)`);
     else {
       if (movedAt < b.ms - 300) problems.push(`the world went on after ${movedAt} ms, before the ${b.ms} ms bound`);
       if (movedAt > b.ms + 3000) problems.push(`the world went on only after ${movedAt} ms (bound ${b.ms} ms)`);
@@ -587,12 +718,24 @@ async function runCase(w: World, name: string): Promise<CaseResult> {
     }
     // (the window in progress and at most one more whose decisions were all in before the failure)
     if (gAtSettle - g0 > 4.8 + 1e-6) problems.push(`game time ran on ${(gAtSettle - g0).toFixed(2)} s after the fault before it froze`);
-    const without = rowsSince(w, t0, "without").filter((o) => o.agentId === b.agent);
-    if (without.length !== 1 || without[0].why !== b.why) problems.push(`expected one "without" record for ${b.agent} (${b.why}), got ${JSON.stringify(without)}`);
+    for (const id of b.agents) {
+      const without = rowsSince(w, t0, "without").filter((o) => o.agentId === id);
+      if (without.length !== 1 || without[0].why !== b.why) problems.push(`expected one "without" record for ${id} (${b.why}), got ${JSON.stringify(without)}`);
+    }
     const missedRows = rowsSince(w, t0, "missed-turn");
     if (!missedRows.length) problems.push("no missed turn recorded while the world went on without it");
-    const others = missedRows.filter((o) => o.agentId !== b.agent);
+    const others = missedRows.filter((o) => !b.agents.includes(String(o.agentId)));
     if (others.length) problems.push(`missed turns for other agents: ${others.map((o) => o.agentId).join(", ")}`);
+    const paused = rowsSince(w, t0, "paused");
+    if (paused.length) problems.push(`a bounded hold paused the run: ${JSON.stringify(paused)}`);
+  } else if (f.unbounded) {
+    // held for the whole fault, past every per-life bound: never released, no missed turn, a recorded pause
+    if (gameSAfterFault > f.allowGameS + 1e-6) problems.push(`game time ran on ${gameSAfterFault} s after the fault (allowed ${f.allowGameS})`);
+    if (gMax - gAtSettle > 1e-6) problems.push(`the clock moved ${(gMax - gAtSettle).toFixed(2)} s after the first ${Math.round(settleMs)} ms of the fault (held ${f.holdMs} ms, past the ${STUCK_HOLD_MS} ms per-life bound)`);
+    const without = rowsSince(w, t0, "without");
+    if (without.length) problems.push(`the world went on without ${without.map((o) => `${o.agentId} (${o.why})`).join(", ")} during a hold with no bound`);
+    const kinds = rowsSince(w, t0, "paused").map((o) => (o.kind === "held" ? `held:${o.cause}` : String(o.kind)));
+    if (!kinds.some((k) => f.unbounded!.pause.includes(k))) problems.push(`no recorded pause of kind ${f.unbounded.pause.join(" or ")} (got ${JSON.stringify(kinds)})`);
   } else if (!f.runsOn) {
     if (gameSAfterFault > f.allowGameS + 1e-6) problems.push(`game time ran on ${gameSAfterFault} s after the fault (allowed ${f.allowGameS})`);
     if (gMax - gAtSettle > 1e-6 && f.holdMs > 0) problems.push(`the clock still moved ${(gMax - gAtSettle).toFixed(2)} s after the first ${Math.round(settleMs)} ms of the fault`);
@@ -603,7 +746,7 @@ async function runCase(w: World, name: string): Promise<CaseResult> {
     problems.push((e as Error).message);
   }
   // resumed: act windows again, everyone back in the world (a rollback case: everyone but the changed ones)
-  const back = () => agents(w).length === N_AGENTS && agents(w).every((a) => f.changes?.includes(a.id) || a.turnStatus().ready);
+  const back = () => agents(w).length === w.n && agents(w).every((a) => f.changes?.includes(a.id) || a.turnStatus().ready);
   const windowsBeforeResume = w.srv.targets.length;
   try {
     await until(back, 30_000, "every agent back in the world");
@@ -653,7 +796,7 @@ export async function runFaultCases(names: string[] = CASE_NAMES, onResult?: (r:
   const out: CaseResult[] = [];
   for (const name of names) {
     if (!CASES[name]) throw new Error(`unknown case ${name} (known: ${CASE_NAMES.join(", ")})`);
-    const w = await makeWorld();
+    const w = await makeWorld(CASES[name].agents ?? N_AGENTS);
     let r: CaseResult;
     try {
       r = await runCase(w, name);
@@ -665,6 +808,7 @@ export async function runFaultCases(names: string[] = CASE_NAMES, onResult?: (r:
       w.lives.close();
       await w.srv.crash();
       w.prov.close();
+      for (const c of w.closers ?? []) c();
       await sleep(300);
       rmSync(w.dir, { recursive: true, force: true });
     }

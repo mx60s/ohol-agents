@@ -1,6 +1,8 @@
-// The pieces behind the bounded hold and the crash fixes (docs/turn-clock.md "Failures"): one agent's own failures never
-// reach the shared provider health; a dead life is never resumed; the game server's player saves are read; a body on a
-// walk is not "changed"; a held world holds births but not reconnects; the alert names the agent and says what it costs.
+// The pieces behind the bounded hold and the crash fixes (docs/turn-clock.md "Failures"): a life's own failures (a 4xx
+// refusal, its route) never reach the shared provider health, transport failures always do; a dead life is never
+// resumed; the game server's player saves are read; a body on a walk is not "changed" along its path; a held world holds
+// births but not reconnects; a body is ended by a reconnect-only login that keeps the slot's login rules; the alerts name
+// the agent and say what it costs.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
@@ -9,8 +11,8 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { config, type Config } from "./config.ts";
-import { Llm, LlmHealth, LlmHttpError, requestOnlyError } from "./agent/llm.ts";
-import { bodyChanges } from "./agent/agent.ts";
+import { Llm, LlmHealth, LlmHttpError, lifeCauseError, requestOnlyError } from "./agent/llm.ts";
+import { bodyChanges, onWalkPath } from "./agent/agent.ts";
 import { parsePlayerSaves } from "./playersaves.ts";
 import { playerSavesText } from "./game/fakeServer.ts";
 import { LifeBook } from "./lives.ts";
@@ -47,7 +49,7 @@ test("a provider's 400 / 413 / 422 for one request is that caller's problem: no 
   try {
     const health = new LlmHealth();
     const llm = new Llm(llmCfg(await p.url), undefined, health);
-    for (let i = 0; i < 3; i++) await assert.rejects(llm.chat([{ role: "user", content: "hi" }], { noFallback: true, caller: "a01" }));
+    for (let i = 0; i < 3; i++) await assert.rejects(llm.chat([{ role: "user", content: "hi" }], { noFallback: true }));
     const st = health.status();
     assert.equal(st.ok, true, JSON.stringify(st));
     assert.equal(st.retryAt, null);
@@ -58,29 +60,18 @@ test("a provider's 400 / 413 / 422 for one request is that caller's problem: no 
   }
 });
 
-test("a solo caller's 5xx leaves the shared health alone; forgive() clears a streak made of one caller's failures only", async () => {
-  const p = provider(500);
+test("transport failures (5xx, 429) always reach the shared health, whoever makes the call; a life's own 4xx never does", async () => {
+  for (const st of [400, 413, 422]) assert.equal(lifeCauseError(new LlmHttpError(st, "x")), true, String(st));
+  assert.equal(lifeCauseError(new LlmHttpError(404, "agent model x is not registered with the mixer")), true);
+  for (const st of [401, 403, 404, 408, 429, 500, 503]) assert.equal(lifeCauseError(new LlmHttpError(st, "x")), false, String(st));
+  assert.equal(lifeCauseError(new Error("fetch failed")), false);
+  const p = provider(503);
   try {
     const health = new LlmHealth();
     const llm = new Llm(llmCfg(await p.url), undefined, health);
-    await assert.rejects(llm.chat([{ role: "user", content: "hi" }], { caller: "a01", solo: true }));
-    assert.equal(health.status().ok, true, "a solo failure never starts a backoff");
-    // before it was marked solo: its failure started a backoff and the outage clock; forgiving it clears them
-    await assert.rejects(llm.chat([{ role: "user", content: "hi" }], { caller: "a01" }));
-    assert.equal(health.status().ok, false);
+    await assert.rejects(llm.chat([{ role: "user", content: "hi" }]));
+    assert.equal(health.status().ok, false, "one agent's 503 is the provider's: backoff and outage clock");
     assert.ok(health.outageSince != null);
-    health.forgive("a01");
-    assert.equal(health.status().ok, true);
-    assert.equal(health.outageSince, null);
-    // a streak with someone else's failure in it stays
-    health.failure(new LlmHttpError(500, "x"), "a01");
-    health.failure(new LlmHttpError(500, "x"), "a02");
-    health.forgive("a01");
-    assert.equal(health.status().ok, false, "a02 failed too: a shared failure, not forgiven");
-    health.success();
-    health.failure(new LlmHttpError(500, "x"));
-    health.forgive("a01");
-    assert.equal(health.status().ok, false, "a failure without a caller is never forgiven");
   } finally {
     p.close();
   }
@@ -112,10 +103,17 @@ test("a body that was on a walk is not 'changed' when it comes back anywhere alo
   assert.deepEqual(bodyChanges(mark, { x: 10, y: 1, food: 5, held: 0 }), [], "one tile of slack for the path");
   assert.deepEqual(bodyChanges(mark, { x: 14, y: 0, food: 5, held: 0 }), ["position"], "off the walk");
   assert.deepEqual(bodyChanges({ x: 10, y: 0, food: 5, held: 0 }, { x: 9, y: 0, food: 5, held: 0 }), ["position"], "no walk: any move is a change");
+  // an L-shaped walk: a point inside its bounding box but off its path is a change
+  const ell = { x: 5, y: 5, food: 5, held: 0, walk: { from: [0, 0] as [number, number], to: [5, 5] as [number, number], path: [[1, 0], [2, 0], [3, 0], [4, 0], [5, 0], [5, 1], [5, 2], [5, 3], [5, 4], [5, 5]] as [number, number][] } };
+  assert.deepEqual(bodyChanges(ell, { x: 5, y: 2, food: 5, held: 0 }), [], "on the path");
+  assert.deepEqual(bodyChanges(ell, { x: 4, y: 3, food: 5, held: 0 }), [], "one tile beside the path");
+  assert.deepEqual(bodyChanges(ell, { x: 1, y: 4, food: 5, held: 0 }), ["position"], "in the box, off the path");
+  assert.equal(onWalkPath({ from: [0, 0], to: [6, 6] }, 3, 3), true, "without a saved path: the straight line");
+  assert.equal(onWalkPath({ from: [0, 0], to: [6, 6] }, 0, 6), false);
   assert.deepEqual(bodyChanges(mark, { x: 6, y: 0, food: 4, held: 0 }), ["food"]);
 });
 
-test("a held world holds new lives' logins but not reconnects; admitNow lets a slot in at once, also out of its respawn wait", async () => {
+test("a held world holds new lives' logins but not reconnects; admitNow gives one reconnect-only login that keeps the slot's respawn delay", async () => {
   let held = true;
   let now = 0;
   const sleeps: number[] = [];
@@ -133,13 +131,23 @@ test("a held world holds new lives' logins but not reconnects; admitNow lets a s
   held = false;
   await p;
   assert.ok(joined);
-  // a03 died just now: its respawn wait is cut short by admitNow
+  // a03 died just now: admitNow interrupts its respawn wait for one reconnect-only login ("end-body": RLOGIN, which can
+  // only end a body the server holds and creates nothing); its next ordinary login still waits out the delay, and a held
+  // world still holds it
   const died = now;
   s.onDied("a03", died);
   const q = s.beforeLogin("a03", false);
   s.admitNow("a03");
-  await q;
-  assert.ok(now - died < 60_000, `admitted after ${now - died} ms, not the 60 s respawn delay`);
+  assert.equal(await q, "end-body");
+  assert.ok(now - died < 60_000, `the reconnect-only login after ${now - died} ms`);
+  held = true;
+  let next = false;
+  const r = s.beforeLogin("a03", false).then((v) => ((next = true), v));
+  await new Promise((res) => setTimeout(res, 5));
+  assert.equal(next, false);
+  held = false;
+  assert.equal(await r, undefined, "an ordinary login");
+  assert.ok(now - died >= 60_000, `the ordinary login waited out the respawn delay (${now - died} ms)`);
 });
 
 test("the alerts say what a bounded hold costs: the world is frozen while held; the world going on without an agent names it, its life and the error", () => {
@@ -157,19 +165,54 @@ test("the alerts say what a bounded hold costs: the world is frozen while held; 
     pop.agents.push(a as never);
     const P = pop as unknown as { noteStuck: (i: unknown) => void; noteHold: (i: unknown, t: number) => void };
     const t = Date.now();
-    P.noteHold({ n: 1, missing: [{ id: "a01", why: "failed" }], rule: false, shared: false }, t);
-    P.noteHold({ n: 2, missing: [{ id: "a01", why: "failed" }], rule: false, shared: false }, t + 2000);
-    P.noteStuck({ agent: a, why: "failed", since: t, heldMs: 120_000 });
+    P.noteHold({ n: 1, missing: [{ id: "a01", why: "refused" }], rule: false, cause: "bounded", failing: 1, fine: 5 }, t);
+    P.noteHold({ n: 2, missing: [{ id: "a01", why: "refused" }], rule: false, cause: "bounded", failing: 1, fine: 5 }, t + 2000);
+    P.noteStuck({ agent: a, why: "refused", since: t, heldMs: 120_000, boundMs: 120_000, lifeHeldMs: 120_000 });
     const all = alerts.map((x) => `${x.subject}\n${x.body}`).join("\n---\n");
     assert.doesNotMatch(all, /no life is harmed/);
     assert.match(all, /no game time passes and no life misses a turn/);
     assert.match(all, /goes on without each of them after TURN_STUCK_HOLD_S/);
+    assert.match(all, /TURN_STUCK_REHOLD_S/);
+    assert.match(all, /1 agent\(s\) failing, 5 fine/);
+    assert.equal(pop.heldPauseReason, null, "a bounded hold is no pause");
     assert.match(all, /the world goes on without a01/);
     assert.match(all, /life v:1/);
     assert.match(all, /HTTP 400: prompt too long/);
     assert.match(all, /missed turn/);
     const rows = readFileSync(path.join(log.dir, "outages.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
-    assert.ok(rows.some((r) => r.event === "without" && r.agentId === "a01" && r.lifeId === "v:1" && r.error === "HTTP 400: prompt too long"));
+    assert.ok(rows.some((r) => r.event === "without" && r.agentId === "a01" && r.lifeId === "v:1" && r.error === "HTTP 400: prompt too long" && r.lifeHeldMs === 120_000));
+    pop.halt("over");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a hold with no bound (an outage, the safety net) that lasts LLM_OUTAGE_PAUSE_S becomes a recorded pause: status paused, alert with counts, resumed when the world runs", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "heldpause-"));
+  const alerts: { subject: string; body: string }[] = [];
+  try {
+    const cfg: Config = { ...config, logDir: dir, runId: "v", llmBaseUrl: "http://127.0.0.1:9", llmApiKey: "k", llmModel: "m", llmOutagePauseMs: 1000, continuous: true, turnClock: true };
+    const lives = new LifeStore({ logDir: dir, genome: legacyGenome(["x"], 0.1, 1), traitSource: "mock", gameClockLags: true });
+    const log = new EventLog(dir, "v");
+    lives.attach(log, "v");
+    const pop = new Population(cfg, {} as GameData, log, { lives, alert: (subject: string, body: string) => void alerts.push({ subject, body }) } as never);
+    pop.started = true;
+    const a = { id: "a01", status: "alive", world: { selfId: 1 }, turnStatus: () => ({ ready: true, life: 1, baby: false, news: false, char: 1 }), lastProblem: () => "timed out", stop: () => {} };
+    pop.agents.push(a as never);
+    const P = pop as unknown as { noteHold: (i: unknown, t: number) => void; endHold: (t: number) => void };
+    const t = Date.now();
+    const info = { n: 1, missing: [{ id: "a01", why: "failed" }], rule: false, cause: "outage", failing: 1, fine: 35 };
+    P.noteHold(info, t);
+    assert.equal(pop.heldPauseReason, null);
+    P.noteHold({ ...info, n: 2 }, t + 1500);
+    // (/api/state: status "paused", pauseKind "held", pauseReason this text)
+    assert.match(String(pop.heldPauseReason), /1 agent\(s\) failing, 35 fine/);
+    assert.match(alerts.map((x) => x.subject + x.body).join(), /paused: world held .*outage.*A human should look/s);
+    P.endHold(t + 3000);
+    assert.equal(pop.heldPauseReason, null);
+    const rows = readFileSync(path.join(log.dir, "outages.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    assert.ok(rows.some((r) => r.event === "paused" && r.kind === "held" && r.cause === "outage" && r.failing === 1 && r.fine === 35));
+    assert.ok(rows.some((r) => r.event === "resumed" && r.kind === "held"));
     pop.halt("over");
   } finally {
     rmSync(dir, { recursive: true, force: true });

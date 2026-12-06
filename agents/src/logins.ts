@@ -122,6 +122,8 @@ export class LoginScheduler {
   private born = new Set<string>();
   private bornWaiters = new Map<string, () => void>();
   private diedAt = new Map<string, number>();
+  /** the respawn delay drawn for each slot's latest death */
+  private delays = new Map<string, number>();
   private lastAdmitted: string | null = null;
   private wakers = new Set<() => void>();
   private closed = false;
@@ -129,6 +131,8 @@ export class LoginScheduler {
 
   /** slots of a resumed run that still have a living character: they log in at once to reconnect */
   private resumeSlots: Set<string>;
+  /** slots to log in once, reconnect-only (RLOGIN), to end a rolled-back body the game server holds for their email */
+  private endBodySlots = new Set<string>();
   /** constructed for a resumed run: even the first new login waits its stagger and family room */
   private readonly resuming: boolean;
 
@@ -148,11 +152,14 @@ export class LoginScheduler {
   }
 
   /**
-   * This slot logs in at once (like a resumed slot), without stagger or family room: the game server holds a body for its
-   * email that belongs to no open life of ours (Population: a rolled-back body), and the login is what ends it.
+   * This slot logs in at once, reconnect-only (RLOGIN), to end a body the game server holds for its email that belongs to
+   * no open life of ours (Population: a rolled-back body). That login can only reach an existing body: without one the
+   * server answers REJECTED and creates nothing, so it never bypasses the login rules for a new life (respawn delay,
+   * founders' grace, family room, a held world), which the slot's next ordinary login still waits for.
    */
   admitNow(agentId: string) {
-    this.resumeSlots.add(agentId);
+    this.endBodySlots.add(agentId);
+    for (const w of [...this.wakers]) w();
   }
 
   /** a slot's character was born (first life or later) */
@@ -168,11 +175,16 @@ export class LoginScheduler {
 
   /** a slot's character died at t (starts its respawn delay) */
   onDied(agentId: string, t: number) {
+    if (this.diedAt.get(agentId) !== t) this.delays.delete(agentId);
     this.diedAt.set(agentId, t);
   }
 
-  /** Resolves when this slot may log in. firstLife = the slot has never been born. */
-  async beforeLogin(agentId: string, firstLife: boolean, reconnect = false): Promise<void> {
+  /**
+   * Resolves when this slot may log in. firstLife = the slot has never been born. "end-body": log in reconnect-only (RLOGIN)
+   * to end a rolled-back body (admitNow); the slot's own rules are untouched for its next login.
+   */
+  async beforeLogin(agentId: string, firstLife: boolean, reconnect = false): Promise<"end-body" | void> {
+    if (this.endBodySlots.delete(agentId)) return this.endBody();
     if (firstLife && this.resumeSlots.delete(agentId)) {
       this.admitted.add(agentId);
       this.admissions.push({ agentId, phase: this.phase, at: this.deps.now() });
@@ -187,16 +199,33 @@ export class LoginScheduler {
     }
     const died = this.diedAt.get(agentId);
     if (died != null) {
+      const until = died + this.respawnDelay(agentId);
+      // admitNow interrupts the respawn wait for one reconnect-only login that ends a restored body; the death and its
+      // delay stay, so the next ordinary login waits out the rest
+      while (!this.closed && this.deps.now() < until) {
+        if (this.endBodySlots.delete(agentId)) return this.endBody();
+        await this.sleep(Math.min(1000, until - this.deps.now()));
+      }
+      if (this.endBodySlots.delete(agentId)) return this.endBody();
       this.diedAt.delete(agentId);
-      const until = died + this.respawnDelayMs();
-      // (admitNow cuts the respawn wait short: a restored body for this slot is waiting to be ended)
-      while (!this.closed && this.deps.now() < until && !this.resumeSlots.has(agentId)) await this.sleep(Math.min(1000, until - this.deps.now()));
-      if (this.resumeSlots.delete(agentId)) return this.whilePaused(true);
+      this.delays.delete(agentId);
       await this.waitGrace();
       await this.waitFamilyRoom();
     }
-    if (this.resumeSlots.delete(agentId)) return this.whilePaused(true);
     await this.whilePaused();
+  }
+
+  /** a reconnect-only login to end a body: like a reconnect, it waits out a pause but not a held world */
+  private async endBody(): Promise<"end-body"> {
+    await this.whilePaused(true);
+    return "end-body";
+  }
+
+  /** this death's respawn delay, drawn once (an interrupted wait goes on with the same one) */
+  private respawnDelay(agentId: string): number {
+    let d = this.delays.get(agentId);
+    if (d == null) this.delays.set(agentId, (d = this.respawnDelayMs()));
+    return d;
   }
 
   /** uniform in [respawnDelayMinMs, respawnDelayMaxMs] */

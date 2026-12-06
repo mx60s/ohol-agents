@@ -131,11 +131,11 @@ test("a held stretch of HOLD_RECORD_MS or more is written (held, unheld) and cou
   const w = world();
   try {
     const t = Date.now();
-    w.pop.noteHold({ n: 5, missing: [{ id: "a01", why: "timeout" }], rule: false, shared: false }, t);
+    w.pop.noteHold({ n: 5, missing: [{ id: "a01", why: "timeout" }], rule: false, cause: "outage", failing: 1, fine: 1 }, t);
     w.P.endHold(t + 2000);
     assert.equal(w.lives.get("v:1")!.interruptions, undefined, "a short hold is an ordinary slow turn");
-    w.pop.noteHold({ n: 6, missing: [{ id: "a02", why: "away" }], rule: false }, t + 3000);
-    w.pop.noteHold({ n: 7, missing: [{ id: "a02", why: "away" }], rule: false }, t + 3000 + HOLD_RECORD_MS);
+    w.pop.noteHold({ n: 6, missing: [{ id: "a02", why: "away" }], rule: false, cause: "bounded", failing: 1, fine: 1 }, t + 3000);
+    w.pop.noteHold({ n: 7, missing: [{ id: "a02", why: "away" }], rule: false, cause: "bounded", failing: 1, fine: 1 }, t + 3000 + HOLD_RECORD_MS);
     w.P.endHold(t + 4000 + HOLD_RECORD_MS);
     const rows = w.outages();
     assert.deepEqual(rows.map((o) => o.event), ["held", "unheld"]);
