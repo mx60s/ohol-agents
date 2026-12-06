@@ -5,10 +5,11 @@ Both civilisations run the same commit with the same settings, except the arm sw
 | file | what |
 | --- | --- |
 | `deploy/study/shared.env` | every setting that affects play, for both worlds (agents service and game server) |
-| `deploy/study/mixed.env` | `STUDY_ARM=mixed`, the mixed world's pods (vLLM + mixer), key file, ports, paths, run id |
-| `deploy/study/control.env` | `STUDY_ARM=control`, the control world's pod, key files, ports, paths, run id: it runs on Fly (`fly.toml` entrypoint `deploy/study/run-world.sh control`, the same launch checks; keys as files from Fly secrets; deploy with `deploy/study/fly-deploy.sh`; deploy/README.md) |
+| `deploy/study/mixed.env` | `STUDY_ARM=mixed`, the mixed world's pods (vLLM + mixer), key files, ports, paths, run id: it runs on its own Fly app (`fly.mixed.toml`, app `artificial-selection-mixed`, entrypoint `deploy/study/run-world.sh mixed`; the same image, launch checks and secrets as files as the control world; deploy with `deploy/study/fly-deploy.sh mixed`) |
+| `deploy/study/control.env` | `STUDY_ARM=control`, the control world's pod, key files, ports, paths, run id: it runs on Fly (`fly.toml` entrypoint `deploy/study/run-world.sh control`, the same launch checks; keys as files from Fly secrets; deploy with `deploy/study/fly-deploy.sh control --allow-control`; deploy/README.md "Study worlds on Fly") |
 | `deploy/study/run-world.sh mixed\|control` | runs the arm check, loads shared + arm file literally, then `deploy/start.sh` |
 | `deploy/study/pilot.env` | an overlay for a pilot run, not a study arm: `EXTRA_ENV_FILE=deploy/study/pilot.env deploy/study/run-world.sh control` (docs/pilot.md) |
+| `deploy/study/fly-pilot.env`, `fly-smoke.env` | host layers on top of `pilot.env` for the pilot app on Fly (`fly.pilot.toml`: key files, `/data/pilot`, ports) and for a host smoke test with the fake vLLM pod (`fly.smoke.toml`); docs/pilot.md "On Fly" |
 
 `cd agents && npm run study-diff` computes both worlds' effective configuration (the agents' `config.ts` in a
 clean process with only the files' variables, the observation constants, world regeneration, every game server
@@ -161,9 +162,9 @@ as the study's choice, that was the earlier design.
   overhead endpoint is a study pod. They run in the agents' Node process (a little CPU).
 
 To fill in before a start: the pod ids in `mixed.env` / `control.env` (`LLM_PODS`, `LLM_BASE_URL`; `launch-checks.sh`
-refuses the placeholders `MIXED_POD_n` / `CONTROL_POD_n`), and the keys: for the mixed world the key file on the
-machine (`~/.config/ohol/serving_api_key`), for the control world on Fly the secrets `LLM_API_KEY_B64`,
-`OPENROUTER_API_KEY_B64` and `CONTROL_TOKEN_B64` (written to `/run/secrets/` by `fly.toml`).
+refuses the placeholders `MIXED_POD_n` / `CONTROL_POD_n`), and the keys: each world's Fly app gets the secrets
+`LLM_API_KEY_B64`, `OPENROUTER_API_KEY_B64`, `CONTROL_TOKEN_B64`, `HF_TOKEN_B64` and the mail secrets (written to
+`/run/secrets/` by `fly.toml` / `fly.mixed.toml`; deploy/README.md "Study worlds on Fly").
 
 ## Mixed arm adapter identity
 
@@ -280,8 +281,9 @@ zero does not occur in practice.
 ## A third file: EXTRA_ENV_FILE
 
 `run-world.sh` reads one variable from the calling shell: `EXTRA_ENV_FILE`, a settings file inside the checkout loaded
-after the arm file, so it may change any setting (the pilot, `deploy/study/pilot.env`). study-diff applies it on top of
-both arms (`study-config.ts diff --extra <file>`), the resume check and the mode probe read all three files, its
+after the arm file, so it may change any setting (the pilot, `deploy/study/pilot.env`), or several separated by `:`,
+loaded in that order (the pilot on Fly: `pilot.env:fly-pilot.env`). study-diff applies them on top of both arms
+(`study-config.ts diff --extra <file>[:<file>]`), the resume check and the mode probe read all the files, their
 contents are part of `STUDY_SETTINGS_SHA256`, and the world's environment carries `EXTRA_ENV_FILE=<path>`, so
 `settings.json` shows a run started with it and `study-config.ts runs` flags it against a study run. A file outside the
 checkout is refused (the clean-tree check must cover it). A leading `~/` in `DATA_DIR`, `WORLD_DIR`, `LOG_DIR`,

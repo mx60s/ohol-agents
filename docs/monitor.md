@@ -112,8 +112,8 @@ account), then
     printf 'ALERT_EMAIL_TO_B64=%s\n' "$(base64 < ~/.config/ohol/alert_email_to)"; } | fly secrets import -a artificial-selection --stage
   ```
 
-- for the mixed world on its machine, write the files the arm file names
-  (`~/.config/ohol/smtp_user`, `smtp_pass`, `alert_email_to`, mode 600).
+- for the mixed world on its own Fly app, the same secrets with `-a artificial-selection-mixed` (fly.mixed.toml writes
+  them to the files mixed.env names, `/run/secrets/smtp_user`, `smtp_pass`, `alert_email_to`).
 
 A study start refuses a missing or empty mail file (`launch-checks.sh`), and
 study-diff refuses a file-only transport unless `ALLOW_FILE_ONLY_ALERTS=1`.
