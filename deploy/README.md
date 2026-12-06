@@ -79,9 +79,13 @@ body back to the same email. With `CONTINUOUS=1` the current run is kept in
 character. Reconnects are `system` events with `data.reconnect: true`, never
 births; the life records stay open and valid. A fresh run (new emails, new
 characters, the old ones become `lost`) starts on:
-- a game-server restart (full deploy, machine restart): stock OHOL ends every
-  living character then, and reused emails could be confused with recycled
-  player ids (`RESUME_ACROSS_SERVER_RESTART=1` turns this off);
+- a game-server restart (full deploy, machine restart), but only when the
+  server does not keep players across restarts: with `mtsPlayerSaves=1` (our
+  settings; player-saves.patch) the run resumes and every slot reconnects to its
+  restored character (`RESUME_ACROSS_SERVER_RESTART` unset follows the setting;
+  `=0` forces a fresh run, `=1` always resumes). Before 2026-12-06 a restart
+  always started a fresh run, so the restored characters waited under the old
+  run's emails until `mtsPlayerSavesMaxWaitSeconds` (15 min) and died;
 - a halt (`/api/halt`, spend cap);
 - `NEW_RUN=1`, or the one-shot flag `/data/logs/research/new-run.flag`
   (`deploy/hot-update.sh --new-run` sets it; a world regeneration sets it

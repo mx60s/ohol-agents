@@ -213,12 +213,17 @@ test("RunController: CONTINUOUS keeps the run id across restarts; NEW_RUN and ha
     d.shutdown();
     assert.notEqual(d.runId, id2);
 
-    const e = new RunController(cfg({ gameServerEpoch: "999" }), gd);
+    const e = new RunController(cfg({ gameServerEpoch: "999", resumeAcrossServerRestart: false }), gd);
     const id4 = e.runId!;
     e.shutdown();
-    const g = new RunController(cfg({ gameServerEpoch: "1000" }), gd);
-    assert.notEqual(g.runId, id4, "the game server restarted: its characters are gone");
+    const g = new RunController(cfg({ gameServerEpoch: "1000", resumeAcrossServerRestart: false }), gd);
+    assert.notEqual(g.runId, id4, "the game server restarted without player saves: its characters are gone");
+    const id5 = g.runId!;
     g.shutdown();
+    // with player saves (mtsPlayerSaves=1, the default of resumeAcrossServerRestart then) the run resumes
+    const g2 = new RunController(cfg({ gameServerEpoch: "1001", resumeAcrossServerRestart: true }), gd);
+    assert.equal(g2.runId, id5, "the game server restarted with player saves: its characters come back");
+    g2.shutdown();
 
     rmSync(file);
     const h = new RunController(cfg({ continuous: false }), gd);

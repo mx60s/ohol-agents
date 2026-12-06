@@ -152,6 +152,17 @@ export const DEATH_STAGGER_S = (() => {
   }
   return 60;
 })();
+/** the game server keeps living players across restarts (mtsPlayerSaves: OHOL_SETTING_mtsPlayerSaves, else server/settings) */
+export const PLAYER_SAVES_ON = (() => {
+  const e = env.OHOL_SETTING_mtsPlayerSaves;
+  if (e != null && e !== "") return e.trim() === "1";
+  try {
+    const f = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../server/settings/mtsPlayerSaves.ini");
+    return existsSync(f) && readFileSync(f, "utf8").trim() === "1";
+  } catch {
+    return false;
+  }
+})();
 /** the radius of things the recipe hints (YOU COULD) look at (HINT_RADIUS; default VIEW_RADIUS) */
 export const HINT_RADIUS = OBS_LEGACY ? 12 : int("HINT_RADIUS", VIEW_RADIUS);
 /**
@@ -388,8 +399,12 @@ export const config = {
   newRun: env.NEW_RUN === "1",
   /** set by deploy/start.sh when it launches the game server; a different value = the server restarted */
   gameServerEpoch: env.GAME_SERVER_EPOCH ?? "",
-  /** 1 = resume the run even after a game-server restart (only if bodies survive one, e.g. a save patch) */
-  resumeAcrossServerRestart: env.RESUME_ACROSS_SERVER_RESTART === "1",
+  /**
+   * 1 = resume the run after a game-server restart (machine restart, redeploy); 0 = a fresh run. Unset: on when the
+   * server keeps living players across restarts (mtsPlayerSaves=1, player-saves.patch), so they are reconnected
+   * instead of being orphaned under the old run's emails until they die
+   */
+  resumeAcrossServerRestart: env.RESUME_ACROSS_SERVER_RESTART ? env.RESUME_ACROSS_SERVER_RESTART === "1" : PLAYER_SAVES_ON,
   /** rolling-24h LLM spend cap across runs and restarts; past it LLM calls pause until the window has room. 0 = off */
   dailyCostUsd: num("DAILY_COST_USD", 0),
   // --- trait genomes and the study arm (README "Personality adapters"; docs/data-format.md "Genomes")
