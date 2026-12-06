@@ -80,6 +80,8 @@ COPY server/settings /app/server/settings
 COPY server/contentSettings /app/server/contentSettings
 # the study launch (deploy/study/launch-checks.sh) checks that /opt/ohol was built from exactly these patches
 COPY server/patches /app/server/patches
+# and from exactly these pinned sources (launch-checks.sh reads server/sources.env; without it every start refuses)
+COPY server/sources.env /app/server/sources.env
 
 COPY --from=agents /app/agents/node_modules /app/agents/node_modules
 # package-lock.json: hot updates (deploy/app-switch.sh) reuse these node_modules only if their lockfile matches

@@ -666,3 +666,10 @@ test("launch checks with BACKUP=hf: the staging placeholder and a missing token 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("the Fly image carries what launch-checks.sh reads from <repo>/server (the patches and the pinned sources), or every start on Fly refuses", () => {
+  const df = readFileSync(path.resolve(study, "../Dockerfile"), "utf8");
+  const checks = readFileSync(path.join(study, "launch-checks.sh"), "utf8");
+  for (const f of new Set([...checks.matchAll(/\$repo\/(server\/[a-z.]+)/g)].map((m) => m[1])))
+    assert.match(df, new RegExp(`^COPY ${f.replace(/\./g, "\\.")} /app/${f.replace(/\./g, "\\.")}$`, "m"), `deploy/Dockerfile must COPY ${f} to /app/${f}`);
+});
