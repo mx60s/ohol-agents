@@ -35,7 +35,16 @@ restart_vllm() {
   log "vLLM not healthy for $label"; return 1
 }
 
-if ! done_marker a1; then
+T0=$(date +%s)
+over_budget() { local h=$(( ($(date +%s) - T0) / 3600 )); [ "$h" -ge "${MAX_HOURS:-9}" ] && { log "time budget of ${MAX_HOURS:-9} h reached: not starting $1"; return 0; }; return 1; }
+
+# the order is the order of value: behaviour (loop turns first inside b), round time, recency, then the vLLM sweep
+if ! done_marker b && ! over_budget b; then
+  log "b: behaviour replay"
+  $RUN b && mark b
+fi
+
+if ! done_marker a1 && ! over_budget a1; then
   log "a1: round time, default settings"
   for v in $(cd "$PACK/a" && ls *.jsonl.gz | sed 's/\.jsonl\.gz$//' | grep -v '^background$'); do $RUN a --variant "$v" --label default || log "a1 $v failed"; done
   $RUN a --variant today --summary-at-act --label default
@@ -45,9 +54,14 @@ if ! done_marker a1; then
   mark a1
 fi
 
-if [ "${SKIP_SWEEP:-0}" != 1 ] && ! done_marker a2; then
+if ! done_marker c && ! over_budget c; then
+  log "c: recency probe"
+  $RUN c && mark c
+fi
+
+if [ "${SKIP_SWEEP:-0}" != 1 ] && ! done_marker a2 && ! over_budget a2; then
   log "a2: vLLM settings"
-  sweep() { local label="$1"; shift; if restart_vllm "$label" "$@"; then for v in today all_switches; do $RUN a --variant "$v" --label "$label" || log "a2 $label $v failed"; done; fi; }
+  sweep() { local label="$1"; shift; over_budget "sweep $label" && return; if restart_vllm "$label" "$@"; then for v in today all_switches; do $RUN a --variant "$v" --label "$label" || log "a2 $label $v failed"; done; fi; }
   sweep no_eagle NO_SPEC=1
   sweep mnbt4096 "EXTRA_VLLM_ARGS=--max-num-batched-tokens 4096"
   sweep mnbt16384 "EXTRA_VLLM_ARGS=--max-num-batched-tokens 16384"
@@ -57,14 +71,4 @@ if [ "${SKIP_SWEEP:-0}" != 1 ] && ! done_marker a2; then
   mark a2
 fi
 
-if ! done_marker b; then
-  log "b: behaviour replay"
-  $RUN b && mark b
-fi
-
-if ! done_marker c; then
-  log "c: recency probe"
-  $RUN c && mark c
-fi
-
-if done_marker a1 && done_marker b && done_marker c; then date -u +%FT%TZ > "$OUT/DONE"; log "all done"; fi
+date -u +%FT%TZ > "$OUT/DONE"; log "driver finished (steps without a DONE marker were cut: see above)"

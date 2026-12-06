@@ -246,11 +246,12 @@ async function main() {
   const prevOf = (d: Dec) => byLife.get(d.life)![d.idx - 1] ?? null;
   const ok = decs.filter((d) => d.age != null && prevOf(d));
   const groups: [string, Dec[]][] = [];
-  groups.push(["adult", pick(ok.filter((d) => d.age! >= 14), Number(arg("adult", "500")))]);
-  groups.push(["child", pick(ok.filter((d) => d.age! >= 3 && d.age! < 14), Number(arg("child", "300")))]);
+  // order = the order the pod answers them in: loop turns first (the most valuable if the run is cut short)
   const loops = ok.filter((d) => runLen(d) >= 5 && d.age! >= 3);
   const loopCap = Number(arg("loop-cap", "0"));
   groups.push(["loop", loopCap > 0 ? pick(loops, loopCap) : loops]);
+  const adultSample = pick(ok.filter((d) => d.age! >= 14), Number(arg("adult", "500")));
+  const childSample = pick(ok.filter((d) => d.age! >= 3 && d.age! < 14), Number(arg("child", "300")));
   meta.loopTurns = { all: loops.length, children: loops.filter((d) => d.age! < 14).length, adults: loops.filter((d) => d.age! >= 14).length, used: loopCap > 0 ? Math.min(loopCap, loops.length) : loops.length };
   // the pilot's carried-baby loop: rounds 667-724, players 5, 14, 40
   groups.push(["scene", ok.filter((d) => d.round >= 667 && d.round <= 724 && [5, 14, 40].includes(d.playerId))]);
@@ -258,6 +259,8 @@ async function main() {
   const nearHeld = ok.filter((d) => d.age! >= 3 && /carried by #\d+/.test(d.user.split("== PEOPLE ==")[1]?.split("\n\n")[0] ?? ""));
   groups.push(["held_baby", pick(heldBabies, Number(arg("held", "200")))]);
   groups.push(["near_held", pick(nearHeld, Number(arg("held", "200")))]);
+  groups.push(["child", childSample]);
+  groups.push(["adult", adultSample]);
   groups.push(["notes", pick(ok.filter((d) => { const p = parseReply(d.reply); return p.ok && !!(p.value as Record<string, unknown>).remember; }), Number(arg("notes", "300")))]);
   groups.push(["think_sample", pick(ok.filter((d) => d.age! >= 3), Number(arg("think-sample", "200")))]);
   const base = (d: Dec): Turn => ({ system: d.system, user: d.user });
@@ -282,6 +285,7 @@ async function main() {
     ["remember_examples", (d) => ({ system: withSystem(d.system, "remember_examples"), user: d.user })],
     ["goal_owner", (d) => ({ system: withSystem(d.system, "goal_owner"), user: d.user })],
     ["all_switches", (d) => { const { body, hint } = splitUser(d.user); return withTrims({ system: d.system, user: joinUser(recordedToV2(dropSection(body, /^== YOU COULD/)), hint) }, 30, 2, true); }],
+    ["hints_facts", (d) => ({ system: withSystem(d.system, "prompt_facts"), user: withResultHints(d.user) })],
   ];
   for (const [group, ds] of groups) {
     for (const d of ds) {
@@ -336,6 +340,15 @@ async function main() {
         add(id, d, "repeat_b", { system: d.system, user: withHint(d.user, HINT_LINES.repeatB(n, desc)) }, 1, d.params, chain(HINT_LINES.repeatB(n, desc), true));
         add(id, d, "scheduled", { system: d.system, user: withHint(d.user, HINT_LINES.scheduled) }, 1, d.params, chain(HINT_LINES.scheduled, false));
         add(id, d, "plain_hint", { system: d.system, user: withHint(d.user, HINT_LINES.plain) }, 1, d.params, chain(HINT_LINES.plain, false));
+        // the cheap ones together: result hints, the passing sentence, the goal and remember wordings, trims, quiet cries,
+        // and the repeat nudge (with its thinking call and next turn)
+        const cheapSys = withSystem(withSystem(withSystem(d.system, "prompt_facts"), "goal_owner"), "remember_examples");
+        const ct = withTrims({ system: cheapSys, user: withoutNursedCries(withResultHints(d.user)) });
+        add(id, d, "cheap_all", { system: ct.system, user: withHint(ct.user, HINT_LINES.repeatA(n, desc)) }, 1, d.params, {
+          think: { system: ct.system, user: `${splitUser(ct.user).body}\n\n${REPEAT_TEXT.thinkSentence(desc, n)}\n\n${thinkSuffix(THINK_OPTS)}`, params: THINK_PARAMS },
+          next: { system: ct.system, user: withGoal(joinUser(splitUser(ct.user).body, null), "{{GOAL}}"), params: d.params },
+          line: HINT_LINES.repeatA(n, desc),
+        });
       }
     }
   }
