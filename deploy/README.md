@@ -57,8 +57,9 @@ or set the repository variable `SITE_API_URL`.
 6. **SIGUSR1** restarts only the agents service (graceful SIGTERM, then a new
    start that re-reads the override). This is how a hot update applies.
 7. If the **game server** exits, start.sh stops the agents and exits 1.
-   `[[restart]] policy = "always"` brings the machine back (a new world
-   epoch: the agents start a fresh run).
+   `[[restart]] policy = "on-failure"` brings the machine back (a new world
+   epoch; with player saves on, the run resumes and the agents reconnect to
+   the restored characters). An exit 0 (a stop, a parked refusal) leaves it stopped.
 
 8. On **SIGUSR2** with a request file, it regenerates the world without
    exiting. See [World regeneration](#world-regeneration).
@@ -431,8 +432,10 @@ The laptop job below can keep running as a second copy; it is no longer the only
 world dir that already holds a game world when this `RUN_ID`'s run is not being resumed (e.g. a dev world left on the
 volume): move it aside with `fly ssh console -a artificial-selection -C "mv /data/world /data/world.old"`.
 
-**When a start is refused** the machine restarts and refuses again; no monitor runs then, so the refusal itself sends one
-alert through the mail chain (at most one an hour for the same reason; `agents/src/tools/launch-alert.ts`). The Fly health
+**When a start is refused** the start is retried twice (the machine restarts after a 30 s, then 60 s wait); the same
+refusal a third time parks it (`deploy/study/launch-park.sh` exits 0, which the on-failure restart policy leaves stopped,
+so it is not billed as running). No monitor runs then, so each refusal sends an alert through the mail chain (at most one
+an hour for the same reason; `agents/src/tools/launch-alert.ts`). The Fly health
 checks allow 300 s after boot for the launch probes. **Set up an outside uptime check** as well (any external monitor,
 e.g. a free uptime service), polling `https://artificial-selection.fly.dev/api/state` every few minutes and alerting the
 owner when it fails or when `status` is not `running`: it catches a machine that never got as far as sending mail.

@@ -104,12 +104,19 @@ else
     MAIL_SMTP_USER_FILE="$(envval SMTP_USER_FILE)" MAIL_SMTP_PASS_FILE="$(envval SMTP_PASS_FILE)" MAIL_ALERT_EMAIL_TO_FILE="$(envval ALERT_EMAIL_TO_FILE)" \
     "$HERE/launch-checks.sh" "$REPO" "$build" "$app_root" 2> >(tee "$refusal" >&2))" || {
     # a refused start (on Fly the machine then restarts and refuses again, with no monitor running): one alert through
-    # the owner's mail chain, at most one an hour for the same reason (agents/src/tools/launch-alert.ts)
+    # the owner's mail chain, at most one an hour for the same reason (agents/src/tools/launch-alert.ts). The same
+    # refusal three times in a row parks the machine (launch-park.sh: exit 0, which Fly's on-failure policy leaves
+    # stopped); before that each retry backs off
     sleep 1
     env -i "${vars[@]}" bash -c "cd '$REPO/agents' && exec npx tsx src/tools/launch-alert.ts --reason-file '$refusal'" >&2 || true
+    park_state="$(envval LOG_DIR)"; park_state="${park_state:-${data:-/data}/logs}/research/launch-refusals.txt"
+    park=0
+    "$HERE/launch-park.sh" "$refusal" "$park_state" && park=1 || true
     rm -f "$refusal"
-    exit 1
+    exit $((1 - park))
   }
+  park_state="$(envval LOG_DIR)"; park_state="${park_state:-${data:-/data}/logs}/research/launch-refusals.txt"
+  "$HERE/launch-park.sh" --clear "$park_state" || true
   rm -f "$refusal"
   commit="$(printf '%s\n' "$checks" | sed -n 's/^commit //p')"
   patches="$(printf '%s\n' "$checks" | sed -n 's/^patches //p')"

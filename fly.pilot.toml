@@ -86,9 +86,12 @@ kill_timeout = "60s"
     path = "/api/state"
 
 # start.sh restarts a crashed agents service itself (the world stays up) and
-# exits non-zero only if the game server dies; then bring the machine back
+# exits non-zero only if the game server dies; then bring the machine back.
+# Exit 0 (a stop, or a refused start parked by deploy/study/launch-park.sh after
+# the same refusal 3 times) leaves the machine stopped.
 [[restart]]
-  policy = "always"
+  policy = "on-failure"
+  max_retries = 50
 
 [[vm]]
   # up to 40 agents + the game server: 2 dedicated CPUs

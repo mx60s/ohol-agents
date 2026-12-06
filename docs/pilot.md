@@ -37,8 +37,9 @@ fly logs -a artificial-selection-pilot              # study-diff, launch checks,
 ```
 
 The first start makes a fresh world in `/data/pilot` and a new run; later starts (a restart, a redeploy, `fly machine
-start`) resume it after the same checks. If the checks refuse, the machine restarts and refuses again every ~10 s, billed
-as running, until stopped: read `fly logs`, stop it, fix, deploy, start. To use another pod later, replace the id in
+start`) resume it after the same checks. If the checks refuse, the start is retried twice more
+(30 s, then 60 s apart); the same refusal a third time parks the machine (`deploy/study/launch-park.sh`: it exits 0, and
+the on-failure restart policy leaves it stopped, costing only its volume): read `fly logs`, fix, deploy, start. To use another pod later, replace the id in
 `pilot.env`, commit, `deploy/study/fly-deploy.sh pilot` (the run resumes).
 
 **Watch, pause, stop, report:**
