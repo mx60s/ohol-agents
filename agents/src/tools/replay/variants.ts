@@ -250,3 +250,21 @@ export function withoutNursedCries(user: string): string {
   const b = body.split("\n").filter((l) => !(l.startsWith("- ") && cry(l))).join("\n");
   return joinUser(b, hint);
 }
+
+/**
+ * Lines that never change moved up, every fact and time wording kept: YOU's stable lines stay first, then PAST YEARS and
+ * the SEARCH section (no relative stamps in either), then the rest of YOU under "== YOU (now) ==", then everything else
+ * in its order. Notes keep their "N turns ago", so they stay where they are.
+ */
+export function stableUp(body: string): string {
+  const parts = body.split("\n\n");
+  const youIdx = parts.findIndex((p) => p.startsWith("== YOU =="));
+  if (youIdx < 0) return body;
+  const STABLE = ["#", "You wear ", "Your followers:", "Your name is ", "You follow ", "Speech: at your age", "No name yet", "You have no name yet"];
+  const you = parts[youIdx].split("\n");
+  const st = you.slice(1).filter((l) => STABLE.some((p) => l.startsWith(p)));
+  const rest = you.slice(1).filter((l) => !STABLE.some((p) => l.startsWith(p)));
+  const moved = parts.filter((p) => /^== (YOUR PAST YEARS|SEARCH)/.test(p.split("\n")[0]));
+  const others = parts.filter((p, i) => i !== youIdx && !moved.includes(p));
+  return [["== YOU ==", ...st].join("\n"), ...moved, ["== YOU (now) ==", ...rest].join("\n"), ...others].join("\n\n");
+}

@@ -29,7 +29,7 @@ import { REPEAT_TEXT } from "../../agent/thinknudge.ts";
 import { BABY_CRY_HELD_RESULT, describeAction } from "../../agent/agent.ts";
 import {
   ageOf, dropSection, HINT_LINES, joinUser, keepActions, recordedToV2, selfOf, splitUser, StampMemory, withGoal, withHint, withLifeStage,
-  withResultHints, withSystem, withTrims, withoutNursedCries, type Turn,
+  withResultHints, withSystem, withTrims, withoutNursedCries, stableUp, type Turn,
 } from "./variants.ts";
 
 const home = (p: string) => p.replace(/^~(?=\/|$)/, process.env.HOME ?? "~");
@@ -185,7 +185,7 @@ async function main() {
       streams.push({ life, r0, decs: ds });
     }
   }
-  const A_VARIANTS = ["today", "you_could0", "trims", "v2", "actions20", "actions15", "remember_examples", "goal_owner", "prompt_facts", "all_switches"];
+  const A_VARIANTS = (arg("a-variants") ?? "today,you_could0,trims,v2,actions20,actions15,remember_examples,goal_owner,prompt_facts,all_switches").split(",");
   for (const v of A_VARIANTS) {
     const rows = new Out(path.join(out, "a", `${v}.jsonl.gz`));
     for (const [si, s] of streams.entries()) {
@@ -210,7 +210,11 @@ async function main() {
         else if (v === "v2") t.user = joinUser(v2(body), hint);
         else if (v === "actions20" || v === "actions15") t.user = joinUser(keepActions(body, v === "actions20" ? 20 : 15), hint);
         else if (v === "remember_examples" || v === "goal_owner" || v === "prompt_facts") t.system = withSystem(d.system, v);
-        else if (v === "all_switches") {
+        else if (v === "safe" || v === "safe_stableup") {
+          // the safe observation switches: trims and no YOU COULD (year lines at the act window is the runner's flag)
+          const b2 = dropSection(body, /^== YOU COULD/);
+          t = withTrims({ system: d.system, user: joinUser(v === "safe_stableup" ? stableUp(b2) : b2, hint) });
+        } else if (v === "all_switches") {
           const tt = withTrims({ system: d.system, user: joinUser(v2(dropSection(body, /^== YOU COULD/)), hint) }, 30, 2, true);
           t = tt;
         }
@@ -232,6 +236,11 @@ async function main() {
   write(path.join(out, "a", "background.jsonl.gz"), bg);
   meta.a = { window: [best, best + 59], decisionsInWindow: bestN, streams: streams.length, realStreams: streamsOf(best).size, background: bg.length, variants: A_VARIANTS };
 
+  if (arg("a-only") === "1") {
+    writeFileSync(path.join(out, "meta.json"), JSON.stringify(meta, null, 1));
+    console.log(JSON.stringify(meta, null, 1));
+    return;
+  }
   // ---------- b: behaviour replay
   const turns: Record<string, unknown>[] = [];
   const reqs = new Out(path.join(out, "b", "requests.jsonl.gz"));
