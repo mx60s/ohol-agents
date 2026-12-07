@@ -507,9 +507,10 @@ export function normAgentSpec(v: unknown): AgentSpecResponse | null {
       decisionCycleMs: 0, babyDecisionIntervalMs: 0, babyIdleMaxMs: 0, timeScale: 1, gameSecondsPerTurn: 0, turnsPerYear: 0,
       reasoningMaxTokens: 0, decisionMaxTokens: 0, maxTokens: 0, actionListMax: 1, turnDecideTimeoutMs: 0, babyIdleTurns: 0, memorySummaryTurns: 0,
     }),
-    ordinaryThinking: s.ordinaryThinking === "off" ? "off" : "on",
-    thinkTurns: numOrNull(s.thinkTurns),
-    thinkTokens: numOrNull(s.thinkTokens),
+    // optional (an older service sends none of them): absent stays absent
+    ...("ordinaryThinking" in s ? { ordinaryThinking: s.ordinaryThinking === "off" ? "off" as const : "on" as const } : {}),
+    ...("thinkTurns" in s ? { thinkTurns: numOrNull(s.thinkTurns) } : {}),
+    ...("thinkTokens" in s ? { thinkTokens: numOrNull(s.thinkTokens) } : {}),
     directorMinDwellMs: numOrNull(s.directorMinDwellMs),
     directorCutawayMs: numOrNull(s.directorCutawayMs),
     fieldNotesIntervalMs: numOrNull(s.fieldNotesIntervalMs),
