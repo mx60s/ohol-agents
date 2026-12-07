@@ -599,9 +599,17 @@ test("the pilot overlay (EXTRA_ENV_FILE=pilot.env): on both arms the check passe
   assert.match(c.runId, /^pilot-/);
   assert.deepEqual([c.backup.mode, c.backup.allowNoBackup, c.allowFileOnlyAlerts], ["off", true, true]);
   assert.match(c.logDir, /^~\/ohol-pilot\//);
-  // the study's own files: nudge off, backup on
+  // the pilot's play settings (owner's decision 2026-12-07; docs/pilot.md "Play settings")
+  const e = effective([files.shared, files.control, pilot]) as any;
+  assert.deepEqual(
+    { agentCount: c.agentCount, initialEves: c.initialEves, timeScale: c.timeScale, serverTimeScale: e.server.timeScale, actionList: c.actionList, actionListMax: c.actionListMax, obsActions: c.obsActions, thinkNudgeOnRepeat: c.thinkNudgeOnRepeat, thinkNudgeRepeatWording: c.thinkNudgeRepeatWording, lifeStages: c.lifeStages, lifeStagesClearNotes: c.lifeStagesClearNotes, rememberDedup: c.rememberDedup, goalWording: c.goalWording, rememberWording: c.rememberWording, obsTrims: c.obsTrims, obsYouCould: c.obsYouCould, summaryAtAct: c.summaryAtAct, resultHints: c.resultHints, promptFacts: c.promptFacts, babyCryWhenNursed: c.babyCryWhenNursed, waitWake: c.waitWake, obsLayout: c.obsLayout },
+    { agentCount: 24, initialEves: 6, timeScale: 0.33, serverTimeScale: "0.33", actionList: false, actionListMax: 1, obsActions: 20, thinkNudgeOnRepeat: 5, thinkNudgeRepeatWording: "a", lifeStages: true, lifeStagesClearNotes: true, rememberDedup: true, goalWording: "owner", rememberWording: "examples", obsTrims: true, obsYouCould: false, summaryAtAct: true, resultHints: true, promptFacts: true, babyCryWhenNursed: false, waitWake: "urgent", obsLayout: "current" },
+  );
+  assert.equal(e.server.mtsEveScatterStartCount, "6", "the six founders as in the study");
+  // the study's own files: nudge off, backup on, and every pilot play switch at the study's value
   const s = (effective([files.shared, files.control]) as any).config;
   assert.deepEqual([s.thinkNudge, s.backup.mode, s.backup.repo], [false, "hf", "FILL_AT_STAGING/ohol-study-logs"]);
+  assert.deepEqual([s.agentCount, s.timeScale, s.actionList, s.actionListMax, s.obsActions, s.lifeStages, s.obsLayout], [36, 1, true, 4, 30, false, "current"]);
 });
 
 test("BACKUP=off is refused by the check unless ALLOW_NO_BACKUP=1", () => {

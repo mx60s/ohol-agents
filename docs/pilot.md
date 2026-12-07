@@ -8,10 +8,57 @@ nudge for half the lives (`THINK_NUDGE=1`, `THINK_NUDGE_SHARE=0.5`; docs/turn-cl
 and un-nudged lives share one world, so they can be compared directly.
 
 The settings are `deploy/study/pilot.env`, an overlay on `shared.env` + `control.env` (docs/study-config.md "A third
-file: EXTRA_ENV_FILE"). It changes only: the nudge (on, every 50 rounds, half the lives), alerts to the outbox only
+file: EXTRA_ENV_FILE"). It changes only: the nudge (on, every 50 rounds, half the lives), the play settings below ("Play
+settings"), alerts to the outbox only
 (`MONITOR_EMAIL=file`, `ALLOW_FILE_ONLY_ALERTS=1`), no off-site backup (`BACKUP=off`, `ALLOW_NO_BACKUP=1`), run id
 `pilot-nudge` with label "Pilot · thinking nudge · Qwen3-32B", the pod, ports 8015 (game) and 8799 (API, viewer), and
 folders under `~/ohol-pilot/`. Everything else is the study's control arm.
+
+## Play settings (owner's decision, 2026-12-07)
+
+On top of the study's control arm, `pilot.env` sets these for the pilot only (`shared.env` keeps the study's values; the
+pilot overlay test in `agents/src/tools/study-config.test.ts` checks every one):
+
+| setting | pilot | study | what it does |
+| --- | --- | --- | --- |
+| `AGENT_COUNT` | 24 | 36 | slots: at most 24 characters alive at once |
+| `TIME_SCALE` | 0.33 | 1 | the act window lasts 2.4 x 0.33 = 0.8 wall seconds instead of 2.4 |
+| `ACTION_LIST` | 0 | 1 | one action per turn (docs/study-config.md "One action per turn") |
+| `OBS_ACTIONS` | 20 | 30 | actions shown under YOUR LAST ACTIONS |
+| `THINK_NUDGE_ON_REPEAT` | 5 (wording a) | 0 | after 5 identical turns that changed nothing, the hint line suggests thinking |
+| `LIFE_STAGES` | 1, notes cleared | 0 | a line at each life stage; at 3 and at 5 the goal, earlier thoughts and notes are cleared |
+| `REMEMBER_DEDUP` | 1 | 0 | a note much like an old one replaces it |
+| `GOAL_WORDING`, `REMEMBER_WORDING` | owner, examples | today | the owner's wordings of the two reply fields |
+| `OBS_TRIMS` | 1 | 0 | shorter wordings of repeated fixed text |
+| `OBS_YOU_COULD` | 0 | 1 | no YOU COULD section |
+| `SUMMARY_AT_ACT` | 1 | 0 | year lines start in the act window |
+| `RESULT_HINTS`, `PROMPT_FACTS` | 1 | 0 | what the game allows around carried babies; how things pass between people |
+| `BABY_CRY_WHEN_NURSED` | 0 | 1 | a nursed baby's bare hunger cry is not uttered |
+| `WAIT_WAKE` | urgent | all | a wait ends early only for urgent things and speech meant for the agent |
+
+Unchanged: ordinary turns without thinking, thinking turns with the hint, the nudge for half the lives, `OBS_LAYOUT=current`
+(the v2 layout failed the recency check), six founders on the study's tiles.
+
+**24 agents.** Nothing in the code assumed 36: the slots, the login burst (at most 13 logins, for 6 founders), the
+founders and their tiles, the early birth cap and the game server's 60 player places all take any count. With fewer
+people, rounds are shorter and the model pod is less loaded; the replies' alarm still needs 30 ordinary replies in 5
+minutes, which 24 agents give in a few rounds.
+
+**TIME_SCALE 0.33.** A turn is still 2.4 game seconds and a year still 25 turns: every time the agents are told is in
+turns, and the times the server reports (food, walks, age) are scaled by the server with the same factor, so the prompt
+and the observation read exactly as at 1 (`loops.test.ts` checks the prompt). `server/run.sh` writes the same value to
+the game server's `timeScale`, and study-diff refuses a difference. The bounds on a held world (`TURN_STUCK_HOLD_S`,
+`TURN_STUCK_REHOLD_S`, `TURN_AWAY_HOLD_S`, `TURN_STUCK_RETRY_S`, the outage pause, the held-share alert) are wall-clock
+times and a held world moves no game time, so they behave as before. What does change in game terms: the login timers
+(join stagger, respawn delays, the wait for family room) and the game server's player-save interval (30 wall seconds)
+are wall time, so they cover more game time per wall second than before, and a life the world goes on without misses
+more turns between its retries (every 30 wall seconds). A step's own wait for the server's answer is shortened in
+proportion (`game/body.ts`), but a walk or a slow answer may still spill into the next act window.
+
+**A new run.** These settings differ from the earlier pilot run's, so the resume check refuses to continue it: start on
+an empty folder. On Fly, move the old data aside before the first start (`fly ssh console -a artificial-selection-pilot
+-C "mv /data/pilot /data/pilot-nudge-1"`), or change the `/data/pilot` paths in `fly-pilot.env`; on the laptop, `mv
+~/ohol-pilot ~/ohol-pilot.1`.
 
 ## On Fly (the pilot host)
 
@@ -62,7 +109,7 @@ fly ssh console -a $APP -C "tar czf /tmp/pilot.tgz -C /data pilot" && fly ssh sf
 Stop the pod and the machine when the pilot is over. Running, the host costs about $79/month (performance-2x 4 GB in sjc)
 plus the volume ($0.15/GB/month); stopped, only the volume and a few cents of root filesystem. The pilot has no off-site
 backup (`BACKUP=off`): copy `/data/pilot` off as above, and note that past `LOG_MAX_TOTAL_MB` (28 GB, about 9 days at
-36 agents) the log cap deletes the oldest rotated logs. A second pilot: change `RUN_ID` and the `/data/pilot` paths in
+36 agents, likely more at 24) the log cap deletes the oldest rotated logs. A second pilot: change `RUN_ID` and the `/data/pilot` paths in
 `fly-pilot.env` (or move `/data/pilot` aside), commit, deploy.
 
 **Smoke test of the host, no GPU** (`fly.smoke.toml`, on the same app and volume, data in `/data/smoke`): the machine
@@ -126,9 +173,10 @@ ls ~/ohol-pilot/data/logs/research/monitor-outbox/            # alerts (a pilot 
 ```
 
 `stats.thinkTurns` counts thinking turns and their outcomes, and `nudgesShown`, `nudgesFollowed`, `nudgesSkipped`. A game
-year is 25 rounds; rounds took 4-10 s at 36 agents in earlier measurements, so a year is 2-4 minutes and a 60-year life
-2-4 hours. A nudged life aged 3 or more falls due for a nudge every 50 rounds (2 game years), when thinking is available.
-A day of play gives a few generations and, with about 18 nudged lives alive at a time, a few thousand nudges.
+year is 25 rounds; rounds took 4-10 s at 36 agents with a 2.4 s act window in earlier measurements; with 24 agents and a
+0.8 s window they should be shorter (not yet measured), so a year takes a few minutes and a 60-year life a few hours. A
+nudged life aged 3 or more falls due for a nudge every 50 rounds (2 game years), when thinking is available. A day of
+play gives a few generations and, with about 12 nudged lives alive at a time, a few thousand nudges.
 
 ## Pause, resume, stop
 
@@ -184,7 +232,7 @@ resamples, `--seed 1`.) It prints:
   of nudges followed, skipped nudges, interrupted share, thinking tokens.
 - **Effect (a)**, within each life: the 10 decisions before against the 10 after each completed thinking turn (outcome
   "kept"): share of decisions that changed the goal (and whether the turn itself set one), share of failed actions,
-  repeated identical failed actions, multi-step replies, distinct action types, tiles moved, new things held; for all
+  repeated identical failed actions, multi-step replies (none with one action per turn), distinct action types, tiles moved, new things held; for all
   turns, voluntary, after a nudge, and a placebo (the same windows around ordinary decisions with no thinking turn
   within 15 decisions).
 - **Effect (b)**, nudged against un-nudged lives over whole lives: reaching 14 (babies that reached 3 with a known
