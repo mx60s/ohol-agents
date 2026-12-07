@@ -29,7 +29,7 @@ import { REPEAT_TEXT } from "../../agent/thinknudge.ts";
 import { BABY_CRY_HELD_RESULT, describeAction } from "../../agent/agent.ts";
 import {
   ageOf, dropSection, HINT_LINES, joinUser, keepActions, recordedToV2, selfOf, splitUser, StampMemory, withGoal, withHint, withLifeStage,
-  withResultHints, withSystem, withTrims, withoutNursedCries, stableUp, type Turn,
+  withResultHints, withSystem, withTrims, withoutNursedCries, stableUp, withOneAction, type Turn,
 } from "./variants.ts";
 
 const home = (p: string) => p.replace(/^~(?=\/|$)/, process.env.HOME ?? "~");
@@ -210,6 +210,7 @@ async function main() {
         else if (v === "v2") t.user = joinUser(v2(body), hint);
         else if (v === "actions20" || v === "actions15") t.user = joinUser(keepActions(body, v === "actions20" ? 20 : 15), hint);
         else if (v === "remember_examples" || v === "goal_owner" || v === "prompt_facts") t.system = withSystem(d.system, v);
+        else if (v === "one_action") t.system = withOneAction(d.system);
         else if (v === "safe" || v === "safe_stableup") {
           // the safe observation switches: trims and no YOU COULD (year lines at the act window is the runner's flag)
           const b2 = dropSection(body, /^== YOU COULD/);
@@ -295,6 +296,7 @@ async function main() {
     ["goal_owner", (d) => ({ system: withSystem(d.system, "goal_owner"), user: d.user })],
     ["all_switches", (d) => { const { body, hint } = splitUser(d.user); return withTrims({ system: d.system, user: joinUser(recordedToV2(dropSection(body, /^== YOU COULD/)), hint) }, 30, 2, true); }],
     ["hints_facts", (d) => ({ system: withSystem(d.system, "prompt_facts"), user: withResultHints(d.user) })],
+    ["one_action", (d) => ({ system: withOneAction(d.system), user: d.user })],
   ];
   for (const [group, ds] of groups) {
     for (const d of ds) {

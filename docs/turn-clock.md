@@ -13,7 +13,7 @@ The game clock only runs when the agents service says so. Each turn:
    and calls the model, all at once. Nothing in the game moves, decays, ages or starves
    while they think, however long it takes.
 2. **Act (world runs).** The service lets the game clock run for one turn's worth of game
-   time. Agents send their actions (up to ACTION_LIST_MAX each) during this window;
+   time. Agents send their actions (up to ACTION_LIST_MAX each; one with ACTION_LIST=0) during this window;
    speech said now is heard by everyone before the next decision.
 3. Repeat.
 

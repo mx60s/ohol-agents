@@ -146,7 +146,7 @@ as the study's choice, that was the earlier design.
   replies without thinking take 1.4-5 s). A returning thinker's unfinished call is waited for separately, before the
   decide phase, up to `THINK_DEADLINE_S` after it began.
 - **What agents see**: the human-parity prompt and observation (`PROMPT_BASELINE=new`, no prompted personalities,
-  year lines, recipe hints, 4 actions per reply, the default radii).
+  year lines, recipe hints, up to 4 actions per reply (`ACTION_LIST=1`, `ACTION_LIST_MAX=4`), the default radii).
 - **Same land, same founding site**: `MAP_SEED=818632245 2460700523` (written to a fresh world's `biomeRandSeed.txt`
   by `server/run.sh`) and the founding spot (-300, 470) (`forceEveLocationX/Y`); see "Founding site" below.
   study-diff fails unless the seed, spot and founder tiles are the recorded triple (`RECORDED_SITES`,
@@ -367,6 +367,27 @@ flagged only if the failing stretch lasted `LLM_OUTAGE_PAUSE_S`, and it resumes 
 prompt) returns a readable action that was not cut off. Counts in `/api/state` `stats.replies`. It runs with thinking on
 or off.
 
+## One action per turn (ACTION_LIST)
+
+`ACTION_LIST=1` (the study, and the default when unset): a reply may give an `"actions"` list of up to `ACTION_LIST_MAX`
+steps, as before. `ACTION_LIST=0` (the pilot, `deploy/study/pilot.env`): one action per turn.
+- The reply format offers a single `"action"`: the sentence about `"actions"` lists is gone, so the instructions read
+  exactly as with `ACTION_LIST_MAX=1` (which is taken as 1, whatever the file says). The same for children's prompt
+  and the playbook baseline. The request itself is unchanged: `response_format` is `json_object`, with no schema that
+  lists fields, so there is nothing to change in guided decoding.
+- A reply that sends several actions anyway (`"actions":[...]`, a list under `"action"`, or Qwen's
+  `{"type":"actions",...}`) has only the first done, and one history line says so:
+  `(other actions) -> you do one action each turn, so only the first of the 3 actions in your reply counted; the other 2
+  were not done`. If that first action is not valid, the usual "no valid action" line ends with the same sentence.
+- Lines that spoke of steps say "this action" instead: a dropped connection (`cut short: you lost touch with the world
+  during this action; ...`, `skipped: you lost touch with the world before this action ran`) and a restart that
+  interrupted it. A thinking turn's reply that also had an action says `the action in your reply was not done (you were
+  thinking)`.
+- `ACTION_LIST` is in `RESUME_FIELDS`; any other value than 0 or 1 stops the start. With it unset or 1, every prompt
+  and result is byte-identical to before (`agents/src/agent/loops.test.ts`). The replay tooling has the variant
+  `one_action` (`tools/replay/variants.ts` `withOneAction`: the recorded system prompt without the list sentence; the
+  recorded observation is left as it was).
+
 ## Control without an adapter, the launch probes, resuming
 
 Control without the concision adapter: leave `CONTROL_ADAPTER` and all its pins (`_SOURCE`, `_EXPECT_B_SHA256`,
@@ -377,8 +398,9 @@ arm, no control adapter: plain base"), settings.json and serving.json carry `con
 
 Before every start (run-world.sh passes the world's env files to launch-checks.sh as `STUDY_ENV_FILES`):
 - `study-config.ts resume-check`: the run a start would resume (not halted, `NEW_RUN` unset) must have been started with
-  the same `RESUME_FIELDS` (ordinary thinking, the cut, every `THINK_*` setting with the hint and its words, the reply
-  size, the danger alerts, the control adapter, the mixed arm's pinned identity); a difference refuses the start and names the fields. A run recorded
+  the same `RESUME_FIELDS` (ordinary thinking, the cut, every `THINK_*` setting with the hint and its words, the
+  loop-breaking switches and `ACTION_LIST`, the reply size, the danger alerts, the control adapter, the mixed arm's
+  pinned identity); a difference refuses the start and names the fields. A run recorded
   before one of them existed counts as different: start a new run with `NEW_RUN=1`.
 - `mode-probe.ts`: against every pod, on the model the agents use there (the control adapter or `LLM_MODEL`; in the mixed
   arm the launch probe agent `launch-probe:<pod>` with the mixed probe's G1 genome, released afterwards also when a step

@@ -27,7 +27,7 @@ import { nearDuplicate } from "./kept.ts";
 import { trimObservation } from "./trims.ts";
 import { foodBonusOf, REMEMBER_TEXT, systemPromptFor, thinkPromptOptions, thinkSuffix, THINK_TEXT } from "./prompt.ts";
 import { firstNameKey, mergeSurnames, namingMissNote, namingSayAfterStep, reviewSpeech, surnameOf, type NamingContext } from "./naming.ts";
-import { parseReply, parseRemember, parseForget, checkActions, sanitizeAction, type Action } from "./reply.ts";
+import { parseReply, parseRemember, parseForget, checkActions, sanitizeAction, ONE_ACTION_TEXT, type Action } from "./reply.ts";
 import { parseIssue } from "./tester.ts";
 import { cutDecision, type CutHealth } from "./thinkcut.ts";
 import { stepFailed, stepLabel, seenSnapshot, staleness, type Seen } from "./steps.ts";
@@ -673,9 +673,13 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.pending = [...st.pending, ...this.pending].slice(-12);
     const cut = st.stepsLeft.length;
     if (cut) {
+      // ACTION_LIST=0: one action, so "this action" (never "steps")
+      const one = this.cfg.actionList === false;
       this.record(`(not done: ${st.stepsLeft.join(", ")})`, st.clean
-        ? "skipped: your play was interrupted before these steps ran; nothing in the world moved meanwhile"
-        : "your play was interrupted during these steps; some may not have run, and a moment may have passed without you acting: look again at where you are and what you hold", false);
+        ? `skipped: your play was interrupted before ${one ? "this action" : "these steps"} ran; nothing in the world moved meanwhile`
+        : one
+          ? "your play was interrupted during this action; it may not have run, and a moment may have passed without you acting: look again at where you are and what you hold"
+          : "your play was interrupted during these steps; some may not have run, and a moment may have passed without you acting: look again at where you are and what you hold", false);
     }
     return { st, stepsCut: cut };
   }
@@ -995,10 +999,12 @@ export class Agent implements TurnAgent<TurnPlan> {
     if (!left.length) return;
     const inFlight = this.stepOpen;
     const [first, ...rest] = left;
+    // ACTION_LIST=0: one action, so "this action" (never "steps")
+    const one = this.cfg.actionList === false;
     if (inFlight) {
-      this.record(first, "cut short: you lost touch with the world during this step; look again at what you hold and where you are", false);
+      this.record(first, `cut short: you lost touch with the world during this ${one ? "action" : "step"}; look again at what you hold and where you are`, false);
       if (rest.length) this.record(`(not done: ${rest.join(", ")})`, "skipped: you lost touch with the world before these steps ran", false);
-    } else this.record(`(not done: ${left.join(", ")})`, "skipped: you lost touch with the world before these steps ran", false);
+    } else this.record(`(not done: ${left.join(", ")})`, `skipped: you lost touch with the world before ${one ? "this action" : "these steps"} ran`, false);
     this.stepsLeft = [];
     this.stepOpen = false;
   }
@@ -1454,7 +1460,8 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.applyRemember(parseRemember(reply), madeAt);
     const say = cleanText(reply.say, 200);
     const me = this.world?.self;
-    const checked = checkActions(reply, this.cfg.craftMacro, this.cfg.actionListMax ?? 4, this.thinkOn && !!me && this.world!.currentAge(me) >= BABY_AGE);
+    const one = this.cfg.actionList === false;
+    const checked = checkActions(reply, this.cfg.craftMacro, one ? 1 : this.cfg.actionListMax ?? 4, this.thinkOn && !!me && this.world!.currentAge(me) >= BABY_AGE, one);
     // "YOU ARE X" + pick_up_baby: spoken once the baby is in our arms (naming.ts)
     const sayAfter = say && !("error" in checked) ? namingSayAfterStep(say, checked.steps, (this.world?.self?.held.id ?? 0) < 0) : -1;
     this.spokeThisTurn = false;
@@ -1609,7 +1616,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     if (this.lifeSeq !== gen || lost()) return;
     // the list stopped before the pickup: still say it
     await sayDeferred();
-    for (const note of notes) this.record("(actions list)", note);
+    for (const note of notes) this.record(this.cfg.actionList === false ? ONE_ACTION_TEXT.label : "(actions list)", note);
     if (!this.stopped) this.stepsLeft = [];
   }
 
@@ -1954,7 +1961,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     if (goalSet) parts.push(`goal set: "${this.goal}"`);
     if (r.remember.length) parts.push(`you chose to remember ${r.remember.length === 1 ? "1 thing" : `${r.remember.length} things`}`);
     if (r.rememberDropped) parts.push(THINK_TEXT.rememberCapped(this.cfg.thinkRememberMax, r.rememberDropped));
-    if (r.notDone.length) parts.push(THINK_TEXT.notDone(r.notDone));
+    if (r.notDone.length) parts.push(THINK_TEXT.notDone(r.notDone, this.cfg.actionList === false));
     const text = parts.join("; ");
     this.record("think", text);
     this.applyRemember({ texts: r.remember, unusable: r.rememberUnusable }, job.obsWorldT);
@@ -1984,7 +1991,7 @@ export class Agent implements TurnAgent<TurnPlan> {
         if (goalSet) parts.push(`goal set: "${this.goal}"`);
         if (r.remember.length) parts.push(`you chose to remember ${r.remember.length === 1 ? "1 thing" : `${r.remember.length} things`}`);
         if (r.rememberDropped) parts.push(THINK_TEXT.rememberCapped(this.cfg.thinkRememberMax, r.rememberDropped));
-        if (r.notDone.length) parts.push(THINK_TEXT.notDone(r.notDone));
+        if (r.notDone.length) parts.push(THINK_TEXT.notDone(r.notDone, this.cfg.actionList === false));
         const text = parts.join("; ");
         this.record("think", text);
         this.applyRemember({ texts: r.remember, unusable: r.rememberUnusable }, at);

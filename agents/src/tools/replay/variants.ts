@@ -135,6 +135,15 @@ export function withSystem(system: string, which: "remember_examples" | "goal_ow
   return system.replace(PROMPT_FACT_LINES.anchor, `${PROMPT_FACT_LINES.anchor} ${PROMPT_FACT_LINES.passing}`);
 }
 
+/**
+ * ACTION_LIST=0 (one action per turn) on a recorded system prompt: the paragraph that offers an "actions" list is taken
+ * out, which leaves exactly the prompt prompt.ts builds with the switch on. The recorded observation is left as it was
+ * (its older lines may still show steps of earlier lists).
+ */
+export function withOneAction(system: string): string {
+  return system.replace(/^Instead of "action" you may give "actions": [^\n]*\n/m, "");
+}
+
 /** the hint line replaced (null = no line) */
 export function withHint(user: string, line: string | null): string {
   const { body } = splitUser(user);

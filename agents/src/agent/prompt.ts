@@ -157,9 +157,11 @@ export const THINK_TEXT = {
   cutShort: (n: number, reason: string) => `you thought for ${plural(n, "turn")}, cut short: ${reason}`,
   noCome: "your thoughts did not come together; nothing was kept",
   unreadable: (reason: string) => `your thoughts did not come together (${reason}); nothing was kept`,
-  notDone: (what: ("say" | "forget" | "actions")[]) => {
-    const names = what.map((w) => (w === "say" ? "the words to say" : w === "forget" ? "the memories to forget" : "the actions"));
-    return `${names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0]} in your reply ${names.length > 1 || what[0] !== "say" ? "were" : "was"} not done (you were thinking)`;
+  /** one = ACTION_LIST=0 (one action per turn): "the action", never "the actions" */
+  notDone: (what: ("say" | "forget" | "actions")[], one = false) => {
+    const names = what.map((w) => (w === "say" ? "the words to say" : w === "forget" ? "the memories to forget" : one ? "the action" : "the actions"));
+    const singular = names.length === 1 && (what[0] === "say" || (what[0] === "actions" && one));
+    return `${names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0]} in your reply ${singular ? "was" : "were"} not done (you were thinking)`;
   },
   rememberCapped: (k: number, dropped: number) => `only ${plural(k, "thing")} can be kept from one thinking turn; ${dropped} more not kept`,
   /** THINK_HINT=1: before "What do you do next?" when thinking is possible this turn */
@@ -353,11 +355,12 @@ If an action fails, read why and try something different.`;
 const cache = new Map<string, string>();
 
 /** The system prompt for this config (cached: identical on every call). */
-export function systemPromptFor(cfg: object & ThinkPromptCfg & { craftMacro?: boolean; actionListMax?: number; foodBonusS?: number; promptBaseline?: "new" | "playbook"; testerGoals?: readonly string[]; promptThinkingLimit?: boolean; llmReasoningCap?: boolean; llmReasoningMaxTokens?: number; rememberWording?: string; goalWording?: string; promptFacts?: boolean; obsTrims?: boolean; obsActions?: number; obsLayout?: string; memoryYears?: boolean; memorySummary?: boolean; memoryYearLines?: number }, personality?: string | null, who: { child?: boolean } = {}): string {
+export function systemPromptFor(cfg: object & ThinkPromptCfg & { craftMacro?: boolean; actionListMax?: number; actionList?: boolean; foodBonusS?: number; promptBaseline?: "new" | "playbook"; testerGoals?: readonly string[]; promptThinkingLimit?: boolean; llmReasoningCap?: boolean; llmReasoningMaxTokens?: number; rememberWording?: string; goalWording?: string; promptFacts?: boolean; obsTrims?: boolean; obsActions?: number; obsLayout?: string; memoryYears?: boolean; memorySummary?: boolean; memoryYearLines?: number }, personality?: string | null, who: { child?: boolean } = {}): string {
   const clock = turnClock(cfg);
   const baseline = cfg.promptBaseline ?? "new";
-  // the craft macro is on by default only with the playbook (config.ts does the same)
-  const o: PromptOptions = { craft: cfg.craftMacro ?? baseline === "playbook", actionListMax: cfg.actionListMax ?? 4, foodBonusS: foodBonusOf(cfg), baseline };
+  // the craft macro is on by default only with the playbook (config.ts does the same). ACTION_LIST=0: one action per
+  // turn, so the reply format offers "action" alone (as ACTION_LIST_MAX=1 does)
+  const o: PromptOptions = { craft: cfg.craftMacro ?? baseline === "playbook", actionListMax: cfg.actionList === false ? 1 : cfg.actionListMax ?? 4, foodBonusS: foodBonusOf(cfg), baseline };
   if (cfg.testerGoals?.length) o.tester = true;
   if (cfg.rememberWording === "examples") o.rememberWording = "examples";
   if (cfg.goalWording === "owner") o.goalWording = "owner";

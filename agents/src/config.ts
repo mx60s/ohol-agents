@@ -541,7 +541,13 @@ export const config = {
    * clicks; the list stops at the first failed step or salient event. 1 = one
    * action per turn. Human-UI equivalent (see README "Interventions").
    */
-  actionListMax: Math.max(1, Math.floor(num("ACTION_LIST_MAX", 4))),
+  actionListMax: env.ACTION_LIST === "0" ? 1 : Math.max(1, Math.floor(num("ACTION_LIST_MAX", 4))),
+  /**
+   * ACTION_LIST=0: one action per turn. The reply format offers a single "action" only (ACTION_LIST_MAX is taken as 1),
+   * and no text the agent sees speaks of lists or steps: a reply that sends several actions anyway has only the first
+   * done, and the result line says so plainly (reply.ts ONE_ACTION_TEXT). 1 (default) = as before.
+   */
+  actionList: env.ACTION_LIST !== "0",
   /**
    * A dangerous animal (agent/salience.ts dangerEvents: wolf, bear, boar, snake, mosquito swarm, ...) within
    * DANGER_ALERT_TILES (default 5; 0 = off) is an urgent event: it cuts a walk short and ends the rest of an action
@@ -698,7 +704,7 @@ export type Config = typeof config;
 
 // the loop-breaking switches must have known values
 {
-  const problems = loopSwitchProblems(config);
+  const problems = loopSwitchProblems({ ...config, actionListRaw: env.ACTION_LIST });
   if (problems.length) throw new Error(`observation settings: ${problems.join("; ")}`);
 }
 

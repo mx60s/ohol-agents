@@ -1320,7 +1320,7 @@ export class Population implements SpeechSink {
       const deadline = Date.now() + (this.cfg.llmCallDeadlineMs || 120_000);
       const r = await decisionCall({ chat: (m, x = {}) => this.llm.chat(m, { ...x, deadline, ...(route ? { route } : {}) }) }, messages, this.cfg, undefined, undefined, this.llm.cutHealth);
       const p = parseReply(r.text);
-      const valid = p.ok && !("error" in checkActions(p.value as Record<string, unknown>, this.cfg.craftMacro, this.cfg.actionListMax ?? 4));
+      const valid = p.ok && !("error" in checkActions(p.value as Record<string, unknown>, this.cfg.craftMacro, this.cfg.actionListMax ?? 4, false, this.cfg.actionList === false));
       const end = r.thinkCut?.end ?? null;
       // the replies' alarm: a valid action that wasn't cut off is enough (there may be no thought at all)
       ok = valid && (o.kind === "replies" ? r.finishReason !== "length" : end === "boundary" || end === "natural");

@@ -71,7 +71,7 @@ export const ALLOWED: RegExp[] = [
  */
 export const RESUME_FIELDS = [
   "llmOrdinaryThinking", "llmThinkCut", "llmReplyMaxTokens", "thinkTurn", "thinkTurns", "thinkTokens", "thinkAnswerTokens", "thinkCooldownTurns",
-  "thinkMaxConcurrent", "thinkDeadlineMs", "thinkModel", "thinkRememberMax", "thinkHint", "thinkHintText", "thinkNudge", "thinkNudgeEveryTurns", "thinkNudgeText", "thinkNudgeShare", "thinkNudgeOnRepeat", "thinkNudgeRepeatGap", "thinkNudgeRepeatWording", "lifeStages", "lifeStagesClearNotes", "resultHints", "promptFacts", "babyCryWhenNursed", "waitWake", "obsYouCould", "obsTrims", "summaryAtAct", "obsLayout", "obsActions", "rememberDedup", "rememberWording", "goalWording", "goalKeepStamp", "dangerAlertTiles", "dangerAlertCooldownRounds",
+  "thinkMaxConcurrent", "thinkDeadlineMs", "thinkModel", "thinkRememberMax", "thinkHint", "thinkHintText", "thinkNudge", "thinkNudgeEveryTurns", "thinkNudgeText", "thinkNudgeShare", "thinkNudgeOnRepeat", "thinkNudgeRepeatGap", "thinkNudgeRepeatWording", "lifeStages", "lifeStagesClearNotes", "resultHints", "promptFacts", "babyCryWhenNursed", "waitWake", "obsYouCould", "obsTrims", "summaryAtAct", "obsLayout", "obsActions", "actionList", "rememberDedup", "rememberWording", "goalWording", "goalKeepStamp", "dangerAlertTiles", "dangerAlertCooldownRounds",
   "controlAdapter", "mixedIdentity",
 ];
 

@@ -39,12 +39,12 @@ import { ProbeTally } from "./probe-exit.ts";
 export const THINK_MARGIN_TOKENS = 64;
 
 /** the checks on one ordinary decision; [] = fine */
-export function ordinaryProblems(r: LlmResult, c: Pick<Config, "llmOrdinaryThinking" | "llmReplyMaxTokens" | "craftMacro" | "actionListMax">): string[] {
+export function ordinaryProblems(r: LlmResult, c: Pick<Config, "llmOrdinaryThinking" | "llmReplyMaxTokens" | "craftMacro" | "actionListMax"> & { actionList?: boolean }): string[] {
   const out: string[] = [];
   const p = parseReply(r.text);
   if (!p.ok) out.push(`the reply is not an action (${p.reason}): ${JSON.stringify(r.text.slice(0, 160))}`);
   else {
-    const c2 = checkActions(p.value as Record<string, unknown>, c.craftMacro, c.actionListMax ?? 4, true);
+    const c2 = checkActions(p.value as Record<string, unknown>, c.craftMacro, c.actionListMax ?? 4, true, c.actionList === false);
     if ("error" in c2) out.push(`the reply's action is not valid (${c2.error}): ${JSON.stringify(r.text.slice(0, 160))}`);
   }
   if (c.llmOrdinaryThinking === "off") {

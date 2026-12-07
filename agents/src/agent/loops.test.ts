@@ -363,3 +363,98 @@ test("THINK_NUDGE_ON_REPEAT=3: after three identical turns that changed nothing 
   assert.match(thinkCalls[0], /You have been doing the same thing \(use \(3, 3\)\) for 3 turns, and nothing has changed\./);
   assert.ok(R.lines.filter((l) => l.observation && l.kind == null).some((l) => l.repeatNudge === true));
 });
+
+// --- ACTION_LIST=0: one action per turn
+
+test("ACTION_LIST=0: the reply format offers one action and nothing in the instructions speaks of lists or steps; off = byte-identical", async () => {
+  const { THINK_TEXT } = await import("./prompt.ts");
+  const think = { thinkTurn: true, thinkTurns: 6, thinkCooldownTurns: 25, thinkRememberMax: 2 };
+  for (const extra of [{}, think, { promptBaseline: "playbook" }, { obsTrims: true, promptFacts: true, goalWording: "owner", rememberWording: "examples" }] as Record<string, unknown>[]) {
+    for (const who of [{}, { child: true }]) {
+      const today = systemPromptFor({ ...base, actionListMax: 4, ...extra }, null, who);
+      // off: unset and ACTION_LIST=1 give today's prompt, byte for byte
+      assert.equal(systemPromptFor({ ...base, actionListMax: 4, actionList: true, ...extra }, null, who), today);
+      const one = systemPromptFor({ ...base, actionListMax: 4, actionList: false, ...extra }, null, who);
+      assert.match(today, /Instead of "action" you may give "actions": a list of up to 4 actions/);
+      // ("step by step" is the hint search's: how a thing is made)
+      assert.doesNotMatch(one.replace("step by step", ""), /"actions"|\blists?\b|back to back|\bsteps?\b|quick clicks/, JSON.stringify({ extra, who }));
+      assert.match(one, /"action":\{"type":"\.\.\.",\.\.\.\}\}\n/);
+      // the same prompt ACTION_LIST_MAX=1 gives
+      assert.equal(one, systemPromptFor({ ...base, actionListMax: 1, ...extra }, null, who));
+    }
+  }
+  // a thinking turn's reply that also had an action
+  assert.equal(THINK_TEXT.notDone(["actions"]), "the actions in your reply were not done (you were thinking)");
+  assert.equal(THINK_TEXT.notDone(["actions"], true), "the action in your reply was not done (you were thinking)");
+  assert.equal(THINK_TEXT.notDone(["say", "actions"], true), "the words to say and the action in your reply were not done (you were thinking)");
+  assert.equal(THINK_TEXT.notDone(["say"]), "the words to say in your reply was not done (you were thinking)");
+  assert.deepEqual(loopSwitchProblems({ actionListRaw: "0" }), []);
+  assert.match(loopSwitchProblems({ actionListRaw: "off" }).join(), /ACTION_LIST must be 0 or 1/);
+});
+
+test("ACTION_LIST=0: a reply with several actions runs the first only and the result line says so; off = the list runs", async () => {
+  const { checkActions, ONE_ACTION_TEXT } = await import("./reply.ts");
+  const two = { actions: [{ type: "jump" }, { type: "go", x: 1, y: 1 }, { type: "eat" }] };
+  const on = checkActions(two, false, 1, false, true);
+  assert.ok(!("error" in on));
+  assert.deepEqual([on.steps.map((s) => s.type), on.notes], [["jump"], ["you do one action each turn, so only the first of the 3 actions in your reply counted; the other 2 were not done"]]);
+  // the list wrapped as one action, and a first action that isn't valid
+  const wrapped = checkActions({ action: { type: "actions", steps: [{ type: "eat" }, { type: "jump" }] } }, false, 1, false, true);
+  assert.ok(!("error" in wrapped) && wrapped.steps[0].type === "eat" && /the other 1 was not done/.test(wrapped.notes[0]));
+  const bad = checkActions({ actions: [{ type: "fly" }, { type: "jump" }] }, false, 1, false, true);
+  assert.ok("error" in bad);
+  assert.match(bad.error, /^unknown action type "fly"; .*You did nothing\. You do one action each turn, so only the first of the 2 actions in your reply counted; the other 1 was not done$/);
+  assert.doesNotMatch(bad.error, /step/);
+  assert.deepEqual(checkActions({ action: { type: "jump" } }, false, 1, false, true), { steps: [{ type: "jump" }], notes: [] });
+  // off: as before
+  const off = checkActions(two, false, 3);
+  assert.ok(!("error" in off) && off.steps.length === 3 && off.notes.length === 0);
+  // in play: the first action ran, one line says the others did not
+  const reply = '{"actions":[{"type":"jump"},{"type":"jump"}]}';
+  const R = rig({ actionList: false }, [reply, '{"action":{"type":"wait","turns":1}}']);
+  await run(R, () => R.calls.length >= 2);
+  const obs = R.calls[1].obs;
+  assert.match(obs, new RegExp(`${ONE_ACTION_TEXT.label.replace(/[()]/g, "\\$&")} -> you do one action each turn, so only the first of the 2 actions in your reply counted; the other 1 was not done`));
+  assert.doesNotMatch(obs, /\[step|actions list|steps 1-/);
+  assert.equal(R.events.filter((e) => e.kind === "action" && /^jump/.test(e.text)).length, 1, "one jump ran");
+  assert.doesNotMatch(R.calls[0].system, /"actions"/);
+  const O = rig({}, [reply, '{"action":{"type":"jump"}}']);
+  await run(O, () => O.calls.length >= 2);
+  assert.match(O.calls[1].obs, /jump \[step 1\/2\]/, "off: the list runs as before");
+});
+
+test("ACTION_LIST=0 in the replay: a recorded system prompt with the list paragraph becomes the switch's prompt", async () => {
+  const { withOneAction } = await import("../tools/replay/variants.ts");
+  const think = { thinkTurn: true, thinkTurns: 6, thinkCooldownTurns: 25, thinkRememberMax: 2 };
+  for (const who of [{}, { child: true }]) {
+    const recorded = systemPromptFor({ ...base, ...think, actionListMax: 4 }, null, who);
+    assert.equal(withOneAction(recorded), systemPromptFor({ ...base, ...think, actionListMax: 4, actionList: false }, null, who));
+  }
+});
+
+test("TIME_SCALE below 1 under the turn clock: the prompt and every time the agent is told are in turns and unchanged", async () => {
+  const { turnClock, turnsText, turnsTextWall } = await import("./turns.ts");
+  const think = { thinkTurn: true, thinkTurns: 6, thinkCooldownTurns: 25, thinkRememberMax: 2 };
+  const fast = { ...base, ...think, timeScale: 0.33 }, real = { ...base, ...think, timeScale: 1 };
+  assert.equal(systemPromptFor(fast), systemPromptFor(real));
+  const c = turnClock({ turnClock: true, turnGameS: 2.4, timeScale: 0.33 });
+  // a year is 60 game seconds: 25 turns; what the server reports in wall seconds (scaled by k) gives the same count
+  assert.equal(turnsText(60, c), "about 25 turns");
+  assert.equal(turnsTextWall(60 * 0.33, c), "about 25 turns");
+  assert.equal(c.cycleMs, 2.4 * 0.33 * 1000);
+});
+
+test("ACTION_LIST=0: a dropped connection mid-action says \"this action\", never steps; off = as before", () => {
+  const said = (over: Record<string, unknown>, inFlight: boolean) => {
+    const R = rig(over, ['{"action":{"type":"jump"}}']);
+    R.A.stepsLeft = ["go to (1, 1)"];
+    R.A.stepOpen = inFlight;
+    R.A.listCut();
+    const h = R.A.history.at(-1);
+    return `${h.action} -> ${h.result}`;
+  };
+  assert.equal(said({ actionList: false }, true), "go to (1, 1) -> cut short: you lost touch with the world during this action; look again at what you hold and where you are");
+  assert.equal(said({ actionList: false }, false), "(not done: go to (1, 1)) -> skipped: you lost touch with the world before this action ran");
+  assert.equal(said({}, true), "go to (1, 1) -> cut short: you lost touch with the world during this step; look again at what you hold and where you are");
+  assert.equal(said({}, false), "(not done: go to (1, 1)) -> skipped: you lost touch with the world before these steps ran");
+});

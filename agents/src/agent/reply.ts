@@ -165,6 +165,13 @@ export function parseForget(reply: Record<string, unknown>): (number | string)[]
 
 const FORMAT = `Reply with one JSON object like {"thought":"...","action":{"type":"go","x":3,"y":4}}`;
 
+/** ACTION_LIST=0 (one action per turn): what the agent is told when its reply had several actions anyway */
+export const ONE_ACTION_TEXT = {
+  /** the history line's label (in place of "(actions list)") */
+  label: "(other actions)",
+  firstOnly: (n: number) => `you do one action each turn, so only the first of the ${n} actions in your reply counted; the other ${n - 1} ${n - 1 === 1 ? "was" : "were"} not done`,
+};
+
 /**
  * Pull the model's JSON object out of a reply. Forgiving where it's safe:
  * <think>/<reasoning> blocks (which often draft JSON) are dropped first; then
@@ -496,7 +503,7 @@ function hasSay(reply: Record<string, unknown>): boolean {
  * array under "action") of up to `max` steps, run in order. Steps past `max`
  * and everything from the first invalid step on are not run; notes say so.
  */
-export function checkActions(reply: Record<string, unknown>, craft: boolean, max: number, think = false): { steps: Action[]; notes: string[] } | { error: string } {
+export function checkActions(reply: Record<string, unknown>, craft: boolean, max: number, think = false, single = false): { steps: Action[]; notes: string[] } | { error: string } {
   // also {"action":{"type":"actions","actions":[...]}}: the list wrapped as one action (Qwen does this)
   // (the list key also comes as "steps" or "items")
   const wrapped = wrappedList(reply.action);
@@ -504,6 +511,13 @@ export function checkActions(reply: Record<string, unknown>, craft: boolean, max
   if (!listed) {
     const c = checkAction(reply, craft, think);
     return "error" in c ? c : { steps: [c.action], notes: [] };
+  }
+  // ACTION_LIST=0: one action per turn; the first of several is the turn's action, and the result line says so
+  if (single) {
+    if (!listed.length) return { error: `your reply had no action, so you did nothing. ${FORMAT}` };
+    const c = checkOne(listed[0], craft, hasSay(reply), think);
+    if ("error" in c) return listed.length > 1 ? { error: `${c.error}. ${ONE_ACTION_TEXT.firstOnly(listed.length).replace(/^y/, "Y")}` } : c;
+    return { steps: [c.action], notes: listed.length > 1 ? [ONE_ACTION_TEXT.firstOnly(listed.length)] : [] };
   }
   if (!listed.length) return { error: `your "actions" list was empty, so you did nothing. ${FORMAT}` };
   const notes: string[] = [];

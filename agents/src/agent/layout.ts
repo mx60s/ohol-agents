@@ -86,8 +86,9 @@ export function layoutV2(text: string, nowTurn: number): string {
 }
 
 /** the switches' values must be known ones (config.ts stops the start; study-diff reports it through the config) */
-export function loopSwitchProblems(c: { waitWake?: string; obsLayout?: string; obsActions?: number; rememberWording?: string; goalWording?: string }): string[] {
+export function loopSwitchProblems(c: { waitWake?: string; obsLayout?: string; obsActions?: number; rememberWording?: string; goalWording?: string; actionListRaw?: string }): string[] {
   const out: string[] = [];
+  if (c.actionListRaw !== undefined && c.actionListRaw !== "" && c.actionListRaw !== "0" && c.actionListRaw !== "1") out.push(`ACTION_LIST must be 0 or 1; got "${c.actionListRaw}"`);
   if (c.rememberWording !== undefined && !["today", "examples"].includes(c.rememberWording)) out.push(`REMEMBER_WORDING must be today or examples; got "${c.rememberWording}"`);
   if (c.goalWording !== undefined && !["today", "owner"].includes(c.goalWording)) out.push(`GOAL_WORDING must be today or owner; got "${c.goalWording}"`);
   if (c.waitWake !== undefined && c.waitWake !== "all" && c.waitWake !== "urgent") out.push(`WAIT_WAKE must be "all" or "urgent"; got "${c.waitWake}"`);
