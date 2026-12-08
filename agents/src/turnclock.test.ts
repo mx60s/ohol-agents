@@ -90,6 +90,20 @@ test("parseClockNow reads '<gameTime> <paused>'", () => {
   assert.equal(parseClockNow("x 1"), null);
 });
 
+test("parseClockNow reads the failed player saves the server adds once one failed (zz-save-failures.patch); the coordinator reports them", () => {
+  assert.deepEqual(parseClockNow("1796692696.997000 1 3\n"), { gameTime: 1796692696.997, paused: true, saveFailures: 3 });
+  assert.deepEqual(parseClockNow("17 0 0"), { gameTime: 17, paused: false });
+  assert.equal(parseClockNow("17 0 x"), null);
+  let r: { gameTime: number; paused: boolean; saveFailures?: number } = { gameTime: 100, paused: true };
+  const c = new TurnCoordinator({ read: () => r, writeTarget: () => {} }, () => [], { turnGameS: 2.4, timeScale: 1 } as TurnClockOptions);
+  const read = () => (c as unknown as { read(): unknown }).read();
+  read();
+  assert.equal(c.saveFailures(), 0);
+  r = { gameTime: 100, paused: true, saveFailures: 2 };
+  read();
+  assert.equal(c.saveFailures(), 2);
+});
+
 test("FileClockPort writes the target atomically and reads the server's report", () => {
   const dir = mkdtempSync(path.join(tmpdir(), "clock-"));
   try {

@@ -439,6 +439,9 @@ Turn-clock failure records (docs/turn-clock.md "Failures"):
   "held", cause, since, pausedAt, turns, missing, failing, fine, reason}` (`failing` / `fine`: agents in the world failing
   and fine) and `{t, event: "resumed", kind: "held", cause, since, pausedAt, resumedAt, heldMs, turns, into?}`; meanwhile
   `/api/state` says `status: "paused"`, `pauseKind: "held"`.
+- `{t, event: "player-save-failed", failures, new}`: the game server reported player saves it could not write
+  (`failures` since it started, `new` since the last check; zz-save-failures.patch, with the turn clock). Written with
+  each alert: once, then at most every 30 min while the count keeps growing.
 - `{t, event: "held-share", windowMs, heldMs, share, top: [{id, why, ms}]}`: the world was held more than
   `TURN_HELD_ALERT_SHARE` of the wall time over the last `TURN_HELD_ALERT_WINDOW_S` (`share`); `top`: the agents that held
   it most in that window, by cause (alert sent; at most one per window).

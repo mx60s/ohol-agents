@@ -64,6 +64,11 @@ export interface ClockReading {
   /** game time in seconds (MTSGameTime::getCurrentTime) */
   gameTime: number;
   paused: boolean;
+  /**
+   * player saves the server failed to write since it started (zz-save-failures.patch: a third field, present only once
+   * one failed); absent = none
+   */
+  saveFailures?: number;
 }
 
 /** The two clock files, injectable so tests can use a fake server clock. */
@@ -74,12 +79,13 @@ export interface ClockPort {
   writeTarget(gameTime: number): void;
 }
 
-/** "<gameTimeSeconds> <paused 0|1>" -> reading, or null */
+/** "<gameTimeSeconds> <paused 0|1>[ <failed player saves>]" -> reading, or null */
 export function parseClockNow(text: string): ClockReading | null {
-  const m = text.trim().match(/^(-?\d+(?:\.\d+)?(?:e[-+]?\d+)?)\s+([01])$/i);
+  const m = text.trim().match(/^(-?\d+(?:\.\d+)?(?:e[-+]?\d+)?)\s+([01])(?:\s+(\d+))?$/i);
   if (!m) return null;
   const gameTime = Number(m[1]);
-  return Number.isFinite(gameTime) ? { gameTime, paused: m[2] === "1" } : null;
+  if (!Number.isFinite(gameTime)) return null;
+  return { gameTime, paused: m[2] === "1", ...(m[3] != null && Number(m[3]) > 0 ? { saveFailures: Number(m[3]) } : {}) };
 }
 
 /** The files in the game server's run dir. The target is written atomically (temp file + rename). */
@@ -493,6 +499,11 @@ export class TurnCoordinator {
   gameTimeNow(): number | null {
     if (!this.last) this.read();
     return this.last ? this.gameTime() : null;
+  }
+
+  /** player saves the game server failed to write since it started, as its last clock report says (0: none or no report) */
+  saveFailures(): number {
+    return this.last?.saveFailures ?? 0;
   }
 
   /** game time now (s), extrapolated while the clock runs */

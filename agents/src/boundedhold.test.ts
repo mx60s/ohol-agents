@@ -257,6 +257,47 @@ test("held-share alert: held over half the wall time in the window names the age
   }
 });
 
+test("failed player saves (the game server's count with its clock report): one alert, repeated at most every PAUSE_REMIND_MS while the count grows", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "savefail-"));
+  const alerts: { subject: string; body: string }[] = [];
+  try {
+    const cfg: Config = { ...config, logDir: dir, runId: "v", llmBaseUrl: "http://127.0.0.1:9", llmApiKey: "k", llmModel: "m", continuous: true, turnClock: true };
+    const log = new EventLog(dir, "v");
+    const pop = new Population(cfg, {} as GameData, log, { alert: (subject: string, body: string) => void alerts.push({ subject, body }) } as never);
+    pop.started = true;
+    let n = 0;
+    (pop as unknown as { turns: unknown }).turns = { saveFailures: () => n };
+    const t0 = 1_800_000_000_000;
+    // none reported: nothing
+    for (let s = 0; s < 60; s += 5) pop.checkPlayerSaves(t0 + s * 1000);
+    assert.equal(alerts.length, 0);
+    // a save fails every round for 40 min: one alert, then one more after PAUSE_REMIND_MS
+    for (let s = 60; s <= 60 + 40 * 60; s += 5) {
+      n += 2;
+      pop.checkPlayerSaves(t0 + s * 1000);
+    }
+    assert.equal(alerts.length, 2, alerts.map((a) => a.subject).join());
+    assert.equal(alerts[0].subject, "game server: player saves failing");
+    assert.match(alerts[0].body, /2 failed since it started/);
+    // saves work again (the count stops growing): no more alerts, however long
+    for (let s = 3000; s <= 3000 + 3600; s += 5) pop.checkPlayerSaves(t0 + s * 1000);
+    assert.equal(alerts.length, 2);
+    // a restarted server counts from 0 again: a new failure after the repeat gap alerts
+    n = 1;
+    pop.checkPlayerSaves(t0 + 7000 * 1000);
+    assert.equal(alerts.length, 3);
+    const rows = readFileSync(path.join(log.dir, "outages.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    const failed = rows.filter((r) => r.event === "player-save-failed").map((r) => r.failures);
+    assert.equal(failed.length, 3);
+    assert.equal(failed[0], 2);
+    assert.equal(failed[2], 1);
+    (pop as unknown as { turns: unknown }).turns = null;
+    pop.halt("over");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("a decision on the context guard's shorter observation is counted on its life (contextTrimmed)", () => {
   const book = new LifeBook({ gameClockLags: true, traitSource: "mock" } as never);
   const t0 = 1_800_000_000_000;

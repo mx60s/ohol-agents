@@ -275,6 +275,8 @@ export class Population implements SpeechSink {
   /** the held-share alert's samples (TurnCoordinator held counters every 5 s) and when it last fired */
   private heldSamples: { t: number; heldMs: number; by: Record<string, Record<string, number>> }[] = [];
   private heldShareAlertAt: number | null = null;
+  /** failed player saves the game server reported (checkPlayerSaves): the count seen, and when the last alert went out */
+  private saveFails: { seen: number; alertAt: number | null } = { seen: 0, alertAt: null };
   /** "agentId|playerId" already counted as births (a reconnect after a pause re-announces the same body) */
   private bornPlayers = new Set<string>();
   readonly logins: LoginScheduler;
@@ -597,6 +599,7 @@ export class Population implements SpeechSink {
     const paused = this.llm.pausedReason;
     this.checkClock();
     this.checkHeldShare();
+    this.checkPlayerSaves();
     if (paused && !this.pausedFor) {
       this.log.emitEvent("system", { text: `paused: ${paused}` });
       this.spendPausedAt = Date.now();
@@ -1091,6 +1094,30 @@ export class Population implements SpeechSink {
     this.log.emitEvent("system", { text, data: { heldShare: Math.round(frac * 1000) / 1000, windowMs: now - first.t, top: rows.slice(0, 5) } });
     this.log.write("outages.jsonl", { t: now, event: "held-share", windowMs: now - first.t, heldMs: Math.round(held), share: Math.round(frac * 1000) / 1000, top: rows.slice(0, 5).map((r) => ({ ...r, ms: Math.round(r.ms) })) });
     this.cutAlert(`world held ${Math.round(frac * 100)}% of the last ${mins} min`, `${text}. No game time passes while it is held, so no life is harmed, but every round takes that much longer in wall time. At most one such alert every ${Math.round(win / 60_000)} min.`, { share: frac, top: rows.slice(0, 5) });
+  }
+
+  /**
+   * Failed player saves (every 5 s, from checkLimits): the game server reports how many saves it could not write since it
+   * started with its clock (mtsClockNow.txt, zz-save-failures.patch; the server's log says why). A count that grew means
+   * saves are failing now: a kill -9 would lose every round since the last good save. One alert, repeated at most every
+   * PAUSE_REMIND_MS while the count keeps growing; outages.jsonl "player-save-failed" with each alert.
+   */
+  checkPlayerSaves(now = Date.now()) {
+    const t = this.turns;
+    if (!t || !this.started || this.halted) return;
+    const n = t.saveFailures();
+    const s = this.saveFails;
+    // (a restarted game server counts from 0 again)
+    if (n < s.seen) s.seen = 0;
+    if (n <= s.seen) return;
+    const fresh = n - s.seen;
+    s.seen = n;
+    if (s.alertAt != null && now - s.alertAt < PAUSE_REMIND_MS) return;
+    s.alertAt = now;
+    const text = `the game server failed to write its player saves (${n} failed since it started, ${fresh} new); a game-server crash now would lose every round since its last good save. Its log says why (a full disk, a read-only run dir)`;
+    this.log.emitEvent("system", { text, data: { playerSaveFailures: n } });
+    this.log.write("outages.jsonl", { t: now, event: "player-save-failed", failures: n, new: fresh });
+    this.cutAlert("game server: player saves failing", `${text}. The world plays on. At most one such alert every ${Math.round(PAUSE_REMIND_MS / 60_000)} min while saves keep failing.`, { failures: n, new: fresh });
   }
 
   /** this agent's own failure held the world `ms` more (TurnClockOptions.onLifeHeld): counted on its life */

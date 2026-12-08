@@ -1,0 +1,141 @@
+MTS patch: a failed player save is reported with the turn clock's pause
+(player-saves.patch, turn-clock.patch). Applies after both (name order;
+hence the zz- prefix).
+
+player-saves.patch logs a save it could not write (the temp file would not
+open, or the write, fsync, close or rename failed) in the server's log
+only, so a disk that filled up or went read-only failed every round-end
+save without anyone noticing until a restart lost the players.
+
+Now each failed save (periodic, round-end or at exit) counts, and while the
+count is above 0 mtsClockNow.txt carries it as a third field:
+"<game> <paused> <failed saves>". The count is set before each turnStep()
+and a change is reported at once (also while paused). The agents service
+alerts when it grows (agents/src/population.ts checkPlayerSaves).
+
+With no failed save (and always with mtsPlayerSaves=0 or mtsTurnClock=0)
+every file is written exactly as before.
+
+diff --git a/server/mtsGameTime.h b/server/mtsGameTime.h
+index 6668f7a..f8d7402 100644
+--- a/server/mtsGameTime.h
++++ b/server/mtsGameTime.h
+@@ -176,13 +176,21 @@ class MTSGameTime {
+                     }
+                 }
+             if( p != s->reportedPaused ||
+-                ( s->running && real - s->lastWrite >= 0.1 ) ) {
++                ( s->running && real - s->lastWrite >= 0.1 ) ||
++                saveFailures() != reportedSaveFailures() ) {
+                 turnWrite( turnGame( s, real ), p );
+                 s->reportedPaused = p;
+                 s->lastWrite = real;
+                 }
+             }
+ 
++        // the count of failed player saves (player-saves.patch), set by the
++        // main loop before each turnStep(): above 0 it is reported in
++        // mtsClockNow.txt (zz-save-failures.patch)
++        static void setSaveFailures( int inN ) {
++            saveFailures() = inN;
++            }
++
+         // true once after each change from running to paused, called at the
+         // top of a main-loop pass before turnStep() (the clock is then still
+         // paused); always false when off
+@@ -381,13 +389,36 @@ class MTSGameTime {
+                 }
+             }
+ 
++        // failed player saves (player-saves.patch), set by the main loop
++        // before each turnStep(); 0 = none, and the report is as before
++        static int &saveFailures() {
++            static int n = 0;
++            return n;
++            }
++
++        // the count in the last report (a change is reported at once, also
++        // while paused)
++        static int &reportedSaveFailures() {
++            static int n = 0;
++            return n;
++            }
++
+         static void turnWrite( double inGame, char inPaused ) {
+             char buf[ 64 ];
+             snprintf( buf, sizeof( buf ), "%.6f\n", inGame );
+             turnWriteFile( "mtsClockGame.txt", buf );
+-            snprintf( buf, sizeof( buf ), "%.6f %d\n", inGame,
+-                      inPaused ? 1 : 0 );
++            if( saveFailures() > 0 ) {
++                // "<game> <paused> <failed saves>": the agents service
++                // alerts when the count grows
++                snprintf( buf, sizeof( buf ), "%.6f %d %d\n", inGame,
++                          inPaused ? 1 : 0, saveFailures() );
++                }
++            else {
++                snprintf( buf, sizeof( buf ), "%.6f %d\n", inGame,
++                          inPaused ? 1 : 0 );
++                }
+             turnWriteFile( "mtsClockNow.txt", buf );
++            reportedSaveFailures() = saveFailures();
+             }
+ 
+         static void turnInit( State *s ) {
+diff --git a/server/mtsPlayerSaves.h b/server/mtsPlayerSaves.h
+index 362a072..e412336 100644
+--- a/server/mtsPlayerSaves.h
++++ b/server/mtsPlayerSaves.h
+@@ -166,6 +166,9 @@ static double mtsRestoreShift = 0;
+ 
+ static char mtsSavesEnabled = false;
+ static double mtsSaveInterval = 30;
++// saves that failed since the server started (zz-save-failures.patch: the
++// turn clock reports the count in mtsClockNow.txt once it is above 0)
++static int mtsSaveFailures = 0;
+ static double mtsLastSaveRealTime = 0;
+ static double mtsMaxWait = 900;
+ static double mtsRestoreRealTime = 0;
+@@ -418,6 +421,7 @@ static void mtsSavePlayers( const char *inWhy ) {
+     if( f == NULL ) {
+         AppLog::errorF( "MTS player saves: can't open %s for writing",
+                         tmpName );
++        mtsSaveFailures++;
+         return;
+         }
+ 
+@@ -451,6 +455,7 @@ static void mtsSavePlayers( const char *inWhy ) {
+     if( ! ok || rename( tmpName, MTS_SAVE_FILE ) != 0 ) {
+         AppLog::errorF( "MTS player saves: failed to write %s (%s)",
+                         MTS_SAVE_FILE, strerror( errno ) );
++        mtsSaveFailures++;
+         return;
+         }
+ 
+@@ -1309,6 +1314,12 @@ static void mtsPlayerSavesStep() {
+ 
+ 
+ 
++// failed saves since the server started (0 with player saves off)
++static int mtsPlayerSavesFailures() {
++    return mtsSaveFailures;
++    }
++
++
+ // round-end saves are on (turn-clock.patch then reports a pause only after
+ // its save is written)
+ static char mtsPlayerSavesRoundEndOn() {
+diff --git a/server/server.cpp b/server/server.cpp
+index f42f550..50d21c8 100644
+--- a/server/server.cpp
++++ b/server/server.cpp
+@@ -21439,6 +21439,9 @@ int main( int inNumArgs, const char **inArgs ) {
+ 
+         // MTS patch: turn clock (mtsTurnClock) target poll + report (with
+         // round-end saves on, a pause is reported after its save)
++        // MTS patch (zz-save-failures.patch): a failed player save is
++        // reported with the pause
++        MTSGameTime::setSaveFailures( mtsPlayerSavesFailures() );
+         MTSGameTime::turnStep( mtsPlayerSavesRoundEndOn() );
+         mtsStepBirthReady(); // MTS patch
+ 

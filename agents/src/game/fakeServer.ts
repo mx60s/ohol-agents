@@ -64,6 +64,8 @@ export class FakeOholServer implements ClockPort {
   food0: number;
   /** players created (births) */
   created = 0;
+  /** player saves that failed (reported with the clock, as zz-save-failures.patch does once above 0) */
+  saveFailures = 0;
   /** commands received, by verb (KA excluded) */
   commands: { t: number; email: string; verb: string; gameTime: number }[] = [];
   readonly targets: number[] = [];
@@ -202,7 +204,7 @@ export class FakeOholServer implements ClockPort {
   read(): ClockReading | null {
     if (!this.up) return null;
     this.advance();
-    return { gameTime: this.gameTime, paused: !this.stalled && (this.target == null || this.gameTime >= this.target) };
+    return { gameTime: this.gameTime, paused: !this.stalled && (this.target == null || this.gameTime >= this.target), ...(this.saveFailures > 0 ? { saveFailures: this.saveFailures } : {}) };
   }
 
   writeTarget(t: number) {

@@ -44,7 +44,9 @@ server/run.sh). When off, the server behaves exactly as today.
 - **`mtsClockNow.txt`** (written by the server, atomically): `<gameTimeSeconds> <paused 0|1>`,
   rewritten whenever the paused state changes and at most every 100 ms while running.
   The agents service polls it (every ~50 ms during an act window) to know when the
-  window has ended.
+  window has ended. Once a player save has failed (player-saves.patch), the line has a third field, the number of
+  failed saves since the server started (`zz-save-failures.patch`; without a failure it is as above). The agents
+  service alerts when it grows (`Population.checkPlayerSaves`, at most once every 30 min while it keeps growing).
 - The server re-reads the target when the file's mtime changes (stat at most every
   20 ms in its main loop). While paused, the main loop must keep serving the network
   (logins, speech, USE/DROP messages) and must not busy-spin or sleep through target

@@ -158,6 +158,10 @@ A save older than `mtsPlayerSavesMaxDowntimeSeconds` (default 1800 s of real tim
 7. with the turn clock (`turn-clock.patch` calls it): a save at the top of the main-loop pass after the clock paused at its
    target (`mtsPlayerSavesRoundEnd()`); the clock reports that pause in `mtsClockNow.txt` only after the save is written
 
+A save that could not be written is logged and counted; `zz-save-failures.patch` adds the count to `mtsClockNow.txt` as a
+third field once it is above 0, so the agents service raises an alert instead of the failures showing only in the
+server's log (docs/turn-clock.md).
+
 The save file is `playerSaves.txt` in the run dir. It is written to `playerSaves.txt.tmp` and then `rename()`d, so a crash mid-write leaves the previous save intact. It is a versioned text format, one player per line, strings %-escaped.
 
 Settings (all read at startup; `server/settings/mtsPlayerSaves.ini` turns it on for our runs):
