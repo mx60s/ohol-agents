@@ -44,6 +44,8 @@ export interface FakeServerOptions {
   food?: number;
   /** restored players who don't reconnect within this many wall ms die (mtsPlayerSavesMaxWaitSeconds; 0 = never) */
   maxWaitMs?: number;
+  /** a new player's age (default 14) */
+  age?: number;
 }
 
 /** a saved world: what player-saves.patch keeps (players, game time) */
@@ -303,7 +305,7 @@ export class FakeOholServer implements ClockPort {
     let p = [...this.players.values()].find((x) => x.alive && x.email === email);
     if (!p) {
       const id = this.nextId++;
-      p = { id, email, x: 3 * id, y: 0, food: this.food0, cap: 20, held: 0, nextFoodAt: this.gameTime + this.foodS, age0: 14, bornGame: this.gameTime, alive: true, doneSeq: 0 };
+      p = { id, email, x: 3 * id, y: 0, food: this.food0, cap: 20, held: 0, nextFoodAt: this.gameTime + this.foodS, age0: this.o.age ?? 14, bornGame: this.gameTime, alive: true, doneSeq: 0 };
       this.players.set(id, p);
       this.created++;
     }

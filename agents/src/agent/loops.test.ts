@@ -2,6 +2,9 @@
 // OBS_YOU_COULD=0, OBS_TRIMS=1, SUMMARY_AT_ACT=1, OBS_LAYOUT=v2, OBS_ACTIONS; and off = unchanged.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { GameData } from "../game/gameData.ts";
 import { FakeGame } from "../game/fakeGame.ts";
 import { FakeClockPort } from "../game/fakeClock.ts";
@@ -27,12 +30,17 @@ const base = {
   turnClock: true, turnGameS: 2.4, timeScale: 1, babyIdleTurns: 10, thinkTurn: false,
 };
 
-/** one agent; `onCall(i)` runs before the i-th decision's reply (to age it, add speech, ...) */
-function rig(over: Record<string, unknown>, replies: string[], age = 20, female = true, onCall: (i: number, g: FakeGame) => void = () => {}) {
+/**
+ * one agent; `onCall(i)` runs before the i-th decision's reply (to age it, add speech, ...). `proc`: another process of
+ * the agents service (a restart): the server's game time to start from, and how far this process's wall clock (the
+ * origin of its game-paced clock) is from the first one's
+ */
+function rig(over: Record<string, unknown>, replies: string[], age = 20, female = true, onCall: (i: number, g: FakeGame) => void = () => {}, proc: { gameTime?: number; wallOffsetMs?: number; babyIdleTurns?: number } = {}) {
   const cfg = { ...base, ...over } as unknown as Config;
-  const port = new FakeClockPort(500, 8);
+  const port = new FakeClockPort(proc.gameTime ?? 500, 8);
   const agents: Agent[] = [];
-  const coord = new TurnCoordinator(port, () => agents, { turnGameS: 2.4, timeScale: 1, decideTimeoutMs: 3000, babyIdleTurns: 10, pollMs: 2, idleMs: 5 });
+  const off = proc.wallOffsetMs ?? 0;
+  const coord = new TurnCoordinator(port, () => agents, { turnGameS: 2.4, timeScale: 1, decideTimeoutMs: 3000, babyIdleTurns: proc.babyIdleTurns ?? 10, pollMs: 2, idleMs: 5, ...(off ? { wall: () => Date.now() + off } : {}) });
   const calls: { obs: string; system: string; round: number }[] = [];
   const lines: Record<string, any>[] = [];
   const events: { kind: string; text: string; data?: any }[] = [];
@@ -61,7 +69,7 @@ function rig(over: Record<string, unknown>, replies: string[], age = 20, female 
   A.body = new Body(g.conn, g.world, gd);
   A.status = "alive";
   agents.push(a);
-  return { coord, calls, lines, events, game: g, agent: a, A };
+  return { coord, calls, lines, events, game: g, agent: a, A, port };
 }
 
 async function run(R: ReturnType<typeof rig>, cond: () => boolean, ms = 10_000) {
@@ -84,7 +92,9 @@ test("life stages: the facts behind the lines (carry < 5 by 10+, fed by women 14
   assert.deepEqual(stepsCrossed(2.9, 5.1).map((s) => s.age), [3, 5]);
   assert.deepEqual(stepsCrossed(3, 4.9), []);
   const at = (a: number) => STAGE_STEPS.find((s) => s.age === a)!;
-  assert.match(stageLine(at(3), false)!, /Until you are 5 a woman can still carry you/);
+  assert.equal(stageLine(at(3), false), "Today you turned 3: you are no longer a little baby. You can now pick things up, use them and eat by yourself. Until you are 5 someone aged 10 or more can still carry you; a woman aged 14 to 40 who carries you feeds you.");
+  assert.equal(stageLine(at(3), true), stageLine(at(3), false));
+  assert.deepEqual(STAGE_STEPS.filter((s) => s.kind === "child").map((s) => s.age), [3], "only 3 clears");
   assert.match(stageLine(at(5), true)!, /^Today, you are no longer a baby\. Nobody can pick you up, carry you or feed you any more/);
   assert.match(stageLine(at(14), true)!, /^Today, you grew from a child into an adult\. From now on you can have children/);
   assert.equal(stageLine(at(14), false), "Today, you grew from a child into an adult.", "a man is never told he will have children");
@@ -106,13 +116,30 @@ test("LIFE_STAGES=1: at 3 the line comes under JUST HAPPENED once, the goal is c
   assert.doesNotMatch(R.calls[2].obs, /Today you turned 3/, "shown once");
   const ev = R.events.find((e) => e.data?.lifeStage);
   assert.deepEqual([ev!.data.lifeStage.age, ev!.data.lifeStage.goal, ev!.data.lifeStage.thoughts], [3, true, 1]);
-  const R2 = rig({ lifeStages: true }, ['{"thought":"x","remember":"mother is near","action":{"type":"jump"}}', '{"action":{"type":"jump"}}'], 4.9, false, (i, g) => {
+  // at 3 with LIFE_STAGES_CLEAR_NOTES on (the default): the notes from before go too
+  const R3 = rig({ lifeStages: true }, ['{"thought":"x","goal":"be fed","remember":"mother is near","action":{"type":"jump"}}', '{"action":{"type":"jump"}}'], 2.9, false, (i, g) => {
+    if (i === 0) setAge(g, 3.05);
+  });
+  setAge(R3.game, 2.9);
+  await run(R3, () => R3.calls.length >= 3);
+  assert.match(R3.calls[1].obs, /Today you turned 3/);
+  assert.doesNotMatch(R3.calls[1].obs, /== THINGS YOU CHOSE TO REMEMBER ==/, "notes from before cleared");
+  assert.doesNotMatch(R3.calls[1].obs, /Your current goal/);
+});
+
+test("LIFE_STAGES=1: at 5 the line comes once and nothing is cleared (goal, thoughts and notes stay)", async () => {
+  const R2 = rig({ lifeStages: true }, ['{"thought":"I can walk now","goal":"find berries","remember":"mother is near","action":{"type":"jump"}}', '{"action":{"type":"jump"}}'], 4.9, false, (i, g) => {
     if (i === 0) setAge(g, 5.05);
   });
   setAge(R2.game, 4.9);
   await run(R2, () => R2.calls.length >= 3);
-  assert.match(R2.calls[1].obs, /Today, you are no longer a baby/);
-  assert.doesNotMatch(R2.calls[1].obs, /== THINGS YOU CHOSE TO REMEMBER ==/, "notes from before cleared");
+  assert.match(R2.calls[1].obs, /== JUST HAPPENED ==\n- Today, you are no longer a baby/);
+  assert.match(R2.calls[1].obs, /== THINGS YOU CHOSE TO REMEMBER ==\n1\. \([^)]*\) mother is near/, "notes kept at 5");
+  assert.match(R2.calls[1].obs, /Your current goal[^\n]*: find berries/, "goal kept at 5");
+  assert.match(R2.calls[1].obs, /I can walk now/, "thoughts kept at 5");
+  assert.doesNotMatch(R2.calls[2].obs, /no longer a baby/, "shown once");
+  const ev = R2.events.find((e) => e.data?.lifeStage);
+  assert.deepEqual([ev!.data.lifeStage.age, ev!.data.lifeStage.kind, ev!.data.lifeStage.goal, ev!.data.lifeStage.notes, ev!.data.lifeStage.thoughts], [5, "other", false, 0, 0]);
 });
 
 test("LIFE_STAGES off, and a life first seen past a step: no line", async () => {
@@ -150,6 +177,23 @@ test("WAIT_WAKE=urgent: nearby speech doesn't end a wait; speech meant for the a
   await run(A, () => A.calls.length >= 2);
   assert.ok(A.calls[1].round - A.calls[0].round < 4);
   assert.match(A.calls[1].obs, /(woken|didn't wait): #2 ANNA spoke nearby/, "all: as before");
+});
+
+test("WAIT_WAKE=urgent: the count of what happened during a wait is true past the 12 kept for JUST HAPPENED", async () => {
+  let agent: Agent | null = null;
+  const replies = ['{"action":{"type":"wait","turns":3}}', '{"action":{"type":"jump"}}'];
+  const many = (k: number) => (i: number) => {
+    if (i === 0) setTimeout(() => { for (let j = 0; j < k; j++) agent!.noteSalient({ reason: `#2 ANNA spoke nearby (${j + 1})`, urgent: false, t: Date.now() }); }, 40);
+  };
+  const U = rig({ waitWake: "urgent" }, replies, 20, true, many(15));
+  agent = U.agent;
+  await run(U, () => U.calls.length >= 2);
+  assert.match(U.calls[1].obs, /waited 3 turns \(15 other things happened meanwhile: the latest 12 are under JUST HAPPENED\)/);
+  assert.equal((U.calls[1].obs.match(/- #2 ANNA spoke nearby \(\d+\)/g) ?? []).length, 12);
+  const F = rig({ waitWake: "urgent" }, replies, 20, true, many(3));
+  agent = F.agent;
+  await run(F, () => F.calls.length >= 2);
+  assert.match(F.calls[1].obs, /waited 3 turns \(3 other things happened meanwhile: see JUST HAPPENED\)/);
 });
 
 test("speech events say who it is meant for: named, mother, own child, carrier; a baby hears only those (all addressed)", () => {
@@ -356,12 +400,131 @@ test("THINK_NUDGE_ON_REPEAT=3: after three identical turns that changed nothing 
     return orig(m, o);
   };
   await run(R, () => R.lines.some((l) => l.kind === "think") && R.calls.length >= 5);
-  const shown = R.calls.findIndex((c) => /You have tried the same thing 3 turns in a row and nothing has changed\. It may help to stop and think: call "think" this round\./.test(c.obs));
+  const shown = R.calls.findIndex((c) => /You have tried the same thing 3 times in a row and nothing has changed\. It may help to stop and think: call "think" this round\./.test(c.obs));
   assert.equal(shown, 3, "after the third failed use");
   const t = R.lines.find((l) => l.kind === "think")!;
   assert.equal(t.trigger, "repeat");
-  assert.match(thinkCalls[0], /You have been doing the same thing \(use \(3, 3\)\) for 3 turns, and nothing has changed\./);
+  assert.match(thinkCalls[0], /You have done the same thing \(use \(3, 3\)\) 3 times in a row, and nothing has changed\./);
   assert.ok(R.lines.filter((l) => l.observation && l.kind == null).some((l) => l.repeatNudge === true));
+  assert.ok(R.calls.every((c) => !/turns in a row/.test(c.obs)));
+});
+
+const THINK_CFG = { thinkTurn: true, thinkTurns: 1, thinkTokens: 1800, thinkAnswerTokens: 500, thinkCooldownTurns: 25, thinkMaxConcurrent: 0, thinkDeadlineMs: 5000, thinkModel: "route", thinkRememberMax: 2, llmThinkCutIdleMs: 60000 };
+/** the rig's thinking calls answer at once; returns the thinking prompts */
+function answerThinks(R: ReturnType<typeof rig>): string[] {
+  const thinkCalls: string[] = [];
+  const llm = R.A.llm as { chat: (m: ChatMessage[], o?: ChatOptions) => Promise<unknown> };
+  const orig = llm.chat;
+  llm.chat = async (m, o = {}) => {
+    if (o.isolated) {
+      thinkCalls.push(String(m[m.length - 1].content));
+      return { text: '{"thought":"try something else"}', promptTokens: 0, completionTokens: 0, costUsd: 0, latencyMs: 1, model: "fake", finishReason: "stop" };
+    }
+    return orig(m, o);
+  };
+  return thinkCalls;
+}
+const NUDGE_RE = /You have tried the same thing \d+ times in a row/;
+
+test("THINK_NUDGE_ON_REPEAT inside the thinking cooldown: the nudge's observation has no cooldown line, and the think it suggests is accepted", async () => {
+  const use = '{"action":{"type":"use","x":3,"y":3}}';
+  const thinkReply = '{"action":{"type":"think"}}';
+  const R = rig({ ...THINK_CFG, thinkNudgeOnRepeat: 3 }, [thinkReply, use, use, use, thinkReply, '{"action":{"type":"jump"}}']);
+  const thinkCalls = answerThinks(R);
+  await run(R, () => R.lines.filter((l) => l.kind === "think").length >= 2 && R.calls.length >= 6);
+  const thinks = R.lines.filter((l) => l.kind === "think");
+  assert.equal(thinks[0].trigger, "voluntary");
+  assert.match(R.calls[2].obs, /Thinking at length \("think"\): not now: you thought deeply/, "inside the cooldown");
+  assert.match(R.calls[4].obs, NUDGE_RE, "the nudge after the third failed use");
+  assert.doesNotMatch(R.calls[4].obs, /Thinking at length/, "no cooldown line beside the nudge");
+  assert.equal(thinks[1].trigger, "repeat", "the think was accepted inside the cooldown");
+  assert.equal(thinkCalls.length, 2);
+  assert.ok(R.events.every((e) => !/you thought deeply not long ago/.test(e.text)), "never refused");
+});
+
+test("THINK_NUDGE_ON_REPEAT: a think starts the count again", async () => {
+  const use = '{"action":{"type":"use","x":3,"y":3}}';
+  const R = rig({ ...THINK_CFG, thinkNudgeOnRepeat: 3 }, [use, use, '{"action":{"type":"think"}}', use, use, use, '{"action":{"type":"jump"}}']);
+  answerThinks(R);
+  await run(R, () => R.calls.length >= 7);
+  assert.equal(R.calls.findIndex((c) => NUDGE_RE.test(c.obs)), 6, "three uses after the think, not two before it plus one after");
+  assert.match(R.calls[6].obs, /3 times in a row/);
+});
+
+test("THINK_NUDGE_ON_REPEAT: nothing counted under 3; waits from 3 on count, once per decision", async () => {
+  const wait = '{"action":{"type":"wait","turns":2}}';
+  const R = rig({ ...THINK_CFG, thinkNudgeOnRepeat: 3 }, [wait], 2.5, true, (i, g) => {
+    if (i === 4) setAge(g, 3.1);
+  }, { babyIdleTurns: 1 });
+  setAge(R.game, 2.5);
+  answerThinks(R);
+  await run(R, () => R.calls.length >= 8, 20_000);
+  assert.equal(R.calls.findIndex((c) => NUDGE_RE.test(c.obs)), 7, "three waits at 3 or more (decisions 4-6), none from before");
+  assert.match(R.calls[7].obs, /You have tried the same thing 3 times in a row/);
+});
+
+// --- restarts: what a resumed life keeps
+
+test("LIFE_STAGES across an agents-service restart: decided at 2.8, restarted, the next decision at 3.1 gets the line and the clearing once", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "stages-restart-"));
+  try {
+    const over = { lifeStages: true, logDir: dir };
+    const R1 = rig(over, ['{"thought":"I want my mother","goal":"be picked up","remember":"mother is near","action":{"type":"jump"}}', '{"action":{"type":"jump"}}'], 2.8);
+    setAge(R1.game, 2.8);
+    R1.A.kept.reset(1);
+    await run(R1, () => R1.calls.length >= 2);
+    R1.A.saveState();
+    assert.match(R1.calls[1].obs, /Your current goal/);
+    // a new process, the server's game time where it was
+    const R2 = rig(over, ['{"action":{"type":"jump"}}'], 3.1, true, () => {}, { gameTime: R1.port.gameTime, wallOffsetMs: 3_600_000 });
+    setAge(R2.game, 3.1);
+    R2.A.restoreKept(R2.game.world, 1);
+    R2.A.restoreState(R2.game.world, 1);
+    assert.equal(R2.A.goal, "be picked up", "restored before the step is applied");
+    assert.deepEqual(R2.A.kept.texts, ["mother is near"]);
+    await run(R2, () => R2.calls.length >= 3);
+    assert.match(R2.calls[0].obs, /== JUST HAPPENED ==\n- Today you turned 3/);
+    assert.doesNotMatch(R2.calls[0].obs, /Your current goal/);
+    assert.doesNotMatch(R2.calls[0].obs, /I want my mother/);
+    assert.doesNotMatch(R2.calls[0].obs, /THINGS YOU CHOSE TO REMEMBER/);
+    assert.ok(R2.calls.slice(1).every((c) => !/Today you turned 3/.test(c.obs)), "once");
+    assert.equal(R2.events.filter((e) => e.data?.lifeStage).length, 1);
+    // off: a restored life with LIFE_STAGES=0 shows nothing and clears nothing
+    const R3 = rig({ logDir: dir }, ['{"action":{"type":"jump"}}'], 3.1, true, () => {}, { gameTime: R1.port.gameTime, wallOffsetMs: 3_600_000 });
+    setAge(R3.game, 3.1);
+    R3.A.restoreState(R3.game.world, 1);
+    await run(R3, () => R3.calls.length >= 1);
+    assert.doesNotMatch(R3.calls[0].obs, /Today you turned/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("kept notes across an agents-service restart: a note's age reads the same as before (its times shifted like the history's)", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "kept-restart-"));
+  try {
+    const over = { logDir: dir };
+    const R1 = rig(over, ['{"remember":"berries at (4, 4)","action":{"type":"jump"}}', '{"action":{"type":"jump"}}']);
+    R1.A.kept.reset(1);
+    await run(R1, () => R1.calls.length >= 5);
+    R1.A.saveState();
+    const stamp = (obs: string) => obs.match(/== THINGS YOU CHOSE TO REMEMBER ==\n1\. \(([^)]*)\) berries/)?.[1];
+    const turnsOf = (s: string | undefined) => (s === "just now" ? 0 : Number(s?.match(/^(\d+) turns? ago$/)?.[1]));
+    const before = turnsOf(stamp(R1.calls[4].obs));
+    assert.ok(before >= 1, `stamp before: ${stamp(R1.calls[4].obs)}`);
+    // a new process an hour of wall time later (its game-paced clock has another origin), the server where it was
+    const R2 = rig(over, ['{"action":{"type":"jump"}}'], 20, true, () => {}, { gameTime: R1.port.gameTime, wallOffsetMs: 3_600_000 });
+    R2.A.restoreKept(R2.game.world, 1);
+    R2.A.restoreState(R2.game.world, 1);
+    await run(R2, () => R2.calls.length >= 1);
+    const after = turnsOf(stamp(R2.calls[0].obs));
+    assert.ok(Math.abs(after - before) <= 1, `the note's age after the restart: ${stamp(R2.calls[0].obs)} (before: ${stamp(R1.calls[4].obs)})`);
+    // the file records its frame; without one (an older file) the times are left as they were
+    const file = JSON.parse(readFileSync(path.join(dir, "research", "kept-memory", "t", "a1.json"), "utf8"));
+    assert.equal(typeof file.frame?.gameTime, "number");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // --- ACTION_LIST=0: one action per turn
