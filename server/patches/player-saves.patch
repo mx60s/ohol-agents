@@ -12,6 +12,9 @@ email. Game-clock timestamps are shifted so the outage doesn't age anyone.
 A restored player may end itself with DIE at any age (a sixth hook, in the
 DIE handler): the agents service ends a body it was given back whose life
 it saw die before the restored save (a rollback after kill -9).
+mtsPlayerSavesRoundEnd() saves at each pause of the turn clock (called
+from turn-clock.patch's main-loop hook; mtsPlayerSavesAtRoundEnd, default
+1); without the turn clock it is never called.
 Uses MTSGameTime from time-scale.patch. See the header comment and
 docs/research/game-saves.md.
 
@@ -20,7 +23,7 @@ new file mode 100644
 index 0000000..c125d34
 --- /dev/null
 +++ b/server/mtsPlayerSaves.h
-@@ -0,0 +1,1299 @@
+@@ -0,0 +1,1343 @@
 +// MTS patch (player-saves.patch): living players survive server restarts.
 +//
 +// Setting mtsPlayerSaves (default 0 = stock: nothing here runs).
@@ -28,7 +31,12 @@ index 0000000..c125d34
 +// With 1, every mtsPlayerSavesIntervalSeconds (real, default 30) and when
 +// the main loop exits (SIGTSTP), all living non-ghost, non-tutorial players
 +// are written to playerSaves.txt in the run dir (via playerSaves.txt.tmp +
-+// rename, so a crash mid-write keeps the previous save).
++// rename, so a crash mid-write keeps the previous save). With the turn
++// clock on (turn-clock.patch) they are also written each time the clock
++// pauses at its target, the end of a round (mtsPlayerSavesAtRoundEnd,
++// default 1; 0 = the periodic save only), so a kill -9 loses at most the
++// round in progress, and the save matches the agents' own saved state of
++// that pause. Without the turn clock there are no such pauses.
 +//
 +// At startup, before the first connection is handled, every saved player
 +// is rebuilt as a real LiveObject (through processLoggedInPlayer with a
@@ -187,6 +195,11 @@ index 0000000..c125d34
 +static double mtsLastSaveRealTime = 0;
 +static double mtsMaxWait = 900;
 +static double mtsRestoreRealTime = 0;
++// mtsPlayerSavesAtRoundEnd, and the round-end saves' timing (logged now
++// and then: they run in the main loop while the clock is paused)
++static char mtsRoundEndSaves = true;
++static int mtsRoundSaves = 0;
++static double mtsRoundSaveMs = 0, mtsRoundSaveMaxMs = 0;
 +// ids of restored players that haven't reconnected yet
 +static SimpleVector<int> mtsAwaitingReconnect;
 +// ids of every player restored from a save in this process (mtsEndRestored)
@@ -467,7 +480,7 @@ index 0000000..c125d34
 +        return;
 +        }
 +
-+    if( strcmp( inWhy, "periodic" ) != 0 ) {
++    if( strcmp( inWhy, "periodic" ) != 0 && strcmp( inWhy, "round" ) != 0 ) {
 +        AppLog::infoF( "MTS player saves: saved %d living players (%s)",
 +                       count, inWhy );
 +        }
@@ -1065,6 +1078,8 @@ index 0000000..c125d34
 +        }
 +    mtsMaxWait = SettingsManager::getFloatSetting(
 +        "mtsPlayerSavesMaxWaitSeconds", 900 );
++    mtsRoundEndSaves = SettingsManager::getIntSetting(
++        "mtsPlayerSavesAtRoundEnd", 1 ) != 0;
 +    double maxDowntime = SettingsManager::getFloatSetting(
 +        "mtsPlayerSavesMaxDowntimeSeconds", 1800 );
 +    char pause = SettingsManager::getIntSetting(
@@ -1315,6 +1330,38 @@ index 0000000..c125d34
 +
 +    if( now - mtsLastSaveRealTime >= mtsSaveInterval ) {
 +        mtsSavePlayers( "periodic" );
++        }
++    }
++
++
++
++// round-end saves are on (turn-clock.patch then reports a pause only after
++// its save is written)
++static char mtsPlayerSavesRoundEndOn() {
++    return mtsSavesEnabled && mtsRoundEndSaves;
++    }
++
++
++// the turn clock paused at its target (turn-clock.patch: called at the top
++// of the main-loop pass after the one that paused it, so everything due up
++// to the target has been handled; the clock is still paused): save
++static void mtsPlayerSavesRoundEnd() {
++    if( ! mtsSavesEnabled || ! mtsRoundEndSaves ) {
++        return;
++        }
++    double t0 = mtsRealNow();
++    mtsSavePlayers( "round" );
++    double ms = ( mtsRealNow() - t0 ) * 1000;
++    mtsRoundSaves++;
++    mtsRoundSaveMs += ms;
++    if( ms > mtsRoundSaveMaxMs ) {
++        mtsRoundSaveMaxMs = ms;
++        }
++    if( mtsRoundSaves == 1 || mtsRoundSaves == 50 ||
++        mtsRoundSaves % 500 == 0 ) {
++        AppLog::infoF( "MTS player saves: %d round-end saves, last %.2f ms, "
++                       "mean %.2f ms, max %.2f ms", mtsRoundSaves, ms,
++                       mtsRoundSaveMs / mtsRoundSaves, mtsRoundSaveMaxMs );
 +        }
 +    }
 +

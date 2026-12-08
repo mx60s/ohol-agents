@@ -5,7 +5,9 @@ game clock only runs while below the target in mtsClockTarget.txt (run
 dir), holds exactly at it, reports "<gameSeconds> <paused>" in
 mtsClockNow.txt and persists itself in mtsClockGame.txt, so a restart
 resumes paused at the same game time. Hooks in server.cpp: turnStep() at
-the top of each main-loop pass, a 20 ms socket-wait cap (and no zero
+the top of each main-loop pass (and before it, the player save at the end
+of a round: player-saves.patch mtsPlayerSavesRoundEnd(), once per pause of
+the clock), a 20 ms socket-wait cap (and no zero
 wait on frozen events while paused), the final persist at shutdown, and
 the wall clock for housekeeping that must work while paused (login
 timeout, closing dead players' sockets, SAY flood gap). Off: unchanged.
@@ -13,7 +15,7 @@ See docs/turn-clock.md.
 
 --- a/server/mtsGameTime.h
 +++ b/server/mtsGameTime.h
-@@ -29,12 +29,41 @@
+@@ -29,12 +29,49 @@
  // (static initializers) Time:: calls return the real clock.
  //
  // k == 1 (the default) returns the real clock untouched: stock behaviour.
@@ -39,6 +41,14 @@ See docs/turn-clock.md.
 +//                               time. First boot starts from the time-scale
 +//                               clock above, continuous with the world.
 +//
++// Each change from running to paused (reaching the target, or a target at
++// or below the clock) is a round end: takeRoundEnd() returns true once for
++// it, from the next main-loop pass on (that pass has handled everything due
++// up to the target), and server.cpp then saves the players (player saves).
++// turnStep( true ) (player saves at round ends on) reports that pause in
++// mtsClockNow.txt only in that next pass, after the save, so the agents
++// never see a pause whose save isn't written yet.
++//
 +// getCurrentTime() is cheap (no file access): min( target,
 +// anchorGame + ( real - anchorReal ) / k ), with the anchor moved only by
 +// turnStep(), and never goes backwards. bookkeepingTime() is the wall clock
@@ -55,7 +65,7 @@ See docs/turn-clock.md.
  #include "minorGems/system/Time.h"
  #include "minorGems/util/SettingsManager.h"
  
-@@ -52,6 +81,9 @@
+@@ -52,6 +89,9 @@
          static double getCurrentTime() {
              State *s = state();
              double real = Time::getCurrentTime();
@@ -65,7 +75,7 @@ See docs/turn-clock.md.
              if( s->scale == 1.0 ) {
                  return real;
                  }
-@@ -61,6 +93,9 @@
+@@ -61,6 +101,9 @@
          // whole seconds, like Time::timeSec()
          static timeSec_t timeSec() {
              State *s = state();
@@ -75,7 +85,7 @@ See docs/turn-clock.md.
              if( s->scale == 1.0 ) {
                  return Time::timeSec();
                  }
-@@ -71,8 +106,72 @@
+@@ -71,8 +114,97 @@
          // called once at the top of main(), after settings are usable
          static void start() {
              init( state() );
@@ -106,8 +116,9 @@ See docs/turn-clock.md.
 +            }
 +
 +        // once per main-loop pass: poll the target (every 20 ms at most),
-+        // notice reaching it, report in mtsClockNow.txt
-+        static void turnStep() {
++        // notice reaching it, report in mtsClockNow.txt. inSaveFirst: a
++        // pause is reported one pass later, after the round-end save
++        static void turnStep( char inSaveFirst = false ) {
 +            State *s = state();
 +            if( ! s->turn ) {
 +                return;
@@ -127,12 +138,36 @@ See docs/turn-clock.md.
 +                }
 +
 +            char p = ! s->running;
++            if( ! p ) {
++                s->roundEndSeen = false;
++                }
++            else if( ! s->reportedPaused && ! s->roundEndSeen ) {
++                // running -> paused: a round end (takeRoundEnd)
++                s->roundEnd = true;
++                s->roundEndSeen = true;
++                if( inSaveFirst ) {
++                    // reported next pass, after the save
++                    return;
++                    }
++                }
 +            if( p != s->reportedPaused ||
 +                ( s->running && real - s->lastWrite >= 0.1 ) ) {
 +                turnWrite( turnGame( s, real ), p );
 +                s->reportedPaused = p;
 +                s->lastWrite = real;
 +                }
++            }
++
++        // true once after each change from running to paused, called at the
++        // top of a main-loop pass before turnStep() (the clock is then still
++        // paused); always false when off
++        static char takeRoundEnd() {
++            State *s = state();
++            if( ! s->roundEnd ) {
++                return false;
++                }
++            s->roundEnd = false;
++            return true;
 +            }
 +
 +        // at shutdown: persist the exact game time
@@ -148,7 +183,7 @@ See docs/turn-clock.md.
          // file timestamps (minorGems File.h) stay real
          static timeSec_t normalize( time_t inTime ) {
              return Time::normalize( inTime );
-@@ -83,12 +182,28 @@
+@@ -83,12 +215,32 @@
          struct State {
                  double scale;
                  double epoch;
@@ -166,6 +201,10 @@ See docs/turn-clock.md.
 +                // identity of the last target file seen
 +                char targetExists;
 +                double targetIno, targetSize, targetMtime;
++                // paused since the last takeRoundEnd(); this pause's round
++                // end already noted
++                char roundEnd;
++                char roundEndSeen;
              };
  
          // starts as the real clock (scale 1) until start() is called;
@@ -174,11 +213,11 @@ See docs/turn-clock.md.
 -            static State s = { 1.0, 0 };
 +            static State s = { 1.0, 0,
 +                                false, false, true, 0, 0, 0, 0, 0, 0,
-+                                false, 0, 0, 0 };
++                                false, 0, 0, 0, false, false };
              return &s;
              }
  
-@@ -124,7 +239,158 @@
+@@ -124,7 +276,158 @@
                  }
              printf( "MTS timeScale = %f (game clock epoch %.0f)\n",
                      k, s->epoch );
@@ -349,12 +388,20 @@ See docs/turn-clock.md.
      newObject.firstEmoteTimeSeconds = Time::getCurrentTime();
      
      newObject.emoteCountInWindow = 0;
-@@ -20582,6 +20583,9 @@
+@@ -20582,6 +20583,17 @@
  
      while( !quit ) {
  
-+        // MTS patch: turn clock (mtsTurnClock) target poll + report
-+        MTSGameTime::turnStep();
++        // MTS patch: the turn clock paused at its target in the last pass,
++        // which handled everything due up to it: save the living players
++        // (player-saves.patch; mtsPlayerSavesAtRoundEnd)
++        if( MTSGameTime::takeRoundEnd() ) {
++            mtsPlayerSavesRoundEnd();
++            }
++
++        // MTS patch: turn clock (mtsTurnClock) target poll + report (with
++        // round-end saves on, a pause is reported after its save)
++        MTSGameTime::turnStep( mtsPlayerSavesRoundEndOn() );
 +
          double curStepTime = Time::getCurrentTime();
  

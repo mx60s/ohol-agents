@@ -119,10 +119,11 @@ index 58322c4..c617c17 100644
  int main( int inNumArgs, const char **inArgs ) {
      // use the serverSettings folder if it's available
      setUseServerSettings();
-@@ -20921,6 +21004,7 @@ int main( int inNumArgs, const char **inArgs ) {
+@@ -20921,7 +21004,8 @@ int main( int inNumArgs, const char **inArgs ) {
  
-         // MTS patch: turn clock (mtsTurnClock) target poll + report
-         MTSGameTime::turnStep();
+         // MTS patch: turn clock (mtsTurnClock) target poll + report (with
+         // round-end saves on, a pause is reported after its save)
+         MTSGameTime::turnStep( mtsPlayerSavesRoundEndOn() );
 +        mtsStepBirthReady(); // MTS patch
  
          double curStepTime = Time::getCurrentTime();
