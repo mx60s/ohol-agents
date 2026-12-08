@@ -75,14 +75,24 @@ export function loadResumeState(file: string | null, playerId: number): ResumeSt
 }
 
 /**
+ * How far to move a game-paced time saved by another process into this one's frame: the saved process's clock read
+ * `savedNow` when the server's game time was `savedGame`; now the server is at `gameNow` and this process's clock reads
+ * `nowNow`. k = TIME_SCALE. null: nothing to shift (no game times: without the turn clock the clock is the wall clock).
+ */
+export function frameShift(savedNow: number, savedGame: number | null | undefined, nowNow: number, gameNow: number | null, k: number): number | null {
+  if (savedGame == null || !Number.isFinite(savedGame) || !Number.isFinite(savedNow) || gameNow == null || !(gameNow > 0)) return null;
+  const thenInNewFrame = nowNow - (gameNow - savedGame) * 1000 * (k > 0 ? k : 1);
+  return thenInNewFrame - savedNow;
+}
+
+/**
  * Shift the saved game-paced times into this process's frame: the saved instant was `gameTime` on the server; now the
  * server is at `gameNow` and this process's game-paced clock reads `nowNow`. k = TIME_SCALE (ms of game-paced clock per
  * game ms). Without game times (no turn clock) the clock is the wall clock: nothing to shift.
  */
 export function shiftResumeTimes(st: ResumeState, nowNow: number, gameNow: number | null, k: number): ResumeState {
-  if (st.gameTime == null || gameNow == null || !(gameNow > 0)) return st;
-  const thenInNewFrame = nowNow - (gameNow - st.gameTime) * 1000 * (k > 0 ? k : 1);
-  const d = thenInNewFrame - st.now;
+  const d = frameShift(st.now, st.gameTime, nowNow, gameNow, k);
+  if (d == null) return st;
   return {
     ...st,
     history: st.history.map((h) => ({ ...h, t: h.t + d })),

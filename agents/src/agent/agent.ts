@@ -37,7 +37,7 @@ import { CraftPlanner, craftBudgetMs, runCraft } from "../game/craft.ts";
 import { search, searchSection, searchSummary, type SearchResult } from "../game/search.ts";
 import { cleanText } from "../safety.ts";
 import type { TurnAgent, TurnLink, TurnStatus } from "../turnclock.ts";
-import { loadResumeState, resumeStatePath, saveResumeState, shiftResumeTimes, type ResumeState } from "./resumestate.ts";
+import { frameShift, loadResumeState, resumeStatePath, saveResumeState, shiftResumeTimes, type ResumeState } from "./resumestate.ts";
 
 export { sanitizeAction, type Action };
 
@@ -545,6 +545,9 @@ export class Agent implements TurnAgent<TurnPlan> {
     const clock = turnClock(cfg);
     this.acq = new Acquaintances(cfg.logDir && cfg.runId ? knownNamesPath(cfg.logDir, cfg.runId, id) : null);
     this.kept = new KeptMemory(cfg.logDir && cfg.runId ? keptMemoryPath(cfg.logDir, cfg.runId, id) : null, cfg.memoryMaxEntries ?? KEPT_MAX);
+    // the notes' times are on this process's game-paced clock: each save records it against the server's game time, so a
+    // restart can shift them as it shifts the rest of the saved state (resumestate.ts)
+    this.kept.frame = () => ({ now: this.world?.now() ?? Date.now(), gameTime: this.hooks.turns?.gameTime?.() ?? null });
     this.thinkCooldown = new ThinkCooldown(cfg.thinkTurn && cfg.logDir && cfg.runId ? thinkCooldownPath(cfg.logDir, cfg.runId, id) : null);
     this.stateFile = cfg.logDir && cfg.runId ? resumeStatePath(cfg.logDir, cfg.runId, id) : null;
     const years = !!cfg.memoryYears && !cfg.memorySummary;
@@ -690,6 +693,12 @@ export class Agent implements TurnAgent<TurnPlan> {
           : "your play was interrupted during these steps; some may not have run, and a moment may have passed without you acting: look again at where you are and what you hold", false);
     }
     return { st, stepsCut: cut };
+  }
+
+  /** what this life chose to remember, after a restart: its times shifted into this process's clock (kept.ts frame) */
+  private restoreKept(world: World, playerId: number) {
+    const k = this.cfg.timeScale && this.cfg.timeScale > 0 ? this.cfg.timeScale : 1;
+    this.kept.restore(playerId, (savedNow, savedGame) => frameShift(savedNow, savedGame, world.now(), this.hooks.turns?.gameTime?.() ?? null, k));
   }
 
   /** Runs lives forever. */
@@ -868,7 +877,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.acqLive = true;
     this.acq.sync(world);
     // what it chose to remember: kept across a same-process reconnect, reloaded after a restart (a new life resets it below)
-    if (resumed && !(sameAsBefore && this.kept.playerId === me.id)) this.kept.restore(me.id);
+    if (resumed && !(sameAsBefore && this.kept.playerId === me.id)) this.restoreKept(world, me.id);
     // when this life last thought at length: kept across a same-process reconnect, reloaded after a restart, none for a new life
     if (!resumed) this.thinkCooldown.reset(me.id);
     else if (!sameAsBefore) this.thinkCooldown.restore(me.id);

@@ -24,7 +24,15 @@ export interface KeptEntry {
 export interface KeptFile {
   playerId: number;
   entries: KeptEntry[];
+  /**
+   * the frame the entries' times are on: the saving process's clock (World.now) and the server's game time (s) at the
+   * save; with it a new process shifts the times into its own clock (restore). Absent without the turn clock
+   */
+  frame?: { now: number; gameTime: number };
 }
+
+/** the clock reading and the server's game time now (KeptMemory.frame) */
+export type KeptFrame = () => { now: number; gameTime: number | null };
 
 export type RememberResult = { kind: "kept"; dropped?: string } | { kind: "already" } | { kind: "empty" } | { kind: "updated"; old: string; index: number };
 
@@ -86,6 +94,9 @@ export class KeptMemory {
   playerId: number | null = null;
   entries: KeptEntry[] = [];
 
+  /** where the entries' times stand against the server's game time, written with each save (null: not recorded) */
+  frame: KeptFrame | null = null;
+
   constructor(readonly file: string | null = null, readonly max = KEPT_MAX) {}
 
   get texts(): string[] {
@@ -107,15 +118,21 @@ export class KeptMemory {
     this.save();
   }
 
-  /** the same life after a restart: the entries saved for it (false if none were saved for this player) */
-  restore(playerId: number): boolean {
+  /**
+   * The same life after a restart: the entries saved for it (false if none were saved for this player). `shift` moves a
+   * time saved by the old process into this one's clock, given the file's frame (resumestate.ts frameShift), so a note's
+   * age reads the same as before the restart.
+   */
+  restore(playerId: number, shift?: (savedNow: number, savedGameTime: number) => number | null): boolean {
     this.playerId = playerId;
     this.entries = [];
     if (!this.file) return false;
     try {
       const d = JSON.parse(readFileSync(this.file, "utf8")) as KeptFile;
       if (d?.playerId !== playerId || !Array.isArray(d.entries)) return false;
-      for (const e of d.entries) if (typeof e?.text === "string" && e.text && Number.isFinite(e.t)) this.entries.push({ t: e.t, text: e.text });
+      const f = d.frame;
+      const dt = shift && f && Number.isFinite(f.now) && Number.isFinite(f.gameTime) ? shift(f.now, f.gameTime) ?? 0 : 0;
+      for (const e of d.entries) if (typeof e?.text === "string" && e.text && Number.isFinite(e.t)) this.entries.push({ t: e.t + dt, text: e.text });
       this.entries = this.entries.slice(-this.max);
       return true;
     } catch {
@@ -124,7 +141,8 @@ export class KeptMemory {
   }
 
   toJSON(): KeptFile {
-    return { playerId: this.playerId ?? 0, entries: this.entries };
+    const f = this.frame?.();
+    return { playerId: this.playerId ?? 0, entries: this.entries, ...(f && f.gameTime != null && f.gameTime > 0 ? { frame: { now: f.now, gameTime: f.gameTime } } : {}) };
   }
 
   private save() {
