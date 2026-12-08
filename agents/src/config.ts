@@ -603,9 +603,9 @@ export const config = {
    * window trimmed in tens (agent/layout.ts). OBS_ACTIONS: actions shown in YOUR LAST ACTIONS (30, 20 or 15).
    */
   lifeStages: env.LIFE_STAGES === "1",
-  /** RESULT_HINTS=1: result lines and texts that say what the game allows around carried babies (body.ts, observe.ts foodLine, salience.ts) */
+  /** RESULT_HINTS=1: result lines and texts that say what the game allows around carried babies (body.ts; observe.ts: a carrier who can't nurse; salience.ts: a carried baby's cry) */
   resultHints: env.RESULT_HINTS === "1",
-  /** PROMPT_FACTS=1: two lines of game facts in the instructions (prompt.ts PROMPT_FACT_LINES: a baby's F; passing things) */
+  /** PROMPT_FACTS=1: one sentence of game facts in the instructions, after the arms-full line (prompt.ts PROMPT_FACT_LINES.passing: how things and babies pass between people) */
   promptFacts: env.PROMPT_FACTS === "1",
   /** BABY_CRY_WHEN_NURSED=0: a baby's bare hunger cry is not uttered while a woman who can nurse it carries it (default 1: as before) */
   babyCryWhenNursed: env.BABY_CRY_WHEN_NURSED !== "0",

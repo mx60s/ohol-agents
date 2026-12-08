@@ -299,7 +299,7 @@ export function thinkingLimitLine(tokens: number): string {
 
 export function buildSystemPrompt(clock: TurnClock, o: PromptOptions): string {
   let p = buildBaseSystemPrompt(clock, o);
-  // PROMPT_FACTS: what a baby's F is for and when it's no longer needed, and how things (and babies) pass between people
+  // PROMPT_FACTS: one sentence after the arms-full line: how things (and babies) pass between people
   if (o.promptFacts) p = p.replace(PROMPT_FACT_LINES.anchor, `${PROMPT_FACT_LINES.anchor} ${PROMPT_FACT_LINES.passing}`);
   const withNote = o.historyNote ? `${p}\n\n${o.historyNote}` : p;
   return o.thinkingLimit && o.thinkingLimit > 0 ? `${withNote}\n\n${thinkingLimitLine(o.thinkingLimit)}` : withNote;

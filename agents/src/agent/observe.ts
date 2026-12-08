@@ -63,7 +63,7 @@ export interface ObservationOptions {
   actionsShown?: number;
   /** OBS_YOU_COULD=0: no YOU COULD section (default shown when recipeHints) */
   youCould?: boolean;
-  /** RESULT_HINTS=1: a nursed baby's food line says it need not cry (foodLine) */
+  /** RESULT_HINTS=1: a person carrying a baby they can't nurse (a man, a girl under 14, a woman over 40) says so (PEOPLE line) */
   resultHints?: boolean;
   /** the latest hint search's steps (search.ts searchSection), shown until the next search */
   search?: { title: string; lines: string[] } | null;
