@@ -1713,7 +1713,9 @@ export class Agent implements TurnAgent<TurnPlan> {
   private checkLifeStage(world: World, me: Player) {
     const age = world.currentAge(me);
     const from = this.stageAge;
-    this.stageAge = age;
+    // the highest age seen (saved, restored or now): a body a crash rolled back to just under a step it had passed shows
+    // and applies that step only once per life
+    this.stageAge = from == null ? age : Math.max(from, age);
     if (from == null) return;
     for (const step of stepsCrossed(from, age)) {
       const line = stageLine(step, !!me.female);

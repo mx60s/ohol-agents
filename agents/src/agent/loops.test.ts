@@ -485,6 +485,20 @@ test("THINK_NUDGE_ON_REPEAT: nothing counted under 3; waits from 3 on count, onc
   assert.match(R.calls[7].obs, /You have tried the same thing 3 times in a row/);
 });
 
+test("LIFE_STAGES: a body rolled back to just under a step it had passed (a game-server restore) gets the step once", async () => {
+  const R = rig({ lifeStages: true }, ['{"goal":"be picked up","action":{"type":"jump"}}', '{"action":{"type":"jump"}}', '{"goal":"walk","action":{"type":"jump"}}', '{"action":{"type":"jump"}}'], 2.9, true, (i, g) => {
+    if (i === 0) setAge(g, 3.02);
+    // restored from a save taken just before 3, then 3 again
+    if (i === 1) setAge(g, 2.98);
+    if (i === 2) setAge(g, 3.05);
+  });
+  setAge(R.game, 2.9);
+  await run(R, () => R.calls.length >= 5);
+  assert.equal(R.calls.filter((c) => /Today you turned 3/.test(c.obs)).length, 1, "shown once");
+  assert.equal(R.events.filter((e) => e.data?.lifeStage).length, 1, "applied once");
+  assert.match(R.calls[4].obs, /Your current goal \(set [^)]*\): walk/, "the goal set after the rollback is not cleared again");
+});
+
 // --- restarts: what a resumed life keeps
 
 test("LIFE_STAGES across an agents-service restart: decided at 2.8, restarted, the next decision at 3.1 gets the line and the clearing once", async () => {
