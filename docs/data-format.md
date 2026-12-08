@@ -562,7 +562,7 @@ when something actually changed for it; `reasons` says what:
   = one game year) of a missed turn: the hunger may have built up while it could not act. Counted in the server's game
   time, so restarts of either process don't change it.
 - `restored-changed`: it came back after a lost connection or a restart with its body changed (position, food, held
-  item): a game-server rollback from a periodic save (player-saves.patch, after `kill -9`). A body saved mid-walk that
+  item): a game-server rollback to its last save (player-saves.patch, after `kill -9`; with the turn clock the save of the last round's end, so only a kill in an act window can change a body). A body saved mid-walk that
   comes back anywhere along that walk (between its start and destination, one tile of slack) is not changed; a graceful
   stop saves the body only once the server reports the clock paused.
 - `memory-lost`: an agents-service restart resumed it without its saved short-term state.

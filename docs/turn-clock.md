@@ -326,7 +326,8 @@ missing decision does depends on its **cause**, never on how many agents are mis
   it logs in to that body, or the server gives it another (then the life is `not-restored`); bounded by
   `TURN_AWAY_HOLD_S` as above while the server answers.
 - **Rolled-back deaths.** A life our records saw die is never resumed (`LifeBook.reconnectOf`). If the game server came
-  back from a save taken before that death (kill -9 within its save interval), the slot ends the body at once with DIE
+  back from a save taken before that death (kill -9 in the round of the death, or within the periodic save interval
+  without the turn clock), the slot ends the body at once with DIE
   (player-saves.patch accepts DIE from a restored player at any age), outages.jsonl records `rollback-body`, the dead
   record stays as it was, and the slot's next login waits as after that death. Bodies in the server's `playerSaves.txt`
   for our slots' emails that are no open life make their slot log in once to do this (`restored-orphan`), so such a body
@@ -360,6 +361,7 @@ tool below (`gameSAfterFault`, 10 runs per case at 24 game s per wall s, and onc
 | agents-service graceful stop / restart | the rest of the window in progress (<= 2.4 s) with nobody acting; resumed lives lost their short-term memory | ~0.02 s / k (the target is set to the current game time); memory restored; the world holds until every restored life is back in its body (bounded: `TURN_AWAY_HOLD_S`) |
 | agents-service crash (SIGKILL, OOM) | <= 2.4 s; memory lost | <= 2.4 s (the window in progress; one missed turn per life only if a window was open); memory restored from the last save |
 | game-server crash or restart | the clock stops with the process | same; the world holds until every agent is back; players come back from player-saves; a rolled-back dead life's body is ended |
+| game-server `kill -9`: what the restore loses | players back to the last periodic save (every 30 wall s: about 12 rounds at k = 1, 37 at k = 0.33) | killed between rounds: nothing (the save of that pause); killed in an act window: that round only (measured on the real server: at most 1 round, <= 2.4 game s, at k = 1 and 0.33; see below) |
 | host suspend / network loss | <= the window in progress | <= 4.8 s (the window in progress, which the server's clock catches up to on waking, and one more whose decisions were in), then held |
 | backup or monitor dying | nothing (no dependency) | nothing: the world runs on (tested) |
 | one agent's connection dropping | the others played on: windows ran without it for the ~8 s of its reconnect | ~0.02 s / k (frozen at once), held until it is back (about 750 ms at the soonest; bounded: `TURN_AWAY_HOLD_S`) |
@@ -374,10 +376,40 @@ failing in transport: held past every per-life bound, a recorded pause), `partia
 one), `all-life-failing` (the safety net: held, a recorded pause), `death-then-reconnect` (Rolled-back deaths).
 
 What a game-server crash loses (player-saves.patch, `mtsPlayerSaves=1`): with SIGTSTP (deploy/start.sh's stop) the save
-is exact. After `kill -9`, players roll back to the last periodic save (`mtsPlayerSavesIntervalSeconds`, 30 wall s, a few
-turns under the turn clock) while the map does not: an item picked up since is lost, one dropped since exists twice, a
-baby born since is gone, and a character that died since is back (ended at once, above). The study's settings
-(deploy/study/shared.env) restore a save however old it is (`mtsPlayerSavesMaxDowntimeSeconds` 10^9: the game clock does
-not run while the server is down, so a long stop ages and starves nobody), and a restored player nobody logs in to dies
-after `mtsPlayerSavesMaxWaitSeconds` = 24 h of wall time, counted from the server's start (stock: 30 min and 15 min). The
-agents record each reconnect (`reconnected` in outages.jsonl) and flag a life whose body came back changed.
+is exact. With the turn clock the server also saves its players each time the clock pauses at its target, the end of a
+round (`mtsPlayerSavesAtRoundEnd`, default 1; it does nothing without the turn clock or without player saves): at the top
+of the main-loop pass after the one that reached the target, so everything due up to the target has been handled, and
+the clock reports that pause in `mtsClockNow.txt` only after the save is written, so the agents never start a decide
+phase (or save their own state, which they do at the same pause) before the server's save of it exists. The periodic
+save (`mtsPlayerSavesIntervalSeconds`, 30 wall s) stays as the fallback, and the only save without the turn clock. After
+`kill -9`, players roll back to the last save while the map does not: an item picked up since is lost, one dropped since
+exists twice, a baby born since is gone, and a character that died since is back (ended at once, above). Killed between
+rounds (the agents deciding), nothing is lost and no body comes back changed; killed in an act window, the round in
+progress is lost, and a life whose body moved, ate or lost a food pip in it comes back changed and is flagged
+`restored-changed` (the map was not rolled back with it). Each save writes every living player to a temp file, fsyncs
+and renames it: about 1 ms at 3-11 players in the main loop (the server logs the 1st and 50th save's time and every
+500th), about 3 ms for a 60-player file on the laptop's disk; it runs while the clock is paused, so it moves no game
+time and can delay the next window by at most that long.
+
+Measured with `npx tsx agents/src/tools/fault-inject.ts --real-server .ohol-build` (the real server built from these
+patches, 3 agents on the fake model, `kill -9` alternately between rounds and in an act window, then a restart;
+`--full` restarts the agents service too, as deploy/start.sh does):
+
+| run | kills | between rounds: lost | in a window: lost | bodies changed / lives flagged |
+| --- | --- | --- | --- | --- |
+| k = 1, agents service up | 6 | 4 kills: 0 | 2 kills: 0.47, 1.16 game s (1 round) | none |
+| k = 1, `--full` | 4 | 2 kills: 0 | 2 kills: 0.92, 1.49 game s (1 round) | 2 lives (one walked, one lost a food pip in the lost round) |
+| k = 0.33, agents service up | 12 | 7 kills: 0 | 5 kills: 0 to 2.09 game s (at most 1 round) | 3 lives, all in one window kill (each had walked a tile) |
+| k = 0.33, `--full` | 4 | 3 kills: 0 | 1 kill: 0.74 game s (1 round) | none |
+| k = 1, `--round-end-save 0` (before) | 2 | 26.95 and 0.19 game s (12 rounds and 1: where the 30 s save happened to fall) | | 2 lives |
+| k = 0.33, `--round-end-save 0` (before) | 2 | 58.16 and 53.84 game s (25 and 23 rounds) | | 2 lives each |
+
+Every restored life was the same character (same player id, memory kept, no new lives). The two runs at k = 0.33 with
+the round-end save off also had one agent not back in its body within 120 s of the restart (not looked into further; it
+is the old behaviour, and the round-end save never showed it).
+
+The study's settings (deploy/study/shared.env) restore a save however old it is (`mtsPlayerSavesMaxDowntimeSeconds`
+10^9: the game clock does not run while the server is down, so a long stop ages and starves nobody), and a restored
+player nobody logs in to dies after `mtsPlayerSavesMaxWaitSeconds` = 24 h of wall time, counted from the server's start
+(stock: 30 min and 15 min). The agents record each reconnect (`reconnected` in outages.jsonl) and flag a life whose body
+came back changed.

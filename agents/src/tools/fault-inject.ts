@@ -2,9 +2,19 @@
 // turn clock, a local fake model provider) and each failure in turn. For every case it checks that the world froze
 // (no act window and no game time without the agents' turns), that it resumed, that every life is intact (same player
 // ids, alive, no new lives, memory kept) and that the validity flags follow the rule (docs/data-format.md "Validity").
-// No game build, no paid calls, nothing leaves the machine.
+// No game build (except --real-server below), no paid calls, nothing leaves the machine.
 //
 //   npx tsx src/tools/fault-inject.ts [--repeat N] [--speed S] [case ...]
+//   npx tsx src/tools/fault-inject.ts --real-server <build dir> [--time-scale K] [--kills N] [--round-end-save 0|1] [--full] [--agents N] [--warm-s S]
+//
+// --real-server: the game server built by server/build.sh (OneLifeServer, mtsTurnClock=1, mtsPlayerSaves=1, run by
+// server/run.sh in a fresh run dir under the OS temp dir) instead of the fake one, with the same fake model; the game
+// server is killed with kill -9 at random moments, alternately between rounds and in an act window (N times, each
+// followed by a restart), and each kill reports the game
+// time the restored save is behind the clock at the kill (rounds lost), the agents' bodies before and after, and the
+// lives flagged. --full also stops and resumes the agents service at each kill (deploy/start.sh after a game-server
+// death). --round-end-save 0 turns the save at the end of each round off (mtsPlayerSavesAtRoundEnd=0: the periodic
+// save only, every 30 wall s). Uses ports 8131 (game) and the OS temp dir; never point it at a real run.
 //
 // Default: every case once, on a fake server running 24 game s per wall s; --speed 1 runs the game clock at real speed
 // (2.4 wall s per act window). --repeat N runs the whole list N times, each on a fresh world, and prints a tally per case.
@@ -13,8 +23,12 @@
 // The fast cases also run in npm test (src/faultinject.test.ts).
 
 import http from "node:http";
+import net from "node:net";
 import type { AddressInfo } from "node:net";
-import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, existsSync, writeFileSync } from "node:fs";
+import { spawn, type ChildProcess } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { FileClockPort, type ClockPort, type ClockReading } from "../turnclock.ts";
+import { mkdtempSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, existsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { config, type Config } from "../config.ts";
@@ -851,10 +865,286 @@ export async function runFaultCases(names: string[] = CASE_NAMES, onResult?: (r:
   return out;
 }
 
+
+// --- the real game server (--real-server): kill -9 mid-run and what the restore loses
+
+const RUN_SH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../server/run.sh");
+
+/** server/run.sh on a build, in its own run dir: the turn clock and player saves on, as in the study */
+class RealServer implements ClockPort {
+  proc: ChildProcess | null = null;
+  readonly file: FileClockPort;
+  readonly targets: number[] = [];
+  private exited: Promise<void> = Promise.resolve();
+  constructor(readonly build: string, readonly runDir: string, readonly port: number, readonly k: number, readonly env: Record<string, string>) {
+    this.file = new FileClockPort(runDir);
+  }
+  async start() {
+    mkdirSync(this.runDir, { recursive: true });
+    const out = require_fd(path.join(this.runDir, "server.out"));
+    this.proc = spawn("bash", [RUN_SH, this.build, this.runDir], {
+      env: {
+        ...process.env, PORT_OVERRIDE: String(this.port), TURN_CLOCK: "1", TIME_SCALE: String(this.k),
+        OHOL_SETTING_mtsPlayerSaves: "1", OHOL_SETTING_mtsPlayerSavesMaxDowntimeSeconds: "1000000000", OHOL_SETTING_mtsPlayerSavesMaxWaitSeconds: "86400",
+        ...this.env,
+      },
+      stdio: ["ignore", out, out],
+    });
+    const p = this.proc;
+    this.exited = new Promise<void>((r) => p.once("exit", () => r()));
+    await until(() => this.read() != null, 60_000, "the game server's clock file");
+    await waitPort(this.port, 60_000);
+  }
+  /** kill -9 (run.sh execs the server, so this is the OneLifeServer process) */
+  async kill9() {
+    this.proc?.kill("SIGKILL");
+    await this.exited;
+    this.proc = null;
+  }
+  /** a graceful stop (SIGTSTP: the final save), for the end of a run */
+  async stop() {
+    if (!this.proc) return;
+    this.proc.kill("SIGTSTP");
+    const t = setTimeout(() => this.proc?.kill("SIGKILL"), 10_000);
+    await this.exited;
+    clearTimeout(t);
+    this.proc = null;
+  }
+  read(): ClockReading | null {
+    return this.file.read();
+  }
+  writeTarget(t: number) {
+    this.targets.push(t);
+    this.file.writeTarget(t);
+  }
+  /** the game time the server last persisted (mtsClockGame.txt: on every pause change and every 100 ms while running) */
+  persistedGameTime(): number | null {
+    try {
+      return Number(readFileSync(path.join(this.runDir, "mtsClockGame.txt"), "utf8").trim());
+    } catch {
+      return null;
+    }
+  }
+  /** playerSaves.txt's header: the game time of the save and how many living players it holds */
+  saveHeader(): { gameTime: number; players: number } | null {
+    try {
+      const h = readFileSync(path.join(this.runDir, "playerSaves.txt"), "latin1").split("\n")[0].split(" ");
+      return h[0] === "MTSPLAYERSAVE" ? { gameTime: Number(h[3]), players: Number(h[5]) } : null;
+    } catch {
+      return null;
+    }
+  }
+}
+
+/** an append fd for the server's output (it outlives this process's pipes) */
+function require_fd(file: string): number {
+  return openSync(file, "a");
+}
+
+async function waitPort(port: number, ms: number) {
+  const end = Date.now() + ms;
+  for (;;) {
+    const ok = await new Promise<boolean>((r) => {
+      const c = net.connect(port, "127.0.0.1");
+      c.once("connect", () => (c.destroy(), r(true)));
+      c.once("error", () => r(false));
+    });
+    if (ok) return;
+    if (Date.now() > end) throw new Error(`port ${port} never opened`);
+    await sleep(200);
+  }
+}
+
+interface RealWorld {
+  n: number;
+  dir: string;
+  cfg: Config;
+  srv: RealServer;
+  prov: ReturnType<typeof fakeProvider>;
+  gd: GameData;
+  health: LlmHealth;
+  lives: LifeStore;
+  log: EventLog;
+  pop: Population;
+}
+
+function startRealPop(w: RealWorld, resume: boolean) {
+  w.lives = new LifeStore({ logDir: w.dir, genome: legacyGenome(["x"], 0.1, 1), traitSource: "mock", gameClockLags: true });
+  w.lives.load(resume ? (l) => l.runId === RUN : undefined);
+  w.log = new EventLog(w.dir, RUN);
+  w.lives.attach(w.log, RUN);
+  const slots = resume ? w.lives.book.resumeRun(RUN) : [];
+  const k = w.cfg.timeScale ?? 1;
+  w.pop = new Population(w.cfg, w.gd, w.log, {
+    lives: w.lives, llmHealth: w.health, clockPort: w.srv, birthReady: () => null, alert: () => {},
+    resume: resume ? { startedAt: Date.now(), slots } : undefined,
+    loginDeps: { familyRoom: () => true },
+    turnOptions: { holdMs: 50, pollMs: 10, idleMs: 30, actTimeoutMs: Math.round(2.4 * k * 1000 * 4 + 5000) },
+  });
+  if (DEBUG) w.log.on("event", (e) => { if (e.kind !== "thought" && e.kind !== "action") console.log("EV", e.kind, e.agentId, e.text.slice(0, 120)); });
+  void w.pop.start();
+}
+
+export interface KillResult {
+  /** the clock at the kill: game time, paused (between rounds) or running (mid-window) */
+  gameAtKill: number;
+  pausedAtKill: boolean;
+  /** the save the server came back from */
+  saveGameTime: number;
+  savePlayers: number;
+  /** game s and rounds the restore is behind the clock at the kill */
+  lostGameS: number;
+  lostRounds: number;
+  /** act windows begun after the save (by the targets written) */
+  windowsAfterSave: number;
+  /** tiles each agent's body moved between the kill and the restore (the fake model walks one tile east per turn) */
+  movedBack: Record<string, number>;
+  /** what the agents found changed in their bodies at the reconnect (outages.jsonl "reconnected" changed) */
+  changed: Record<string, unknown>;
+  flagged: Record<string, string[]>;
+  problems: string[];
+}
+
+/** kill -9 the real game server `kills` times in one running world (restarting it each time), measuring each restore */
+export async function runRealKills(o: { build: string; timeScale: number; kills: number; roundEndSave: boolean; full: boolean; agents?: number; warmS?: number; onKill?: (r: KillResult, i: number) => void }): Promise<KillResult[]> {
+  const n = o.agents ?? N_AGENTS;
+  const dir = mkdtempSync(path.join(tmpdir(), "fault-inject-real-"));
+  const runDir = path.join(dir, "server-run");
+  const srv = new RealServer(o.build, runDir, 8131, o.timeScale, o.roundEndSave ? {} : { OHOL_SETTING_mtsPlayerSavesAtRoundEnd: "0" });
+  await srv.start();
+  const prov = fakeProvider();
+  const base = await prov.ready;
+  const cfg: Config = {
+    ...config, logDir: dir, runId: RUN, oholHost: "127.0.0.1", oholPort: srv.port, llmBaseUrl: base, llmApiKey: "x", llmModel: "fake",
+    overheadBaseUrl: base, overheadApiKey: "x", llmStream: false, llmReasoningCap: false, llmPromptCache: false, llmMaxTokens: 400,
+    agentCount: n, initialEves: n, joinStaggerMs: 50, joinJitter: 0, respawnDelayMinMs: 600_000, respawnDelayMaxMs: 600_000,
+    turnClock: true, turnGameS: 2.4, timeScale: o.timeScale, turnDecideTimeoutMs: 4000, clockDir: runDir,
+    turnStuckHoldMs: 30_000, turnStuckReholdMs: 10_000, turnAwayHoldMs: 60_000, turnStuckRetryMs: 1000, babyIdleTurns: 10, llmCallDeadlineMs: 5000, llmAttemptTimeoutMs: 5000,
+    llmTimeoutRetries: 0, llmOutagePauseMs: 600_000, continuous: true, narratorIntervalMs: 0, memorySummary: false, memoryYears: false,
+    thinkTurn: false, thinkNudge: false, studyArm: null, founderGraceYears: 0, maxCostUsd: 0, dailyCostUsd: 0, actionListMax: 1, actionList: false,
+    lifeStages: false, craftMacro: false, maxRuntimeMin: 1e9, maxLives: 1e9, maxGeneration: 1e9,
+  } as Config;
+  const w = { n, dir, cfg, srv, prov, gd: new GameData(), health: new LlmHealth() } as RealWorld;
+  const W = w as unknown as World;
+  const windowMsReal = 2.4 * o.timeScale * 1000;
+  const out: KillResult[] = [];
+  // the client-side clock constants (World: walk times, the age rate check) follow the module config, as TIME_SCALE does
+  // in a real start
+  (config as { timeScale: number }).timeScale = o.timeScale;
+  try {
+    startRealPop(w, false);
+    // (--kills 0, a timing run: go on with whoever is in after the wait)
+    if (o.kills > 0) await until(() => readyAll(W), 120_000, "every agent in the world");
+    else await until(() => readyAll(W), 120_000, "every agent in the world").catch(() => console.log(`${agents(W).filter((a) => a.turnStatus().ready).length} of ${n} agents in the world`));
+    const windowsNow = () => srv.targets.length;
+    const waitWindows = async (k: number, ms = 60_000) => {
+      const n0 = windowsNow();
+      await until(() => windowsNow() >= n0 + k, ms, `${k} act windows`);
+    };
+    await waitWindows(5);
+    if (o.warmS) await sleep(o.warmS * 1000);
+    if (o.kills === 0) console.log(`save: ${JSON.stringify(srv.saveHeader())}, ${srv.targets.length} act windows`);
+    for (let i = 0; i < o.kills; i++) {
+      const problems: string[] = [];
+      // a random moment within the next three rounds, then (alternating) the next moment between rounds (the clock
+      // paused, the agents deciding) or in an act window (the clock running)
+      await sleep(Math.random() * 3 * (windowMsReal + 150));
+      const wantPaused = i % 2 === 0;
+      await until(() => srv.read()?.paused === wantPaused, 30_000, wantPaused ? "the clock paused" : "the clock running").catch(() => {});
+      if (!wantPaused) await sleep(Math.random() * windowMsReal * 0.8);
+      const flagsBefore = Object.keys(flagged(W));
+      const pids = new Map(agents(W).map((a) => [a.id, a.world?.selfId ?? null]));
+      const before = new Map(agents(W).map((a) => [a.id, a.world?.self ? a.world.posOf(a.world.self) : null]));
+      const r0 = srv.read();
+      const tKill = Date.now();
+      await srv.kill9();
+      const persisted = srv.persistedGameTime();
+      const gameAtKill = Math.max(r0?.gameTime ?? 0, persisted ?? 0);
+      const save = srv.saveHeader();
+      if (!save) problems.push("no playerSaves.txt");
+      const windowsAfterSave = save ? srv.targets.filter((t) => t > save.gameTime + 1e-6).length : NaN;
+      if (o.full) {
+        await sleep(300);
+        await stopPop(W);
+      }
+      await sleep(500);
+      await srv.start();
+      if (o.full) startRealPop(w, true);
+      const movedBack: Record<string, number> = {};
+      const changed: Record<string, unknown> = {};
+      try {
+        await until(() => agents(W).length === n && readyAll(W), 120_000, "every agent back in the world");
+        // the world holds until everyone is back: these are the restored bodies, before any window ran
+        for (const a of agents(W)) {
+          const b = before.get(a.id);
+          const p = a.world?.self ? a.world.posOf(a.world.self) : null;
+          if (b && p) movedBack[a.id] = Math.max(Math.abs(b[0] - p[0]), Math.abs(b[1] - p[1]));
+          if (a.world?.selfId !== pids.get(a.id)) problems.push(`${a.id}: player ${pids.get(a.id)} became ${a.world?.selfId}`);
+        }
+        await waitWindows(3);
+      } catch (e) {
+        problems.push(`did not resume: ${(e as Error).message}`);
+      }
+      for (const row of outages(W).filter((x) => x.event === "reconnected" && Number(x.t) >= tKill)) if (Array.isArray(row.changed) ? row.changed.length : row.changed) changed[String(row.agentId)] = row.changed;
+      // killed between rounds with the round-end save on: the save is that pause's, so nothing may come back changed
+      if (o.roundEndSave && r0?.paused && Object.keys(changed).length) problems.push(`killed between rounds, yet bodies came back changed: ${JSON.stringify(changed)}`);
+      const fl = flagged(W);
+      const fresh = Object.fromEntries(Object.entries(fl).filter(([id]) => !flagsBefore.includes(id)));
+      if (o.roundEndSave && r0?.paused && Object.keys(fresh).length) problems.push(`killed between rounds, yet lives were flagged: ${JSON.stringify(fresh)}`);
+      const lostGameS = save ? Math.round((gameAtKill - save.gameTime) * 1000) / 1000 : NaN;
+      const r: KillResult = {
+        gameAtKill, pausedAtKill: !!r0?.paused, saveGameTime: save?.gameTime ?? NaN, savePlayers: save?.players ?? 0,
+        lostGameS, lostRounds: Math.ceil(lostGameS / 2.4 - 1e-3), windowsAfterSave, movedBack, changed, flagged: fresh, problems,
+      };
+      out.push(r);
+      o.onKill?.(r, i);
+    }
+  } finally {
+    w.pop?.halt("fault injection over");
+    await w.pop?.stop();
+    w.lives?.close();
+    await srv.stop();
+    // the round-end saves' timing, as the server logs it (the 1st and 50th save of each server process, then every 500th)
+    try {
+      for (const l of readFileSync(path.join(runDir, "log.txt"), "utf8").split("\n")) if (/round-end saves/.test(l)) console.log(`server: ${l.trim()}`);
+    } catch {
+      // no log
+    }
+    prov.close();
+    await sleep(300);
+    if (!process.env.FAULT_KEEP) rmSync(dir, { recursive: true, force: true });
+    else console.log(`kept ${dir}`);
+  }
+  return out;
+}
+
 const line = (r: CaseResult) =>
   `${r.ok ? "ok  " : "FAIL"} ${r.name.padEnd(30)} game s after the fault: ${String(r.gameSAfterFault).padEnd(6)} windows during: ${r.windowsDuringFault}  flagged: ${Object.keys(r.flagged).length ? JSON.stringify(r.flagged) : "none"}${r.problems.length ? `\n     ${r.problems.join("\n     ")}` : ""}${r.notes.length ? `\n     ${r.notes.join("; ")}` : ""}`;
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.url === `file://${process.argv[1]}` && process.argv.includes("--real-server")) {
+  const args = process.argv.slice(2);
+  const arg = (k: string, d: string) => (args.includes(k) ? args[args.indexOf(k) + 1] : d);
+  const build = path.resolve(arg("--real-server", ""));
+  const timeScale = Number(arg("--time-scale", "1"));
+  const kills = Number(arg("--kills", "5"));
+  const roundEndSave = arg("--round-end-save", "1") !== "0";
+  const full = args.includes("--full");
+  const nAgents = Number(arg("--agents", String(N_AGENTS)));
+  const warmS = Number(arg("--warm-s", "0"));
+  console.log(`real game server ${build}, TIME_SCALE ${timeScale}, ${kills} kill -9, round-end save ${roundEndSave ? "on" : "off"}${full ? ", agents service restarted too" : ""}`);
+  const res = await runRealKills({
+    build, timeScale, kills, roundEndSave, full, agents: nAgents, warmS,
+    onKill: (r, i) => console.log(`kill ${i + 1}: ${r.pausedAtKill ? "between rounds" : "mid-window"} at game ${r.gameAtKill.toFixed(2)}, save at ${r.saveGameTime.toFixed(2)} (${r.savePlayers} players): lost ${r.lostGameS} game s = ${r.lostRounds} round(s), ${r.windowsAfterSave} window(s) begun after the save; bodies moved back ${JSON.stringify(r.movedBack)}; changed ${Object.keys(r.changed).length ? JSON.stringify(r.changed) : "none"}; flagged ${Object.keys(r.flagged).length ? JSON.stringify(r.flagged) : "none"}${r.problems.length ? `\n     ${r.problems.join("\n     ")}` : ""}`),
+  });
+  if (!res.length) process.exit(0);
+  const maxLost = Math.max(...res.map((r) => r.lostRounds));
+  const flaggedN = res.reduce((a, r) => a + Object.keys(r.flagged).length, 0);
+  const bad = res.filter((r) => r.problems.length).length;
+  console.log(`\n${res.length} kills: rounds lost max ${maxLost} (game s max ${Math.max(...res.map((r) => r.lostGameS))}); kills mid-window ${res.filter((r) => !r.pausedAtKill).length}; lives flagged ${flaggedN}; kills with problems ${bad}`);
+  process.exit(bad || (roundEndSave && maxLost > 1) ? 1 : 0);
+}
+
+if (import.meta.url === `file://${process.argv[1]}` && !process.argv.includes("--real-server")) {
   const args = process.argv.slice(2);
   let repeat = 1;
   let speed = 24;

@@ -50,10 +50,12 @@ and the observation read exactly as at 1 (`loops.test.ts` checks the prompt). `s
 the game server's `timeScale`, and study-diff refuses a difference. The bounds on a held world (`TURN_STUCK_HOLD_S`,
 `TURN_STUCK_REHOLD_S`, `TURN_AWAY_HOLD_S`, `TURN_STUCK_RETRY_S`, the outage pause, the held-share alert) are wall-clock
 times and a held world moves no game time, so they behave as before. What does change in game terms: the login timers
-(join stagger, respawn delays, the wait for family room) and the game server's player-save interval (30 wall seconds)
-are wall time, so they cover more game time per wall second than before, and a life the world goes on without misses
-more turns between its retries (every 30 wall seconds). A step's own wait for the server's answer is shortened in
-proportion (`game/body.ts`), but a walk or a slow answer may still spill into the next act window.
+(join stagger, respawn delays, the wait for family room) are wall time, so they cover more game time per wall second
+than before, and a life the world goes on without misses more turns between its retries (every 30 wall seconds). A
+step's own wait for the server's answer is shortened in proportion (`game/body.ts`), but a walk or a slow answer may
+still spill into the next act window. The game server's player saves no longer depend on it: with the turn clock they
+are written at the end of every round (docs/turn-clock.md, the loss table), so a `kill -9` loses at most the round in
+progress at any `TIME_SCALE`.
 
 **A new run.** These settings differ from the earlier pilot run's, so the resume check refuses to continue it: start on
 an empty folder. On Fly, move the old data aside before the first start (`fly ssh console -a artificial-selection-pilot

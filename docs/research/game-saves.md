@@ -139,7 +139,7 @@ A save older than `mtsPlayerSavesMaxDowntimeSeconds` (default 1800 s of real tim
 
 ### Risks and limits
 
-- **Crash window.** The save is periodic (`mtsPlayerSavesIntervalSeconds`, default 30 s). After `kill -9`, players roll back up to 30 s, but the map does not. An item picked up from the ground after the last save is lost. An item dropped after it exists twice, on the ground and in hand. A baby born after the last save is gone, though the mother's food loss is rolled back too. A graceful SIGTSTP shutdown saves at exit, so it is exact.
+- **Crash window.** The save is periodic (`mtsPlayerSavesIntervalSeconds`, default 30 s) and, with the turn clock on, also at the end of every round (`mtsPlayerSavesAtRoundEnd`, docs/turn-clock.md). After `kill -9`, players roll back to the last save (without the turn clock up to 30 s; with it, at most the round in progress), but the map does not. An item picked up from the ground after the last save is lost. An item dropped after it exists twice, on the ground and in hand. A baby born after the last save is gone, though the mother's food loss is rolled back too. A graceful SIGTSTP shutdown saves at exit, so it is exact.
 - **Map DB after kill -9** is stock behaviour and out of scope here. Any unflushed DB writes are lost either way.
 - **Not saved:** in-flight actions and paths (players come back standing), current orders, monument memory, VOG mode, the heat map (recomputed), emote freeze, war/peace and other global in-memory server state (peace treaties, cravings list, language maps, curse tests), and tutorial players and ghosts.
 - **lifeLog and stats.** The restore writes no birth line and the shutdown writes no death line, so a restored life is one birth and, later, one death in the logs. That is the faithful result.
@@ -154,6 +154,9 @@ A save older than `mtsPlayerSavesMaxDowntimeSeconds` (default 1800 s of real tim
 3. restore at startup, just before the main loop
 4. a periodic save and the max-wait check at the top of each main-loop step
 5. a final save after the main loop exits on SIGTSTP
+6. DIE from a restored player at any age (the DIE handler)
+7. with the turn clock (`turn-clock.patch` calls it): a save at the top of the main-loop pass after the clock paused at its
+   target (`mtsPlayerSavesRoundEnd()`); the clock reports that pause in `mtsClockNow.txt` only after the save is written
 
 The save file is `playerSaves.txt` in the run dir. It is written to `playerSaves.txt.tmp` and then `rename()`d, so a crash mid-write leaves the previous save intact. It is a versioned text format, one player per line, strings %-escaped.
 
@@ -166,6 +169,7 @@ Settings (all read at startup; `server/settings/mtsPlayerSaves.ini` turns it on 
 | `mtsPlayerSavesMaxDowntimeSeconds` | 1800 | ignore a save older than this (real seconds) |
 | `mtsPlayerSavesMaxWaitSeconds` | 900 | restored players not back within this long die (0 = never) |
 | `mtsPlayerSavesPauseDowntime` | 1 | shift restored timestamps so the outage doesn't age anyone |
+| `mtsPlayerSavesAtRoundEnd` | 1 | with `mtsTurnClock=1`: also save each time the clock pauses at its target (the end of a round). 0 = the periodic save only. Without the turn clock there are no such pauses and it does nothing |
 
 ## Test results (2026-11-16)
 
