@@ -369,7 +369,7 @@ tool below (`gameSAfterFault`, 10 runs per case at 24 game s per wall s, and onc
 | agents-service graceful stop / restart | the rest of the window in progress (<= 2.4 s) with nobody acting; resumed lives lost their short-term memory | ~0.02 s / k (the target is set to the current game time); memory restored; the world holds until every restored life is back in its body (bounded: `TURN_AWAY_HOLD_S`) |
 | agents-service crash (SIGKILL, OOM) | <= 2.4 s; memory lost | <= 2.4 s (the window in progress; one missed turn per life only if a window was open); memory restored from the last save |
 | game-server crash or restart | the clock stops with the process | same; the world holds until every agent is back; players come back from player-saves; a rolled-back dead life's body is ended |
-| game-server `kill -9`: what the restore loses | players back to the last periodic save (every 30 wall s: about 12 rounds at k = 1, 37 at k = 0.33) | killed between rounds: nothing (the save of that pause); killed in an act window: that round only (measured on the real server: at most 1 round, <= 2.4 game s, at k = 1 and 0.33; see below) |
+| game-server `kill -9`: what the restore loses | players back to the last periodic save (every 30 wall s: about 12 rounds at k = 1, 37 at k = 0.33) | killed between rounds: nothing (the save of that pause), except a birth or login in that decide phase after the save (lost; below); killed in an act window: that round only (measured on the real server: at most 1 round, <= 2.4 game s, at k = 1 and 0.33; see below) |
 | host suspend / network loss | <= the window in progress | <= 4.8 s (the window in progress, which the server's clock catches up to on waking, and one more whose decisions were in), then held |
 | backup or monitor dying | nothing (no dependency) | nothing: the world runs on (tested) |
 | one agent's connection dropping | the others played on: windows ran without it for the ~8 s of its reconnect | ~0.02 s / k (frozen at once), held until it is back (about 750 ms at the soonest; bounded: `TURN_AWAY_HOLD_S`) |
@@ -395,7 +395,13 @@ save (`mtsPlayerSavesIntervalSeconds`, 30 wall s) stays as the fallback, and the
 exists twice, a baby born since is gone, and a character that died since is back (ended at once, above). Killed between
 rounds (the agents deciding), nothing is lost and no body comes back changed; killed in an act window, the round in
 progress is lost, and a life whose body moved, ate or lost a food pip in it comes back changed and is flagged
-`restored-changed` (the map was not rolled back with it). Each save writes every living player to a temp file, fsyncs
+`restored-changed` (the map was not rolled back with it). One exception between rounds: logins and births go on during
+the decide phase, after that round's save was written, so a body that came into the world then is not in the save and a
+`kill -9` at that moment loses it. Its slot logs in again at once as a reconnect (its character was alive and out of
+reach, so none of the login scheduler's delays apply), and the restarted server, holding no body for that email, gives
+it a new one. The new body is taken for the same life (`reconnected`) only if it has the same player id (the restarted
+server counts ids on from the save's, so the first new body can get the lost one's id) and the same birth time; otherwise the lost life is recorded `not-restored` and a new
+life begins. This is left as it is: the window is one decide phase, and the next round-end save covers the body. Each save writes every living player to a temp file, fsyncs
 and renames it: about 1 ms at 3-11 players in the main loop (the server logs the 1st and 50th save's time and every
 500th), about 3 ms for a 60-player file on the laptop's disk; it runs while the clock is paused, so it moves no game
 time and can delay the next window by at most that long.
