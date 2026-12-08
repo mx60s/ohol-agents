@@ -46,6 +46,8 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const shortResult = (r: string) => (r.length > 100 ? `${r.slice(0, 97).trimEnd()}...` : r);
 /** how long to wait for the server's FW (who follows whom) after saying "I FOLLOW ..." */
 const FOLLOW_WAIT_MS = 1500;
+/** salient events kept for the next decision (JUST HAPPENED): the latest this many */
+const PENDING_MAX = 12;
 /** steps whose try-that-did-nothing others nearby see (go, say, search, wait, remember and the craft macro are not) */
 const RELAYED_TRIES = new Set(["use", "pick_up", "drop", "swap", "take_out", "give", "feed", "use_on_person"]);
 
@@ -491,6 +493,8 @@ export class Agent implements TurnAgent<TurnPlan> {
   private repeatRun: { key: string; desc: string; n: number } | null = null;
   private repeatNudgeAt = -Infinity;
   private repeatShown: { desc: string; n: number } | null = null;
+  /** salient events queued so far (noteSalient), for counting what happened during a wait (pending keeps only 12) */
+  private salientCount = 0;
   /** counts lives (logins); the turn coordinator ignores work left over from an earlier one */
   private lifeSeq = 0;
   /** whom this character knows by name (people.ts), saved per agent for the current life */
@@ -674,7 +678,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.lastSearch = st.lastSearch;
     this.pastLifeNotes = st.pastLifeNotes;
     this.lifeTurn0 = st.lifeTurn0;
-    this.pending = [...st.pending, ...this.pending].slice(-12);
+    this.pending = [...st.pending, ...this.pending].slice(-PENDING_MAX);
     const cut = st.stepsLeft.length;
     if (cut) {
       // ACTION_LIST=0: one action, so "this action" (never "steps")
@@ -1073,7 +1077,8 @@ export class Agent implements TurnAgent<TurnPlan> {
     if (!s) return;
     if (s.key?.startsWith("cry:") && !s.notWhileThinking) this.babyCryRound = this.round();
     this.pending.push(s);
-    if (this.pending.length > 12) this.pending.shift();
+    this.salientCount++;
+    if (this.pending.length > PENDING_MAX) this.pending.shift();
     // an urgent event pulls the agent out of a thinking turn at once (it stays in pending: JUST HAPPENED on return), except
     // its own baby crying in its arms (holding nurses it). No repeat exemption: a think can't start while an urgent event,
     // a dangerous animal close by or an unheld crying baby is around (thinkBlock), so anything urgent now is news
@@ -1240,7 +1245,7 @@ export class Agent implements TurnAgent<TurnPlan> {
   /** TurnAgent.discard: a decision kept through a hold is dropped unused; what its observation showed is shown again */
   discard(plan: TurnPlan) {
     if (plan.kind === "reflex" || !plan.consumed?.length) return;
-    this.pending = [...plan.consumed, ...this.pending].slice(-12);
+    this.pending = [...plan.consumed, ...this.pending].slice(-PENDING_MAX);
   }
 
   /** Act phase: run the decision (its steps wait for act windows; a long walk spans several). */
@@ -1350,7 +1355,7 @@ export class Agent implements TurnAgent<TurnPlan> {
       // turn clock the turn is held and it is asked again (docs/turn-clock.md "Failures": the cause decides the bound)
       this.log.write("llm.jsonl", { t: Date.now(), agentId: this.id, playerId: world.selfId, lifeIndex: this.lifeIndex, ...this.roundField(), ...this.thinkingField(), ...this.nudgeField(), error: String(e), ...(e instanceof LlmDeadlineError ? { deadline: true } : {}), ...(trimmedFor ? { contextTrimmed: trimmedFor } : {}), ...this.callTags(route) });
       // the model never answered this observation: what happened since the last decision is shown again next time
-      this.pending = [...consumed, ...this.pending].slice(-12);
+      this.pending = [...consumed, ...this.pending].slice(-PENDING_MAX);
       this.problem = describeLlmError(e);
       // the provider refused this request for what it is (a 4xx: an over-long prompt, invalid weights): this life's own
       // cause, bounded by the turn clock; anything else is transport (an outage, no bound)
@@ -2321,7 +2326,8 @@ export class Agent implements TurnAgent<TurnPlan> {
           const urgentOnly = this.cfg.waitWake === "urgent";
           const wakes = (p: Salient) => !urgentOnly || p.urgent || p.addressed === true;
           const first = () => this.pending.find(wakes);
-          const before = this.pending.length;
+          // counted, not measured on the queue: pending keeps only the latest 12
+          const before = this.salientCount;
           if (first()) return `didn't wait: ${first()!.reason}`;
           let waited: number;
           if (this.hooks.turns) {
@@ -2335,8 +2341,9 @@ export class Agent implements TurnAgent<TurnPlan> {
           const woke = first();
           const s = (n: number) => `${n} turn${n === 1 ? "" : "s"}`;
           if (!urgentOnly) return woke ? `waited ${waited} of ${s(turns)}; woken: ${woke.reason}` : `waited ${s(turns)}`;
-          const meanwhile = this.pending.length - before - (woke ? 1 : 0);
-          const also = meanwhile > 0 ? ` (${meanwhile} other thing${meanwhile === 1 ? "" : "s"} happened meanwhile: see JUST HAPPENED)` : "";
+          const meanwhile = this.salientCount - before - (woke ? 1 : 0);
+          // JUST HAPPENED lists only the latest 12 events: past that it says so
+          const also = meanwhile > 0 ? ` (${meanwhile} other thing${meanwhile === 1 ? "" : "s"} happened meanwhile: ${meanwhile + (woke ? 1 : 0) > PENDING_MAX ? `the latest ${PENDING_MAX} are under` : "see"} JUST HAPPENED)` : "";
           return woke ? `waited ${waited} of ${s(turns)}; woken: ${woke.reason}${also}` : `waited ${s(turns)}${also}`;
         }
         default:
