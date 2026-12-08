@@ -4,11 +4,11 @@ In replays of old game turns, agents chose a thinking turn on only 3-6% of the t
 not known whether thinking changes what they do next. The pilot tests both in a real game, on its own Fly app ("On Fly" below; the laptop path further down is for short
 local tries only: a laptop that sleeps drops the world's network and invalidates the run): the study's
 control world (plain base Qwen3-32B, ordinary turns without thinking, thinking turns with the hint) plus the thinking
-nudge for half the lives (`THINK_NUDGE=1`, `THINK_NUDGE_SHARE=0.5`; docs/turn-clock.md "The thinking nudge"). Nudged
-and un-nudged lives share one world, so they can be compared directly.
+nudge for every life (`THINK_NUDGE=1`, `THINK_NUDGE_SHARE=1.0`; docs/turn-clock.md "The thinking nudge"; owner's
+decision 2026-12-07; the earlier pilot run nudged half the lives to compare them). There is no un-nudged group.
 
 The settings are `deploy/study/pilot.env`, an overlay on `shared.env` + `control.env` (docs/study-config.md "A third
-file: EXTRA_ENV_FILE"). It changes only: the nudge (on, every 50 rounds, half the lives), the play settings below ("Play
+file: EXTRA_ENV_FILE"). It changes only: the nudge (on, every 50 rounds, every life), the play settings below ("Play
 settings"), alerts to the outbox only
 (`MONITOR_EMAIL=file`, `ALLOW_FILE_ONLY_ALERTS=1`), no off-site backup (`BACKUP=off`, `ALLOW_NO_BACKUP=1`), run id
 `pilot-nudge` with label "Pilot · thinking nudge · Qwen3-32B", the pod, ports 8015 (game) and 8799 (API, viewer), and
@@ -25,8 +25,8 @@ pilot overlay test in `agents/src/tools/study-config.test.ts` checks every one):
 | `TIME_SCALE` | 0.33 | 1 | the act window lasts 2.4 x 0.33 = 0.8 wall seconds instead of 2.4 |
 | `ACTION_LIST` | 0 | 1 | one action per turn (docs/study-config.md "One action per turn") |
 | `OBS_ACTIONS` | 20 | 30 | actions shown under YOUR LAST ACTIONS |
-| `THINK_NUDGE_ON_REPEAT` | 5 (wording a) | 0 | after 5 identical turns that changed nothing, the hint line suggests thinking |
-| `LIFE_STAGES` | 1, notes cleared | 0 | a line at each life stage; at 3 and at 5 the goal, earlier thoughts and notes are cleared |
+| `THINK_NUDGE_ON_REPEAT` | 5 (wording a) | 0 | after the same thing done 5 times in a row with nothing changed (from age 3), the hint line suggests thinking |
+| `LIFE_STAGES` | 1, notes cleared | 0 | a line at each life stage; at 3 the goal, earlier thoughts and notes are cleared |
 | `REMEMBER_DEDUP` | 1 | 0 | a note much like an old one replaces it |
 | `GOAL_WORDING`, `REMEMBER_WORDING` | owner, examples | today | the owner's wordings of the two reply fields |
 | `OBS_TRIMS` | 1 | 0 | shorter wordings of repeated fixed text |
@@ -36,7 +36,7 @@ pilot overlay test in `agents/src/tools/study-config.test.ts` checks every one):
 | `BABY_CRY_WHEN_NURSED` | 0 | 1 | a nursed baby's bare hunger cry is not uttered |
 | `WAIT_WAKE` | urgent | all | a wait ends early only for urgent things and speech meant for the agent |
 
-Unchanged: ordinary turns without thinking, thinking turns with the hint, the nudge for half the lives, `OBS_LAYOUT=current`
+Unchanged: ordinary turns without thinking, thinking turns with the hint, `OBS_LAYOUT=current`
 (the v2 layout failed the recency check), six founders on the study's tiles.
 
 **24 agents.** Nothing in the code assumed 36: the slots, the login burst (at most 13 logins, for 6 founders), the
@@ -175,8 +175,8 @@ ls ~/ohol-pilot/data/logs/research/monitor-outbox/            # alerts (a pilot 
 `stats.thinkTurns` counts thinking turns and their outcomes, and `nudgesShown`, `nudgesFollowed`, `nudgesSkipped`. A game
 year is 25 rounds; rounds took 4-10 s at 36 agents with a 2.4 s act window in earlier measurements; with 24 agents and a
 0.8 s window they should be shorter (not yet measured), so a year takes a few minutes and a 60-year life a few hours. A
-nudged life aged 3 or more falls due for a nudge every 50 rounds (2 game years), when thinking is available. A day of
-play gives a few generations and, with about 12 nudged lives alive at a time, a few thousand nudges.
+life aged 3 or more falls due for a nudge every 50 rounds (2 game years), when thinking is available. A day of play
+gives a few generations and, with up to 24 lives alive at a time, a few thousand nudges.
 
 ## Pause, resume, stop
 
@@ -235,7 +235,7 @@ resamples, `--seed 1`.) It prints:
   repeated identical failed actions, multi-step replies (none with one action per turn), distinct action types, tiles moved, new things held; for all
   turns, voluntary, after a nudge, and a placebo (the same windows around ordinary decisions with no thinking turn
   within 15 decisions).
-- **Effect (b)**, nudged against un-nudged lives over whole lives: reaching 14 (babies that reached 3 with a known
+- **Effect (b)**, nudged against un-nudged lives over whole lives (with every life nudged it prints "no comparison"): reaching 14 (babies that reached 3 with a known
   outcome), age at death, uses that changed something, children, failed-action share, thinking turns per life-year.
 - **Effect (c)**: every goal, remember note and thought a thinking turn produced, with the life id, its age, the trigger
   and the outcome (in `--notes`, or printed).

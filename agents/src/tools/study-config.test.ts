@@ -588,13 +588,13 @@ test("the Fly host layers set only paths, ports, key files and pause commands; t
   assert.deepEqual([mixed.LLM_API_KEY_FILE, mixed.HF_TOKEN_FILE, mixed.DATA_DIR, mixed.STUDY_OHOL_BUILD], ["/run/secrets/llm_api_key", "/run/secrets/hf_token", "/data", "/opt/ohol"]);
 });
 
-test("the pilot overlay (EXTRA_ENV_FILE=pilot.env): on both arms the check passes; the control world gets the nudge for half the lives, outbox alerts, no backup, pilot- ids", () => {
+test("the pilot overlay (EXTRA_ENV_FILE=pilot.env): on both arms the check passes; the control world gets the nudge for every life, outbox alerts, no backup, pilot- ids", () => {
   const pilot = path.join(study, "pilot.env");
   const d = diffArms(files.shared, files.mixed, files.control, pilot);
   assert.deepEqual(d.unexpected, []);
   assert.deepEqual(d.inconsistent, []);
   const c = (effective([files.shared, files.control, pilot]) as any).config;
-  assert.deepEqual([c.thinkTurn, c.thinkHint, c.thinkNudge, c.thinkNudgeShare, c.thinkNudgeEveryTurns, c.llmOrdinaryThinking], [true, true, true, 0.5, 50, "off"]);
+  assert.deepEqual([c.thinkTurn, c.thinkHint, c.thinkNudge, c.thinkNudgeShare, c.thinkNudgeEveryTurns, c.llmOrdinaryThinking], [true, true, true, 1, 50, "off"]);
   assert.equal(c.thinkHintText, (effective([files.shared, files.control]) as any).config.thinkHintText, "the study's hint words");
   assert.match(c.runId, /^pilot-/);
   assert.deepEqual([c.backup.mode, c.backup.allowNoBackup, c.allowFileOnlyAlerts], ["off", true, true]);
@@ -633,7 +633,7 @@ test("run-world.sh EXTRA_ENV_FILE: loaded last, recorded, ~/ paths expanded; a f
   assert.equal(last("EXTRA_ENV_FILE"), `EXTRA_ENV_FILE=${path.join(study, "pilot.env")}`);
   assert.equal(last("RUN_ID"), "RUN_ID=pilot-nudge");
   assert.equal(last("LOG_DIR"), "LOG_DIR=/home/someone/ohol-pilot/data/logs");
-  assert.equal(last("THINK_NUDGE_SHARE"), "THINK_NUDGE_SHARE=0.5");
+  assert.equal(last("THINK_NUDGE_SHARE"), "THINK_NUDGE_SHARE=1.0");
   // several files, ":"-separated, loaded in order and recorded as given
   const two = `${path.join(study, "pilot.env")}:${path.join(study, "fly-pilot.env")}`;
   const r2 = spawnSync("bash", [path.join(study, "run-world.sh"), "control", "--print-env"], { env: { ...env, EXTRA_ENV_FILE: two }, encoding: "utf8" });
