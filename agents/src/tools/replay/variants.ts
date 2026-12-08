@@ -161,7 +161,8 @@ export const HINT_LINES = {
 export function withLifeStage(user: string, female: boolean, clearNotes: boolean): string {
   const { body, hint } = splitUser(user);
   const age = ageOf(body) ?? 0;
-  const step = [...STAGE_STEPS].reverse().find((s) => s.kind === "child" && s.age <= age);
+  // the replay's variant as measured: the latest of the steps at 3 and 5, both clearing (the live switch now clears at 3 only)
+  const step = [...STAGE_STEPS].reverse().find((s) => (s.age === 3 || s.age === 5) && s.age <= age);
   if (!step) return user;
   const line = stageLine(step, female);
   let b = body.split("\n").filter((l) => !l.startsWith("Your current goal")).join("\n");

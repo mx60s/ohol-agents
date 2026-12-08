@@ -1,7 +1,8 @@
 // Life stages (LIFE_STAGES=1; off by default). At each age where the game changes what a character can do, or what
 // others can do for it, the agent sees one line under JUST HAPPENED (also written to its year-line transcript as a game
-// notice). At the two steps out of babyhood (3 and 5) its goal is cleared and the thoughts it had before are no longer
-// shown, and its notes from before the step are cleared too (LIFE_STAGES_CLEAR_NOTES=0 keeps them).
+// notice). At 3, the step out of babyhood, its goal is cleared and the thoughts it had before are no longer shown, and
+// its notes from before the step are cleared too (LIFE_STAGES_CLEAR_NOTES=0 keeps them). Every other step (5 included)
+// shows its line and clears nothing.
 //
 // The facts, from the server source (docs/loops-work-notes.md has the line numbers):
 // - a player aged 10 or more can pick up and carry a player younger than 5 (minPickupBabyAge 10, babyAge 5);
@@ -13,7 +14,7 @@
 
 export interface StageStep {
   age: number;
-  /** "child": one of the two steps out of babyhood (goal cleared, earlier thoughts hidden, notes optionally cleared) */
+  /** "child": the step out of babyhood at 3 (goal cleared, earlier thoughts hidden, notes optionally cleared) */
   kind: "child" | "other";
   /** the line for a woman / a man; null = no line for that sex */
   female: string | null;
@@ -23,11 +24,11 @@ export interface StageStep {
 export const STAGE_STEPS: StageStep[] = [
   {
     age: 3, kind: "child",
-    female: "Today you turned 3: you are no longer a little baby. You can now pick things up, use them and eat by yourself. Until you are 5 a woman can still carry you, and while she carries you she feeds you.",
-    male: "Today you turned 3: you are no longer a little baby. You can now pick things up, use them and eat by yourself. Until you are 5 a woman can still carry you, and while she carries you she feeds you.",
+    female: "Today you turned 3: you are no longer a little baby. You can now pick things up, use them and eat by yourself. Until you are 5 someone aged 10 or more can still carry you; a woman aged 14 to 40 who carries you feeds you.",
+    male: "Today you turned 3: you are no longer a little baby. You can now pick things up, use them and eat by yourself. Until you are 5 someone aged 10 or more can still carry you; a woman aged 14 to 40 who carries you feeds you.",
   },
   {
-    age: 5, kind: "child",
+    age: 5, kind: "other",
     female: "Today, you are no longer a baby. Nobody can pick you up, carry you or feed you any more: you find and eat your own food now.",
     male: "Today, you are no longer a baby. Nobody can pick you up, carry you or feed you any more: you find and eat your own food now.",
   },

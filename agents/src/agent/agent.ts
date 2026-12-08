@@ -657,6 +657,9 @@ export class Agent implements TurnAgent<TurnPlan> {
    */
   private restoreState(world: World, playerId: number): { st: ResumeState | null; stepsCut: number } {
     let st = loadResumeState(this.stateFile, playerId);
+    // LIFE_STAGES: the age at the last saved decision, so a step passed while the service was down is shown and applied
+    // at the next decision (none saved: read from the age at the next decision; steps already passed are not shown)
+    this.stageAge = st?.stageAge ?? null;
     if (!st) return { st: null, stepsCut: 0 };
     const k = this.cfg.timeScale && this.cfg.timeScale > 0 ? this.cfg.timeScale : 1;
     st = shiftResumeTimes(st, world.now(), this.hooks.turns?.gameTime?.() ?? null, k);
@@ -891,8 +894,8 @@ export class Agent implements TurnAgent<TurnPlan> {
         stepsCut = r.stepsCut;
         clean = r.st?.clean ?? false;
       }
-      // a resumed life: its stage is read from the age at the next decision (steps already passed are not shown again)
-      this.stageAge = null;
+      // (a same-process reconnect keeps stageAge as it was: a step passed during the reconnect is shown at the next
+      // decision)
       this.lifeTurn0 = null;
       this.ev("system", `${this.id} reconnected to ${this.nameOf() ?? `#${me.id}`} (age ${age.toFixed(0)})`, {
         reconnect: true, playerId: me.id, motherId: me.ancestors[0] ?? null, eve: isEve, generation: me.ancestors.length + 1, lifeIndex: this.lifeIndex,
@@ -1634,9 +1637,11 @@ export class Agent implements TurnAgent<TurnPlan> {
 
   /**
    * Steps of life passed since this life's last decision: one line each under JUST HAPPENED (a salient event, not urgent)
-   * and in the year-line transcript as a game notice. At the steps out of babyhood (3, 5) the goal is cleared and the
-   * thoughts from before stop being shown, and the notes from before are cleared (LIFE_STAGES_CLEAR_NOTES=0 keeps them). The
-   * first decision of a life (or after a restart) only notes the age: steps already passed are not shown.
+   * and in the year-line transcript as a game notice. At the step out of babyhood (3) the goal is cleared and the
+   * thoughts from before stop being shown, and the notes from before are cleared (LIFE_STAGES_CLEAR_NOTES=0 keeps them);
+   * the other steps (5 included) clear nothing. The first decision of a life only notes the age: steps already passed are
+   * not shown. A resumed life keeps the age of its last decision (across a reconnect, and after a restart from its saved
+   * state), so a step passed meanwhile is shown and applied once at its next decision.
    */
   private checkLifeStage(world: World, me: Player) {
     const age = world.currentAge(me);
