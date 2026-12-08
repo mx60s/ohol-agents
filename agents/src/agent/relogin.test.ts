@@ -95,3 +95,38 @@ test("THINK_NUDGE_ON_REPEAT: the count is kept over a dropped connection and sta
     await W.close();
   }
 });
+
+test("a game-server restart: from its save the same body again (memory kept); without it, the same player id is a new body and a new life", async () => {
+  const W = await world(20, {});
+  try {
+    await until(() => W.calls.length >= 2, 10_000, "two decisions");
+    const pid = W.a.world!.selfId!;
+    W.A.goal = "build a fire";
+    // restarted from its save: the body comes back, the life goes on with its memory
+    const save = W.srv.save();
+    await W.srv.crash();
+    await W.srv.restart(save);
+    await until(() => W.events.some((e) => e.data?.reconnect) && W.a.status === "alive", 15_000, "the reconnect");
+    assert.equal(W.a.world!.selfId, pid);
+    assert.equal(W.A.goal, "build a fire", "memory kept");
+    assert.equal(W.events.filter((e) => e.kind === "birth").length, 1);
+    // the character lives on for more than a game year
+    const p = W.srv.players.get(pid)!;
+    await until(() => W.srv.gameTime - p.bornGame > 90, 30_000, "a game year and a half");
+    const calls = W.calls.length;
+    await until(() => W.calls.length > calls, 10_000, "another decision");
+    // restarted without its saves: ids start again, and the slot's login gets a new body with the old player id
+    await W.srv.crash();
+    await W.srv.bootFresh();
+    await until(() => W.events.filter((e) => e.kind === "birth").length >= 2 || W.events.filter((e) => e.data?.reconnect).length >= 2, 15_000, "the next login");
+    await until(() => W.a.status === "alive", 10_000, "playing");
+    assert.equal(W.a.world!.selfId, pid, "the same player id again");
+    assert.equal(W.events.filter((e) => e.data?.reconnect).length, 1, "not taken for a reconnect");
+    assert.equal(W.events.filter((e) => e.kind === "birth").length, 2, "a new life");
+    assert.equal(W.a.lifeIndex, 2);
+    assert.equal(W.A.goal, null, "no memory carried into the new body");
+    assert.ok((W.A.history as { result: string }[]).every((h) => !/interrupted/.test(h.result)), "no old history");
+  } finally {
+    await W.close();
+  }
+});

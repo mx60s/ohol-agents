@@ -140,6 +140,21 @@ export class FakeOholServer implements ClockPort {
     await this.start();
   }
 
+  /**
+   * Boot again without a save (playerSaves.txt missing, or saves off): nobody comes back, and player ids start from the
+   * beginning again (server/run.sh wipes settings/, nextPlayerID.ini with it). The game clock continues from where it
+   * was (mtsClockGame.txt) and boots paused.
+   */
+  async bootFresh() {
+    this.players = new Map();
+    this.restored = new Set();
+    this.awaiting = new Set();
+    this.nextId = 1;
+    this.target = null;
+    this.stalled = false;
+    await this.start();
+  }
+
   /** close one player's socket (the player stays in the world) */
   drop(email: string): boolean {
     for (const [id, s] of this.socks) {

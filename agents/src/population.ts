@@ -456,13 +456,13 @@ export class Population implements SpeechSink {
       beforeLogin: (a: Agent) => this.logins.beforeLogin(a.id, a.lifeIndex === 0, a.reconnecting),
       flowerOf: (pid: number) => this.extras.lives?.flowerLabel(pid) ?? null,
       graves: this.graves,
-      reconnect: (a: Agent, playerId: number, age: number) => {
+      reconnect: (a: Agent, playerId: number, age: number, bornGame?: number | null) => {
         const lives = this.extras.lives;
         if (!lives) return undefined;
-        const l = lives.book.reconnectOf(this.cfg.runId, a.id, playerId, Date.now(), age);
+        const l = lives.book.reconnectOf(this.cfg.runId, a.id, playerId, Date.now(), age, bornGame ?? null);
         if (l) return { lifeIndex: l.lifeIndex };
         // the body of a life we saw die (a rollback): ended by the agent, the slot then goes on as after that death
-        const dead = lives.book.deadBodyOf(this.cfg.runId, a.id, playerId, Date.now(), age);
+        const dead = lives.book.deadBodyOf(this.cfg.runId, a.id, playerId, Date.now(), age, bornGame ?? null);
         return dead ? { ended: dead.lifeId } : null;
       },
       rollbackBody: (a: Agent, info: { playerId: number; lifeId: string; ended: boolean }) => this.noteRollbackBody(a, info),

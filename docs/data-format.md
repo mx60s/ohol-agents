@@ -271,6 +271,9 @@ Each slot's arrival in a body: `{t, agentId, lifeIndex, playerId, eve, motherId,
 or `{..., reconnect: true}` when an agent logs back into a still-living body.
 With `THINK_NUDGE=1` a birth line has `thinkNudge: {group: "nudged"|"control", offset, every, share}` (the same object
 is in the birth event's `data` and in the life record).
+With `TURN_CLOCK=1` the birth event's `data` and the life record have `bornGame`: the server's game time (s) at which the
+body was age 0 (how a recycled player id is told apart from the same body; docs/turn-clock.md "Reconnects after a
+restart"). lives.jsonl does not.
 
 ### genomes.jsonl (trait genomes)
 
@@ -457,7 +460,8 @@ Turn-clock failure records (docs/turn-clock.md "Failures"):
   steps that never ran (the agent is told so); `clean`: the old process stopped gracefully (the world was frozen at once);
   `missedTurn`: the old process died with an act window open, so this life missed (part of) that turn.
 - `{t, event: "not-restored", agentId, playerId, lifeId}`: the slot got another body while its character was out of
-  reach.
+  reach (also under the same player id, when the body was age 0 at another game time: a game server restarted without
+  its saves hands out the old ids again; the life record's `bornGame`, docs/turn-clock.md "Reconnects after a restart").
 - `{t, event: "missed-turn", agentId, lifeId, act, why, gameTime}`: an act window ran without this life's decision while
   it was in the world (the world was going on without it: `without`; `why` as there; `act`: the act window count of this
   process; `gameTime`: the server's game time, continuous across restarts).

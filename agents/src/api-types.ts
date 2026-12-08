@@ -679,6 +679,12 @@ export interface LifeRecord {
   timeScale?: number;
   /** in-game age at birth (0 for babies, ~14 for Eves); null if unknown */
   ageAtBirth: number | null;
+  /**
+   * TURN_CLOCK=1: the server's game time (s) at which this body was age 0 (its game time at the birth record minus its
+   * age): continuous across restarts of either process, so a recycled player id is told apart from the same body
+   * (lives.ts sameBirth). Absent without the turn clock and in older records.
+   */
+  bornGame?: number;
   birthX: number | null;
   birthY: number | null;
   /** observed death; null while alive or lost */

@@ -234,6 +234,14 @@ and the held-share alert's `TURN_HELD_ALERT_SHARE` (0.5) and `TURN_HELD_ALERT_WI
 - **Reconnects after a restart:** ages lag wall time under the turn clock, so `lives.ts`
   `sameBody` (with `LifeBookOptions.gameClockLags`, from `TURN_CLOCK`) accepts a resumed
   character's age anywhere from `ageAtBirth - 0.5` up to the wall-time expectation + 3.
+  That age test alone would let a new body pass for an open life with the same start age when the game server, restarted
+  without its `playerSaves.txt`, hands out the old player ids again. So a login is the same body only if it was also age 0
+  at the same game time (within `SAME_BIRTH_SLACK_YEARS`, 1 game year, which covers a restore's rollback): the agent
+  compares the server's game time minus its age with the body it had (`agent.ts` `sameBirthOf`; without the turn clock
+  on its own clock, allowing for a downtime the restore paused), and the life records keep it as `bornGame` (`lives.ts`
+  `sameBirth`; birth events carry it with the turn clock on). Another body under our old id is a new life, and the old one
+  is `not-restored`. A life lost within a year of its start age can still be mistaken (its new body's birth instant is
+  within the slack).
   `presumedEndAt` / `possiblyAlive` for lost lives still assume a wall-time lifespan (they
   err towards "maybe alive"). The login scheduler's respawn delays and join stagger are
   wall time (fine: logins happen whenever they happen).
@@ -373,7 +381,8 @@ provider outage run in npm test, `src/faultinject.test.ts`). The hold rule's cas
 failing in transport: held past every per-life bound, a recorded pause), `partial-503-few-due` (one of eight getting
 503s: the same), `single-agent-permanent`, `refused-three-of-many` (three of eight refused: each let go after its bound),
 `refused-lone-agent` (a world of one), `adapter-failed-for-good`, `same-life-twice` (the second hold of a life is the short
-one), `all-life-failing` (the safety net: held, a recorded pause), `death-then-reconnect` (Rolled-back deaths).
+one), `all-life-failing` (the safety net: held, a recorded pause), `death-then-reconnect` (Rolled-back deaths), `server-restart-no-save` (a new
+body under a recycled player id is a new life).
 
 What a game-server crash loses (player-saves.patch, `mtsPlayerSaves=1`): with SIGTSTP (deploy/start.sh's stop) the save
 is exact. With the turn clock the server also saves its players each time the clock pauses at its target, the end of a

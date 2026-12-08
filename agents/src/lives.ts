@@ -24,6 +24,27 @@ export function yearMsOf(l: Pick<LifeCore, "timeScale">): number {
 }
 /** an Eve appears at about this age */
 const EVE_AGE = 14;
+/** game seconds per game year (the server's clock; TIME_SCALE stretches only wall time) */
+export const GAME_S_PER_YEAR = 60;
+/**
+ * How far, in game years, two logins' birth instants (the clock reading at age 0) may differ and still be the same body.
+ * A body restored from a save comes back with its age at the save while the clock continues from where it was, so its
+ * birth instant moves later by the rolled-back time (with round-end saves at most a round, 2.4 game s; the periodic
+ * fallback 30 wall s); PU ages are rounded. A new body that was handed the same player id after a restart without saves
+ * is born later by the old life's whole age since its own start age, so only a life lost within a year of its start is
+ * mistaken for the same body.
+ */
+export const SAME_BIRTH_SLACK_YEARS = 1;
+
+/**
+ * Do two birth instants (same unit; perYear of that unit per game year) belong to the same body? laterBy: how much later
+ * the second may be on top of the slack (without the turn clock a save's restore shifts it by the downtime).
+ */
+export function sameBirth(first: number, second: number, perYear: number, laterBy = 0): boolean {
+  const d = second - first;
+  const slack = SAME_BIRTH_SLACK_YEARS * perYear;
+  return d >= -slack && d <= Math.max(0, laterBy) + slack;
+}
 
 /** What we store: the public record minus derived fields, plus the per-life log path. */
 export type LifeCore = Omit<LifeRecord, "status" | "presumedEndAt"> & {
@@ -528,9 +549,9 @@ export class LifeBook {
    * run's still-open life again (a reconnect, e.g. after an agents-service
    * restart) rather than a new character? Same test as birth().
    */
-  reconnectOf(runId: string, agentId: string, playerId: number, t: number, age: number | null): LifeCore | null {
+  reconnectOf(runId: string, agentId: string, playerId: number, t: number, age: number | null, bornGame: number | null = null): LifeCore | null {
     const l = this.byRunPlayer(runId, playerId);
-    if (!l || l.bornAt < this.epochStart || !sameBody(l, agentId, t, age, this.opts.gameClockLags)) return null;
+    if (!l || l.bornAt < this.epochStart || !sameBody(l, agentId, t, age, this.opts.gameClockLags, bornGame)) return null;
     // a life we saw die is never resumed: its body came back only because the game server rolled back to an older save
     if (l.diedAt != null) return null;
     return l;
@@ -541,10 +562,10 @@ export class LifeBook {
    * game server restored from a save taken before the death (kill -9 within its save interval). Returns that life, else
    * null. The agent ends the body (agent.ts endRolledBack); the record stays as it was.
    */
-  deadBodyOf(runId: string, agentId: string, playerId: number, t: number, age: number | null): LifeCore | null {
+  deadBodyOf(runId: string, agentId: string, playerId: number, t: number, age: number | null, bornGame: number | null = null): LifeCore | null {
     const l = this.byRunPlayer(runId, playerId);
     // (sameBody refuses every dead life: the same test on the record as it was before the death)
-    if (!l || l.diedAt == null || l.bornAt < this.epochStart || !sameBody({ ...l, diedAt: null }, agentId, t, age, this.opts.gameClockLags)) return null;
+    if (!l || l.diedAt == null || l.bornAt < this.epochStart || !sameBody({ ...l, diedAt: null }, agentId, t, age, this.opts.gameClockLags, bornGame)) return null;
     return l;
   }
 
@@ -631,12 +652,13 @@ export class LifeBook {
     const changed: LifeCore[] = [];
     const num = (v: unknown) => (v == null || !Number.isFinite(Number(v)) ? null : Number(v));
     const age = num(d.age);
+    const bornGame = num(d.bornGame);
 
     // Same player id in this run: the same body again (a reconnect with the same login), or, after a
     // game-server restart, a different character that was handed a recycled id. Merging the latter into
     // the old record corrupted it (activity, lineage and children piled onto a dead Eve).
     let existing = this.byRunPlayer(runId, playerId);
-    if (existing && (existing.bornAt < this.epochStart || !sameBody(existing, agentId, ev.t, age, this.opts.gameClockLags))) existing = null;
+    if (existing && (existing.bornAt < this.epochStart || !sameBody(existing, agentId, ev.t, age, this.opts.gameClockLags, bornGame))) existing = null;
     // a dead life is never resumed or merged into (a rolled-back body is ended by the agent, not played as that life)
     if (existing && existing.diedAt != null) existing = null;
     let lifeId = existing?.lifeId ?? lifeIdOf(runId, playerId);
@@ -686,6 +708,7 @@ export class LifeBook {
       bornAt: ev.t,
       timeScale: this.opts.timeScale ?? config.timeScale,
       ageAtBirth: age != null ? clampAge(age) : null,
+      ...(bornGame != null ? { bornGame } : {}),
       birthX: num(d.x), birthY: num(d.y),
       diedAt: null, ageAtDeath: null, deathReason: null, lostAt: null,
       childLifeIds: [],
@@ -802,7 +825,9 @@ export class LifeBook {
           o !== dup && !ren.has(o.lifeId) && o.runId === dup.runId && o.playerId === dup.playerId && o.agentId === dup.agentId &&
           o.bornAt < dup.bornAt && o.diedAt == null && o.lostAt != null && Math.abs(o.lostAt - dup.bornAt) <= 120_000 &&
           (dup.ageAtBirth == null || o.ageAtBirth == null ||
-            Math.abs(dup.ageAtBirth - Math.min(LIFESPAN_YEARS, o.ageAtBirth + (dup.bornAt - o.bornAt) / yearMsOf(o))) <= 3),
+            Math.abs(dup.ageAtBirth - Math.min(LIFESPAN_YEARS, o.ageAtBirth + (dup.bornAt - o.bornAt) / yearMsOf(o))) <= 3) &&
+          // (a body born at another game time is another body: a recycled player id, not a split)
+          (dup.bornGame == null || o.bornGame == null || sameBirth(o.bornGame, dup.bornGame, GAME_S_PER_YEAR)),
       );
       if (!orig) continue;
       ren.set(dup.lifeId, orig.lifeId);
@@ -875,7 +900,7 @@ export class LifeBook {
  * that life is still open, in the same slot, and the reported age matches the
  * age it should have reached by now (a recycled id comes with a newborn/Eve age).
  */
-function sameBody(l: LifeCore, agentId: string, t: number, age: number | null, gameClockLags = false): boolean {
+function sameBody(l: LifeCore, agentId: string, t: number, age: number | null, gameClockLags = false, bornGame: number | null = null): boolean {
   if (l.diedAt != null || l.agentId !== agentId) return false;
   // with a reported age the age test below decides: a ghost (allowGhosts) stays at 60 past the usual end
   if (age == null && t > presumedEndAt(l) + 5 * 60_000) return false;
@@ -884,6 +909,9 @@ function sameBody(l: LifeCore, agentId: string, t: number, age: number | null, g
     // turn clock: anywhere from the age at birth up to the wall-time expectation
     if (gameClockLags ? age < l.ageAtBirth - 0.5 || age > expected + 3 : Math.abs(age - expected) > 3) return false;
   }
+  // turn clock: the age test above lets a newborn or a fresh Eve pass for an open life with the same start age (a player id
+  // the game server hands out again after a restart without its saves); the birth instant on the game clock does not
+  if (gameClockLags && bornGame != null && l.bornGame != null && !sameBirth(l.bornGame, bornGame, GAME_S_PER_YEAR)) return false;
   return true;
 }
 

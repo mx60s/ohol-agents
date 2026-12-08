@@ -37,6 +37,7 @@ import { CraftPlanner, craftBudgetMs, runCraft } from "../game/craft.ts";
 import { search, searchSection, searchSummary, type SearchResult } from "../game/search.ts";
 import { cleanText } from "../safety.ts";
 import type { TurnAgent, TurnLink, TurnStatus } from "../turnclock.ts";
+import { sameBirth } from "../lives.ts";
 import { frameShift, loadResumeState, resumeStatePath, saveResumeState, shiftResumeTimes, type ResumeState } from "./resumestate.ts";
 
 export { sanitizeAction, type Action };
@@ -100,7 +101,7 @@ export interface AgentHooks {
    * A login landed in `playerId`: the slot's still-open life again ({lifeIndex}), a new life (null), or a body whose life
    * our records saw die ({ended: lifeId}: a game server rolled back to a save from before the death; the body is ended)
    */
-  reconnect?(agent: Agent, playerId: number, age: number): { lifeIndex: number | null } | { ended: string } | null | undefined;
+  reconnect?(agent: Agent, playerId: number, age: number, bornGame?: number | null): { lifeIndex: number | null } | { ended: string } | null | undefined;
   /** a rolled-back body of a dead life was ended (or could not be): docs/data-format.md outages.jsonl "rollback-body" */
   rollbackBody?(agent: Agent, info: { playerId: number; lifeId: string; ended: boolean }): void;
   /** the highest lifeIndex this slot already had in the run (LifeStore), so a new process doesn't restart at 1 */
@@ -170,6 +171,19 @@ export interface ResumeInfo {
  * An agent's body as last seen, for comparing after a reconnect. `walk`: a walk was in flight (its start and destination;
  * x,y is then the destination, as the client tracks its own walk).
  */
+/** when a body was age 0 (Agent.birthOf) and when it was last seen, in the same unit (s) */
+type Birth = { t: number; perYear: number; game: boolean; seenAt: number };
+
+/**
+ * The same body again? Unknown on either side: yes (the player id decides, as before). With the turn clock the birth
+ * instant is on the server's game clock and only a restore's rollback moves it (SAME_BIRTH_SLACK_YEARS); without it, a
+ * restore that paused the downtime (mtsPlayerSavesPauseDowntime) moves it later by up to the time since it was last seen.
+ */
+export function sameBirthOf(prev: Birth | null, cur: Birth | null): boolean {
+  if (!prev || !cur || prev.game !== cur.game) return true;
+  return sameBirth(prev.t, cur.t, prev.perYear, prev.game ? 0 : cur.seenAt - prev.seenAt);
+}
+
 type BodyMark = { x: number; y: number; food: number; held: number; walk?: { from: [number, number]; to: [number, number]; path?: [number, number][] } | null };
 
 /** the tiles a walk passes, in order: its start, then each point of its path (or, without one, its destination) */
@@ -438,6 +452,11 @@ export class Agent implements TurnAgent<TurnPlan> {
   /** player id of this slot's previous login in this process, and whether it died */
   private lastPlayerId: number | null = null;
   private lastDied = false;
+  /**
+   * when that body was age 0 (birthOf): a player id handed out again after a game-server restart without its saves is
+   * another body, not the same one again
+   */
+  private lastBirth: Birth | null = null;
   /** our living character is out of reach (connection lost, logging back in): its player id, else null */
   private awayFrom: number | null = null;
   /** failed logins in a row while out of reach (reconnect backoff) */
@@ -629,6 +648,25 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.awayFrom = null;
     this.status = "waiting";
     this.conn?.close();
+  }
+
+  /**
+   * When our body was age 0: with the turn clock on the server's game clock (s; it stands still while the server is down
+   * and continues across restarts of either process), else on this process's clock (s). null: no age rate reported.
+   */
+  private birthOf(world: World): Birth | null {
+    const me = world.self;
+    if (!me || !(me.ageRate > 0)) return null;
+    // (uncapped: a ghost past 60 keeps its birth instant)
+    const age = me.age + (world.now() - me.ageAt) / 1000 / me.ageRate;
+    const g = this.hooks.turns?.gameTime?.();
+    if (this.hooks.turns && g != null && g > 0) {
+      const k = this.cfg.timeScale && this.cfg.timeScale > 0 ? this.cfg.timeScale : 1;
+      // PU age_r is wall s per year assuming the clock runs: game s per year = age_r / k
+      return { t: g - age * (me.ageRate / k), perYear: me.ageRate / k, game: true, seenAt: g };
+    }
+    const now = world.now() / 1000;
+    return { t: now - age * me.ageRate, perYear: me.ageRate, game: false, seenAt: now };
   }
 
   /** the body as it is now, or null */
@@ -852,8 +890,14 @@ export class Agent implements TurnAgent<TurnPlan> {
 
     const isEve = me.ancestors.length === 0;
     const age = world.currentAge(me);
-    // the server resumed a still-living body for our email: a reconnect, not a birth
-    const sameAsBefore = this.lastPlayerId === me.id && !this.lastDied;
+    // the server resumed a still-living body for our email: a reconnect, not a birth. The player id alone is not enough:
+    // a game server restarted without its saves hands out ids from the start again, so the body must also have been
+    // age 0 at the same time
+    const born = this.birthOf(world);
+    const prevBody = this.lastPlayerId === me.id && !this.lastDied;
+    const sameAsBefore = prevBody && sameBirthOf(this.lastBirth, born);
+    // our living character's id, but another body: that character was not given back
+    const otherBody = prevBody && !sameAsBefore;
     const awayFrom = this.awayFrom;
     const lossMark = this.lossMark;
     const serverDown = this.serverDownSeen;
@@ -863,14 +907,15 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.lossMark = null;
     this.reconnectTries = 0;
     // out of reach, and the server gave us another body: the character we lost touch with was not given back
-    if (awayFrom != null && awayFrom !== me.id) this.hooks.notRestored?.(this, awayFrom);
-    const hinted = this.hooks.reconnect?.(this, me.id, age);
+    if (awayFrom != null && (awayFrom !== me.id || otherBody)) this.hooks.notRestored?.(this, awayFrom);
+    const hinted = otherBody ? null : this.hooks.reconnect?.(this, me.id, age, born?.game ? born.t : null);
     if (hinted && "ended" in hinted) return this.endRolledBack(world, conn, me.id, hinted.ended);
     // a login only meant to end a body: a body that is no open life of ours is ended too, never played as a new life
     if (endBody && !hinted && !sameAsBefore) return this.endRolledBack(world, conn, me.id, "(unknown)");
     const resumed = hinted === undefined ? (sameAsBefore ? { lifeIndex: this.lifeIndex } : null) : hinted;
     this.lastPlayerId = me.id;
     this.lastDied = false;
+    this.lastBirth = born;
     // whom this character knows: kept across a same-process reconnect, reloaded after a restart, empty for a new life
     if (!resumed) this.acq.reset(me.id);
     else if (!(sameAsBefore && this.acq.playerId === me.id)) this.acq.restore(me.id);
@@ -945,6 +990,8 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.ev("birth", isEve ? `${this.id} appeared as an Eve (age ${age.toFixed(0)})` : `${this.id} was born to mother #${me.ancestors[0]}`, {
       playerId: me.id, motherId: me.ancestors[0] ?? null, eve: isEve, generation: me.ancestors.length + 1, lifeIndex: this.lifeIndex, x: me.x, y: me.y,
       age: Math.round(age * 100) / 100, female: me.female, displayId: me.displayId, ...nudge,
+      // turn clock: when this body was age 0 on the server's game clock (LifeBook tells a recycled player id apart by it)
+      ...(born?.game ? { bornGame: Math.round(born.t * 1000) / 1000 } : {}),
     });
     this.log.write("lives.jsonl", { t: Date.now(), agentId: this.id, lifeIndex: this.lifeIndex, playerId: me.id, eve: isEve, motherId: me.ancestors[0] ?? null, eveId: me.eveId, x: me.x, y: me.y, ...nudge });
     // the birth is recorded (LifeStore, genome drawn): route the life before its first model call
@@ -988,6 +1035,8 @@ export class Agent implements TurnAgent<TurnPlan> {
       await this.betweenTurns(t0);
     }
     this.lastDied = world.dead;
+    // (without the turn clock a restore shifts the birth instant by the time since: sameBirthOf)
+    if (this.lastBirth) this.lastBirth.seenAt = this.lastBirth.game ? this.lastBirth.seenAt : world.now() / 1000;
     this.dropThinking();
     const lost = !world.dead && !this.stopped && world.selfId != null;
     if (lost) {

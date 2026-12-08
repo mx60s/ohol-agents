@@ -256,6 +256,8 @@ interface Fault {
   unbounded?: { pause: string[] };
   /** these agents' lives may change (a rollback case): skip the intact-life checks for them */
   changes?: string[];
+  /** new lives begin (the case checks them itself) */
+  newLives?: boolean;
   /** missed turns are expected for these agents */
   mayMiss?: string[];
   /** set up before the fault (not counted as part of it) */
@@ -627,6 +629,43 @@ const CASES: Record<string, Fault> = {
     expectFlags: (w) => Object.fromEntries([...w.lives.book.lives.values()].filter((l) => l.diedAt == null && l.agentId !== "a03").map((l) => [l.lifeId, "restored-changed"])),
     check: (w, before) => rollbackChecks(w, before),
   },
+  "server-restart-no-save": {
+    // the game server restarts without playerSaves.txt (lost, or saves off): nobody comes back and player ids start
+    // again, so the slot's login is a new body with its old player id. That is a new life (a new record, the old one
+    // not restored), never the old life's memory in a new body
+    agents: 1, holdMs: 500, allowGameS: 0.5, changes: ["a01"], newLives: true,
+    prepare: async (w) => {
+      // (older than SAME_BIRTH_SLACK_YEARS: only then is a new body with the same start age told apart)
+      const p = w.srv.players.get(pidOf(w, "a01")!)!;
+      await until(() => w.srv.gameTime - p.bornGame > 90, 60_000, "a01's character older than a game year and a half");
+    },
+    inject: async (w) => {
+      const W = w as World & { oldLife?: string | null };
+      W.oldLife = lifeOf(w, "a01");
+      const a = agents(w)[0] as unknown as { goal: string | null };
+      a.goal = "remember the old life";
+      await w.srv.crash();
+      return async () => w.srv.bootFresh();
+    },
+    expectFlags: (w) => ({ [(w as World & { oldLife?: string }).oldLife!]: "not-restored" }),
+    check: async (w, before) => {
+      const old = (w as World & { oldLife?: string | null }).oldLife;
+      const pid = before.by.get("a01")!.pid;
+      const out: string[] = [];
+      await until(() => lifeOf(w, "a01") != null && lifeOf(w, "a01") !== old, 15_000, "a new life record").catch((e) => out.push((e as Error).message));
+      if (pidOf(w, "a01") !== pid) out.push(`the new body got player ${pidOf(w, "a01")}, not the old id ${pid} (the case needs the same id)`);
+      const recs = [...w.lives.book.lives.values()].filter((l) => l.playerId === pid);
+      if (recs.length !== 2) out.push(`${recs.length} life records for player ${pid}`);
+      const oldRec = recs.find((l) => l.lifeId === old);
+      if (!oldRec || oldRec.lostAt == null) out.push("the old life was not marked lost");
+      if (!rowsSince(w, 0, "not-restored").some((o) => o.lifeId === old)) out.push("no not-restored record for the old life");
+      if (rowsSince(w, 0, "reconnected").length) out.push("the new body was taken for a reconnect");
+      const a = agents(w)[0] as unknown as { goal: string | null; lifeIndex: number };
+      if (a.goal === "remember the old life") out.push("the old life's goal was carried into the new body");
+      if (a.lifeIndex !== 2) out.push(`lifeIndex ${a.lifeIndex}`);
+      return out;
+    },
+  },
   "clock-stall": {
     // (0.1: the few ms between the last reading and the stall)
     holdMs: 2500, allowGameS: 0.1,
@@ -819,7 +858,7 @@ async function runCase(w: World, name: string): Promise<CaseResult> {
     if (a && b.firstN != null && (a.firstN == null || (a.firstN > b.historyN && a.historyN - b.historyN < 30))) problems.push(`${id}: memory lost (history starts at ${a.firstN})`);
     if (a && f.sameMemory && a.goal !== b.goal) problems.push(`${id}: goal not restored`);
   }
-  if (after.created !== before.created) problems.push(`${after.created - before.created} new lives`);
+  if (after.created !== before.created && !f.newLives) problems.push(`${after.created - before.created} new lives`);
   if (after.deaths !== before.deaths && !f.changes) problems.push(`${after.deaths - before.deaths} deaths`);
   const missedRows = [...rowsSince(w, t0, "missed-turn"), ...rowsSince(w, t0, "reconnected").filter((o) => o.missedTurn)];
   if (missedRows.length) notes.push(`${missedRows.length} missed turn(s)`);

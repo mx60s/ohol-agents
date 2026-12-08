@@ -486,3 +486,19 @@ test("relinkOrphans: stored orphans and their descendants rejoin the mother's li
   b.relinkOrphans();
   assert.equal(orphan.motherLifeId, null);
 });
+
+test("turn clock: a recycled player id with the same start age is told apart by its birth instant on the game clock (bornGame)", () => {
+  const book = new LifeBook({ gameClockLags: true, traitSource: "mock" } as never);
+  const t0 = 1_800_000_000_000;
+  book.apply("r", { t: t0, kind: "birth", agentId: "a01", playerId: 2, text: "", data: { playerId: 2, eve: true, age: 14, bornGame: 1000 } } as never);
+  assert.equal(book.get("r:2")!.bornGame, 1000);
+  // the same body after a restore that rolled back a round: the same life
+  assert.equal(book.reconnectOf("r", "a01", 2, t0 + 600_000, 20, 1002.4)?.lifeId, "r:2");
+  // a fresh Eve with the old id after a restart without saves, born 6 game years later: another body
+  assert.equal(book.reconnectOf("r", "a01", 2, t0 + 600_000, 14, 1360), null);
+  book.apply("r", { t: t0 + 600_000, kind: "birth", agentId: "a01", playerId: 2, text: "", data: { playerId: 2, eve: true, age: 14, bornGame: 1360 } } as never);
+  assert.equal(book.get("r:2")!.lostAt, t0 + 600_000, "the old life is lost");
+  assert.equal(book.get("r.2:2")!.bornGame, 1360, "a new record");
+  // records without it (no turn clock, older records): the age test alone, as before
+  assert.ok(book.reconnectOf("r", "a01", 2, t0 + 600_001, 14, null));
+});
