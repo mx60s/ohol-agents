@@ -484,8 +484,9 @@ export class Agent implements TurnAgent<TurnPlan> {
   private nudgeLife: { key: string; assignment: NudgeAssignment; schedule: NudgeSchedule | null } | null = null;
   private nudgeShown = false;
   /**
-   * THINK_NUDGE_ON_REPEAT (N > 0): the run of identical first steps that changed nothing (failed, did nothing, or a wait
-   * not spent being nursed), the round its nudge was last shown, and whether the latest decision showed it
+   * THINK_NUDGE_ON_REPEAT (N > 0): the run of identical first steps that changed nothing (failed, did nothing, or a wait;
+   * from age 3, reset by a think and a new life), the round its nudge was last shown, and whether the latest decision
+   * showed it
    */
   private repeatRun: { key: string; desc: string; n: number } | null = null;
   private repeatNudgeAt = -Infinity;
@@ -864,6 +865,12 @@ export class Agent implements TurnAgent<TurnPlan> {
     // when this life last thought at length: kept across a same-process reconnect, reloaded after a restart, none for a new life
     if (!resumed) this.thinkCooldown.reset(me.id);
     else if (!sameAsBefore) this.thinkCooldown.restore(me.id);
+    // THINK_NUDGE_ON_REPEAT: the run of repeats and the nudge's gap belong to one life (kept across a same-process
+    // reconnect)
+    if (!sameAsBefore) {
+      this.repeatRun = null;
+      this.repeatNudgeAt = -Infinity;
+    }
     if (resumed) {
       this.lifeIndex = resumed.lifeIndex ?? Math.max(1, this.lifeIndex);
       this.status = "alive";
@@ -1305,13 +1312,16 @@ export class Agent implements TurnAgent<TurnPlan> {
       else this.mem.tick(world.now(), world.currentAge(me));
     }
     const obsWorldT = world.now();
-    let obs = this.observation(world, alerts, true);
+    // THINK_NUDGE=1: on a nudge's decision its line takes the hint line's place. Decided before the observation is built:
+    // a repeat nudge may be shown inside the thinking cooldown, and then the observation leaves out the cooldown's "not
+    // now" line (the think it suggests is accepted inside the cooldown: startThinking)
+    const nudge = this.nudgeLine() ?? this.repeatNudgeLine();
+    const cooldownNote = !this.repeatShown;
+    let obs = this.observation(world, alerts, cooldownNote);
     const obsBuiltAt = Date.now(); // turn timing for calibration: observation built -> action dispatched
     // what the model is about to see; checked again when its action runs (staleness)
     this.seen = seenSnapshot(world, world.now());
     const child = world.currentAge(me) < BABY_AGE;
-    // THINK_NUDGE=1: on a nudge's decision its line takes the hint line's place
-    const nudge = this.nudgeLine() ?? this.repeatNudgeLine();
     const hint = nudge ?? this.thinkHintLine();
     const messages: ChatMessage[] = [
       { role: "system", content: systemPromptFor(this.cfg, this.hooks.personality?.(me.id) ?? null, { child }) },
@@ -1328,7 +1338,7 @@ export class Agent implements TurnAgent<TurnPlan> {
         // the prompt plus the reply's budget is over the model's context: the same decision once more, at once and within
         // the same deadline, on a shorter observation (fewer history lines and memories); recorded, never a held turn
         trimmedFor = describeLlmError(e0);
-        obs = this.observation(world, alerts, true, true);
+        obs = this.observation(world, alerts, cooldownNote, true);
         messages[1] = { role: "user", content: obs + (hint ? `\n\n${hint}` : "") + "\n\nWhat do you do next? Reply with JSON only." };
         llmRes = await this.decide(messages, route, deadline);
       }
@@ -1657,17 +1667,22 @@ export class Agent implements TurnAgent<TurnPlan> {
 
   /**
    * After a decision's first step: count identical first steps (type and target) that changed nothing: a failed step
-   * or one that did nothing (steps.ts stepFailed, Body.lastNoop), or a wait (except a baby under 3 waiting in someone's
-   * arms). Productive repeats (a forage or pick that worked, legs of one walk) reset the count.
+   * or one that did nothing (steps.ts stepFailed, Body.lastNoop), or a wait. One count per decision (a wait of several
+   * turns counts once: the line says "times", not turns). Productive repeats (a forage or pick that worked, legs of one
+   * walk) reset the count; so do a thinking turn and a new life. Nothing is counted under 3.
    */
   private noteRepeat(action: Action, desc: string, result: string) {
     if (!((this.cfg.thinkNudgeOnRepeat ?? 0) > 0)) return;
     const w = this.world;
     const me = w?.self;
     if (!w || !me) return;
+    // nothing is counted under 3 (no thinking turn then; a baby's waits would carry over into its childhood)
+    if (w.currentAge(me) < BABY_AGE) {
+      this.repeatRun = null;
+      return;
+    }
     const key = action.type === "wait" ? "wait" : desc;
-    const heldBaby = w.currentAge(me) < BABY_AGE && !!w.carrierOf(me);
-    const counts = action.type === "wait" ? !heldBaby : stepFailed(result) || !!this.body?.lastNoop;
+    const counts = action.type === "wait" || stepFailed(result) || !!this.body?.lastNoop;
     if (!counts) this.repeatRun = null;
     else if (this.repeatRun?.key === key) this.repeatRun.n++;
     else this.repeatRun = { key, desc: action.type === "wait" ? "waiting" : desc, n: 1 };
@@ -1844,6 +1859,8 @@ export class Agent implements TurnAgent<TurnPlan> {
     const slot = this.hooks.thinkGate ? this.hooks.thinkGate.tryAcquire() : { release: () => {} };
     if (!slot) return THINK_TEXT.refusedFull;
     this.thinkCooldown.started(this.gameTimeNow());
+    // THINK_NUDGE_ON_REPEAT: a think ends the run of repeats (counting starts again after it)
+    this.repeatRun = null;
     // a fresh observation: nothing consumed (pending alerts stay for the return), no memory tick
     const observation = this.observation(w, this.pending.map((p) => p.reason), false);
     const messages: ChatMessage[] = [

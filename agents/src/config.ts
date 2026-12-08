@@ -631,9 +631,10 @@ export const config = {
   thinkNudgeText: (env.THINK_NUDGE_TEXT ?? "").trim() || THINK_NUDGE_TEXT,
   thinkNudgeShare: env.THINK_NUDGE_SHARE ? Number(env.THINK_NUDGE_SHARE) : 1,
   /**
-   * THINK_NUDGE_ON_REPEAT=N (0 = off): after N identical first steps that changed nothing (failed, did nothing, or a
-   * wait), the hint line says so and suggests thinking (thinknudge.ts REPEAT_TEXT; wording THINK_NUDGE_REPEAT_WORDING
-   * a|b), at most once every THINK_NUDGE_REPEAT_GAP rounds (15); it may be taken inside the ordinary cooldown
+   * THINK_NUDGE_ON_REPEAT=N (0 = off): after N identical first steps in a row that changed nothing (failed, did nothing,
+   * or a wait; counted per decision from age 3, reset by a think and a new life), the hint line says so and suggests
+   * thinking (thinknudge.ts REPEAT_TEXT; wording THINK_NUDGE_REPEAT_WORDING a|b), at most once every
+   * THINK_NUDGE_REPEAT_GAP rounds (15); it may be taken inside the ordinary cooldown (no cooldown line is shown with it)
    */
   thinkNudgeOnRepeat: env.THINK_NUDGE_ON_REPEAT ? Math.max(0, Math.floor(Number(env.THINK_NUDGE_ON_REPEAT))) : 0,
   thinkNudgeRepeatGap: env.THINK_NUDGE_REPEAT_GAP ? Math.max(1, Math.floor(Number(env.THINK_NUDGE_REPEAT_GAP))) : 15,

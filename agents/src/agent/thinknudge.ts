@@ -137,13 +137,14 @@ export function thinkNudgeProblems(c: NudgeCfg & { thinkTurn?: boolean; turnCloc
 }
 
 /**
- * THINK_NUDGE_ON_REPEAT (off by default): the line that replaces the hint after N identical turns that changed nothing,
- * in two wordings (THINK_NUDGE_REPEAT_WORDING a|b), and the sentence added to the thinking call's prompt.
+ * THINK_NUDGE_ON_REPEAT (off by default): the line that replaces the hint after N identical decisions that changed
+ * nothing, in two wordings (THINK_NUDGE_REPEAT_WORDING a|b), and the sentence added to the thinking call's prompt. N counts
+ * decisions (a wait of several turns is one), so the lines say "times", never "turns".
  */
 export const REPEAT_TEXT = {
   line: (wording: "a" | "b", n: number, desc: string) =>
     wording === "b"
-      ? `For ${n} turns you have done the same thing (${desc}) and nothing has changed. You could stop and think it over ("think").`
-      : `You have tried the same thing ${n} turns in a row and nothing has changed. It may help to stop and think: call "think" this round.`,
-  thinkSentence: (desc: string, n: number) => `You have been doing the same thing (${desc}) for ${n} turns, and nothing has changed.`,
+      ? `You have done the same thing (${desc}) ${n} times in a row and nothing has changed. You could stop and think it over ("think").`
+      : `You have tried the same thing ${n} times in a row and nothing has changed. It may help to stop and think: call "think" this round.`,
+  thinkSentence: (desc: string, n: number) => `You have done the same thing (${desc}) ${n} times in a row, and nothing has changed.`,
 };
