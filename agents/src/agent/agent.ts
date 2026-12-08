@@ -931,6 +931,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     if (!sameAsBefore) {
       this.repeatRun = null;
       this.repeatNudgeAt = -Infinity;
+      this.repeatShown = null;
     }
     if (resumed) {
       this.lifeIndex = resumed.lifeIndex ?? Math.max(1, this.lifeIndex);
@@ -1347,6 +1348,9 @@ export class Agent implements TurnAgent<TurnPlan> {
 
   /** Observe and call the model. null = the call failed or was held (logged only). */
   private async think(): Promise<Decision | null> {
+    // THINK_NUDGE_ON_REPEAT: shown on this decision or not at all (set again only by repeatNudgeLine below); a value left
+    // from an earlier decision would log this one as a repeat nudge and let its think in under the cooldown
+    this.repeatShown = null;
     // the decision's hard deadline counts from here, the start of the decide phase (adapter wait included)
     const deadline = this.callDeadline();
     // the life's model (STUDY_ARM): wait a little for its adapter; if it isn't ready, hold this turn: no

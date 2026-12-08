@@ -442,6 +442,28 @@ test("THINK_NUDGE_ON_REPEAT inside the thinking cooldown: the nudge's observatio
   assert.ok(R.events.every((e) => !/you thought deeply not long ago/.test(e.text)), "never refused");
 });
 
+test("THINK_NUDGE_ON_REPEAT: a decision that shows the scheduled nudge instead is no repeat nudge (logged so; its think keeps the cooldown)", async () => {
+  const use = '{"action":{"type":"use","x":3,"y":3}}';
+  const thinkReply = '{"action":{"type":"think"}}';
+  // a voluntary think (the cooldown starts), three failed uses, the repeat nudge on the 5th decision (not taken), then the
+  // scheduled nudge on the 6th, which takes the hint line's place so the repeat nudge's line is never built
+  const R = rig({ ...THINK_CFG, thinkNudgeOnRepeat: 3 }, [thinkReply, use, use, use, use, thinkReply, '{"action":{"type":"jump"}}']);
+  const thinkCalls = answerThinks(R);
+  R.A.nudgeLine = function (this: Record<string, any>) {
+    this.nudgeShown = R.calls.length === 5;
+    return this.nudgeShown ? "It may be time to reflect on your goals and what you have learned. Call \"think\" this round." : null;
+  };
+  await run(R, () => R.calls.length >= 7);
+  assert.match(R.calls[4].obs, NUDGE_RE, "the repeat nudge on the 5th decision");
+  assert.doesNotMatch(R.calls[5].obs, NUDGE_RE);
+  const decisions = R.lines.filter((l) => l.observation && l.kind == null);
+  assert.deepEqual(decisions.slice(3, 6).map((l) => l.repeatNudge), [false, true, false], "only the decision that showed it");
+  // the think on the scheduled nudge's decision is inside the cooldown: refused, no repeat sentence, no second call
+  assert.equal(R.lines.filter((l) => l.kind === "think").length, 1);
+  assert.equal(thinkCalls.length, 1);
+  assert.ok(R.A.repeatShown == null);
+});
+
 test("THINK_NUDGE_ON_REPEAT: a think starts the count again", async () => {
   const use = '{"action":{"type":"use","x":3,"y":3}}';
   const R = rig({ ...THINK_CFG, thinkNudgeOnRepeat: 3 }, [use, use, '{"action":{"type":"think"}}', use, use, use, '{"action":{"type":"jump"}}']);
