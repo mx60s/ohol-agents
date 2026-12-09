@@ -356,6 +356,17 @@ export const EMOTE_NAMES: (string | { shows: string })[] = [
   "point", "wait", "wave", "here", "upyours",
   { shows: "no body" }, // 39 bodyless (ghosts; hidden)
 ];
+/**
+ * One or two words per emote for the stream viewer (AgentView.emote), by the same index; null = not shown there (no face to
+ * show, or homesick/home relief, which the stream already shows as cues).
+ */
+export const EMOTE_WORDS: (string | null)[] = [
+  "happy", "mad", "angry", "sad", "devious", "joy", "blush", "jaundice", "snow splat",
+  "hubba", "ill", "yoohoo", "hmph", "love", "oreally", "shock", "fierce", "tattoo", "pneumonia", null, "parched", "overheated",
+  "tattoo", "tattoo", "tattoo", "tattoo", "tattoo", "terrified", null, "spicy", "refuses food", "starving", "satisfied", null,
+  "point", "wait", "wave", "here", "upyours", null,
+];
+
 /** not shown: no face to show (33 headless, 39 bodyless: ghosts, off here); our own homesick/home cues are told as feelings */
 const EMOTES_HIDDEN = new Set([33, 39]);
 const EMOTES_SELF_TOLD = new Set([19, 28]);
@@ -475,7 +486,7 @@ export class World {
   /** ownable things asked about (OWNER x y), so each is asked once while it stays */
   private ownerAsked = new Set<string>();
   /** the latest emote shown on each person (PE), when (World.now) */
-  lastEmote = new Map<number, { emot: number; t: number }>();
+  lastEmote = new Map<number, { emot: number; t: number; wall?: number }>();
   /** the emote we last asked for (Body.emote): its echo is not news to us */
   private emoteSent: { emot: number; t: number } | null = null;
   /** who lies in each grave the server told us of (GO), and when (World.now) it said so */
@@ -977,7 +988,7 @@ export class World {
       this.lastEmote.delete(id);
       return;
     }
-    this.lastEmote.set(id, { emot, t: now });
+    this.lastEmote.set(id, { emot, t: now, wall: Date.now() });
     if (ttl === -2 || EMOTES_HIDDEN.has(emot)) return;
     const e = EMOTE_NAMES[emot] ?? { shows: `emote ${emot}` };
     const text = typeof e === "string" ? `{0} made the "${e}" emote` : `{0} now ${id === this.selfId ? "show" : "shows"} ${e.shows}`;

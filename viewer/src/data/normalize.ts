@@ -139,6 +139,8 @@ function normAgent(v: unknown): AgentView | null {
     lastThought: strOrNull(v.lastThought),
     lastAction: strOrNull(v.lastAction),
     lastSaid: strOrNull(v.lastSaid),
+    ...(v.thinking === true ? { thinking: true } : {}),
+    ...(isObj(v.emote) && typeof v.emote.word === "string" && v.emote.word.trim() && typeof v.emote.at === "number" ? { emote: { word: v.emote.word.trim().slice(0, 24), at: v.emote.at } } : {}),
     lifeId: strOrNull(v.lifeId),
     lineageId: strOrNull(v.lineageId),
     traits: normTraits(v.traits),

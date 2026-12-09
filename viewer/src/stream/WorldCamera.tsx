@@ -14,7 +14,7 @@ import { appearanceFor, drawGround, drawObject, drawPerson, getOholAssets, loadO
 import type { Appearance } from "../ohol/index.ts";
 import { cueLabel, displayName } from "../shared/format.ts";
 import { PersonalityTag } from "../shared/PersonalityTag.tsx";
-import { cameraStep, fanOut, focusTransition, occluderAlpha, parseHeld, retarget, sampleMotion, type Cam, type Motion, type ScreenBox, type SpeechBubble } from "./logic.ts";
+import { THINKING, cameraStep, fanOut, focusTransition, occluderAlpha, parseHeld, retarget, sampleMotion, type Cam, type Motion, type ScreenBox, type SpeechBubble } from "./logic.ts";
 import { crowdMode, labelPriority, placeBoxes, planSpeech, shortName, type PlaceItem } from "./crowd.ts";
 
 /** screen px per world tile (the game uses 128) */
@@ -617,6 +617,7 @@ function WorldCameraImpl(props: CameraProps) {
       labels.push(
         <div key={`e${b.key}`} data-pid={f.carriedBy ?? f.id} data-kind="emote" className="cam-emote" data-prio={mine ? 2 : 2.6} title={cueLabel(b.emote)}>
           {(b.emote === "HOMESICK" || b.emote === "HOME") && <HomeIcon tear={b.emote === "HOMESICK"} />}
+          {b.emote === THINKING && <ThoughtIcon />}
           <span className="tx">{cueLabel(b.emote)}</span>
         </div>,
       );
@@ -675,6 +676,17 @@ function WorldCameraImpl(props: CameraProps) {
 /** an anchor inside the view (with a little margin) */
 function onScreen(a: { x: number; y: number; head: number }, size: { W: number; H: number }): boolean {
   return a.x >= -40 && a.x <= size.W + 40 && a.y >= 0 && a.y - a.head <= size.H;
+}
+
+/** the thinking mark's icon: a thought cloud */
+function ThoughtIcon() {
+  return (
+    <svg className="ic" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+      <path d="M7.5 15.5a4 4 0 0 1-.6-7.95 5 5 0 0 1 9.5-1.3 3.9 3.9 0 0 1 1.1 7.65 3.4 3.4 0 0 1-3.5 1.6z" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
+      <circle cx="7" cy="19" r="1.6" fill="currentColor" />
+      <circle cx="4.2" cy="21.6" r="1" fill="currentColor" />
+    </svg>
+  );
 }
 
 /** the emote's icon: a little house (with a tear when homesick) */

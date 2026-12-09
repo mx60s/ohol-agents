@@ -4,7 +4,7 @@
 
 import type { RunEvent } from "../api-types.ts";
 import { cleanText, cueOfSay, displayName, firstNameOf, surnameOf } from "../shared/format.ts";
-import type { SpeechBubble } from "./logic.ts";
+import { THINKING, type SpeechBubble } from "./logic.ts";
 
 // ================================================================== crowd mode
 
@@ -36,6 +36,7 @@ export function planSpeech(bubbles: readonly SpeechBubble[], crowd: boolean, foc
   let other = false;
   for (const b of bubbles) {
     if (b.playerId === focusPlayerId) full.push(b);
+    else if (b.emote === THINKING) full.push(b);
     else if (b.emote) continue;
     else if (!other && (!inView || inView.has(b.playerId))) {
       other = true;

@@ -125,6 +125,10 @@ export interface AgentView {
   lastThought: string | null;
   lastAction: string | null;
   lastSaid: string | null;
+  /** stream only: in a thinking turn now (THINK_TURN=1); absent when not */
+  thinking?: boolean;
+  /** stream only: the latest emote the game showed on this character, its word and the server's wall ms */
+  emote?: { word: string; at: number } | null;
   /** current life (see LifeRecord); null between lives. Always sent by the agents service. */
   lifeId?: string | null;
   lineageId?: string | null;

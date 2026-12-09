@@ -3,7 +3,7 @@
 
 import { Connection } from "../protocol/connection.ts";
 import { parseMessage } from "../protocol/messages.ts";
-import { World, GraveBook, homesickNotice, type Heard, type Player, type SeenEvent, type TriedNothing } from "../game/world.ts";
+import { World, GraveBook, EMOTE_WORDS, homesickNotice, type Heard, type Player, type SeenEvent, type TriedNothing } from "../game/world.ts";
 import { Body } from "../game/body.ts";
 import type { GameData } from "../game/gameData.ts";
 import { OBS_LEGACY, PEOPLE_RADIUS, type Config } from "../config.ts";
@@ -2687,6 +2687,10 @@ export class Agent implements TurnAgent<TurnPlan> {
       lastThought: this.lastThought,
       lastAction: this.lastAction,
       lastSaid: this.lastSaid,
+      // the stream's thinking mark and emotes (viewer only; agents see a thinker as "deep in thought" in PEOPLE, and
+      // emotes through the game, as before)
+      ...(alive && this.thinkingNow ? { thinking: true } : {}),
+      ...(alive ? emoteView(w!, me!.id) : {}),
     };
   }
 }
@@ -2697,6 +2701,13 @@ export function askGraves(world: World, msgType: string, send: (cmd: string) => 
   for (const [x, y] of world.graveQueries()) send(`GRAVE ${x} ${y}`);
   // owned things too: who owns them (OWNER x y, answered with OW), as on hover
   for (const [x, y] of world.ownerQueries()) send(`OWNER ${x} ${y}`);
+}
+
+/** the stream's view of the latest emote on a character (AgentView.emote), when the game shows one */
+export function emoteView(w: World, id: number): { emote?: { word: string; at: number } } {
+  const e = w.lastEmote.get(id);
+  const word = e && e.wall != null ? EMOTE_WORDS[e.emot] : null;
+  return word ? { emote: { word, at: e!.wall! } } : {};
 }
 
 /** first steps kept for the cycle check: enough for three rounds of a 3-step cycle */

@@ -126,3 +126,20 @@ test("placeBoxes: an optional bubble (nudging up) may also step aside before it 
   );
   assert.deepEqual([out.get("b").x, out.get("b").y], [155, 8]);
 });
+
+test("stateMarks: a thinking mark while an agent thinks, an in-game emote for a few seconds; never over someone speaking", async () => {
+  const { stateMarks, THINKING, EMOTE_MS } = await import("../src/stream/logic.ts");
+  const agents = [
+    { status: "alive", playerId: 1, thinking: true },
+    { status: "alive", playerId: 2, emote: { word: "wave", at: 10_000 } },
+    { status: "alive", playerId: 3, emote: { word: "happy", at: 10_000 - EMOTE_MS - 1 } },
+    { status: "dead", playerId: 4, thinking: true },
+    { status: "alive", playerId: 5, thinking: true },
+  ];
+  const m = stateMarks(agents, 10_000, new Set([5]));
+  assert.deepEqual(m.map((b) => [b.playerId, b.emote]), [[1, THINKING], [2, "WAVE"]]);
+  assert.ok(m.every((b) => b.text === ""));
+  // crowded: other people's emotes are dropped, thinking marks stay
+  const plan = planSpeech(m, true, 99);
+  assert.deepEqual(plan.full.map((b) => b.playerId), [1]);
+});

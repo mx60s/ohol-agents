@@ -8,7 +8,7 @@ import { getClient, useInventions, useLives, useMap, useMinimap, useNow, useObje
 import { ageStage, cueLabel, cueOfSay, deathReasonText, displayName, FlowerIcon, formatAge, formatRelative, LOST_IN_THOUGHT, lostInThought, ObjectIcon, PersonPortrait, PersonalityTag, personalityByLineage, withFamilyNames } from "../shared/index.ts";
 import { flowersForLives } from "../ohol/flower.ts";
 import { Sticker, Wordmark } from "../theme/index.ts";
-import { backHome, biomeName, cutawayShot, headlineNumbers, latestNarrations, objectIdsByName, recentOf, runTimeParts, selectTicker, shortAgo, speechBubbles, describeAction, traitTags, warmthLabel, type TickerItem } from "../stream/logic.ts";
+import { backHome, biomeName, cutawayShot, headlineNumbers, latestNarrations, objectIdsByName, recentOf, runTimeParts, selectTicker, shortAgo, speechBubbles, stateMarks, describeAction, traitTags, warmthLabel, type TickerItem } from "../stream/logic.ts";
 import { CELL, FOCUS_DROP, WorldCamera } from "../stream/WorldCamera.tsx";
 import { MiniMap } from "../stream/MiniMap.tsx";
 import { ChatBox } from "../stream/ChatBox.tsx";
@@ -157,7 +157,9 @@ function Stream() {
   // speech bubbles: newest line per speaker in the last few seconds ("+HOMESICK+" is an emote)
   const bubbleSecond = Math.floor(serverNow / 1000);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const bubbles = useMemo(() => speechBubbles(w.events, serverNow), [w.events, bubbleSecond]);
+  const speech = useMemo(() => speechBubbles(w.events, serverNow), [w.events, bubbleSecond]);
+  // viewer only: a thinking mark over agents in a thinking turn, and in-game emotes (from /api/state)
+  const bubbles = useMemo(() => [...speech, ...stateMarks(state?.agents ?? [], serverNow, new Set(speech.map((b) => b.playerId)))], [speech, state?.agents, bubbleSecond]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // who is on screen (reported by the camera), for the chat box
   const [inView, setInView] = useState<ReadonlySet<number>>(() => new Set());

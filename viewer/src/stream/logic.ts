@@ -515,6 +515,24 @@ export interface SpeechBubble {
   emote?: string;
 }
 
+/** the emote word of the thinking mark (stream only: an agent in a thinking turn) */
+export const THINKING = "THINKING";
+
+/**
+ * Marks from the agents' state for the camera, viewer only (nothing an agent perceives): a thinking mark over every
+ * agent in a thinking turn, for as long as it lasts, and the latest in-game emote on a character (the emote action, or
+ * one the server shows) for EMOTE_MS. Not for someone with a speech bubble or cue on screen (`speaking`).
+ */
+export function stateMarks(agents: readonly { status: string; playerId: number | null; thinking?: boolean; emote?: { word: string; at: number } | null }[], now: number, speaking: ReadonlySet<number> = new Set()): SpeechBubble[] {
+  const out: SpeechBubble[] = [];
+  for (const a of agents) {
+    if (a.status !== "alive" || a.playerId == null || speaking.has(a.playerId)) continue;
+    if (a.thinking) out.push({ key: `think${a.playerId}`, playerId: a.playerId, text: "", emote: THINKING });
+    else if (a.emote && now - a.emote.at >= -1000 && now - a.emote.at <= EMOTE_MS) out.push({ key: `emote${a.playerId}:${a.emote.at}`, playerId: a.playerId, text: "", emote: a.emote.word.toUpperCase() });
+  }
+  return out;
+}
+
 /** The newest say per speaker still on screen at `now` (events oldest first); a cue is an emote, for EMOTE_MS. */
 export function speechBubbles(events: readonly RunEvent[], now: number): SpeechBubble[] {
   const out: SpeechBubble[] = [];
