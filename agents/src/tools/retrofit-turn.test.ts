@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { render, OLD, NEW, handleIn, randomState } from "./retrofit-fixtures.ts";
-import { retrofitObservation, retrofitReply, retrofitTurn, splitEnding, readPage } from "./retrofit-turn.ts";
+import { brokenJoins, retrofitObservation, retrofitReply, retrofitTurn, splitEnding, readPage } from "./retrofit-turn.ts";
 import { resolvePerson } from "../agent/people.ts";
 import { peopleShown } from "../agent/observe.ts";
 import { systemPromptFor } from "../agent/prompt.ts";
@@ -111,4 +111,14 @@ test("retrofit: the closing paragraphs are converted too; a #N left anywhere (pa
   const bad = await retrofitTurn({ id: 2, system: "You are a person in a world.", observation: PAGE() + "\n\nYou have done the same thing (feed #99) 5 times.", reply: "{}" }, CFG);
   assert.ok((bad.problems as string[]).includes("person: a #N remains in the observation"), (bad.problems as string[]).join("; "));
   assert.ok((bad.problemCategories as string[]).includes("person"));
+});
+
+test("retrofit: \"your baby #N\" joins as the harness writes it; a broken join is a problem", () => {
+  const r = retrofitObservation(PAGE("", "- 1 turn ago: think -> interrupted after 2 turns: your baby #7 says \"F\" (hungry)\n- just now: wait 1 turn -> woken: your baby #8 LIRA STONE says \"F\""), CFG);
+  assert.match(r.text, /interrupted after 2 turns: your baby \(the baby girl with the orange milkweed\) says "F"/);
+  assert.match(r.text, /woken: your baby LIRA STONE says "F"/);
+  assert.doesNotMatch(r.text, /your the|baby the/);
+  assert.deepEqual(r.problems, []);
+  assert.deepEqual(brokenJoins("a b", "your the baby  x"), ['join: a conversion made "your the "', 'join: a conversion made "  "']);
+  assert.deepEqual(brokenJoins("x  y", "x  y"), [], "already in the input: not the conversion's");
 });

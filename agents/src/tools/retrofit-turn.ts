@@ -9,7 +9,7 @@
 // `replies` (optional) other replies for the same turn (reference actions...), an object or an array of JSON texts or
 // objects. Any other fields are passed through. Output, one a line in the same order: {id, system, observation, reply,
 // replies?, problems, problemCategories, notes, ...}. `problems` are "<category>: what" for everything that could not be
-// converted exactly (categories: person, system, input; see PROBLEM_CATEGORIES); a turn with
+// converted exactly (categories: person, join, system, input; see PROBLEM_CATEGORIES); a turn with
 // problems keeps the unconverted text there: drop those turns, or keep the categories you accept. A turn without problems has no "#N" anywhere (user message, system prompt, replies).
 // `notes` say where a choice had to be made without a problem.
 //
@@ -44,7 +44,7 @@ const STAMP = String.raw`(?:just now|less than 1 turn ago|\d+ turns? ago|turn \d
 /** an old (ids) label: "#7 LIRA SIRGO (woman, 30, red rose)", "#8 (no name, baby boy, 0.4)", "#9 (no first name, LAGRO family, girl, 4)" */
 const LABEL = String.raw`#(\d+) (?:(${NAME}) )?\((?:(no name|no first name)(?:, (${NAME}) family)?, )?(${SEX}), (${AGE})(?:, (${FLOWER}))?\)`;
 /** one person token, in priority order: a label, a name the character gave ("#7 PIP (as you know her)"), "#N NAME", "#N" */
-const TOKEN = new RegExp(String.raw`(baby )?(?:${LABEL}|#(\d+) (?=${NAME} \(as you know (?:her|him|them)\))|#(\d+) (${NAME})|#(\d+)(?![\d]))`, "g");
+const TOKEN = new RegExp(String.raw`(your baby |the baby |an? baby |baby )?(?:${LABEL}|#(\d+) (?=${NAME} \(as you know (?:her|him|them)\))|#(\d+) (${NAME})|#(\d+)(?![\d]))`, "g");
 
 const femaleOf = (sex: string): boolean | null => (sex === "person" ? null : /girl|woman/.test(sex));
 
@@ -197,15 +197,15 @@ export function pageWorld(m: PageModel): { w: World; pv: PeopleView } {
 
 export interface Retrofit {
   text: string;
-  /** "<category>: what" (categories: person, system, input) */
+  /** "<category>: what" (categories: person, join, system, input) */
   problems: string[];
   /** choices the conversion had to make without a problem (a history target's name at the time...) */
   notes: string[];
 }
 
-/** problem categories: person (a person reference that can't be converted exactly),
+/** problem categories: person (a person reference that can't be converted exactly), join (a conversion left a broken phrase),
  * system, input */
-export const PROBLEM_CATEGORIES = ["person", "system", "input"] as const;
+export const PROBLEM_CATEGORIES = ["person", "join", "system", "input"] as const;
 export const categoryOf = (p: string) => p.slice(0, p.indexOf(":"));
 
 /** the person conversion of one page (the OBS_COMPACT pass comes after) */
@@ -235,7 +235,12 @@ export function convertPersons(text: string, m: PageModel, problems: string[], n
   const token = (line: string, ctx: string): string =>
     line.replace(TOKEN, (all, baby: string | undefined, lid?: string, lname?: string, nameless?: string, family?: string, sex?: string, age?: string, flower?: string, ownId?: string, rid?: string, rname?: string, bare?: string) => {
       const b = baby ?? "";
-      const keepBaby = (r: string) => (b && /^(a|an|the) |^someone$/.test(r) ? r : `${b}${r}`);
+      // as the harness joins them: "baby LIRA" / "the baby girl with ..." (body.ts babyName), "your baby LIRA" / "your
+      // baby (the baby girl with ...)" (salience.ts yourBaby)
+      const described = (r: string) => /^(a|an|the) |^someone$/.test(r);
+      // "put the baby #7 down" (body.ts give): "put the baby girl with ... down", "put the baby LIRA down"
+      // and the receiver's "put a baby #13 MIRA down next to you" (population.ts givenNotice)
+      const keepBaby = (r: string) => (b === "your baby " ? (described(r) ? `your baby (${r})` : `your baby ${r}`) : b && described(r) ? r : `${b}${r}`);
       if (lid) {
         const id = Number(lid);
         if (flower && !isFlowerLabel(flower)) {
@@ -344,6 +349,12 @@ export function splitEnding(text: string): { page: string; ending: string } {
   return { page: paras.slice(0, i).join("\n\n"), ending: i < paras.length ? `\n\n${paras.slice(i).join("\n\n")}` : "" };
 }
 
+/** joins a conversion must never make; counted against the input so text that had them already is not blamed */
+const BROKEN_JOINS = [/\byour (?:the|a|an) /g, /\bthe the\b/g, /\b(?:a|an) the\b/g, /\bbaby (?:the|a|an) /g, / {2,}/g, /\(\(/g, /(?<!\d)\)\)/g, /\(\s*\)/g];
+export function brokenJoins(before: string, after: string): string[] {
+  return BROKEN_JOINS.filter((re) => (after.match(re)?.length ?? 0) > (before.match(re)?.length ?? 0)).map((re) => `join: a conversion made "${(after.match(re) ?? [""])[0]}"`);
+}
+
 /** one page: persons, then OBS_COMPACT; the closing paragraphs get the person conversion too */
 export function retrofitObservation(text: string, cfg: Record<string, unknown>): Retrofit & { model: PageModel } {
   const problems: string[] = [];
@@ -362,6 +373,7 @@ export function retrofitObservation(text: string, cfg: Record<string, unknown>):
     return h ? `${type} "${h}"` : all;
   });
   end = convertPersons(end, model, problems, notes);
+  problems.push(...brokenJoins(text, out + end));
   return { text: out + end, problems, notes, model };
 }
 
