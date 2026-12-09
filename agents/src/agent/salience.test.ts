@@ -146,6 +146,15 @@ test("a family's own newborn and food thresholds are detected from server messag
   assert.ok(A.pending.some((p: { reason: string }) => /half/.test(p.reason)));
 });
 
+test("without PERSON_NAMES the birth alert reads exactly as before, also for a baby that already has a name (a reconnect)", () => {
+  const g = family();
+  g.world.handle({ type: "NM", names: [{ id: 2, first: "LYRA", last: "STONE" }] } as never);
+  const { A } = agentFor(g);
+  A.checkWorld(g.world);
+  const birth = A.pending.find((p: { reason: string }) => /gave birth/.test(p.reason));
+  assert.equal(birth?.reason, 'you gave birth to #2: pick the baby up now, and name her or him while you hold the baby by saying "YOU ARE <FIRST NAME>"');
+});
+
 function reply(text: string, finishReason = "stop"): LlmResult {
   return { text, promptTokens: 0, completionTokens: 0, costUsd: 0, latencyMs: 1, model: "fake", finishReason };
 }

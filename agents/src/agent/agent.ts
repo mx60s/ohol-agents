@@ -1242,7 +1242,8 @@ export class Agent implements TurnAgent<TurnPlan> {
       if (p.ancestors[0] !== me.id || this.knownKids.has(p.id)) continue;
       this.knownKids.add(p.id);
       this.bornSinceDecision = true;
-      this.noteSalient(birthEvent(w, p, Date.now(), this.refIn(w)));
+      // PERSON_NAMES: the baby as the mother names it; off, "#id" exactly as before (a reconnect sees a named baby too)
+      this.noteSalient(birthEvent(w, p, Date.now(), this.cfg.personNames ? this.refIn(w) : undefined));
     }
     if (w.dead) {
       this.dropThinking();

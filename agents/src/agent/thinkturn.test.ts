@@ -869,4 +869,7 @@ test("resume: switching mtsFounderLanguagesShared (or PERSON_NAMES) on for a run
   writeFileSync(path.join(dir, "p1-a-1", "settings.json"), JSON.stringify({ effective: { config: {} } }));
   assert.ok(resumedSettingsProblems(dir, { founderLanguagesShared: true }, false).problems.length);
   assert.deepEqual(resumedSettingsProblems(dir, { founderLanguagesShared: true }, true).problems, [], "a new run (fresh world) is fine");
+  // a study run recorded before both fields existed resumes with both off (their default), as it ran
+  assert.deepEqual(resumedSettingsProblems(dir, { founderLanguagesShared: false, personNames: false }, false).problems, []);
+  assert.match(resumedSettingsProblems(dir, { founderLanguagesShared: false, personNames: true }, false).problems[0], /personNames false; the settings now say true/);
 });

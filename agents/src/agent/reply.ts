@@ -420,7 +420,7 @@ function coords(a: Record<string, unknown>): [number, number] | null {
  * into action event text and from there into the narrator's prompt and the
  * stream). A bare string is a type with no arguments ("forage").
  */
-export function sanitizeAction(v: unknown, think = false): Action | null {
+export function sanitizeAction(v: unknown, think = false, names = false): Action | null {
   if (typeof v === "string") v = { type: v };
   if (!isObj(v)) return null;
   const a = typeof v.type === "string" ? v : keyedType(v, think);
@@ -431,9 +431,10 @@ export function sanitizeAction(v: unknown, think = false): Action | null {
   if (xy) [out.x, out.y] = xy;
   const person = num(a.person) ?? num(a.person_id) ?? num(a.player) ?? num(a.id) ?? num(a.target_id) ?? num(a.baby);
   if (person !== undefined) out.person = person;
-  // a person by name or flower ("person":"LYRA SIRGO", "person":"red poppy"): kept as written, resolved by the agent
-  // (only words a name or a description is made of: letters, digits, spaces and , . ' ( ) -; anything else is not read)
-  else if (!xy && typeof a.person === "string" && !coords({ at: a.person })) {
+  // PERSON_NAMES: a person by name or flower ("person":"LYRA SIRGO", "person":"red poppy"): kept as written, resolved
+  // by the agent (only words a name or a description is made of: letters, digits, spaces and , . ' ( ) -; anything
+  // else is not read). Off, as before: a name is not read, and the coordinates below may come from "baby" or "player"
+  else if (names && !xy && typeof a.person === "string" && !coords({ at: a.person })) {
     const who = cleanText(a.person, 80);
     if (who && /[A-Za-z]/.test(who) && /^[A-Za-z0-9 ,.'()-]+$/.test(who)) out.who = who;
   }
@@ -689,7 +690,7 @@ function wrappedList(a: unknown): unknown[] | null {
 function checkOne(raw: unknown, craft: boolean, topSay = false, think = false, names = false): { action: Action } | { error: string } {
   const types = validActionTypes(craft, think);
   if (Array.isArray(raw)) return { error: `"action" must be one object like {"type":"go",...}, not a list; you did nothing` };
-  const a = sanitizeAction(raw, think);
+  const a = sanitizeAction(raw, think, names);
   if (!a) return { error: `"action" needs a "type" (one of: ${types.join(", ")}); you did nothing` };
   const given = typeof raw === "string" ? raw : (raw as { type: string }).type;
   if (a.type === "invalid" || (a.type !== "say" && SPECS[a.type].craft && !craft) || (a.type !== "say" && SPECS[a.type].think && !think)) {

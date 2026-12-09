@@ -317,3 +317,11 @@ test("emote and command actions: a known word (with or without '/'), else a reas
   assert.match(String(one({ type: "emote", name: "terrified" })), /"emote" needs "name": one of happy, mad, .* upyours/);
   assert.match(String(one({ type: "command", name: "DIE" })), /"command" needs "name": one of MOTHER, LEADER, PROPERTY, ORDER, UNFOLLOW/);
 });
+
+test("without PERSON_NAMES a person given as a name with coordinates under \"baby\" or \"player\" reads the coordinates, as before", () => {
+  assert.deepEqual(checkAction({ action: { type: "pick_up_baby", person: "Lyra", baby: [3, 4] } }, false), { action: { type: "pick_up_baby", x: 3, y: 4 } });
+  assert.deepEqual(checkAction({ action: { type: "feed", person: "the girl", player: { x: -2, y: 7 } } }, false), { action: { type: "feed", x: -2, y: 7 } });
+  assert.deepEqual(checkActions({ action: { type: "give", person: "Lyra", baby: "(5, 6)" } }, false, 1, false, true), { steps: [{ type: "give", x: 5, y: 6 }], notes: [] });
+  // PERSON_NAMES: the name is read
+  assert.deepEqual(checkAction({ action: { type: "pick_up_baby", person: "Lyra", baby: [3, 4] } }, false, false, true), { action: { type: "pick_up_baby", who: "Lyra" } });
+});
