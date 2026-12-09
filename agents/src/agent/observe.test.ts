@@ -281,6 +281,8 @@ test("RESULT_HINTS: no food by hand in range: the food line says what to do next
   assert.match(o(), /^Food by hand: none within 20 tiles\.$/m, "off: as before");
   assert.match(o({ resultHints: true }), /^Food by hand: none within 20 tiles\. Walk further to see new ground; different terrain has different food\.$/m);
   g.world.handle({ type: "MC", chunk: { x: -25, y: 3, w: 1, h: 1, cells: [{ biome: 0, floor: 0, obj: { id: bush, contained: [] } }] } });
+  assert.match(o({ resultHints: true }), /^Food by hand: none within 20 tiles\. Walk further/m, "sent but never shown: not named");
+  g.world.foodShown.set("-25,3", { x: -25, y: 3, id: bush });
   assert.match(o({ resultHints: true }), /^Food by hand: none within 20 tiles\. You saw a Wild Gooseberry Bush.* at \(-25,3\), 25 tiles away, earlier \(it may have changed since\)\. Or walk further to see new ground; different terrain has different food\.$/m);
   const sys = systemPromptFor({ exclusiveActions: true, promptFacts: true });
   assert.match(sys, /Trees, bushes, big rocks and deposits stay in place\. The world goes on far past what you can see; walking there reveals it\./);

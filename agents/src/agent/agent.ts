@@ -1593,6 +1593,9 @@ export class Agent implements TurnAgent<TurnPlan> {
   private observation(world: World, alerts: string[], cooldownNote: boolean, short = false): string {
     const body = this.body!;
     const me = world.self!;
+    const food = body.foodSources();
+    // the food the observation names (its three nearest): what a later "no food here" hint may point back to
+    for (const f of food.slice(0, 3)) world.foodShown.set(`${f.x},${f.y}`, { x: f.x, y: f.y, id: f.id });
     let obs = buildObservation(world, this.gd, {
       recipeHints: this.cfg.recipeHints,
       obsTrims: this.cfg.obsTrims,
@@ -1609,7 +1612,7 @@ export class Agent implements TurnAgent<TurnPlan> {
       goalSetAt: this.goalSetAt,
       lastThought: this.lastThought,
       recentThoughts: short ? this.recentThoughts.slice(-1) : this.recentThoughts,
-      foodSources: body.foodSources(),
+      foodSources: food,
       clock: this.clock,
       now: world.now(),
       foodBonusS: foodBonusOf(this.cfg),

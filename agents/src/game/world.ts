@@ -490,6 +490,8 @@ export class World {
   /** the server's "AS <TITLE>, YOU ISSUED AN ORDER TO YOUR N FOLLOWERS" notice: N, and a count of such notices */
   orderIssued: { followers: number; seq: number } | null = null;
   private orderIssuedSeq = 0;
+  /** hand-pickable food this life's observations showed ("Nearest food by hand"), by "x,y" (agent.ts records it) */
+  foodShown = new Map<string, { x: number; y: number; id: number }>();
   /** PERSON_NAMES: how this character names a person in a game notice (set by the agent; absent = "#id") */
   personRef?: (id: number) => string;
   /** player id -> the people who exiled them (EX) */

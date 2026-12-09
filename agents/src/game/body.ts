@@ -1175,19 +1175,20 @@ export function handFood(gd: GameData, id: number): number {
 }
 
 /**
- * RESULT_HINTS: the next step when no hand-pickable food is within `maxDist`: the nearest one this character's map
- * still shows farther off (the World keeps every tile it was sent this life; it may have changed since), then walking
- * on. Only food picked by hand is meant: other food may need tools or cooking.
+ * RESULT_HINTS: the next step when no hand-pickable food is within `maxDist`: the nearest food this character was shown
+ * in one of its observations this life (World.foodShown; still there as far as its map knows, which may have changed
+ * since), then walking on. Only food picked by hand is meant: other food may need tools or cooking.
  */
 export function noFoodNextStep(w: World, gd: GameData, pos: [number, number], maxDist: number): string {
   let best: { x: number; y: number; d: number; id: number } | null = null;
-  for (const [k, c] of w.cells) {
-    if (!c.obj.id || !handFood(gd, c.obj.id)) continue;
-    const i = k.indexOf(",");
-    const x = Number(k.slice(0, i)), y = Number(k.slice(i + 1));
-    const d = Math.max(Math.abs(x - pos[0]), Math.abs(y - pos[1]));
+  for (const f of w.foodShown.values()) {
+    const now = w.cell(f.x, f.y);
+    // the map knows it is gone (picked bare, eaten): not food any more
+    const id = now ? now.obj.id : f.id;
+    if (!id || !handFood(gd, id)) continue;
+    const d = Math.max(Math.abs(f.x - pos[0]), Math.abs(f.y - pos[1]));
     if (d <= maxDist) continue;
-    if (!best || d < best.d) best = { x, y, d, id: c.obj.id };
+    if (!best || d < best.d) best = { x: f.x, y: f.y, d, id };
   }
   const walk = "Walk further to see new ground; different terrain has different food.";
   if (!best) return walk;

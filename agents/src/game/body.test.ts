@@ -425,16 +425,19 @@ test("RESULT_HINTS: no hand-pickable food in range ends with a next step: food s
   const body = new Body(g.conn, g.world, gd);
   body.resultHints = true;
   const seen = /You saw a Wild Gooseberry Bush.* at \(30,0\), 30 tiles away, earlier \(it may have changed since\)\. Or walk further to see new ground; different terrain has different food\.$/;
-  // a bush 30 tiles off, on the map this life was sent earlier
+  // a bush 30 tiles off, on the map this life was sent earlier but never in an observation: not named
   g.world.handle({ type: "MC", chunk: { x: 30, y: 0, w: 1, h: 1, cells: [{ biome: 0, floor: 0, obj: { id: BUSH, contained: [] } }] } });
   assert.ok(g.world.objAt(30, 0).id);
+  assert.match(await body.forage(), /^no food you can pick by hand within 20 tiles\. Walk further to see new ground/);
+  // shown in an observation earlier (agent.ts records World.foodShown): named
+  g.world.foodShown.set("30,0", { x: 30, y: 0, id: BUSH });
   {
     assert.match(await body.forage(2, 0), /^the Dug Wild Cabbage at \(2,0\) is not food: nothing there can be eaten by hand\. No food you can pick by hand within 20 tiles\. You saw/);
     assert.match(await body.forage(2, 0), seen);
     assert.match(await body.forage(), /^no food you can pick by hand within 20 tiles\. You saw/);
   }
   // nothing known anywhere: walk on
-  g.world.cells.delete("30,0");
+  g.world.foodShown.clear();
   assert.equal(await body.forage(2, 0), "the Dug Wild Cabbage at (2,0) is not food: nothing there can be eaten by hand. No food you can pick by hand within 20 tiles. Walk further to see new ground; different terrain has different food.");
   assert.equal(await body.forage(), "no food you can pick by hand within 20 tiles. Walk further to see new ground; different terrain has different food.");
   // off: as before
