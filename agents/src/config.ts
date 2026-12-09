@@ -674,6 +674,12 @@ export const config = {
   turnClock: env.TURN_CLOCK === "1",
   /** game seconds the clock runs per turn (60 game s = 1 year, so 2.4 = 25 turns a year) */
   turnGameS: num("TURN_GAME_S", 2.4) > 0 ? num("TURN_GAME_S", 2.4) : 2.4,
+  /**
+   * STUDY_GAME_START_S: the game second a fresh turn-clock world starts at (server/run.sh writes it to the new world's
+   * mtsClockGame.txt; an existing world keeps its saved clock). Read here only to be recorded and compared (settings.json,
+   * study-diff, the resume check). null = unset.
+   */
+  studyGameStartS: env.STUDY_GAME_START_S ? Number(env.STUDY_GAME_START_S) : null,
   /** decide phase timeout: replies later than this are dropped (TURN_DECIDE_TIMEOUT_S, default 20; healthy capped replies take 3-5 s) */
   turnDecideTimeoutMs: Math.max(1, num("TURN_DECIDE_TIMEOUT_S", 20)) * 1000,
   /**

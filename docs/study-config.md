@@ -126,7 +126,11 @@ as the study's choice, that was the earlier design.
   first-time child requests about 38 turns apart at 2.4 game seconds per turn. A slot returning after
   a death has its own 30–90 game-second delay (`RESPAWN_DELAY_MIN_GAME_S` / `RESPAWN_DELAY_MAX_GAME_S`).
   The scheduler admits eligible slots at turn boundaries. Both kinds of request must also wait for an
-  eligible mother. `FAMILY_ROOM_MAX_HOLD_GAME_S=0` lets a slot wait indefinitely.
+  eligible mother. `FAMILY_ROOM_MAX_HOLD_GAME_S=0` lets a slot wait indefinitely. These five settings and
+  `STUDY_GAME_START_S` are part of the effective configuration (`config.gameAdmissions`, `config.studyGameStartS`):
+  recorded in `settings.json`, compared by study-diff and `study-config.ts runs`, and in the resume check's
+  `RESUME_FIELDS`. The wall-clock `JOIN_STAGGER_S`, `RESPAWN_DELAY_MIN_S` / `_MAX_S`, `EVE_MIN_GAP_S` and
+  `FAMILY_ROOM_MAX_HOLD_S` in `shared.env` are ignored with `TURN_CLOCK=1` (`JOIN_JITTER` applies in both).
 - **Founders' grace**: `FOUNDER_GRACE_YEARS=3` (agents: no login for 3 game years after the founders appear,
   `agents/src/logins.ts`) with `mtsEveBirthCooldownSeconds=180` (server: a new Eve starts on birth cooldown,
   `server/patches/zz-eve-cooldown.patch`). Both are needed: on the stock server an Eve has no cooldown, so the
@@ -458,7 +462,9 @@ Before every start (run-world.sh passes the world's env files to launch-checks.s
 - `study-config.ts resume-check`: the run a start would resume (not halted, `NEW_RUN` unset) must have been started with
   the same `RESUME_FIELDS` (ordinary thinking, the cut, every `THINK_*` setting with the hint and its words, the
   loop-breaking switches and `ACTION_LIST`, the reply size, the danger alerts, the control adapter, the mixed arm's
-  pinned identity); a difference refuses the start and names the fields. A run recorded
+  pinned identity, the game-time admission settings and `STUDY_GAME_START_S`); a difference refuses the start and names
+  the fields. A run recorded before `STUDY_GAME_START_S` was a config field is compared with the value in its recorded
+  environment. A run recorded
   before one of them existed counts as different: start a new run with `NEW_RUN=1`.
 - `mode-probe.ts`: against every pod, on the model the agents use there (the control adapter or `LLM_MODEL`; in the mixed
   arm the launch probe agent `launch-probe:<pod>` with the mixed probe's G1 genome, released afterwards also when a step

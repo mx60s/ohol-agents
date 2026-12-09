@@ -109,8 +109,11 @@ export function resumedSettingsProblems(logDir: string, want: Record<string, unk
   const problems: string[] = [];
   for (const d of dirs.sort((a, b) => statSync(path.join(logDir, a)).mtimeMs - statSync(path.join(logDir, b)).mtimeMs)) {
     let got: Record<string, unknown>;
+    let recordedEnv: Record<string, unknown> = {};
     try {
-      got = JSON.parse(readFileSync(path.join(logDir, d, "settings.json"), "utf8"))?.effective?.config ?? {};
+      const settings = JSON.parse(readFileSync(path.join(logDir, d, "settings.json"), "utf8"));
+      got = settings?.effective?.config ?? {};
+      recordedEnv = settings?.env ?? {};
     } catch (e) {
       problems.push(`${d}/settings.json is unreadable (${(e as Error).message})`);
       continue;
@@ -122,6 +125,8 @@ export function resumedSettingsProblems(logDir: string, want: Record<string, unk
     if (!("followLanguageFraction" in got)) got.followLanguageFraction = 0;
     // Older runs used the model's configured reasoning settings for annual memory lines.
     if (!("memoryYearThinking" in got)) got.memoryYearThinking = true;
+    // STUDY_GAME_START_S was read only by server/run.sh: the run's recorded environment says what it was
+    if (!("studyGameStartS" in got)) got.studyGameStartS = typeof recordedEnv.STUDY_GAME_START_S === "string" && recordedEnv.STUDY_GAME_START_S ? Number(recordedEnv.STUDY_GAME_START_S) : null;
     const diff = Object.keys(want).filter((k) => comparable(k, got[k]) !== comparable(k, want[k]));
     if (diff.length === 1) problems.push(`run ${rec.runId} (${d}/settings.json) was started with ${diff[0]} ${comparable(diff[0], got[diff[0]])}; the settings now say ${comparable(diff[0], want[diff[0]])}`);
     else if (diff.length) problems.push(`run ${rec.runId} (${d}/settings.json) was started with other settings: ${diff.map((k) => `${k} ${comparable(k, got[k])} -> ${comparable(k, want[k])}`).join(", ")}; resuming it would change the run mid-way (start a new run with NEW_RUN=1, or restore its settings)`);

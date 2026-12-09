@@ -63,6 +63,25 @@ test("a play setting changed in one arm file, or a server setting, is caught", (
   }
 });
 
+test("the fresh world's first game second and the lockstep admission timing are compared between the arms", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "study-"));
+  try {
+    const d0 = diffArms(files.shared, files.mixed, files.control);
+    const e = effective([files.shared, files.control]) as { config: Record<string, any> };
+    assert.equal(e.config.studyGameStartS, 1796688000);
+    assert.deepEqual(e.config.gameAdmissions, { joinStaggerMs: 90_000, respawnDelayMinMs: 30_000, respawnDelayMaxMs: 90_000, familyRoomMaxHoldMs: 0, eveMinGapMs: 300_000 });
+    assert.deepEqual(d0.unexpected, []);
+    const bad = path.join(dir, "control.env");
+    writeFileSync(bad, readFileSync(files.control, "utf8") + "\nSTUDY_GAME_START_S=1796688600\nJOIN_STAGGER_GAME_S=60\nRESPAWN_DELAY_MIN_GAME_S=20\nRESPAWN_DELAY_MAX_GAME_S=80\nEVE_MIN_GAP_GAME_S=200\nFAMILY_ROOM_MAX_HOLD_GAME_S=30\n");
+    const d = diffArms(files.shared, files.mixed, bad);
+    const paths = d.unexpected.map((x) => x.path);
+    for (const p of ["config.studyGameStartS", "config.gameAdmissions.joinStaggerMs", "config.gameAdmissions.respawnDelayMinMs", "config.gameAdmissions.respawnDelayMaxMs", "config.gameAdmissions.eveMinGapMs", "config.gameAdmissions.familyRoomMaxHoldMs"]) assert.ok(paths.includes(p), p);
+    assert.equal(d.badArmKeys.length, 6);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("agents and server settings must agree: founders, the founders' grace and the Eve cooldown, the early cap", () => {
   const dir = mkdtempSync(path.join(tmpdir(), "study-"));
   try {

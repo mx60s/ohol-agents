@@ -756,6 +756,17 @@ test("a resumed run must have been started with the same thinking, reply and dan
   assert.deepEqual(resumedSettingsProblems(dir, directYears, false).problems, []);
   assert.match(resumedSettingsProblems(dir, { ...was, memoryYearThinking: true }, false).problems[0], /memoryYearThinking false; the settings now say true/);
   for (const k of ["llmOrdinaryThinking", "llmThinkCut", "thinkTurns", "thinkTokens", "thinkHint", "thinkHintText", "llmReplyMaxTokens", "dangerAlertTiles", "dangerAlertCooldownRounds", "controlAdapter"]) assert.ok(RESUME_FIELDS.includes(k), k);
+  // the lockstep admission timing and the fresh world's first game second must match too
+  for (const k of ["gameAdmissions", "studyGameStartS"]) assert.ok(RESUME_FIELDS.includes(k), k);
+  const ga = { joinStaggerMs: 90_000, respawnDelayMinMs: 30_000, respawnDelayMaxMs: 90_000, familyRoomMaxHoldMs: 0, eveMinGapMs: 300_000 };
+  const withGa = { ...was, gameAdmissions: ga };
+  // a run recorded before studyGameStartS was a config field: its recorded environment says what server/run.sh read
+  writeFileSync(path.join(dir, "r1-a-1", "settings.json"), JSON.stringify({ effective: { config: withGa }, env: { STUDY_GAME_START_S: "1796688000" } }));
+  assert.deepEqual(resumedSettingsProblems(dir, { ...withGa, studyGameStartS: 1796688000 }, false).problems, []);
+  assert.match(resumedSettingsProblems(dir, { ...withGa, studyGameStartS: 1796688600 }, false).problems[0], /studyGameStartS 1796688000; the settings now say 1796688600/);
+  assert.match(resumedSettingsProblems(dir, { ...withGa, studyGameStartS: 1796688000, gameAdmissions: { ...ga, joinStaggerMs: 60_000 } }, false).problems[0], /started with gameAdmissions .*"joinStaggerMs":90000.*the settings now say .*"joinStaggerMs":60000/);
+  writeFileSync(path.join(dir, "r1-a-1", "settings.json"), JSON.stringify({ effective: { config: was }, env: {} }));
+  assert.match(resumedSettingsProblems(dir, { ...withGa, studyGameStartS: null }, false).problems[0], /gameAdmissions null/, "admission timing not recorded = different");
 });
 
 test("THINK_HINT=1 without THINK_TURN is refused; THINK_HINT_TEXT sets the hint's words", async () => {
