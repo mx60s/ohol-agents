@@ -44,8 +44,9 @@ server = spawn(path.join(root, "server/run.sh"), [build, world], {
     OHOL_SETTING_mtsForceNameSeconds: "5000", OHOL_SETTING_mtsEveBirthCooldownSeconds: "0",
     OHOL_SETTING_mtsNoCooldownBypass: "0", OHOL_SETTING_mtsBirthCooldownMinSeconds: "0",
     OHOL_SETTING_mtsBirthCooldownMaxSeconds: "0", OHOL_SETTING_minActivePlayersForLanguages: "1",
-    OHOL_SETTING_mtsLangFullSeconds: "0",
-    OHOL_SETTING_mtsLangTickSeconds: "1", OHOL_SETTING_mtsLangLog: "1",
+    // the pilot's learning by living together (shared.env / server settings): on, a tick every 6 game seconds
+    OHOL_SETTING_mtsLangFullSeconds: "300",
+    OHOL_SETTING_mtsLangTickSeconds: "6", OHOL_SETTING_mtsLangLog: "0",
     OHOL_SETTING_mtsFollowLanguageFraction: "0.95",
     OHOL_SETTING_mtsFounderLanguagesShared: "1",
   },
@@ -184,14 +185,37 @@ async function checkWorld() {
   assert.doesNotMatch(fs.readFileSync(path.join(world, "mtsFounderLanguages.txt"), "utf8"), new RegExp(`^F ${late.id} `, "m"));
   console.log("A later Eve heard scrambled speech and was refused.");
 
-  // a founder's baby: its first map for the pair is a copy of its mother's, so it understands the other founder
+  // children of both founder families, with the learning tick running (it makes their first maps blank: no parent)
   setSetting("forceAllPlayersEve", "0");
-  const child = await login("child");
-  const parent = child.lineages.get(child.id).ancestors[0];
-  assert.ok(parent === a.id || parent === b.id, "the next login should be a founder's child, got mother " + parent);
-  const other = parent === a.id ? b : a;
-  assert.equal(await heardBy(child, other), greeting, "a founder's baby did not understand the other founder");
-  console.log("A founder's baby understood the other founding family.");
+  const kids = new Map();
+  for (let i = 0; i < 8 && (!kids.has(a.id) || !kids.has(b.id)); i++) {
+    const k = await login("child-" + i);
+    const mother = k.lineages.get(k.id).ancestors[0];
+    if ((mother === a.id || mother === b.id) && !kids.has(mother)) kids.set(mother, k);
+    await advance(1);
+  }
+  assert.ok(kids.has(a.id) && kids.has(b.id), "no child of each founder");
+  const ka = kids.get(a.id), kb = kids.get(b.id);
+  await advance(14); // two learning ticks and founder steps
+  assert.equal(await heardBy(ka, b), greeting, "founder a's baby did not understand founder b");
+  assert.equal(await heardBy(kb, a), greeting, "founder b's baby did not understand founder a");
+  // the two children's own maps for the pair are full, so the follow gate (the union of both maps against
+  // mtsFollowLanguageFraction 0.95) passes between them; a baby can't say "I FOLLOW ..." itself (the server cuts a
+  // baby's speech to a letter a year), so the gate is checked on the maps it reads
+  const kidMaps = fs.readFileSync(path.join(world, "mtsLanguageLearning.txt"), "utf8").trim().split("\n");
+  for (const k of [ka, kb]) {
+    const line = kidMaps.find(l => l.startsWith(`M ${k.id} `));
+    assert.ok(line, "no saved map for child " + k.id);
+    assert.ok(!line.split(" ").slice(5).join("").includes("0"), "child " + k.id + "'s map is not full: " + line.slice(0, 60));
+  }
+  // their mothers' family members also pass the real follow gate: founder b follows founder a's child
+  await say(a, "YOU ARE MIRA");
+  await until(() => !!b.names.get(ka.id), "founder a could not name her baby");
+  await say(b, "I FOLLOW " + b.names.get(ka.id));
+  await until(() => hasLeader(b, ka), "a founder could not follow the other founder's child under the 0.95 gate");
+  await say(b, "I FOLLOW MYSELF");
+  await until(() => hasLeader(b, null), "self-unfollow");
+  console.log("Children of both founder families understood the other family, with full maps, while learning ran.");
 
   // a restart: the founder set comes back from mtsFounderLanguages.txt, and the founders (restored by player saves)
   // understand each other again even without the saved maps

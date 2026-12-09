@@ -293,11 +293,11 @@ test("RESULT_HINTS: no food by hand in range: the food line says what to do next
 
 test("mtsFounderLanguagesShared: the prompt says the founding families understand each other from the start; off = unchanged", () => {
   const on = systemPromptFor({ exclusiveActions: true, followLanguageFraction: 0.8, founderLanguagesShared: true });
-  assert.match(on, /Each family has its own language, but the founding families have understood each other's languages from the start, and young children pick up what their mother understands\. When you spend time in peace near someone from another family, you both gradually learn to understand each other, even in silence\./);
+  assert.match(on, /Each family has its own language, but the founding families, and everyone born into them, have understood each other's languages from the start\. When you spend time in peace near someone from another family, you both gradually learn to understand each other, even in silence\./);
   const off = systemPromptFor({ exclusiveActions: true, followLanguageFraction: 0.8 });
   assert.match(off, /Each family has its own language\. When you spend time in peace/);
   assert.doesNotMatch(off, /founding families/);
-  assert.match(systemPromptFor({ founderLanguagesShared: true }), /founding families have understood each other's languages/, "the other prompt variant too");
+  assert.match(systemPromptFor({ founderLanguagesShared: true }), /founding families, and everyone born into them, have understood each other's languages/, "the other prompt variant too");
 });
 
 test("PROMPT_FACTS: follow, order, exile and redeem read as different things; exile is not for instructing", () => {

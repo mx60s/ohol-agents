@@ -252,7 +252,7 @@ function goalGuidance(o: PromptOptions): string {
 const FOLLOW_LANGUAGE_RULE = "To choose a leader from another family, wait until you understand each other’s language well enough.";
 const FAMILY_LANGUAGE_RULE = "Each family has its own language. When you spend time in peace near someone from another family, you both gradually learn to understand each other, even in silence.";
 /** mtsFounderLanguagesShared=1 (founder-languages.patch): the founding families understand each other from the start */
-const FOUNDER_LANGUAGE_RULE = "Each family has its own language, but the founding families have understood each other's languages from the start, and young children pick up what their mother understands. When you spend time in peace near someone from another family, you both gradually learn to understand each other, even in silence.";
+const FOUNDER_LANGUAGE_RULE = "Each family has its own language, but the founding families, and everyone born into them, have understood each other's languages from the start. When you spend time in peace near someone from another family, you both gradually learn to understand each other, even in silence.";
 const familyLanguageRule = (o: PromptOptions) => (o.founderLanguages ? FOUNDER_LANGUAGE_RULE : FAMILY_LANGUAGE_RULE);
 const GATE_SHARING_RULE = 'Say "THIS IS YOURS" to make the nearest other person a co-owner of your nearest owned gate. Both must be less than 20 tiles from you.';
 

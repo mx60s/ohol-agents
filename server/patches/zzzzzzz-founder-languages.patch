@@ -7,11 +7,12 @@ seconds (default 120) of the first one, i.e. the founders who enter
 together at world start; a later Eve is not one of them and learns other
 languages as anyone does. Every living founder knows every other founder
 lineage's language completely (language.cpp mtsLearnLanguageFully), as if
-language-learning.patch had already run to the end for that pair; it is
-checked again every step. Children inherit it the stock way: a young
-child's first map for a pair of lineages is a copy of its living parent's
-(getPlayerLearningMap). So mtsFollowLanguageFraction passes between
-founders from the first turn. The founder set is kept in
+language-learning.patch had already run to the end for that pair, and so
+does every living member of a founder lineage (everyone born into those
+families, at any depth); it is checked again every step, so a baby's map
+that the learning tick created blank is filled at the next step. So
+mtsFollowLanguageFraction passes between the founding families from the
+first turn, children included. The founder set is kept in
 mtsFounderLanguages.txt (run dir) and the maps in mtsLanguageLearning.txt,
 so a restart or resume keeps both; deploy/start.sh deletes both with the
 world. No forgetting or drift. Apply after language-learning.patch and
@@ -67,24 +68,28 @@ zzzz-follow-language.patch.
 +    }
 --- a/server/server.cpp
 +++ b/server/server.cpp
-@@ -15175,10 +15175,166 @@
-                         mtsLangFile );
-         }
-     }
-+
-+
+@@ -15172,6 +15172,165 @@
  
+     if( ! mtsSaveLanguageLearning( mtsLangFile ) ) {
+         AppLog::errorF( "MTS language learning: can't write %s",
++                        mtsLangFile );
++        }
++    }
++
++
++
 +// MTS patch (founder-languages.patch): the founding families understand each
 +// other from the start (setting mtsFounderLanguagesShared, 0 or absent = off).
 +// The founders are the first mtsEveScatterStartCount Eves of the world
 +// (default 6) that arrive within mtsFounderLanguagesWindowSeconds game seconds
 +// (default 120) of the first one: the founders who enter together at world
 +// start. A later Eve is not one of them and learns other languages as anyone
-+// does. Each living founder knows every other founder lineage's language
++// does. Every living member of a founder lineage (the founders and everyone
++// born into their families) knows every other founder lineage's language
 +// completely, as if language-learning.patch had run to the end for them, and
-+// keeps it (checked again every step). Children get it the stock way: a young
-+// child's first map for a pair of lineages is a copy of its living parent's
-+// (language.cpp getPlayerLearningMap). The founder set (player and lineage
++// keeps it: checked again every step, so a baby whose first map was made
++// blank by the learning tick (it creates maps without a parent) gets the whole
++// language at the next step. The founder set (player and lineage
 +// ids, the first Eve's time, and whether it is closed) is kept in
 +// mtsFounderLanguages.txt in the run dir and the maps in
 +// mtsLanguageLearning.txt, so a restart or resume (player saves) keeps both;
@@ -116,8 +121,8 @@ zzzz-follow-language.patch.
 +    delete [] tmpName;
 +    return ok;
 +    }
- 
- 
++
++
 +static void mtsStepFounderLanguages() {
 +    if( SettingsManager::getIntSetting( "mtsFounderLanguagesShared", 0 )
 +        != 1 ) {
@@ -128,7 +133,7 @@ zzzz-follow-language.patch.
 +    static SimpleVector<int> founderLineages;
 +    static double firstEveTime = -1;
 +    static char closed = false;
- 
++
 +    char setChanged = false;
 +    if( ! loaded ) {
 +        loaded = true;
@@ -207,11 +212,13 @@ zzzz-follow-language.patch.
 +                        mtsFounderLangFile );
 +        }
 +
-+    // every living founder knows every other founder lineage's language
++    // every living member of a founder lineage knows every other founder
++    // lineage's language
 +    char mapsChanged = false;
 +    for( int i=0; i<players.size(); i++ ) {
 +        LiveObject *o = players.getElement( i );
-+        if( o->error || founderIDs.getElementIndex( o->id ) == -1 ) {
++        if( o->error || o->isTutorial || o->isGhost ||
++            founderLineages.getElementIndex( o->lineageEveID ) == -1 ) {
 +            continue;
 +            }
 +        for( int j=0; j<founderLineages.size(); j++ ) {
@@ -224,17 +231,10 @@ zzzz-follow-language.patch.
 +        }
 +    if( mapsChanged && ! mtsSaveLanguageLearning( mtsLangFile ) ) {
 +        AppLog::errorF( "MTS founder languages: can't write %s",
-+                        mtsLangFile );
-+        }
-+    }
-+
-+
-+
-+
- void apocalypseStep() {
-     
-     double curTime = Time::getCurrentTime();
-@@ -22212,6 +22368,7 @@
+                         mtsLangFile );
+         }
+     }
+@@ -22212,6 +22371,7 @@
          
          stepLanguage();
          mtsStepLanguageLearning(); // MTS patch
