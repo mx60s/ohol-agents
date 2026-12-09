@@ -155,6 +155,11 @@ as the study's choice, that was the earlier design.
   year lines, recipe hints, up to 4 actions per reply (`ACTION_LIST=1`, `ACTION_LIST_MAX=4`), the default radii).
 - **Same land, same founding site**: `MAP_SEED=818632245 2460700523` (written to a fresh world's `biomeRandSeed.txt`
   by `server/run.sh`) and the founding spot (-300, 470) (`forceEveLocationX/Y`); see "Founding site" below.
+  **A paired start.** The game server seeds its gameplay randomness from the terrain seed and a restart count (the
+  epoch, docs/turn-clock.md), and both fresh worlds start at the same game second (`STUDY_GAME_START_S`), so two arms
+  sharing `MAP_SEED` start with identical game randomness. They diverge at the first restart of either world's game
+  server (its epoch moves on, the other's does not), and from then on also wherever play differs. Each run dir records
+  the epochs and the game times they started at (`gameplay-random.jsonl`, docs/data-format.md).
   study-diff fails unless the seed, spot and founder tiles are the recorded triple (`RECORDED_SITES`,
   `RECORDED_FOUNDER_TILES` in `agents/src/tools/study-config.ts`).
 - **No local `.env`**: `OHOL_NO_DOTENV=1` (config.ts would otherwise read `<repo>/.env` and `agents/.env`, which

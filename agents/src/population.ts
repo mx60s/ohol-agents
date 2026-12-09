@@ -35,6 +35,7 @@ import { LifeRouter, type LifeRoute } from "./agent/router.ts";
 import { servedIdentityProblem } from "./agent/served-adapter.ts";
 import { mixedServedCheck } from "./agent/mixed-identity.ts";
 import { runAlert } from "./runalert.ts";
+import { GameplayRandomRecorder } from "./gameplayrandom.ts";
 import { ThinkGate } from "./agent/thinkturn.ts";
 import { turnClock } from "./agent/turns.ts";
 import { makeTimedGoalReminder, GOAL_REMINDER_TEXT } from "./tools/goal-reminder.ts";
@@ -242,6 +243,8 @@ export class Population implements SpeechSink {
     ));
   }
   private births = 0;
+  /** copies the game server's gameplay randomness boots into the run dir (gameplayrandom.ts); null without the turn clock */
+  private randomRecord: GameplayRandomRecorder | null = null;
   private deaths = 0;
   private pendingSays = new Map<string, PendingSay>();
   /** what each of our characters actually said lately (the server's echo), for speechScrambled */
@@ -323,6 +326,7 @@ export class Population implements SpeechSink {
 
   constructor(private cfg: Config, private gd: GameData, private log: EventLog, private extras: PopulationExtras = {}) {
     this.llm = new Llm(cfg, extras.spend, extras.llmHealth);
+    if (cfg.turnClock && cfg.clockDir) this.randomRecord = new GameplayRandomRecorder(cfg.clockDir, log.dir ?? null, (file, rec) => log.write(file, rec));
     // narrator, story, director: their own endpoint when it differs from the agents' (self-hosted agents, OpenRouter overhead)
     this.overheadLlm =
       cfg.overheadBaseUrl === cfg.llmBaseUrl && cfg.overheadApiKey === cfg.llmApiKey
@@ -648,6 +652,7 @@ export class Population implements SpeechSink {
     }
     this.pausedFor = paused;
     this.checkSummaries();
+    this.randomRecord?.sync();
     this.checkOwnerPause();
     this.checkOutage();
     this.checkServing();

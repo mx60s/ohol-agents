@@ -27,6 +27,7 @@ A torn last line is possible after a crash; skip lines that don't parse.
     adapters.jsonl                       each life's adapter routing: registration, failures, held turns, release
     narration.jsonl                      narrator outputs
     outages.jsonl                        LLM-outage pauses
+    gameplay-random.jsonl                the game server's gameplay randomness per boot: seed, epoch, game time (turn clock)
     fieldnotes.jsonl                     the 20-minute field notes
     lives/<playerId>[-n].jsonl           per-life event log
     <stem>.<YYYYMMDDTHHMMSSZ>[-k].jsonl  rotated generations (see below)
@@ -397,6 +398,22 @@ late `registeredAt` means it played fewer turns early in life. Note: `status`
 is `"base"` for every control life, also with `CONTROL_ADAPTER`, where the life
 did run on the fixed adapter; read `adapter.model` and `adapter.controlAdapter`,
 not `status`, to tell what a control life ran on.
+
+### gameplay-random.jsonl
+
+With the turn clock the game server seeds its gameplay randomness (family and food choices, map activity,
+probabilistic transitions, language learning) from the world's terrain seed and a restart count, the epoch
+(server/patches/zzzzzz-turn-gameplay-random.patch). The epoch file `mtsGameplayRandomEpoch.txt` in the world dir keeps
+only the latest value, so on each boot the server also appends a line to `mtsGameplayRandomLog.txt` there
+(`MTSGAMESEEDLOG 1 <seed a> <seed b> <epoch> <game time s> <wall time s>`, also printed on its stdout). The agents service
+copies each line it has not recorded into the run dir (checked every 5 s):
+
+`{t, seed: [a, b], epoch, gameTime, bootAt}`: `gameTime` is the server's game clock when the streams were selected (the
+boot's paused clock; every draw of that epoch comes after it), `bootAt` the boot's wall time (ms). Each run dir gets
+the world's whole history (lines from earlier runs on the same world included); read the latest run dir, or
+deduplicate by `(seed, epoch, gameTime, bootAt)`. A fresh world starts at epoch 0; each restart of the server adds 1,
+and a new terrain seed starts again at 0. A world that loads a different seed than its `biomeRandSeed.txt` named at
+boot has two lines for that boot. Without the turn clock there is no file.
 
 ### narration.jsonl
 

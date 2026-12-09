@@ -136,7 +136,10 @@ time-scale.patch); local check: `server/tools/turn-clock-test.sh` (use a fresh r
   streams cover family and food choices, map activity and probabilistic transitions. The saved
   restart count in `mtsGameplayRandomEpoch.txt` selects new streams on each server launch.
   Restarting a world can therefore give it different subsequent draws from an uninterrupted
-  run. The native generators keep their usual distributions.
+  run. The native generators keep their usual distributions. The epoch file holds only the
+  latest count, so each launch also appends its seed, epoch and starting game time to
+  `mtsGameplayRandomLog.txt` (and prints it); the agents service copies new lines into the run
+  dir's `gameplay-random.jsonl` (docs/data-format.md).
 - **Walking.** The server computes positions from game time, so a walk freezes mid-path
   while paused and continues on resume with no jump (tested: 8 tiles, 2.13 s walk, half
   run, 30 s + 3 s paused, arrived 1.09 s after resume, expected 1.07). But `PM` total/eta
