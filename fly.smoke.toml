@@ -65,7 +65,9 @@ kill_timeout = "60s"
   auto_stop_machines = "off"
   # a stopped world stays stopped (fly machine stop): a request to the app's URL, e.g. an uptime check, must not start it
   auto_start_machines = false
-  min_machines_running = 1
+  # 0: with auto_stop_machines "off" nothing stops it anyway, and at 1 a deploy started a stopped world (9 Dec);
+  # deploy/study/fly-deploy.sh also stops again a machine the deploy started
+  min_machines_running = 0
   [http_service.concurrency]
     # SSE clients (/api/stream) hold a connection each
     type = "connections"

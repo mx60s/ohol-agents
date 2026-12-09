@@ -76,4 +76,14 @@ over=""
 for f in "${files[@]:2}"; do over="${over:+$over:}$REPO/$f"; done
 (cd agents && npx tsx src/tools/study-config.ts diff ${over:+--extra "$over"}) || { echo "study-diff failed: not deploying" >&2; exit 1; }
 echo "deploying the $world world: $cfg, app $app, arm $arm${extra:+, EXTRA_ENV_FILE=$extra}" >&2
-exec fly deploy --config "$cfg" --remote-only --build-arg STUDY_COMMIT="$(git rev-parse HEAD)" ${extra_args[@]+"${extra_args[@]}"}
+# a stopped world stays stopped: note its stopped machines, deploy without waiting on them (--detach: a stopped machine
+# has no health checks to pass), then stop again any the deploy started (deploy/study/fly-machines.sh)
+stopped="$(deploy/study/fly-machines.sh stopped "$app" | tr '\n' ' ')"
+if [ -n "${stopped// /}" ]; then
+  echo "stopped machines ($stopped): they stay stopped; start the new version with fly machine start <id> -a $app" >&2
+  fly deploy --config "$cfg" --remote-only --detach --build-arg STUDY_COMMIT="$(git rev-parse HEAD)" ${extra_args[@]+"${extra_args[@]}"}
+  # shellcheck disable=SC2086
+  deploy/study/fly-machines.sh keep-stopped "$app" $stopped
+else
+  exec fly deploy --config "$cfg" --remote-only --build-arg STUDY_COMMIT="$(git rev-parse HEAD)" ${extra_args[@]+"${extra_args[@]}"}
+fi

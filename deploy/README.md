@@ -314,7 +314,9 @@ The configs outside the control app set `auto_start_machines = false`, so a stop
 pod id (`CONTROL_POD_n`, `MIXED_POD_n`, `PILOT_POD_n`) in the world's effective `LLM_BASE_URL` / `LLM_PODS`; `NEW_RUN=1` in
 any of its files; a failing study-diff with its overlays; `--app` / `--config` in the extra arguments; and the control app
 (`artificial-selection`) unless `--allow-control` is given. Extra arguments go to `fly deploy`. A deploy to a stopped
-machine updates it and leaves it stopped (`fly machine start` then starts the new version).
+machine updates it and leaves it stopped (`fly machine start` then starts the new version): the configs set
+`min_machines_running = 0`, and the script deploys with `--detach` when the app has stopped machines and stops again any
+the deploy started (`deploy/study/fly-machines.sh`).
 
 **Create an app, its volume and its secrets** (here the mixed world; for the pilot replace `mixed` by `pilot`). Each secret
 is read from a key file by `base64` and printed by the shell builtin `printf` into `fly secrets import`'s stdin, so no
