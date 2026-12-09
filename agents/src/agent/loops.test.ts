@@ -705,3 +705,26 @@ test("special phrases: the run's logs name who an exile, follow or naming applie
   assert.match(R.calls[2].obs, /say "I REDEEM YOU" -> said "I REDEEM YOU"; this redeemed /);
   assert.match(R.calls[3].obs, /say "I EXILE YOU" -> said "I EXILE YOU"; nobody was exiled \(no one it applies to was in reach\)/);
 });
+
+test("special phrases without RESULT_HINTS (the study arms): no wait after exile, redeem, order or naming; the record is still written", async () => {
+  const say = (text: string) => JSON.stringify({ action: { type: "say", text } });
+  const R = rig({ exclusiveActions: true, actionList: false }, [say("I EXILE YOU"), say("ORDER, GATHER BERRIES"), say("YOU ARE MIRA"), '{"action":{"type":"jump"}}']);
+  const g = R.game as unknown as { onCommand: (c: string) => void; world: { handle: (m: unknown) => void } };
+  const orig = g.onCommand.bind(g);
+  g.onCommand = (cmd: string) => {
+    orig(cmd);
+    if (cmd === "SAY 0 0 I EXILE YOU") setTimeout(() => g.world.handle({ type: "EX", exiles: [{ id: 2, by: -1 }, { id: 2, by: 1 }] }), 5);
+  };
+  let waits = 0;
+  const body = R.A.body as { waitForReply: (...a: unknown[]) => Promise<boolean> };
+  const w0 = body.waitForReply.bind(body);
+  body.waitForReply = async (...a: unknown[]) => {
+    waits++;
+    return w0(...a);
+  };
+  await run(R, () => R.calls.length >= 4, 20_000);
+  assert.equal(waits, 0, "no wait after these phrases");
+  assert.match(R.calls[1].obs, /say "I EXILE YOU" -> said "I EXILE YOU"\n/, "the result line as before");
+  const phrases = R.events.filter((e) => e.kind === "phrase").map((e) => e.data.phrase);
+  assert.deepEqual(phrases.map((p) => [p.kind, p.targets.map((t: { playerId: number }) => t.playerId)]), [["exile", [2]], ["order", []], ["naming", []]]);
+});

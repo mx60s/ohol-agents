@@ -1436,6 +1436,8 @@ export class Agent implements TurnAgent<TurnPlan> {
 
   /** Observe and call the model. null = the call failed or was held (logged only). */
   private async think(): Promise<Decision | null> {
+    // a special phrase said last turn without waiting: its record, now that the server's answers are in
+    this.flushPhrase();
     // THINK_NUDGE_ON_REPEAT: shown on this decision or not at all (set again only by repeatNudgeLine below); a value left
     // from an earlier decision would log this one as a repeat nudge and let its think in under the cooldown
     this.repeatShown = null;
@@ -2412,47 +2414,79 @@ export class Agent implements TurnAgent<TurnPlan> {
    * naming mark), waited for briefly. Logged as a "phrase" event (docs/data-format.md); the speaker's result line says
    * whom (the follow line as before; with RESULT_HINTS also exile, redeem, order and naming, or that nobody was).
    */
-  private async phraseOutcome(kind: PhraseKind, words: string, myId: number, b: { leaderBefore: number | undefined; exBefore: Map<number, Set<number>>; orderSeq: number; heardBefore: Set<Heard> }): Promise<string> {
+  private async phraseOutcome(kind: PhraseKind, words: string, myId: number, b: PhraseBefore): Promise<string> {
     const w = this.world!;
     const body = this.body!;
     const hints = !!this.cfg.resultHints;
-    let targets: number[] = [];
-    let extra = "";
-    let followers: number | null | undefined;
-    const refs = (ids: number[]) => ids.map((id) => this.personRef(id, "someone out of sight")).join(", ");
+    this.flushPhrase();
     if (kind === "follow") {
-      extra = await this.followedWhom(myId, b.leaderBefore);
-      const l = w.leaders.get(myId);
-      if (l != null && l !== b.leaderBefore) targets = [l];
-      else if (hints) extra = "; nobody new became your leader";
-    } else if (kind === "exile" || kind === "redeem") {
-      await body.waitForReply(FOLLOW_WAIT_MS, () => exileChanges(kind, myId, b.exBefore, w.exiledBy).length > 0, 50);
-      targets = exileChanges(kind, myId, b.exBefore, w.exiledBy);
-      const verb = kind === "exile" ? "exiled" : "redeemed";
-      if (hints) extra = targets.length ? `; this ${verb} ${refs(targets)}` : `; nobody was ${verb} (no one it applies to was in reach)`;
-    } else if (kind === "order") {
-      const direct = [...w.leaders].filter(([, l]) => l === myId).map(([f]) => f);
-      if (direct.length) await body.waitForReply(FOLLOW_WAIT_MS, () => (w.orderIssued?.seq ?? 0) > b.orderSeq, 50);
-      followers = (w.orderIssued?.seq ?? 0) > b.orderSeq ? w.orderIssued!.followers : null;
-      targets = followers ? direct : [];
-      if (hints && followers) extra = `; the order went to your ${followers === 1 ? "follower" : `${followers} followers`}`;
-    } else {
-      const mark = () => w.heard.find((h) => !b.heardBefore.has(h) && h.speakerId === myId && h.named != null);
-      // nobody it could name (the result already says so, namingMissNote): no wait
-      if (!/nobody was named/.test(this.lastSpeakNote)) await body.waitForReply(FOLLOW_WAIT_MS, () => !!mark(), 50);
-      const h = mark();
-      if (h) targets = [h.named!];
-      if (hints && kind === "naming" && h && h.named !== myId) extra = `; this named ${refs(targets)}`;
+      // as before, in every arm: wait for the FW and say whom
+      let extra = await this.followedWhom(myId, b.leaderBefore);
+      const done = this.phraseTargets(kind, myId, b);
+      if (!done.targets.length && hints) extra = "; nobody new became your leader";
+      this.emitPhrase(kind, words, done);
+      return extra;
     }
+    // the study arms (no RESULT_HINTS) never wait after these lines: the record is written from what has arrived by the
+    // agent's next decision (flushPhrase)
+    if (!hints) {
+      this.pendingPhrase = { kind, words, myId, before: b };
+      return "";
+    }
+    if (kind === "exile" || kind === "redeem") await body.waitForReply(FOLLOW_WAIT_MS, () => exileChanges(kind, myId, b.exBefore, w.exiledBy).length > 0, 50);
+    else if (kind === "order") {
+      if ([...w.leaders.values()].includes(myId)) await body.waitForReply(FOLLOW_WAIT_MS, () => (w.orderIssued?.seq ?? 0) > b.orderSeq, 50);
+    } else if (!/nobody was named/.test(this.lastSpeakNote)) {
+      // nobody it could name (the result already says so, namingMissNote): no wait
+      await body.waitForReply(FOLLOW_WAIT_MS, () => this.phraseTargets(kind, myId, b).targets.length > 0, 50);
+    }
+    const done = this.phraseTargets(kind, myId, b);
+    this.emitPhrase(kind, words, done);
+    const refs = (ids: number[]) => ids.map((id) => this.personRef(id, "someone out of sight")).join(", ");
+    if (kind === "exile" || kind === "redeem") {
+      const verb = kind === "exile" ? "exiled" : "redeemed";
+      return done.targets.length ? `; this ${verb} ${refs(done.targets)}` : `; nobody was ${verb} (no one it applies to was in reach)`;
+    }
+    if (kind === "order") return done.followers ? `; the order went to your ${done.followers === 1 ? "follower" : `${done.followers} followers`}` : "";
+    if (kind === "naming" && done.targets.length && done.targets[0] !== myId) return `; this named ${refs(done.targets)}`;
+    return "";
+  }
+
+  /** who a phrase applied to, from what the world has received since it was said */
+  private phraseTargets(kind: PhraseKind, myId: number, b: PhraseBefore): { targets: number[]; followers?: number | null } {
+    const w = this.world;
+    if (!w) return { targets: [] };
+    if (kind === "follow") {
+      const l = w.leaders.get(myId);
+      return { targets: l != null && l !== b.leaderBefore ? [l] : [] };
+    }
+    if (kind === "exile" || kind === "redeem") return { targets: exileChanges(kind, myId, b.exBefore, w.exiledBy) };
+    if (kind === "order") {
+      const followers = (w.orderIssued?.seq ?? 0) > b.orderSeq ? w.orderIssued!.followers : null;
+      return { targets: followers ? [...w.leaders].filter(([, l]) => l === myId).map(([f]) => f) : [], followers };
+    }
+    const h = w.heard.find((x) => !b.heardBefore.has(x) && x.speakerId === myId && x.named != null);
+    return { targets: h ? [h.named!] : [] };
+  }
+
+  private emitPhrase(kind: PhraseKind, words: string, done: { targets: number[]; followers?: number | null }) {
+    const w = this.world;
     const record: PhraseRecord = {
       kind, said: words,
-      targets: targets.map((id) => ({ playerId: id, agentId: this.hooks.agentOf?.(id) ?? null, name: w.players.get(id)?.name ?? w.names.get(id) ?? null })),
-      none: targets.length === 0,
-      ...(kind === "order" ? { followers: followers ?? null } : {}),
+      targets: done.targets.map((id) => ({ playerId: id, agentId: this.hooks.agentOf?.(id) ?? null, name: w?.players.get(id)?.name ?? w?.names.get(id) ?? null })),
+      none: done.targets.length === 0,
+      ...(kind === "order" ? { followers: done.followers ?? null } : {}),
     };
     const who = record.targets.map((t) => t.name ?? `player ${t.playerId}`).join(", ");
     this.ev("phrase", `"${words}" -> ${who || "nobody"}`, { phrase: record });
-    return extra;
+  }
+
+  /** a phrase said without waiting (the study arms): its record, from what has arrived since; at the next decision */
+  private flushPhrase() {
+    const p = this.pendingPhrase;
+    if (!p) return;
+    this.pendingPhrase = null;
+    this.emitPhrase(p.kind, p.words, this.phraseTargets(p.kind, p.myId, p.before));
   }
 
   /** After "I FOLLOW ...": whom the server's FW message says we now follow (nothing if none came). */
@@ -2471,6 +2505,8 @@ export class Agent implements TurnAgent<TurnPlan> {
     return `; you now follow ${this.personRef(l)}${age || rel ? ` (${(age + rel).slice(2)})` : ""}`;
   }
   private lastSayGameS = -Infinity;
+  /** a special phrase said without waiting for its outcome (no RESULT_HINTS): recorded at the next decision */
+  private pendingPhrase: { kind: PhraseKind; words: string; myId: number; before: PhraseBefore } | null = null;
   /** the naming note of the latest line spoken (speak), e.g. "nobody was named: ..." */
   private lastSpeakNote = "";
   /** this reply's top-level "say" was spoken (a say-only reply records "spoke", not "did nothing") */
@@ -2775,6 +2811,14 @@ export function emoteView(w: World, id: number): { emote?: { word: string; at: n
   const e = w.lastEmote.get(id);
   const word = e && e.wall != null ? EMOTE_WORDS[e.emot] : null;
   return word ? { emote: { word, at: e!.wall! } } : {};
+}
+
+/** what the world looked like just before a special phrase (to tell what it changed) */
+interface PhraseBefore {
+  leaderBefore: number | undefined;
+  exBefore: Map<number, Set<number>>;
+  orderSeq: number;
+  heardBefore: Set<Heard>;
 }
 
 /** first steps kept for the cycle check: enough for three rounds of a 3-step cycle */
