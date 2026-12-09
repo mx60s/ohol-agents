@@ -120,25 +120,40 @@ export function flowerPreferences(lifeId: string): number[] {
   return order;
 }
 
+/** Flowers worn by people outside the family, for pickFlower. */
+export interface FlowersInUse {
+  /** worn by people known to be alive: never repeated while a free variant exists */
+  living?: readonly Pick<Flower, "shape" | "color">[];
+  /** worn by people who may still be alive (lost from view): avoided while another free variant exists */
+  maybeLiving?: readonly Pick<Flower, "shape" | "color">[];
+}
+
 /**
- * The flower for a new life, given the flowers already worn by the living members of its family.
- * Takes the first variant in the life's own seeded order that shares neither shape nor colour with
- * a living relative; failing that (7+ relatives), one whose colour is new; then any variant nobody
- * wears; with more living relatives than variants (77), its first preference (a repeat is unavoidable).
- * Deterministic: the same lifeId and the same `taken` always give the same flower.
+ * The flower for a new life. `taken` are the flowers of its living relatives, `inUse` those of
+ * everyone else alive in the world. No two living people share a shape + colour: the pick is the
+ * first variant in the life's own seeded order that nobody alive wears, preferring one that shares
+ * neither shape nor colour with a living relative (failing that, a new colour, then a new shape).
+ * People who may still be alive (`inUse.maybeLiving`) are avoided too while that leaves a choice.
+ * Only with more living people than variants (77, against a population cap of 24-36) is a repeat
+ * unavoidable: then its first preference. Deterministic: the same arguments give the same flower.
  */
-export function pickFlower(lifeId: string, taken: readonly Pick<Flower, "shape" | "color">[] = []): Flower {
+export function pickFlower(lifeId: string, taken: readonly Pick<Flower, "shape" | "color">[] = [], inUse: FlowersInUse = {}): Flower {
   const prefs = flowerPreferences(lifeId).map(flowerOfVariant);
+  const key = (t: Pick<Flower, "shape" | "color">) => `${t.shape}|${t.color}`;
   const shapes = new Set(taken.map((t) => t.shape));
   const colors = new Set(taken.map((t) => t.color));
-  const pairs = new Set(taken.map((t) => `${t.shape}|${t.color}`));
-  return (
-    prefs.find((f) => !shapes.has(f.shape) && !colors.has(f.color)) ??
-    prefs.find((f) => !colors.has(f.color) && !pairs.has(`${f.shape}|${f.color}`)) ??
-    prefs.find((f) => !shapes.has(f.shape) && !pairs.has(`${f.shape}|${f.color}`)) ??
-    prefs.find((f) => !pairs.has(`${f.shape}|${f.color}`)) ??
-    prefs[0]
-  );
+  const hard = new Set([...taken, ...(inUse.living ?? [])].map(key));
+  const soft = new Set([...hard, ...(inUse.maybeLiving ?? []).map(key)]);
+  for (const used of [soft, hard]) {
+    const free = prefs.filter((f) => !used.has(key(f)));
+    const f =
+      free.find((f) => !shapes.has(f.shape) && !colors.has(f.color)) ??
+      free.find((f) => !colors.has(f.color)) ??
+      free.find((f) => !shapes.has(f.shape)) ??
+      free[0];
+    if (f) return f;
+  }
+  return prefs[0];
 }
 
 /**

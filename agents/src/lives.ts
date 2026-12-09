@@ -690,9 +690,7 @@ export class LifeBook {
     const mother = motherPlayerId != null && Number.isFinite(motherPlayerId) ? this.findByPlayer(motherPlayerId, ev.t) : null;
     const gen = num(d.generation);
     const lineageId = mother ? mother.lineageId : lifeId;
-    // a flower no living relative wears (lost relatives count until their presumed end)
-    const taken: Flower[] = [];
-    for (const l of this.lives.values()) if (l.lineageId === lineageId && l.flower && possiblyAlive(l, ev.t)) taken.push(l.flower);
+    const { taken, inUse } = this.flowersInUse(runId, lineageId, ev.t);
     const life: LifeCore = {
       lifeId, runId, agentId,
       lifeIndex: num(d.lifeIndex),
@@ -713,7 +711,7 @@ export class LifeBook {
       diedAt: null, ageAtDeath: null, deathReason: null, lostAt: null,
       childLifeIds: [],
       activity: emptyActivity(),
-      flower: pickFlower(lifeId, taken),
+      flower: pickFlower(lifeId, taken, inUse),
       updatedAt: ev.t,
       logPath: null,
       ...(d.thinkNudge && typeof d.thinkNudge === "object" ? { thinkNudge: d.thinkNudge as LifeCore["thinkNudge"] } : {}),
@@ -734,11 +732,33 @@ export class LifeBook {
   }
 
   /**
+   * The flowers a new life of `runId` must not repeat at time `t`: its living relatives' (`taken`, which
+   * pickFlower also keeps apart in shape and colour) and everyone else's in the run. Open lives (no
+   * death or loss seen, born in the current game-server epoch) are `living`; lost lives until their
+   * presumed end, and open lives from before a detected game-server restart, are `maybeLiving`. The
+   * book is rebuilt from the stored records on a restart, so restored lives count with the flower
+   * they were given at birth.
+   */
+  flowersInUse(runId: string, lineageId: string, t: number): { taken: Flower[]; inUse: { living: Flower[]; maybeLiving: Flower[] } } {
+    const taken: Flower[] = [];
+    const living: Flower[] = [];
+    const maybeLiving: Flower[] = [];
+    for (const l of this.lives.values()) {
+      if (l.runId !== runId || !isKnownFlower(l.flower) || l.bornAt > t || !possiblyAlive(l, t)) continue;
+      if (l.lineageId === lineageId) taken.push(l.flower);
+      else if (l.lostAt == null && l.bornAt >= this.epochStart) living.push(l.flower);
+      else maybeLiving.push(l.flower);
+    }
+    return { taken, inUse: { living, maybeLiving } };
+  }
+
+  /**
    * Bring stored flowers up to date with the catalogue. A retired shape id (flowers.ts
    * LEGACY_FLOWER_SHAPES, e.g. the old bellflower) becomes its replacement, same colour. Lives
    * still without a valid flower (records from before flowers existed) get one, oldest birth first:
-   * one no same-lineage life wore that was born at or before it and still alive at its birth (lost
-   * lives count until their presumed end). Returns the changed lives.
+   * one no life of the run wore that was born at or before it and still alive at its birth (lost
+   * lives count until their presumed end), kept apart from its relatives' in shape and colour.
+   * Flowers already stored are never changed. Returns the changed lives.
    */
   assignMissingFlowers(): LifeCore[] {
     const all = [...this.lives.values()].sort((a, b) => a.bornAt - b.bornAt);
@@ -753,13 +773,14 @@ export class LifeBook {
     for (const l of all) {
       if (isKnownFlower(l.flower)) continue;
       const taken: Flower[] = [];
+      const living: Flower[] = [];
       for (const o of all) {
         if (o.bornAt > l.bornAt) break;
-        if (o === l || o.lineageId !== l.lineageId || !isKnownFlower(o.flower)) continue;
+        if (o === l || o.runId !== l.runId || !isKnownFlower(o.flower)) continue;
         const end = o.diedAt ?? (o.lostAt != null ? presumedEndAt(o) : Infinity);
-        if (end > l.bornAt) taken.push(o.flower);
+        if (end > l.bornAt) (o.lineageId === l.lineageId ? taken : living).push(o.flower);
       }
-      l.flower = pickFlower(l.lifeId, taken);
+      l.flower = pickFlower(l.lifeId, taken, { living });
       out.push(l);
     }
     return out;

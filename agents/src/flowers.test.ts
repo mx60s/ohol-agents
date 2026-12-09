@@ -62,3 +62,40 @@ test("old shape ids: daisy and tulip keep their ids, bellflower -> lily (same co
   assert.equal(canonicalFlower({ shape: "bell", color: "teal", label: "" }), null);
   assert.equal(canonicalFlower(null), null);
 });
+
+test("pickFlower never repeats a flower someone alive wears, while a free one exists", () => {
+  const living: Flower[] = [];
+  for (let i = 0; i < 76; i++) {
+    const f = pickFlower(`run3:${i}`, [], { living });
+    assert.ok(!living.some((t) => key(t) === key(f)), `${i}`);
+    living.push(f);
+  }
+  // all 77 worn: a repeat is unavoidable, still deterministic
+  const all = [...living, pickFlower("run3:76", [], { living })];
+  assert.equal(new Set(all.map(key)).size, 77);
+  assert.deepEqual(pickFlower("run3:999", [], { living: all }), pickFlower("run3:999", [], { living: all }));
+});
+
+test("pickFlower: maybe-living flowers are avoided while possible, living ones always", () => {
+  const living = [pickFlower("a")];
+  const maybeLiving: Flower[] = [];
+  for (let i = 0; FLOWER_VARIANTS - 1 - maybeLiving.length > 0; i++) {
+    const f = pickFlower(`m${i}`, [], { living, maybeLiving: [...maybeLiving] });
+    if (!maybeLiving.some((t) => key(t) === key(f))) maybeLiving.push(f);
+    if (i > 5000) break;
+  }
+  assert.equal(maybeLiving.length, FLOWER_VARIANTS - 1);
+  // every variant is worn by someone: the maybe-living one is reused, never the living one
+  const f = pickFlower("z", [], { living, maybeLiving });
+  assert.notEqual(key(f), key(living[0]));
+});
+
+test("pickFlower: relatives keep distinct shapes and colours while the world's flowers are excluded", () => {
+  const living: Flower[] = [];
+  for (let i = 0; i < 20; i++) living.push(pickFlower(`w${i}`, [], { living }));
+  const fam: Flower[] = [];
+  for (let i = 0; i < 6; i++) fam.push(pickFlower(`f${i}`, fam, { living }));
+  assert.equal(new Set(fam.map((f) => f.shape)).size, 6);
+  assert.equal(new Set(fam.map((f) => f.color)).size, 6);
+  for (const f of fam) assert.ok(!living.some((t) => key(t) === key(f)));
+});

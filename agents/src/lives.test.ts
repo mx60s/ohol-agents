@@ -328,6 +328,59 @@ test("flowers: distinct among living relatives, stable for life, a dead relative
   assert.ok(reused, "a later baby can wear a dead relative's flower");
 });
 
+test("flowers: no two living people share one, across families, through births, deaths and a restart", () => {
+  const b = book();
+  const f = new FakeEvents();
+  const key = (l: { flower?: { shape: string; color: string } | null }) => `${l.flower!.shape}|${l.flower!.color}`;
+  const livingKeys = (bk: LifeBook) => [...bk.lives.values()].filter((l) => l.diedAt == null && l.lostAt == null).map(key);
+  // 6 founders (6 families), then births and deaths with 24 alive at a time, many generations
+  for (let i = 0; i < 6; i++) b.apply(R, f.eve(`e${i}`, 10 + i));
+  const alive: number[] = [10, 11, 12, 13, 14, 15];
+  let pid = 100;
+  for (let step = 0; step < 300; step++) {
+    if (alive.length >= 24) {
+      const dead = alive.splice(step % alive.length, 1)[0];
+      b.apply(R, f.death(`s${dead}`, dead));
+    }
+    const mother = alive[step % alive.length];
+    b.apply(R, f.child(`s${pid}`, pid, mother));
+    alive.push(pid++);
+    const keys = livingKeys(b);
+    assert.equal(new Set(keys).size, keys.length, `step ${step}: ${keys.length} living, all flowers distinct`);
+  }
+  assert.equal(livingKeys(b).length, 24);
+
+  // a restart: a fresh book loaded from the stored records keeps every flower and counts the restored lives
+  const b2 = book();
+  for (const l of b.lives.values()) b2.load(structuredClone(l));
+  b2.rebuildEpochs();
+  assert.equal(b2.assignMissingFlowers().length, 0);
+  for (const l of b.lives.values()) assert.deepEqual(b2.get(l.lifeId)!.flower, l.flower);
+  for (let i = 0; i < 30; i++) {
+    const dead = alive.splice(0, 1)[0];
+    b2.apply(R, f.death(`s${dead}`, dead));
+    b2.apply(R, f.child(`s${pid}`, pid, alive[i % alive.length]));
+    alive.push(pid++);
+    const keys = livingKeys(b2);
+    assert.equal(new Set(keys).size, keys.length, `after restart, birth ${i}`);
+  }
+});
+
+test("flowers: a lost life that may still be alive is avoided too", () => {
+  const b = book();
+  const f = new FakeEvents();
+  b.apply(R, f.eve("a01", 10));
+  b.apply(R, f.eve("a02", 20));
+  b.apply(R, f.eve("a02", 21)); // the slot moved on: run1:20 is lost, possibly still alive
+  assert.equal(toRecord(b.get("run1:20")!).status, "lost");
+  const lostKey = `${b.get("run1:20")!.flower!.shape}|${b.get("run1:20")!.flower!.color}`;
+  for (let i = 0; i < 40; i++) {
+    b.apply(R, f.eve(`x${i}`, 100 + i));
+    const g = b.get(`run1:${100 + i}`)!.flower!;
+    assert.notEqual(`${g.shape}|${g.color}`, lostKey);
+  }
+});
+
 test("assignMissingFlowers: old records get flowers distinct among contemporaries, valid ones untouched", () => {
   const b = book();
   const f = new FakeEvents();
