@@ -13,6 +13,7 @@
 //   else whole years; a flower after a person's sex and age reads "pink milkweed in hair"
 // - no plant timers ("(nearest becomes ... in N turns)") in THINGS NEAR YOU, no "Craving:" line, no bonus food / yum
 //   chain line (the game mechanics are unchanged)
+// - JUST HAPPENED: no "<person> said your name" when HEARD RECENTLY shows that person saying it
 
 import { FLOWER_COLORS, FLOWER_SHAPES } from "../flowers.ts";
 import { STOCK_SECONDS_PER_YEAR } from "../game/world.ts";
@@ -135,18 +136,35 @@ export function compactPeople(line: string): string {
 /** the whole observation, compacted (see the header); `text` is the observation without the reply instruction */
 export function compactObservation(text: string, ctx: CompactContext): string {
   const lines = text.split("\n");
-  // the character's age (the Age line, one decimal), read first: the goal line comes before it
+  // the character's age (the Age line, one decimal) and first name (the You line), read first: the goal line comes before them
   let age: number | null = null;
+  let first: string | null = null;
   for (const l of lines) {
     const a = /^Age (\d+(?:\.\d+)?) of at most \d+\./.exec(l);
     if (a && age == null) age = Number(a[1]);
+    const n = /^(?:You: |#\d+ )([A-Z][A-Z'-]*)(?: [A-Z][A-Z'-]*)* \(/.exec(l);
+    if (n && first == null) first = n[1];
   }
   const baby = age != null && age < 3;
+  // HEARD RECENTLY: who said what, to drop JUST HAPPENED's "said your name" when the words are shown
+  const heard: { who: string; words: string }[] = [];
+  let section = "";
+  for (const l of lines) {
+    const h = /^== (.+?) ==$/.exec(l);
+    if (h) section = h[1];
+    else if (section === "HEARD RECENTLY" || section === "HEARD") {
+      const m = new RegExp(`^- ${STAMP}, (.+?): "([^"]*)"`).exec(l);
+      if (m) heard.push({ who: m[1], words: m[2] });
+    }
+  }
+  const saidName = (who: string) =>
+    !!first && heard.some((h) => (h.who === who || h.who.startsWith(`${who} (`) || h.who.startsWith(`${who} [`) || h.who.startsWith(`${who}, `)) && new RegExp(`\\b${first}\\b`, "i").test(h.words));
+
   const out: string[] = [];
   let holding: string | null = null;
   let foodShown: string | null = null;
   let hist: string[] | null = null;
-  let section = "";
+  section = "";
   const endHistory = () => {
     if (hist) out.push(...collapseHistory(hist));
     hist = null;
@@ -191,6 +209,10 @@ export function compactObservation(text: string, ctx: CompactContext): string {
       out.push(compactPeople(raw.replace(/ \((?:nearest )?becomes [^()]+ (?:in|within) [^()]+\)$/, "")));
       continue;
     }
+    if (section === "JUST HAPPENED") {
+      const s = /^- (.+) said your name$/.exec(raw);
+      if (s && saidName(s[1])) continue;
+    }
     if (hist) {
       hist.push(compactPeople(raw));
       continue;
@@ -198,6 +220,9 @@ export function compactObservation(text: string, ctx: CompactContext): string {
     out.push(compactPeople(raw));
   }
   endHistory();
+  // a JUST HAPPENED left empty goes
+  const jh = out.lastIndexOf("== JUST HAPPENED ==");
+  if (jh >= 0 && out.slice(jh + 1).every((l) => !l.trim())) out.splice(jh);
   while (out.length && !out[out.length - 1].trim()) out.pop();
   const moved = [holding, foodShown].filter((l): l is string => l != null);
   if (moved.length) out.push("", ...moved);

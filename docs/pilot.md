@@ -41,7 +41,7 @@ pilot overlay test in `agents/src/tools/study-config.test.ts` checks every one):
 | `SUMMARY_AT_ACT` | 1 | 0 | year lines start in the act window |
 | `RESULT_HINTS`, `PROMPT_FACTS` | 1 | 0 | what the game allows around carried babies; how things pass between people; with no hand-pickable food in range, the forage refusal and the food line end with a next step (food seen farther off earlier, or "Walk further to see new ground; different terrain has different food."); the world goes on past what you see |
 | `PERSON_NAMES` | 1 | 0 | no "#N" numbers: people by name, the unnamed and strangers by their flower; actions take `"person":"<name or flower>"` |
-| `OBS_COMPACT` | 1 | 0 | a shorter, plainer page: consecutive identical actions and thoughts collapsed with a count (×N), the Holding and Food lines at the very end, words for heat ("very cold" ... "very hot"), food ("Food: 20 of 20 (full).", no drain rate), ages ("Age 20.", "newborn", whole years) and the goal's age ("set 7 years ago, when you were 13"), flowers as "pink milkweed in hair", no plant timers, Craving or yum lines |
+| `OBS_COMPACT` | 1 | 0 | a shorter, plainer page: consecutive identical actions and thoughts collapsed with a count (×N), the Holding and Food lines at the very end, words for heat ("very cold" ... "very hot"), food ("Food: 20 of 20 (full)."), ages ("Age 20.", "newborn", whole years) and the goal's age ("set 7 years ago, when you were 13"), flowers as "pink milkweed in hair", no plant timers, Craving or yum lines, and no "said your name" alert when HEARD shows the words |
 | `BABY_CRY_WHEN_NURSED` | 0 | 1 | a nursed baby's bare hunger cry is not uttered |
 | `WAIT_WAKE` | urgent | all | a wait ends early only for urgent things and speech meant for the agent |
 

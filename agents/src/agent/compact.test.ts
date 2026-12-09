@@ -83,6 +83,13 @@ test("OBS_COMPACT: words for heat, age, food and the goal's age; newborns, whole
   assert.equal(goalYears(189, 20.2, 25), "(set 7 years ago, when you were 13)");
 });
 
+test("OBS_COMPACT: no \"said your name\" when HEARD RECENTLY shows the words; kept when it does not", () => {
+  const o = render(state(), COMPACT).observation;
+  assert.match(o, /^- 5 turns ago, LYRA STONE \(woman, 40\): "MARA COME HERE"$/m);
+  assert.doesNotMatch(o, /LYRA STONE said your name/);
+  assert.match(o, /^- a man, 30, with a blue daisy said your name$/m, "his words are not in HEARD");
+});
+
 test("OBS_COMPACT=0 (the study arms): the page is as before", () => {
   const o = render(state(), NAMES).observation;
   assert.match(o, /^Heat 0\.07 \(0\.5 ideal; too cold\)\.$/m);
