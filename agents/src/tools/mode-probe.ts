@@ -40,14 +40,14 @@ import { ProbeTally } from "./probe-exit.ts";
 export const THINK_MARGIN_TOKENS = 64;
 
 /** the checks on one ordinary decision; [] = fine */
-export function ordinaryProblems(r: LlmResult, c: Pick<Config, "llmOrdinaryThinking" | "llmReplyMaxTokens" | "craftMacro" | "actionListMax"> & Partial<Pick<Config, "actionList" | "exclusiveActions" | "thinkTurn" | "turnClock" | "testerGoals">>): string[] {
+export function ordinaryProblems(r: LlmResult, c: Pick<Config, "llmOrdinaryThinking" | "llmReplyMaxTokens" | "craftMacro" | "actionListMax"> & Partial<Pick<Config, "actionList" | "exclusiveActions" | "thinkTurn" | "turnClock" | "testerGoals" | "personNames">>): string[] {
   const out: string[] = [];
   const p = c.exclusiveActions ? parseExclusiveReply(r.text) : parseReply(r.text);
   if (!p.ok) out.push(`the reply is not an action (${p.reason}): ${JSON.stringify(r.text.slice(0, 160))}`);
   else {
     const c2 = c.exclusiveActions
-      ? checkExclusiveAction(p.value, c.craftMacro, !!thinkPromptOptions(c), !!c.testerGoals?.length)
-      : checkActions(p.value, c.craftMacro, c.actionListMax ?? 4, true, c.actionList === false);
+      ? checkExclusiveAction(p.value, c.craftMacro, !!thinkPromptOptions(c), !!c.testerGoals?.length, !!c.personNames)
+      : checkActions(p.value, c.craftMacro, c.actionListMax ?? 4, true, c.actionList === false, !!c.personNames);
     if ("error" in c2) out.push(`the reply's action is not valid (${c2.error}): ${JSON.stringify(r.text.slice(0, 160))}`);
   }
   if (c.llmOrdinaryThinking === "off") {
@@ -94,7 +94,7 @@ export function probePrompt(cfg: Config): ChatMessage[] {
   g.food = 4;
   g.start();
   const w = g.world;
-  const obs = buildObservation(w, gd, { obsTrims: cfg.obsTrims, foodSources: new Body(g.conn, w, gd).foodSources(), youCould: cfg.obsYouCould, recipeHints: cfg.recipeHints, history: [], pastLifeNotes: [], goal: null, clock: turnClock(cfg), now: w.now(), foodBonusS: cfg.foodBonusS });
+  const obs = buildObservation(w, gd, { obsTrims: cfg.obsTrims, personNames: cfg.personNames, foodSources: new Body(g.conn, w, gd).foodSources(), youCould: cfg.obsYouCould, recipeHints: cfg.recipeHints, history: [], pastLifeNotes: [], goal: null, clock: turnClock(cfg), now: w.now(), foodBonusS: cfg.foodBonusS });
   return [
     { role: "system", content: systemPromptFor(cfg) },
     { role: "user", content: `${cfg.obsTrims ? trimObservation(obs) : obs}\n\n${decisionQuestion(cfg.exclusiveActions)}` },

@@ -182,14 +182,14 @@ export function speechEvent(w: World, h: Heard, now = Date.now(), ref: PersonRef
       const ca = carrier ? w.currentAge(carrier) : 0;
       const nursing = !!carrier && carrier.female && ca >= 14 && ca <= 40;
       if (carrier && carrier.id === me.id) {
-        const text = nursing ? `your baby #${sp!.id} says "${h.text}" in your arms (you are nursing it: holding it is all it needs)` : `your baby #${sp!.id} says "${h.text}" in your arms (you can't nurse: only a woman aged 14 to 40 nurses a baby by holding it)`;
+        const text = nursing ? `${yourBaby(ref, sp!.id)} says "${h.text}" in your arms (you are nursing it: holding it is all it needs)` : `${yourBaby(ref, sp!.id)} says "${h.text}" in your arms (you can't nurse: only a woman aged 14 to 40 nurses a baby by holding it)`;
         return { reason: text, urgent: !nursing, t: now, key: `cry:${sp!.id}`, notWhileThinking: true };
       }
       if (carrier && nursing && d <= HEAR_RADIUS) return { reason: `${babyRef(ref, h.speakerId)} says "${h.text}" (in ${ref(carrier.id)}'s arms, being nursed)`, urgent: false, t: now };
-      if (carrier && !nursing && mine) return { reason: `your baby #${sp!.id} says "${h.text}" (in ${ref(carrier.id)}'s arms, but ${ref(carrier.id)} can't nurse: only a woman aged 14 to 40 can)`, urgent: true, t: now, key: `cry:${sp!.id}` };
+      if (carrier && !nursing && mine) return { reason: `${yourBaby(ref, sp!.id)} says "${h.text}" (in ${ref(carrier.id)}'s arms, but ${ref(carrier.id)} can't nurse: only a woman aged 14 to 40 can)`, urgent: true, t: now, key: `cry:${sp!.id}` };
       if (carrier && !nursing && d <= HEAR_RADIUS && !iAmBaby) return { reason: `${babyRef(ref, h.speakerId)} says "${h.text}" (hungry, in ${ref(carrier.id)}'s arms; ${ref(carrier.id)} can't nurse)`, urgent: false, t: now };
     }
-    if (mine) return { reason: `your baby #${sp!.id} says "${h.text}" (hungry; holding it nurses it)`, urgent: true, t: now, key: `cry:${sp!.id}`, ...(me.held.id === -sp!.id ? { notWhileThinking: true } : {}) };
+    if (mine) return { reason: `${yourBaby(ref, sp!.id)} says "${h.text}" (hungry; holding it nurses it)`, urgent: true, t: now, key: `cry:${sp!.id}`, ...(me.held.id === -sp!.id ? { notWhileThinking: true } : {}) };
     if (!iAmBaby && d <= HEAR_RADIUS) return { reason: `${babyRef(ref, h.speakerId)} says "${h.text}" (hungry) ${d} tiles away`, urgent: false, t: now };
     return null;
   }
@@ -209,8 +209,8 @@ export function speechEvent(w: World, h: Heard, now = Date.now(), ref: PersonRef
   return null;
 }
 
-export function birthEvent(w: World, p: Player, now = Date.now()): Salient | null {
-  if (w.selfId != null && p.ancestors[0] === w.selfId) return { reason: `you gave birth to #${p.id}: pick the baby up now, and name her or him while you hold the baby by saying "YOU ARE <FIRST NAME>"`, urgent: true, t: now };
+export function birthEvent(w: World, p: Player, now = Date.now(), ref: PersonRef = byId): Salient | null {
+  if (w.selfId != null && p.ancestors[0] === w.selfId) return { reason: `you gave birth to ${ref(p.id)}: pick the baby up now, and name her or him while you hold the baby by saying "YOU ARE <FIRST NAME>"`, urgent: true, t: now };
   return null;
 }
 
@@ -223,10 +223,17 @@ export function deathEvent(w: World, p: Player, now = Date.now(), ref: PersonRef
   return { reason: `${ref(p.id)} died ${d} tiles away`, urgent: close, t: now };
 }
 
-/** "baby #7" for someone known; a stranger's description already says "a baby girl" */
+/** "baby #7" (or "baby LYRA") for someone known; a stranger's description already says "a baby girl" */
 function babyRef(ref: PersonRef, id: number): string {
   const r = ref(id);
-  return r.startsWith("#") ? `baby ${r}` : r;
+  return /^(a|an|the) |^someone$/.test(r) ? r : `baby ${r}`;
+}
+
+/** "your baby #7"; without ids (PERSON_NAMES) "your baby LYRA", "your baby (the baby girl with the red poppy)" */
+function yourBaby(ref: PersonRef, id: number): string {
+  const r = ref(id);
+  if (r.startsWith("#")) return `your baby #${id}`;
+  return /^(a|an|the) |^someone$/.test(r) ? `your baby (${r})` : `your baby ${r}`;
 }
 
 /** per kind of dangerous animal: the round and the distance when the agent was last warned */

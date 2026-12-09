@@ -52,6 +52,8 @@ export interface PromptOptions {
   goalWording?: "owner";
   /** PROMPT_FACTS=1: how things and babies pass between people, after the arms-full line (PROMPT_FACT_LINES) */
   promptFacts?: boolean;
+  /** PERSON_NAMES=1: no "#N" player numbers; actions name a person ("person":"NAME" or a flower) */
+  personNames?: boolean;
   /** OBS_TRIMS=1: the explanation of YOUR LAST ACTIONS, said once here instead of in every view (historyNoteLine) */
   historyNote?: string;
   /** thinking turns (THINK_TURN=1, thinkturn.ts): the "think" action line; absent = no such action */
@@ -246,6 +248,7 @@ const GATE_SHARING_RULE = 'Say "THIS IS YOURS" to make the nearest other person 
 
 /** Every action the model may use, exactly as the parser accepts them (see reply.ts). */
 export function actionList(o: PromptOptions): string {
+  const P = o.personNames ? '"NAME"' : "ID";
   return [
     PARITY
       ? `{"type":"use","x":X,"y":Y}  use what you hold (or bare hands) on the thing at x,y; empty hands pick up small things. Add "item":"NAME" to use it on that thing inside the Table or Lab Table at x,y (no other container allows this)`
@@ -261,10 +264,12 @@ export function actionList(o: PromptOptions): string {
     ...(o.craft ? [`{"type":"craft","item":"NAME"}  make an item from things in view: plans the recipe chain and does several steps; reports progress, what's missing, or why it stopped. Repeat to continue`] : []),
     `{"type":"undress","slot":N}  take off clothing: 0 hat, 1 tunic, 2 front shoe, 3 back shoe, 4 bottom, 5 backpack`,
     `{"type":"go","x":X,"y":Y}  walk somewhere`,
-    `{"type":"pick_up_baby","person":ID}  pick up and carry a baby or small child`,
-    `{"type":"feed","person":ID}  use what you hold on another person: feed them (a baby only when starving), clothe them`,
-    `{"type":"give","person":ID}  put what you hold${o.exclusiveActions ? " (even a baby)" : ""} down next to another person for them to pick up`,
-    o.exclusiveActions
+    `{"type":"pick_up_baby","person":${P}}  pick up and carry a baby or small child`,
+    `{"type":"feed","person":${P}}  use what you hold on another person: feed them (a baby only when starving), clothe them`,
+    `{"type":"give","person":${P}}  put what you hold${o.exclusiveActions ? " (even a baby)" : ""} down next to another person for them to pick up`,
+    o.personNames
+      ? `For pick_up_baby, feed and give, "person" is the person's name as you know it, or for someone whose name you don't know, their flower, as in {"type":"give","person":"red poppy"}. Coordinates also work: {"type":"give","x":X,"y":Y}.`
+      : o.exclusiveActions
       ? `For pick_up_baby, feed and give, use the number after # as ID. If no ID is shown, replace "person":ID with the person's coordinates, as in {"type":"give","x":X,"y":Y}.`
       : `For pick_up_baby, feed and give, the person is "person":ID or "x":X,"y":Y of where they stand.`,
     `{"type":"jump"}  as a baby: wriggle out of someone's arms`,
@@ -362,7 +367,7 @@ ${PARITY ? `- "I TRUST YOU", "I DISTRUST YOU": recorded against the nearest pers
 ${archived ? "Phrases with YOU act on the nearest person; a name instead acts on that person (I FOLLOW LUNA EMBER)." : 'To follow a particular person, say "I FOLLOW" followed by their full name.'}
 ${o.exclusiveActions ? "Once someone has a name, you can't rename them. A stranger whose name you don't know may already have one." : "Name yourself as soon as you appear as an Eve, and name each baby you have while you hold it or stand next to it."}
 ${PARITY ? "\nSome things can be written on: what you say while holding one is written on it. Picking up a thing with writing, or touching a fixed one, makes you read it aloud.\n" : ""}
-${o.exclusiveActions ? "Everyone wears a flower in their hair." : "Everyone wears a unique flower in their hair that others can see."}
+${o.personNames ? "Everyone wears a different flower in their hair. Call someone whose name you don't know by their flower." : o.exclusiveActions ? "Everyone wears a flower in their hair." : "Everyone wears a unique flower in their hair that others can see."}
 
 These are only the basics. Everything else about this world is yours to discover.
 
@@ -446,7 +451,7 @@ function founderNamingRule(o: PromptOptions): string {
 }
 
 /** The system prompt for this config (cached: identical on every call). */
-export function systemPromptFor(cfg: object & ThinkPromptCfg & { craftMacro?: boolean; actionListMax?: number; actionList?: boolean; foodBonusS?: number; promptBaseline?: "new" | "playbook"; assignedFounderSurnames?: boolean; followLanguageFraction?: number; testerGoals?: readonly string[]; promptThinkingLimit?: boolean; llmReasoningCap?: boolean; llmReasoningMaxTokens?: number; rememberWording?: string; goalWording?: string; promptFacts?: boolean; obsTrims?: boolean; obsActions?: number; obsLayout?: string; memoryYears?: boolean; memorySummary?: boolean; memoryYearLines?: number }, personality?: string | null, who: { child?: boolean; thinking?: boolean; assignedFounderSurnames?: boolean } = {}): string {
+export function systemPromptFor(cfg: object & ThinkPromptCfg & { craftMacro?: boolean; actionListMax?: number; actionList?: boolean; foodBonusS?: number; promptBaseline?: "new" | "playbook"; assignedFounderSurnames?: boolean; followLanguageFraction?: number; testerGoals?: readonly string[]; promptThinkingLimit?: boolean; llmReasoningCap?: boolean; llmReasoningMaxTokens?: number; rememberWording?: string; goalWording?: string; promptFacts?: boolean; personNames?: boolean; obsTrims?: boolean; obsActions?: number; obsLayout?: string; memoryYears?: boolean; memorySummary?: boolean; memoryYearLines?: number }, personality?: string | null, who: { child?: boolean; thinking?: boolean; assignedFounderSurnames?: boolean } = {}): string {
   const clock = turnClock(cfg);
   const baseline = cfg.promptBaseline ?? "new";
   // the craft macro is on by default only with the playbook (config.ts does the same). ACTION_LIST=0: one action per
@@ -459,6 +464,7 @@ export function systemPromptFor(cfg: object & ThinkPromptCfg & { craftMacro?: bo
   if (cfg.rememberWording === "examples") o.rememberWording = "examples";
   if (cfg.goalWording === "owner") o.goalWording = "owner";
   if (cfg.promptFacts) o.promptFacts = true;
+  if (cfg.personNames) o.personNames = true;
   if (cfg.obsTrims) o.historyNote = historyNoteLine(cfg.obsActions ?? 30, cfg.memoryYears && !cfg.memorySummary ? Math.max(1, Math.floor(cfg.memoryYearLines ?? 2)) : 0, cfg.obsLayout === "v2");
   if (personality) o.personality = personality;
   // the thinking budget line: only when switched on and a token budget is in force
@@ -467,7 +473,7 @@ export function systemPromptFor(cfg: object & ThinkPromptCfg & { craftMacro?: bo
   const think = who.child ? null : thinkPromptOptions(cfg);
   if (think) o.think = think;
   if (think && o.exclusiveActions && who.thinking) o.thinking = true;
-  const key = `${clock.cycleMs}|${clock.timeScale}|${o.craft}|${o.actionListMax}|${o.foodBonusS}|${o.baseline}|${o.tester === true}|${o.exclusiveActions === true}|${o.thinking === true}|${o.personality ?? ""}|${o.thinkingLimit ?? ""}${o.rememberWording ? `|rw:${o.rememberWording}` : ""}${o.goalWording ? `|gw:${o.goalWording}` : ""}${o.promptFacts ? "|facts" : ""}${o.historyNote ? `|hn:${o.historyNote}` : ""}${think ? `|think:${think.turns},${think.cooldownTurns},${think.rememberMax},${think.danger}` : ""}`;
+  const key = `${clock.cycleMs}|${clock.timeScale}|${o.craft}|${o.actionListMax}|${o.foodBonusS}|${o.baseline}|${o.tester === true}|${o.exclusiveActions === true}|${o.thinking === true}|${o.personality ?? ""}|${o.thinkingLimit ?? ""}${o.rememberWording ? `|rw:${o.rememberWording}` : ""}${o.goalWording ? `|gw:${o.goalWording}` : ""}${o.promptFacts ? "|facts" : ""}${o.personNames ? "|names" : ""}${o.historyNote ? `|hn:${o.historyNote}` : ""}${think ? `|think:${think.turns},${think.cooldownTurns},${think.rememberMax},${think.danger}` : ""}`;
   const variant = key + (o.assignedFounderSurnames ? "|assigned-surnames" : "") + (o.followLanguage ? "|follow-language" : "");
   let p = cache.get(variant);
   if (!p) cache.set(variant, (p = buildSystemPrompt(clock, o)));

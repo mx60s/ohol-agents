@@ -1543,8 +1543,8 @@ export class Population implements SpeechSink {
       const p = this.cfg.exclusiveActions ? parseExclusiveReply(r.text) : parseReply(r.text);
       // A saved prompt may belong to a baby. Its action menu omits thinking even in a world with thinking enabled.
       const valid = p.ok && !("error" in (this.cfg.exclusiveActions
-        ? checkExclusiveAction(p.value, this.cfg.craftMacro, messages[0]?.content.includes('{"type":"think"}'), !!this.cfg.testerGoals?.length)
-        : checkActions(p.value, this.cfg.craftMacro, this.cfg.actionListMax ?? 4, false, this.cfg.actionList === false)));
+        ? checkExclusiveAction(p.value, this.cfg.craftMacro, messages[0]?.content.includes('{"type":"think"}'), !!this.cfg.testerGoals?.length, !!this.cfg.personNames)
+        : checkActions(p.value, this.cfg.craftMacro, this.cfg.actionListMax ?? 4, false, this.cfg.actionList === false, !!this.cfg.personNames)));
       const end = r.thinkCut?.end ?? null;
       // the replies' alarm: a valid action that wasn't cut off is enough (there may be no thought at all)
       ok = valid && (o.kind === "replies" ? r.finishReason !== "length" : end === "boundary" || end === "natural");

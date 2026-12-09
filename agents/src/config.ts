@@ -643,6 +643,12 @@ export const config = {
   waitWake: (env.WAIT_WAKE ?? "").trim() || "all",
   obsYouCould: env.OBS_YOU_COULD !== "0",
   obsTrims: env.OBS_TRIMS === "1",
+  /**
+   * PERSON_NAMES=1: agents see and write no "#N" player numbers. A person is shown by the name this character knows,
+   * or (unnamed, or a stranger) by sex, age and flower; person-targeted actions take "person":"<name or flower>" (or x,y).
+   * Ids stay in logs and the API (agent/people.ts resolvePerson). Default 0: "#N" as before.
+   */
+  personNames: env.PERSON_NAMES === "1",
   summaryAtAct: env.SUMMARY_AT_ACT === "1",
   obsLayout: (env.OBS_LAYOUT ?? "").trim() || "current",
   obsActions: env.OBS_ACTIONS ? Math.floor(Number(env.OBS_ACTIONS)) : 30,

@@ -1,0 +1,177 @@
+// PERSON_NAMES=1: no "#N" player numbers anywhere an agent reads or writes; people by name or flower,
+// and person-targeted actions resolved from a name or a flower (people.ts resolvePerson).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { GameData } from "../game/gameData.ts";
+import { World } from "../game/world.ts";
+import type { PlayerUpdate, ServerMessage } from "../protocol/types.ts";
+import { Acquaintances, PeopleView, resolvePerson } from "./people.ts";
+import { buildObservation } from "./observe.ts";
+import { birthEvent, speechEvent } from "./salience.ts";
+import { checkActions, checkExclusiveAction } from "./reply.ts";
+import { describeAction } from "./agent.ts";
+import { systemPromptFor } from "./prompt.ts";
+
+const gd = new GameData();
+const EMPTY = { id: 0, contained: [] };
+function pu(id: number, x: number, y: number, age: number, female: boolean, held = 0): PlayerUpdate {
+  return {
+    id, displayId: female ? 19 : 347, facing: 0, action: false, actionTarget: [0, 0], held: { id: held, contained: [] }, heldOriginValid: false, heldOrigin: [0, 0],
+    heldTransitionSourceId: 0, heat: 0.5, doneMovingSeq: 0, forced: false, x, y, age, ageRate: 60, moveSpeed: 3.75, clothing: [EMPTY, EMPTY, EMPTY, EMPTY, EMPTY, EMPTY],
+    justAte: false, lastAteId: 0, responsibleId: -1, heldYum: false, heldLearned: false,
+  };
+}
+
+// unique flowers, as lives.ts now guarantees among the living
+const FLOWERS: Record<number, string> = { 1: "yellow tulip", 2: "blue daisy", 3: "red poppy", 4: "white lily", 6: "red rose", 7: "pink wild rose", 10: "purple iris" };
+const flowerOf = (id: number) => FLOWERS[id] ?? null;
+
+/**
+ * Me (#1 MARA STONE, woman 30), my sister #2 ANNA STONE, my unnamed baby #10 on the ground, strangers of other
+ * families: #3 LIRA TIDEWICK (woman 30, red poppy) carrying #5 an unnamed baby girl (no flower), #4 ASH TIDEWICK
+ * (man 25), #6 WREN OAK (woman 30, red rose), #7 a boy of 6 (pink wild rose), no name.
+ */
+function world() {
+  let t = 1_000_000;
+  const w = new World(gd, {}, () => t);
+  const send = (m: ServerMessage) => w.handle(m);
+  send({ type: "MC", chunk: { x: -30, y: -30, w: 61, h: 61, cells: Array.from({ length: 61 * 61 }, () => ({ biome: 0, floor: 0, obj: EMPTY })) } });
+  send({ type: "PU", updates: [pu(2, 1, 0, 28, true), pu(3, 4, 4, 30, true, -5), pu(4, -5, 2, 25, false), pu(5, 4, 4, 0.5, true), pu(6, -4, -4, 30, true), pu(7, 2, -3, 6, false), pu(10, 0, 1, 0.4, false), pu(1, 0, 0, 30, true)] });
+  send({
+    type: "LN",
+    lineages: [
+      { id: 1, ancestors: [100], eveId: 100 },
+      { id: 2, ancestors: [100], eveId: 100 },
+      { id: 10, ancestors: [1, 100], eveId: 100 },
+      { id: 3, ancestors: [200], eveId: 200 },
+      { id: 4, ancestors: [200], eveId: 200 },
+      { id: 5, ancestors: [3, 200], eveId: 200 },
+      { id: 6, ancestors: [300], eveId: 300 },
+      { id: 7, ancestors: [6, 300], eveId: 300 },
+    ],
+  });
+  send({ type: "NM", names: [{ id: 1, first: "MARA", last: "STONE" }, { id: 2, first: "ANNA", last: "STONE" }, { id: 3, first: "LIRA", last: "TIDEWICK" }, { id: 4, first: "ASH", last: "TIDEWICK" }, { id: 6, first: "WREN", last: "OAK" }] });
+  const acq = new Acquaintances();
+  acq.reset(1);
+  w.leaders.set(2, 1);
+  return { w, acq, send, now: () => t };
+}
+
+const others = (w: World) => [...w.players.values()].filter((p) => p.id !== w.selfId);
+
+export function sampleObservation(): string {
+  const { w, acq, now } = world();
+  acq.learn(4, "ASH");
+  return buildObservation(w, gd, { recipeHints: false, history: [{ t: now() - 4000, action: describeAction({ type: "pick_up_baby", who: "the baby boy with the purple iris" }), result: "picked up the baby boy with the purple iris" }], pastLifeNotes: [], goal: null, now: now(), flowerOf, people: acq, personNames: true });
+}
+
+test("PERSON_NAMES: the observation shows no #N; names, and flowers for the unnamed", () => {
+  const { w, acq, now } = world();
+  acq.learn(4, "ASH");
+  const o = buildObservation(w, gd, { recipeHints: false, history: [], pastLifeNotes: [], goal: null, now: now(), flowerOf, people: acq, personNames: true });
+  assert.doesNotMatch(o, /#\d/);
+  assert.match(o, /^You: MARA STONE \(woman, 30\), generation 2\.$/m);
+  assert.match(o, /- ANNA STONE \(woman, 28, blue daisy\)/);
+  assert.match(o, /- ASH \(man, 25, white lily\)|- ASH, /);
+  assert.match(o, /a baby boy, 0\.4, with a purple iris \(no first name, STONE family\)|a baby boy, 0\.4, with a purple iris \(no name\)/);
+  assert.match(o, /Your followers: ANNA STONE\./);
+  assert.match(o, /Your babies: the baby boy with the purple iris on the ground at \(0, 1\)\./);
+  // ids mode is unchanged
+  const old = buildObservation(w, gd, { recipeHints: false, history: [], pastLifeNotes: [], goal: null, now: now(), flowerOf, people: acq });
+  assert.match(old, /#2 ANNA STONE/);
+  assert.match(old, /Your babies: #10 on the ground/);
+});
+
+test("PERSON_NAMES: refs in results and alerts", () => {
+  const { w, acq, send } = world();
+  const v = new PeopleView(w, gd, acq, flowerOf, false, true);
+  assert.equal(v.ref(2), "ANNA STONE");
+  assert.equal(v.ref(10), "the baby boy with the purple iris");
+  assert.equal(v.ref(3), "a woman, 30, with a red poppy");
+  acq.learn(6, "ROBIN", true);
+  assert.equal(v.ref(6), "ROBIN (as you know her)");
+  const ref = (id: number) => v.ref(id);
+  assert.equal(birthEvent(w, w.players.get(10)!, 0, ref)!.reason.startsWith("you gave birth to the baby boy with the purple iris:"), true);
+  send({ type: "PS", says: [{ id: 10, isCurse: false, text: "F" }] });
+  const cry = speechEvent(w, w.heard.at(-1)!, 0, ref)!;
+  assert.match(cry.reason, /^your baby \(the baby boy with the purple iris\) says "F"/);
+  assert.equal(describeAction({ type: "give", who: "red poppy" }), 'give "red poppy"');
+});
+
+test("resolvePerson: names, first names, flowers, with extra words, case-insensitive", () => {
+  const { w, acq } = world();
+  acq.learn(4, "ASH");
+  const v = new PeopleView(w, gd, acq, flowerOf, false, true);
+  const r = (s: string) => resolvePerson(v, s, others(w));
+  assert.deepEqual(r("ANNA STONE"), { id: 2 });
+  assert.deepEqual(r("anna"), { id: 2 });
+  assert.deepEqual(r("my sister Anna Stone"), { id: 2 });
+  assert.deepEqual(r("red poppy"), { id: 3 });
+  assert.deepEqual(r("the woman with the red poppy"), { id: 3 });
+  assert.deepEqual(r("Red Poppy Woman"), { id: 3 });
+  assert.deepEqual(r("the baby boy with the purple iris"), { id: 10 });
+  assert.deepEqual(r("iris"), { id: 10 }, "a shape only one person wears");
+  assert.deepEqual(r("ASH"), { id: 4 });
+  assert.deepEqual(r("pink wild rose"), { id: 7 });
+  assert.deepEqual(r("red rose"), { id: 6 }, "not the pink wild rose");
+  // a name this character never learned does not match: strangers are known only by what it sees
+  const unknown = r("LIRA TIDEWICK");
+  assert.ok("error" in unknown);
+  assert.match(unknown.error, /nobody in view is "LIRA TIDEWICK"; people in view: /);
+  assert.match(unknown.error, /"ANNA STONE"/);
+  assert.match(unknown.error, /"the woman with the red poppy"/);
+  assert.doesNotMatch(unknown.error, /#\d|people in view: .*LIRA/);
+  // "rose" alone also fits the wild rose: named back, not guessed
+  const rose = r("rose");
+  assert.ok("error" in rose && /fits more than one person: "the woman with the red rose", "the boy with the pink wild rose"/.test(rose.error));
+  // a woman's own remembered name
+  acq.learn(6, "ROBIN", true);
+  assert.deepEqual(r("Robin"), { id: 6 });
+  assert.deepEqual(r("ROBIN (as you know her)"), { id: 6 });
+});
+
+test("resolvePerson: ambiguous words are narrowed by sex and age, else named back", () => {
+  const { w, acq } = world();
+  const v = new PeopleView(w, gd, acq, flowerOf, false, true);
+  const r = (s: string) => resolvePerson(v, s, others(w));
+  // "red" alone is not enough (colour only is never matched); the error lists the choices
+  const red = r("red");
+  assert.ok("error" in red);
+  // two roses-ish? "wild rose" vs "rose": a phrase both contain
+  const both = r("red poppy or red rose");
+  assert.ok("error" in both && /fits more than one person/.test(both.error));
+  // sex and age words pick one of several matches
+  assert.deepEqual(r("the boy: pink wild rose, not red rose"), { id: 7 });
+  assert.ok("error" in r(""));
+});
+
+test("PERSON_NAMES: the checks take a name or flower for person, and refuse numbers", () => {
+  const ex = (a: Record<string, unknown>) => checkExclusiveAction({ action: a }, false, false, false, true);
+  assert.deepEqual(ex({ type: "pick_up_baby", person: "the baby boy with the purple iris" }), { action: { type: "pick_up_baby", who: "the baby boy with the purple iris" } });
+  assert.deepEqual(ex({ type: "give", person: "ANNA STONE" }), { action: { type: "give", who: "ANNA STONE" } });
+  assert.deepEqual(ex({ type: "feed", x: 3, y: 4 }), { action: { type: "feed", x: 3, y: 4 } });
+  const num = ex({ type: "give", person: 10 });
+  assert.ok("error" in num && /not a number/.test(num.error));
+  const hash = ex({ type: "pick_up_baby", person: "#10" });
+  assert.ok("error" in hash && /not a number/.test(hash.error));
+  const none = ex({ type: "give" });
+  assert.ok("error" in none && /their name as you know it, or their flower/.test(none.error));
+  // the list format too
+  const l = checkActions({ action: { type: "give", person: "red poppy" } }, false, 1, false, true, true);
+  assert.deepEqual(l, { steps: [{ type: "give", who: "red poppy" }], notes: [] });
+  // ids mode: as before, a name is not a person
+  const old = checkExclusiveAction({ action: { type: "give", person: "ANNA STONE" } }, false);
+  assert.ok("error" in old && /number after #/.test(old.error));
+  assert.deepEqual(checkExclusiveAction({ action: { type: "give", person: 7 } }, false), { action: { type: "give", person: 7 } });
+});
+
+test("PERSON_NAMES: the system prompt asks for names or flowers, never # numbers", () => {
+  const base = { exclusiveActions: true, actionList: false, promptFacts: true, obsTrims: true } as const;
+  const p = systemPromptFor({ ...base, personNames: true });
+  assert.doesNotMatch(p, /#|"person":ID|number after/);
+  assert.match(p, /\{"type":"pick_up_baby","person":"NAME"\}/);
+  assert.match(p, /"person" is the person's name as you know it, or for someone whose name you don't know, their flower, as in \{"type":"give","person":"red poppy"\}/);
+  assert.match(p, /Everyone wears a different flower in their hair\. Call someone whose name you don't know by their flower\./);
+  const old = systemPromptFor(base);
+  assert.match(old, /use the number after # as ID/);
+});

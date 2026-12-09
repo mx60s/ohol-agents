@@ -65,6 +65,8 @@ export interface ObservationOptions {
   actionsShown?: number;
   /** OBS_YOU_COULD=0: no YOU COULD section (default shown when recipeHints) */
   youCould?: boolean;
+  /** PERSON_NAMES=1: no "#N" player numbers; people by name, or by sex, age and flower (people.ts PeopleView.noIds) */
+  personNames?: boolean;
   /** RESULT_HINTS=1: a person carrying a baby they can't nurse (a man, a girl under 14, a woman over 40) says so (PEOPLE line) */
   resultHints?: boolean;
   /** the latest hint search's steps (search.ts searchSection), shown until the next search */
@@ -229,7 +231,7 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
   const here = w.cell(pos[0], pos[1]);
   const isEve = me.ancestors.length === 0;
   // how this character sees people: strangers without #id or name (people.ts)
-  const pv = new PeopleView(w, gd, o.people ?? null, o.flowerOf, o.obsTrims);
+  const pv = new PeopleView(w, gd, o.people ?? null, o.flowerOf, o.obsTrims, !!o.personNames);
   if (o.graveNames) pv.graveNames = o.graveNames;
 
   // tester mode: the family's task list, first so it isn't lost (tester.ts)
@@ -242,7 +244,7 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
     const family = w.familySurname(me);
     lineage = family ? `the first of the ${family[0]}${family.slice(1).toLowerCase()} family` : "the first of your family";
   }
-  L.push(`${playerLabel(w, gd, me)}, ${lineage}.`);
+  L.push(o.personNames ? `You: ${playerLabel(w, gd, me, null, true)}, ${lineage}.` : `${playerLabel(w, gd, me)}, ${lineage}.`);
   const myFlower = o.flowerOf?.(me.id);
   if (myFlower) L.push(`You wear ${withArticle(myFlower)} in your hair.`);
   // leadership, as the client shows it with badges: who you follow and who follows you
@@ -294,7 +296,7 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
   // your own baby in your arms without a name: ask for it (the user's rule: mothers name their babies)
   // your own nameless baby in your arms or within 3 tiles: ask for the name (naming works held or nearby)
   const unnamedOwn = [...w.players.values()].find((b) => b.id !== me.id && !b.name && !w.names.get(b.id) && b.ancestors[0] === me.id && (me.held.id === -b.id || dist(w.posOf(me, now), w.posOf(b, now)) <= 3));
-  if (unnamedOwn) L.push(`Your baby #${unnamedOwn.id} has no name yet: name her or him now by saying "YOU ARE <FIRST NAME>".`);
+  if (unnamedOwn) L.push(`Your baby ${o.personNames ? `(${pv.ref(unnamedOwn.id)}) ` : `#${unnamedOwn.id} `}has no name yet: name her or him now by saying "YOU ARE <FIRST NAME>".`);
   // the official client's speech box stops accepting letters at this length (getSayLimit)
   if (age < 20) L.push(`Speech: at your age you can say at most ${sayLimit(age)} ${o.obsTrims ? "characters" : "letters"}.`);
   if (w.craving) L.push(`Craving: ${gd.name(w.craving)} (bonus food if eaten).`);
@@ -335,7 +337,7 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
   if (myBabies.length && me.female) {
     const parts = myBabies.map((b) => {
       const c = w.carrierOf(b);
-      return `#${b.id} ${c ? (c.id === me.id ? "in your arms" : `held by ${pv.ref(c.id)}`) : `on the ground at (${w.posOf(b)[0]}, ${w.posOf(b)[1]})`}`;
+      return `${o.personNames ? pv.ref(b.id) : `#${b.id}`} ${c ? (c.id === me.id ? "in your arms" : `held by ${pv.ref(c.id)}`) : `on the ground at (${w.posOf(b)[0]}, ${w.posOf(b)[1]})`}`;
     });
     L.push(`Your babies: ${parts.join("; ")}.`);
   }
@@ -345,7 +347,8 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
     const parts = gone.slice(0, 6).map((c) => {
       const a = w.childAge(c);
       const sex = c.female == null ? "child" : a < 3 ? (c.female ? "baby girl" : "baby boy") : c.female ? "girl" : "boy";
-      return `#${c.id}${c.name ? ` ${c.name}` : ""} (${sex}, ${ageText(a)}) last seen at (${c.x},${c.y}), ${dist(pos, [c.x, c.y])} tiles away, ${turnsAgo(c.t, now, clock)}`;
+      const f = o.personNames && !c.name ? o.flowerOf?.(c.id) : null;
+      return `${o.personNames ? (c.name ?? "no name") : `#${c.id}${c.name ? ` ${c.name}` : ""}`} (${sex}, ${ageText(a)}${f ? `, ${f}` : ""}) last seen at (${c.x},${c.y}), ${dist(pos, [c.x, c.y])} tiles away, ${turnsAgo(c.t, now, clock)}`;
     });
     L.push(`Your children out of sight: ${parts.join("; ")}${gone.length > 6 ? `; and ${gone.length - 6} more` : ""}.`);
   }
@@ -734,8 +737,9 @@ export function dangerLine(w: World, gd: GameData, pos: [number, number]): strin
 function heldText(w: World, gd: GameData, p: Player, pv: PeopleView): string {
   if (p.held.id < 0) {
     const b = w.players.get(-p.held.id);
-    if (!b) return pv.known(-p.held.id) ? `baby #${-p.held.id}` : "a baby";
-    return pv.known(b.id) ? `baby ${pv.label(b)}` : pv.label(b);
+    if (!b) return pv.known(-p.held.id) && !pv.noIds ? `baby #${-p.held.id}` : "a baby";
+    const l = pv.label(b);
+    return pv.known(b.id) && !(pv.noIds && /^an? /.test(l)) ? `baby ${l}` : l;
   }
   const c = gd.condition(p.held.id);
   if (c) return `nothing (hands taken by ${c.kind === "mark" ? "the" : "a"} ${c.kind === "mark" ? "" : `${c.kind}: `}${gd.name(p.held.id)})`;

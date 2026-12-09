@@ -120,7 +120,7 @@ export class Body {
   private babyName(id: number): string {
     if (!this.who) return `baby ${this.world.players.get(id)?.name ?? "#" + id}`;
     const r = this.who(id);
-    return r.startsWith("#") ? `baby ${r}` : r;
+    return /^(a|an|the) |^someone$/.test(r) ? r : `baby ${r}`;
   }
 
   private tile(x: number, y: number): string {

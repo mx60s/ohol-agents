@@ -628,6 +628,7 @@ test("the pilot overlay (EXTRA_ENV_FILE=pilot.env): on both arms the check passe
     { agentCount: 24, initialEves: 6, timeScale: 0.33, serverTimeScale: "0.33", actionList: false, actionListMax: 1, obsActions: 20, thinkNudgeOnRepeat: 5, thinkNudgeRepeatWording: "b", lifeStages: true, lifeStagesClearNotes: true, rememberDedup: true, goalWording: "owner", rememberWording: "examples", obsTrims: true, obsYouCould: false, summaryAtAct: true, resultHints: true, promptFacts: true, babyCryWhenNursed: false, waitWake: "urgent", obsLayout: "current" },
   );
   assert.equal(c.exclusiveActions, true);
+  assert.equal(c.personNames, true, "people by name or flower, no #N");
   assert.equal(c.thinkRememberMax, 0);
   assert.equal(c.thinkNudgeText, 'You could choose "think" to reflect on your goals and what you have learned.');
   assert.equal(e.server.mtsEveScatterStartCount, "6", "the six founders as in the study");
@@ -640,6 +641,7 @@ test("the pilot overlay (EXTRA_ENV_FILE=pilot.env): on both arms the check passe
   const s = (effective([files.shared, files.control]) as any).config;
   assert.deepEqual([s.thinkNudge, s.backup.mode, s.backup.repo], [false, "hf", "FILL_AT_STAGING/ohol-study-logs"]);
   assert.equal(s.exclusiveActions, false);
+  assert.equal(s.personNames, false);
   assert.equal(s.thinkRememberMax, 2);
   assert.deepEqual([s.agentCount, s.timeScale, s.actionList, s.actionListMax, s.obsActions, s.lifeStages, s.obsLayout], [36, 1, true, 4, 30, false, "current"]);
 });

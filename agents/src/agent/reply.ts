@@ -10,6 +10,8 @@ export interface Action {
   x?: number;
   y?: number;
   person?: number;
+  /** PERSON_NAMES: the person as the agent wrote them ("LYRA SIRGO", "red poppy"), resolved when the action runs */
+  who?: string;
   text?: string;
   /** forget: one memory's number in the observation */
   number?: number;
@@ -429,6 +431,12 @@ export function sanitizeAction(v: unknown, think = false): Action | null {
   if (xy) [out.x, out.y] = xy;
   const person = num(a.person) ?? num(a.person_id) ?? num(a.player) ?? num(a.id) ?? num(a.target_id) ?? num(a.baby);
   if (person !== undefined) out.person = person;
+  // a person by name or flower ("person":"LYRA SIRGO", "person":"red poppy"): kept as written, resolved by the agent
+  // (only words a name or a description is made of: letters, digits, spaces and , . ' ( ) -; anything else is not read)
+  else if (!xy && typeof a.person === "string" && !coords({ at: a.person })) {
+    const who = cleanText(a.person, 80);
+    if (who && /[A-Za-z]/.test(who) && /^[A-Za-z0-9 ,.'()-]+$/.test(who)) out.who = who;
+  }
   // the prompt's "the person is "person":ID or "x":X,"y":Y of where they stand", read as one value of "person":
   // {"x":X,"y":Y}, [X,Y], "(X, Y)", or {"id":ID}
   else if (!xy) {
@@ -514,13 +522,13 @@ function keyedType(v: Record<string, unknown>, think = false): Record<string, un
  * ("action":"forage"), and the action's fields at the top level of the reply
  * ({"type":"go","x":1,"y":2}).
  */
-export function checkAction(reply: Record<string, unknown>, craft: boolean, think = false): { action: Action } | { error: string } {
+export function checkAction(reply: Record<string, unknown>, craft: boolean, think = false, names = false): { action: Action } | { error: string } {
   let raw: unknown = reply.action;
   if (raw == null && typeof reply.type === "string") raw = reply;
   // speaking was the whole turn: not an invalid reply
   if (raw == null && hasSay(reply)) return { action: { type: "say" } as Action };
   if (raw == null) return { error: `your reply had no "action", so you did nothing. ${FORMAT}` };
-  return checkOne(raw, craft, hasSay(reply), think);
+  return checkOne(raw, craft, hasSay(reply), think, names);
 }
 
 // Only fields from the advertised action may appear. In particular a nested say, goal,
@@ -534,7 +542,7 @@ const EXCLUSIVE_ARGS: Record<string, readonly string[]> = {
 };
 
 /** Validate the whole decision before accepting even its thought. No first-of-many fallback. */
-export function checkExclusiveAction(reply: Record<string, unknown>, craft: boolean, think = false, tester = false): ReturnType<typeof checkAction> {
+export function checkExclusiveAction(reply: Record<string, unknown>, craft: boolean, think = false, tester = false, names = false): ReturnType<typeof checkAction> {
   // Qwen occasionally copies the chosen option verbatim, e.g. {"type":"think"}.
   // Pass every field through the same allowlist so shorthand never admits a second action.
   if (typeof reply.type === "string" && !("action" in reply)) {
@@ -551,7 +559,9 @@ export function checkExclusiveAction(reply: Record<string, unknown>, craft: bool
   const type = a.type;
   if (!Object.hasOwn(EXCLUSIVE_ARGS, type)) return { error: `choose one listed action type. ${FORMAT}` };
   if ((type === "give" || type === "feed" || type === "pick_up_baby") && isObj(a.person)) {
-    return { error: `use a numeric person ID or put coordinates next to "type", like {"type":"${type}","x":X,"y":Y}. Omit "person" when using coordinates` };
+    return names
+      ? { error: `"person" is one text: the person's name, or their flower like "red poppy"; or put coordinates next to "type", like {"type":"${type}","x":X,"y":Y}` }
+      : { error: `use a numeric person ID or put coordinates next to "type", like {"type":"${type}","x":X,"y":Y}. Omit "person" when using coordinates` };
   }
   if (Object.entries(a).some(([k, v]) => k !== "type" && (!EXCLUSIVE_ARGS[type].includes(k) || (typeof v !== "string" && typeof v !== "number")))) {
     return { error: `include only the listed fields for "${type}" with one value each` };
@@ -570,7 +580,7 @@ export function checkExclusiveAction(reply: Record<string, unknown>, craft: bool
     if ("worn" in a || "person" in a) return { error: `choose only one target for "${type}"` };
   }
   if ("item" in a && !cleanText(a.item, 60)) return { error: `"item" needs a name` };
-  return checkAction(reply, craft, think);
+  return checkAction(reply, craft, think, names);
 }
 
 /** the reply also has top-level "say" words (then {"type":"say"} without text just means "speaking is my turn") */
@@ -583,19 +593,19 @@ function hasSay(reply: Record<string, unknown>): boolean {
  * array under "action") of up to `max` steps, run in order. Steps past `max`
  * and everything from the first invalid step on are not run; notes say so.
  */
-export function checkActions(reply: Record<string, unknown>, craft: boolean, max: number, think = false, single = false): { steps: Action[]; notes: string[] } | { error: string } {
+export function checkActions(reply: Record<string, unknown>, craft: boolean, max: number, think = false, single = false, names = false): { steps: Action[]; notes: string[] } | { error: string } {
   // also {"action":{"type":"actions","actions":[...]}}: the list wrapped as one action (Qwen does this)
   // (the list key also comes as "steps" or "items")
   const wrapped = wrappedList(reply.action);
   const listed = Array.isArray(reply.actions) ? reply.actions : Array.isArray(reply.action) ? reply.action : wrapped;
   if (!listed) {
-    const c = checkAction(reply, craft, think);
+    const c = checkAction(reply, craft, think, names);
     return "error" in c ? c : { steps: [c.action], notes: [] };
   }
   // ACTION_LIST=0: one action per turn; the first of several is the turn's action, and the result line says so
   if (single) {
     if (!listed.length) return { error: `your reply had no action, so you did nothing. ${FORMAT}` };
-    const c = checkOne(listed[0], craft, hasSay(reply), think);
+    const c = checkOne(listed[0], craft, hasSay(reply), think, names);
     if ("error" in c) return listed.length > 1 ? { error: `${c.error}. ${ONE_ACTION_TEXT.firstOnly(listed.length).replace(/^y/, "Y")}` } : c;
     return { steps: [c.action], notes: listed.length > 1 ? [ONE_ACTION_TEXT.firstOnly(listed.length)] : [] };
   }
@@ -608,7 +618,7 @@ export function checkActions(reply: Record<string, unknown>, craft: boolean, max
   }
   const steps: Action[] = [];
   for (let i = 0; i < list.length; i++) {
-    let c = checkOne(list[i], craft, hasSay(reply), think);
+    let c = checkOne(list[i], craft, hasSay(reply), think, names);
     // a thinking turn takes the rest of the turn: only alone or as the last step
     if (!("error" in c) && c.action.type === "think" && i < list.length - 1) c = { error: `"think" can only be the only action or the last one in a list; you did nothing` };
     if ("error" in c) {
@@ -630,7 +640,7 @@ function wrappedList(a: unknown): unknown[] | null {
   return null;
 }
 
-function checkOne(raw: unknown, craft: boolean, topSay = false, think = false): { action: Action } | { error: string } {
+function checkOne(raw: unknown, craft: boolean, topSay = false, think = false, names = false): { action: Action } | { error: string } {
   const types = validActionTypes(craft, think);
   if (Array.isArray(raw)) return { error: `"action" must be one object like {"type":"go",...}, not a list; you did nothing` };
   const a = sanitizeAction(raw, think);
@@ -645,8 +655,12 @@ function checkOne(raw: unknown, craft: boolean, topSay = false, think = false): 
     if (need === "xy" && a.type === "take_out" && a.worn !== undefined) continue;
     if (need === "xy" && !(Number.isFinite(a.x) && Number.isFinite(a.y))) return { error: `"${a.type}" needs numeric "x" and "y" (copy them from your observation); you did nothing` };
     // a person: "person":ID (the number after #), or "x","y" of where they stand (people shown without a number)
-    if (need === "person" && !(Number.isFinite(a.person) && a.person! > 0) && !(Number.isFinite(a.x) && Number.isFinite(a.y)))
-      return { error: `"${a.type}" needs "person": the number after # in the people list, or "x" and "y" of where the person stands; you did nothing` };
+    if (names && need === "person" && a.person !== undefined && !a.who && !(Number.isFinite(a.x) && Number.isFinite(a.y)))
+      return { error: `"${a.type}" needs "person" as a name or a flower, not a number: e.g. "person":"LYRA SIRGO" or "person":"red poppy" (or "x" and "y" of where they stand); you did nothing` };
+    if (need === "person" && !(Number.isFinite(a.person) && a.person! > 0) && !(names && a.who) && !(Number.isFinite(a.x) && Number.isFinite(a.y)))
+      return names
+        ? { error: `"${a.type}" needs "person": their name as you know it, or their flower like "red poppy" (or "x" and "y" of where they stand); you did nothing` }
+        : { error: `"${a.type}" needs "person": the number after # in the people list, or "x" and "y" of where the person stands; you did nothing` };
     if (need === "item" && !a.item) return { error: `"craft" needs "item": the name of the thing to make, e.g. "Sharp Stone"; you did nothing` };
     if (need === "what" && a.what === undefined) return { error: `"search" needs "what": the name of a thing, e.g. "Fire" ("" clears the last search); you did nothing` };
     if (need === "name" && a.type === "emote" && !(a.name && a.name in EMOTES)) return { error: `"emote" needs "name": one of ${Object.keys(EMOTES).join(", ")}; you did nothing` };
@@ -655,5 +669,7 @@ function checkOne(raw: unknown, craft: boolean, topSay = false, think = false): 
   }
   if (a.worn !== undefined && (a.type === "drop" || a.type === "take_out") && !(Number.isInteger(a.worn) && a.worn >= 0 && a.worn <= 5))
     return { error: `"worn" needs a clothing slot 0-5 (5 backpack); you did nothing` };
+  // without PERSON_NAMES a person is a number (as before): a name is not read
+  if (!names) delete a.who;
   return { action: a };
 }

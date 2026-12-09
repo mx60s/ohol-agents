@@ -17,7 +17,7 @@ export const RECENT_TURNS = 3;
 /** the action window's step: entries are dropped this many at a time in v2 */
 export const ACTION_CHUNK = 10;
 /** YOU lines that change rarely (the name line changes once a year with the age) */
-const STABLE_YOU = ["#", "You wear ", "Your followers:", "Your name is ", "You follow ", "Speech: at your age", "No name yet", "You have no name yet"];
+const STABLE_YOU = ["#", "You: ", "You wear ", "Your followers:", "Your name is ", "You follow ", "Speech: at your age", "No name yet", "You have no name yet"];
 const HEAD_SECTIONS = ["YOUR PAST YEARS", "NOTES FROM YOUR PAST LIVES", "YOUR NOTES", "THINGS YOU CHOSE TO REMEMBER", "SEARCH"];
 
 type Section = { header: string; key: string; lines: string[] };

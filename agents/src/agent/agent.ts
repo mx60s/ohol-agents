@@ -15,7 +15,7 @@ import { isLostModelError, type LifeRoute, type LifeRouteHandle } from "./router
 import { YearMemory, summaryMaxTokens, yearLinesPath, YEAR_LINE_REPLY_TOKENS, type YearLine } from "./memory.ts";
 import { KEPT_MAX, KeptMemory, keptMemoryPath } from "./kept.ts";
 import { buildObservation, locationSpeaker, seenText, thingName, THOUGHTS_SHOWN } from "./observe.ts";
-import { Acquaintances, PeopleView, knownNamesPath, rememberedName } from "./people.ts";
+import { Acquaintances, PeopleView, knownNamesPath, rememberedName, resolvePerson } from "./people.ts";
 import { nudgeAssignment, NudgeSchedule, NUDGE_MIN_AGE, type NudgeAssignment } from "./thinknudge.ts";
 import { stageLine, stepsCrossed } from "./lifestages.ts";
 import { NUDGED_REPLY_FORMAT, REPEAT_TEXT } from "./thinknudge.ts";
@@ -815,7 +815,7 @@ export class Agent implements TurnAgent<TurnPlan> {
 
   /** how this character sees people right now (its name rules; people.ts) */
   people(world: World | null = this.world): PeopleView | undefined {
-    return world ? new PeopleView(world, this.gd, this.acq, this.hooks.flowerOf, this.cfg.obsTrims) : undefined;
+    return world ? new PeopleView(world, this.gd, this.acq, this.hooks.flowerOf, this.cfg.obsTrims, !!this.cfg.personNames) : undefined;
   }
 
   /** someone as this character would mention them ("#7 AURORA", or a stranger's description) */
@@ -934,7 +934,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.body.resultHints = !!this.cfg.resultHints;
     this.body.interrupt = () => this.urgentSinceActionStart();
     // results name people (and graves) as this character knows them
-    this.body.who = (id, fallback) => this.people(world)!.ref(id, fallback ?? `#${id}`);
+    this.body.who = (id, fallback) => this.people(world)!.ref(id, fallback ?? (this.cfg.personNames ? "someone" : `#${id}`));
     this.body.tileName = (x, y) => thingName(world, gd, this.people(world)!, x, y);
     // where people walk (docs/data-format.md, positions.jsonl)
     this.body.onWalk = (from, to) => this.log.write("positions.jsonl", { t: Date.now(), kind: "walk", id: world.selfId, from, to });
@@ -1228,7 +1228,7 @@ export class Agent implements TurnAgent<TurnPlan> {
       if (p.ancestors[0] !== me.id || this.knownKids.has(p.id)) continue;
       this.knownKids.add(p.id);
       this.bornSinceDecision = true;
-      this.noteSalient(birthEvent(w, p));
+      this.noteSalient(birthEvent(w, p, Date.now(), this.refIn(w)));
     }
     if (w.dead) {
       this.dropThinking();
@@ -1613,6 +1613,7 @@ export class Agent implements TurnAgent<TurnPlan> {
       ...(short ? { actionsShown: OBS_SHORT_HISTORY } : (this.cfg.obsActions ?? 30) !== 30 ? { actionsShown: this.cfg.obsActions } : {}),
       ...(this.cfg.obsYouCould === false ? { youCould: false } : {}),
       ...(this.cfg.resultHints ? { resultHints: true } : {}),
+      ...(this.cfg.personNames ? { personNames: true } : {}),
     });
     const note = cooldownNote ? this.thinkCooldownNote() : null;
     if (note) obs += `\n\n${note}`;
@@ -1639,7 +1640,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     const me = this.world?.self;
     const canThink = this.thinkOn && !!me && this.world!.currentAge(me) >= BABY_AGE;
     if (this.cfg.exclusiveActions) {
-      const checked = checkExclusiveAction(reply, this.cfg.craftMacro, canThink, !!this.cfg.testerGoals?.length);
+      const checked = checkExclusiveAction(reply, this.cfg.craftMacro, canThink, !!this.cfg.testerGoals?.length, !!this.cfg.personNames);
       if ("error" in checked) {
         this.repeatRun = null;
         this.record("(no valid action)", checked.error);
@@ -1686,7 +1687,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.applyRemember(parseRemember(reply), madeAt);
     const say = cleanText(reply.say, 200);
     const one = this.cfg.actionList === false;
-    const checked = checkActions(reply, this.cfg.craftMacro, one ? 1 : this.cfg.actionListMax ?? 4, canThink, one);
+    const checked = checkActions(reply, this.cfg.craftMacro, one ? 1 : this.cfg.actionListMax ?? 4, canThink, one, !!this.cfg.personNames);
     // "YOU ARE X" + pick_up_baby: spoken once the baby is in our arms (naming.ts)
     const sayAfter = say && !("error" in checked) ? namingSayAfterStep(say, checked.steps, (this.world?.self?.held.id ?? 0) < 0) : -1;
     this.spokeThisTurn = false;
@@ -2611,8 +2612,17 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.log.write("issues.jsonl", ev);
   }
 
-  /** a person-targeted action's person: "person":ID, or whoever stands at (or within 1 of) "x","y"; a string = why not */
+  /** a person-targeted action's person: "person":ID (PERSON_NAMES: a name or flower), or whoever stands at (or within 1 of) "x","y"; a string = why not */
   private targetPerson(a: Action, hasXY: boolean, x: number, y: number): number | string {
+    if (a.who && this.cfg.personNames) {
+      const w = this.world!;
+      const me = w.self;
+      const pos = me ? w.posOf(me) : [0, 0];
+      const d = (p: Player) => Math.max(Math.abs(w.posOf(p)[0] - pos[0]), Math.abs(w.posOf(p)[1] - pos[1]));
+      const people = [...w.players.values()].filter((p) => p.id !== w.selfId).sort((p, q) => d(p) - d(q));
+      const r = resolvePerson(this.people(w)!, a.who, people);
+      return "id" in r ? r.id : r.error;
+    }
     if (a.person) return Number(a.person);
     if (!hasXY) return `need "person":ID or "x","y" of where the person stands`;
     return personAt(this.world!, x, y, this.seen?.people) ?? `nobody at or next to (${x},${y})`;
@@ -2663,7 +2673,7 @@ export function askGraves(world: World, msgType: string, send: (cmd: string) => 
 
 export function describeAction(a: Action): string {
   const pos = Number.isFinite(a.x) ? ` (${a.x}, ${a.y})` : "";
-  const who = a.person ? ` #${a.person}` : "";
+  const who = a.who ? ` "${a.who}"` : a.person ? ` #${a.person}` : "";
   if (a.type === "wait") return `wait ${a.turns ?? 1} turn${(a.turns ?? 1) === 1 ? "" : "s"}`;
   if (a.type === "craft") return `craft ${a.item ?? "?"}`;
   if (a.type === "search") return `search "${a.what ?? ""}"`;

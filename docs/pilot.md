@@ -39,6 +39,7 @@ pilot overlay test in `agents/src/tools/study-config.test.ts` checks every one):
 | `OBS_YOU_COULD` | 0 | 1 | no YOU COULD section |
 | `SUMMARY_AT_ACT` | 1 | 0 | year lines start in the act window |
 | `RESULT_HINTS`, `PROMPT_FACTS` | 1 | 0 | what the game allows around carried babies; how things pass between people |
+| `PERSON_NAMES` | 1 | 0 | no "#N" numbers: people by name, the unnamed and strangers by their flower; actions take `"person":"<name or flower>"` |
 | `BABY_CRY_WHEN_NURSED` | 0 | 1 | a nursed baby's bare hunger cry is not uttered |
 | `WAIT_WAKE` | urgent | all | a wait ends early only for urgent things and speech meant for the agent |
 

@@ -395,8 +395,8 @@ export function findExampleTurn(runDir: string, cfg: SpecActions, caps = EXAMPLE
     const parsed = cfg.exclusiveActions ? parseExclusiveReply(r.reply) : parseReply(r.reply);
     if (!parsed.ok) continue;
     const checked = cfg.exclusiveActions
-      ? checkExclusiveAction(parsed.value, cfg.craftMacro, !!thinkPromptOptions(cfg), !!cfg.testerGoals?.length)
-      : checkActions(parsed.value, cfg.craftMacro, cfg.actionListMax, !!thinkPromptOptions(cfg), cfg.actionList === false);
+      ? checkExclusiveAction(parsed.value, cfg.craftMacro, !!thinkPromptOptions(cfg), !!cfg.testerGoals?.length, !!cfg.personNames)
+      : checkActions(parsed.value, cfg.craftMacro, cfg.actionListMax, !!thinkPromptOptions(cfg), cfg.actionList === false, !!cfg.personNames);
     if ("error" in checked) continue;
     const steps = "action" in checked ? [checked.action] : checked.steps;
     if (!steps.length) continue;
