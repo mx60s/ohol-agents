@@ -82,7 +82,10 @@ A `TurnCoordinator` in the Population replaces each agent's independent loop tim
   Existing bodies can reconnect during a hold.
 - An empty world can advance to a pending game-time admission. With no viable way to admit
   another character the clock rests. The pilot ends at extinction. The always-on service's
-  optional regeneration grace uses wall time.
+  optional regeneration grace uses wall time. The agents service alerts when nobody is alive: with
+  no Eve allowed (`NO_NEW_EVES`) that is a dead end, alerted after 30 s and every 30 min after; nobody
+  alive for `EMPTY_WORLD_ALERT_S` (600 s) while a join is pending is alerted the same way
+  (outages.jsonl `dead-end`, `empty-world`). Neither ends the run.
 - If the coordinator stops (agents service restart, hot update), the clock stays paused
   at its last target; nothing in the world moves until it comes back.
 - Off (`TURN_CLOCK` unset): today's behaviour, unchanged.

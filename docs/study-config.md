@@ -548,6 +548,11 @@ Before every start (run-world.sh passes the world's env files to launch-checks.s
   any such row, any playing life still without a genome, and two founders on one simplex vertex
   (`GENOME CHECK: ...`; `/api/state` `study.genomeProblems`). Founders take the lowest vertex no founder of the
   run has, so six founders get six distinct vertices.
+- **A world nobody can rejoin.** With `NO_NEW_EVES=1` a world whose last life ends can never have another: there is no
+  mother and no Eve may come in, and with the turn clock the clock rests for good. The agents service alerts through
+  the run's chain 30 s after the last life ended, then every 30 min while it lasts, and writes `dead-end` to
+  outages.jsonl; separately, nobody alive for `EMPTY_WORLD_ALERT_S` (600 s of wall time) while a join is still
+  possible alerts the same way (`empty-world`). Neither ends the run: halt it or lift the rule.
 
 ## Founding site
 

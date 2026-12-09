@@ -13,6 +13,8 @@ import { decisionQuestion, systemPromptFor } from "./agent/prompt.ts";
 const CUT_PROBE_FIRST_MS = 15_000;
 /** a pause that lasts sends a reminder this often (how long, how many lives flagged) */
 export const PAUSE_REMIND_MS = 30 * 60_000;
+/** nobody alive with no Eve allowed must hold this long before it is called a dead end (checkEmptyWorld) */
+export const DEAD_END_CONFIRM_MS = 30_000;
 /** a host suspend that ended this long before an outage began counts as the outage's (the calls in flight fail on waking) */
 export const SUSPEND_LOOKBACK_MS = 10 * 60_000;
 /** life summaries failing persistently: this many failures in a row over at least this long sends an alert (repeated every 6 h) */
@@ -289,6 +291,11 @@ export class Population implements SpeechSink {
   private heldShareAlertAt: number | null = null;
   /** failed player saves the game server reported (checkPlayerSaves): the count seen, and when the last alert went out */
   private saveFails: { seen: number; alertAt: number | null } = { seen: 0, alertAt: null };
+  /**
+   * Nobody alive (checkEmptyWorld): since when, whether it is a dead end (no Eve allowed, so nobody can ever join), and
+   * when the last alert of each kind went out (null = none yet in this stretch)
+   */
+  private emptyWorld: { since: number | null; deadEndAt: number | null; emptyAt: number | null } = { since: null, deadEndAt: null, emptyAt: null };
   /** "agentId|playerId" already counted as births (a reconnect after a pause re-announces the same body) */
   private bornPlayers = new Set<string>();
   readonly logins: LoginScheduler;
@@ -640,6 +647,7 @@ export class Population implements SpeechSink {
     this.checkClock();
     this.checkHeldShare();
     this.checkPlayerSaves();
+    this.checkEmptyWorld();
     if (paused && !this.pausedFor) {
       this.log.emitEvent("system", { text: `paused: ${paused}` });
       this.spendPausedAt = Date.now();
@@ -1189,6 +1197,77 @@ export class Population implements SpeechSink {
     this.log.emitEvent("system", { text, data: { playerSaveFailures: n } });
     this.log.write("outages.jsonl", { t: now, event: "player-save-failed", failures: n, new: fresh });
     this.cutAlert("game server: player saves failing", `${text}. The world plays on. At most one such alert every ${Math.round(PAUSE_REMIND_MS / 60_000)} min while saves keep failing.`, { failures: n, new: fresh });
+  }
+
+  /** slots whose current life is open (not dead, not lost) in the life records: they may be in the world or coming back */
+  private openLives(): number {
+    const book = this.extras.lives?.book;
+    if (!book || typeof book.current !== "function") return 0;
+    let n = 0;
+    for (const a of this.agents) {
+      const cur = book.current(this.cfg.runId, a.id);
+      if (cur && cur.diedAt == null && cur.lostAt == null) n++;
+    }
+    return n;
+  }
+
+  /** the run has had a life (its starting logins are not an empty world) */
+  private everLived(): boolean {
+    if (this.bornPlayers.size > 0 || this.births > 0) return true;
+    const p = this.extras.lives && typeof this.extras.lives.runPopulation === "function" ? this.extras.lives.runPopulation(this.cfg.runId) : null;
+    return (p?.total ?? 0) > 0;
+  }
+
+  /**
+   * Nobody alive (every 5 s, from checkLimits): no slot in the world or on its way in, and no open life in the records (a
+   * game-server restart or a pause keeps its lives open, so neither counts). Two cases, each one alert through the run's
+   * alert chain, repeated every PAUSE_REMIND_MS while it lasts, with a record in outages.jsonl and events.jsonl:
+   * - a dead end: no Eve is allowed (NO_NEW_EVES or research/no-new-eves), so with nobody alive no one can ever be born
+   *   again and, with the turn clock, the clock rests for good. Alerted once it has held DEAD_END_CONFIRM_MS.
+   * - an empty world: a join is still possible (an Eve may come in), but nobody has been alive for EMPTY_WORLD_ALERT_S.
+   * Nothing ends the run: the owner decides (halt, or lift the rule). Someone alive again closes the record.
+   */
+  checkEmptyWorld(now = Date.now()) {
+    if (!this.started || this.halted) return;
+    const e = this.emptyWorld;
+    const nobody = this.everLived() && this.inWorld() === 0 && this.openLives() === 0;
+    if (!nobody) {
+      if (e.since != null && (e.deadEndAt != null || e.emptyAt != null)) {
+        const text = `somebody is alive again after ${Math.round((now - e.since) / 60_000)} min with nobody alive`;
+        this.log.emitEvent("system", { text, data: { emptyWorld: "over", since: e.since } });
+        this.log.write("outages.jsonl", { t: now, event: "empty-world-over", since: e.since, ms: now - e.since });
+      }
+      this.emptyWorld = { since: null, deadEndAt: null, emptyAt: null };
+      return;
+    }
+    e.since ??= now;
+    const mins = Math.round((now - e.since) / 60_000);
+    const waiting = this.agents.filter((a) => a.status !== "alive" && a.status !== "connecting").length;
+    if (this.noNewEves()) {
+      if (now - e.since < DEAD_END_CONFIRM_MS) return;
+      if (e.deadEndAt != null && now - e.deadEndAt < PAUSE_REMIND_MS) return;
+      const first = e.deadEndAt == null;
+      e.deadEndAt = now;
+      const why = this.cfg.noNewEves ? "NO_NEW_EVES=1" : "the flag research/no-new-eves";
+      const text = `dead end: nobody is alive and nobody can join (${why} allows no new Eve, and with nobody alive no one can be born)${this.turns ? "; the turn clock rests for good" : ""}`;
+      if (first) {
+        this.log.emitEvent("system", { text, data: { emptyWorld: "dead-end", since: e.since } });
+        this.log.write("outages.jsonl", { t: now, event: "dead-end", since: e.since, noNewEves: why, waiting, gameTime: this.gameNow() });
+      }
+      this.cutAlert(`dead end: nobody alive, nobody can join${first ? "" : ` (${mins} min)`}`, `${text}. Nobody has been alive since ${new Date(e.since).toISOString()}. The run is not ended automatically: end it (POST /api/halt), or allow an Eve (remove ${why}). Repeated every ${Math.round(PAUSE_REMIND_MS / 60_000)} min while it lasts.`, { since: e.since, waiting });
+      return;
+    }
+    const after = this.cfg.emptyWorldAlertMs ?? 600_000;
+    if (!(after > 0) || now - e.since < after) return;
+    if (e.emptyAt != null && now - e.emptyAt < PAUSE_REMIND_MS) return;
+    const first = e.emptyAt == null;
+    e.emptyAt = now;
+    const text = `nobody has been alive for ${mins} min, though a join is pending (${waiting} slot${waiting === 1 ? "" : "s"} waiting to log in)`;
+    if (first) {
+      this.log.emitEvent("system", { text, data: { emptyWorld: "empty", since: e.since } });
+      this.log.write("outages.jsonl", { t: now, event: "empty-world", since: e.since, waiting, gameTime: this.gameNow() });
+    }
+    this.cutAlert(`world empty for ${mins} min`, `${text}. Something keeps the next login from coming in (a held or paused world, a login refused, family room). The run goes on; nothing is ended automatically. Repeated every ${Math.round(PAUSE_REMIND_MS / 60_000)} min while it lasts (EMPTY_WORLD_ALERT_S = ${Math.round(after / 1000)} s).`, { since: e.since, waiting });
   }
 
   /** this agent's own failure held the world `ms` more (TurnClockOptions.onLifeHeld): counted on its life */

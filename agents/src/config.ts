@@ -393,6 +393,12 @@ export const config = {
    * logging in as an Eve. NO_NEW_EVES=1, or live: the file LOG_DIR/research/no-new-eves exists (checked each poll).
    */
   noNewEves: env.NO_NEW_EVES === "1",
+  /**
+   * Nobody alive for this long (wall time) while someone could still join: one alert, repeated every 30 min while it
+   * lasts (Population.checkEmptyWorld). Nobody alive with no Eve allowed is alerted at once, whatever this says.
+   * EMPTY_WORLD_ALERT_S, default 600; 0 = off.
+   */
+  emptyWorldAlertMs: Math.max(0, num("EMPTY_WORLD_ALERT_S", 600)) * 1000,
   // --- LLM provider outage handling and request options
   /** provider failing (401/402/403, 5xx, timeouts) for longer than this many s -> run paused, lives flagged; 0 = never pause */
   llmOutagePauseMs: num("LLM_OUTAGE_PAUSE_S", 60) * 1000,

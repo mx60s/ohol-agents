@@ -497,6 +497,15 @@ Turn-clock failure records (docs/turn-clock.md "Failures"):
   to end it (`rollback-body`); without such a body the server creates nothing. Only at the start of a resumed run or
   after a game-server restart (a login attempt found nothing listening), never after a connection lost while the
   server ran.
+- `{t, event: "dead-end", since, noNewEves, waiting, gameTime}`: nobody is alive (no slot in the world or logging in,
+  no open life in the records) and no Eve is allowed (`noNewEves`: `NO_NEW_EVES=1` or the flag
+  `research/no-new-eves`), so nobody can ever join again; with the turn clock the clock rests for good. `since`: when
+  the last life ended (wall ms); written once, after 30 s; an alert goes out then and every 30 min while it lasts. The
+  run is not ended automatically.
+- `{t, event: "empty-world", since, waiting, gameTime}`: nobody has been alive for `EMPTY_WORLD_ALERT_S` (default
+  600 s of wall time) although a join is still possible (`waiting`: slots not in the world). Written once per stretch,
+  with an alert then and every 30 min while it lasts.
+- `{t, event: "empty-world-over", since, ms}`: somebody is alive again after one of the two records above.
 
 `{t, event: "host-suspended", from, to, suspendedMs}`: the wall clock ran ahead of the monotonic clock by 10 s or more
 between two 5-second checks, i.e. the host was suspended (a laptop asleep) from about `from` to `to`. A pause whose
