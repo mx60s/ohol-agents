@@ -442,6 +442,9 @@ Turn-clock failure records (docs/turn-clock.md "Failures"):
 - `{t, event: "player-save-failed", failures, new}`: the game server reported player saves it could not write
   (`failures` since it started, `new` since the last check; zz-save-failures.patch, with the turn clock). Written with
   each alert: once, then at most every 30 min while the count keeps growing.
+- `{t, event: "player-save-failed", ...}` also counts eligibility reports (`mtsBirthReady.txt`) the server could not
+  write at a settled boundary: each boundary or new body that could not be published counts once
+  (zzzzz-birth-readiness-clock.patch; the server retries the report every loop pass until it is written).
 - `{t, event: "held-share", windowMs, heldMs, share, top: [{id, why, ms}]}`: the world was held more than
   `TURN_HELD_ALERT_SHARE` of the wall time over the last `TURN_HELD_ALERT_WINDOW_S` (`share`); `top`: the agents that held
   it most in that window, by cause (alert sent; at most one per window).

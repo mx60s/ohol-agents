@@ -344,7 +344,11 @@ missing decision does depends on its **cause**, never on how many agents are mis
   A held decision never authorizes a fresh birth. Reconnecting an existing body or
   reconciling a restored one can proceed while the world waits. The server reports the
   sample's game time and the highest player ID issued so the scheduler can recognize a
-  sample taken before the preceding mother gave birth.
+  sample taken before the preceding mother gave birth. A report that cannot be written (a full or read-only
+  disk) is owed for its game time and retried on every loop pass until it is written, so the
+  boundary still admits once the disk recovers; each such boundary counts once with the failed
+  player saves in `mtsClockNow.txt`. A save of a new body that fails is retried after 1 s,
+  doubling up to 30 s, never on every loop pass.
 - **Freeze mid-window.** An agent going away while a window runs (also in the moment before its agent notices the closed
   socket), and a stop, set the target to the current game time.
 - **Stalled server clock.** A clock that doesn't reach the target within the act timeout (4x the window + 5 s), or keeps

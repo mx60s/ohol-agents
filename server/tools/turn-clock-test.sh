@@ -14,6 +14,9 @@
 #   4. a live client: deferred commands, responsive queries, game-time speech
 #      and movement, and queue cleanup on reconnect (needs agents/node_modules)
 #   5. restart (SIGTSTP, start again): resumes paused at the same game time
+#   6. birth-readiness failures: an owed report is retried at the same paused time, and failing player saves of a
+#      new body are retried at a backed-off rate (turn-clock-faults.mts; needs agents/node_modules)
+#   7. the gameplay random record: one line per boot (seed, epoch, game time) in mtsGameplayRandomLog.txt
 # Kills every server it started. Exit 1 if a check failed.
 set -uo pipefail
 
@@ -138,6 +141,32 @@ echo "   before stop: $before | persisted: $saved | after start: $after"
   || bad "game time changed across restart"
 [ "$(awk '{print $2}' <<<"$after")" = 1 ] || bad "not paused after restart"
 grep "MTS turn clock" "$LOG" | tail -2 | sed 's/^/   log: /'
+
+if [ -x "$TSX" ]; then
+  say "6. birth-readiness report and save failures while paused"
+  "$TSX" "$HERE/turn-clock-faults.mts" 127.0.0.1 "$PORT" "$RUN" || bad "readiness failure checks"
+else
+  say "6. skipped (no agents/node_modules)"
+fi
+
+say "7. gameplay random record"
+RLOG="$RUN/mtsGameplayRandomLog.txt"
+if [ -f "$RLOG" ]; then sed 's/^/   /' "$RLOG"; else bad "no $RLOG"; fi
+python3 - "$RLOG" "$RUN/biomeRandSeed.txt" "$RUN/mtsGameplayRandomEpoch.txt" "$after" "$FRESH" "$STUDY_GAME_START_S" <<'EOF' || bad "gameplay random record"
+import sys
+log, seed_f, epoch_f, after, fresh, start = sys.argv[1:7]
+rows = [l.split() for l in open(log).read().splitlines() if l.strip()]
+assert all(r[0] == "MTSGAMESEEDLOG" and r[1] == "1" and len(r) == 7 for r in rows), "malformed line"
+assert len(rows) >= 2, "expected a line for each of the two boots"
+a, b = rows[-2], rows[-1]
+assert b[2:4] == open(seed_f).read().split(), "seed is not the world's terrain seed"
+assert int(b[4]) == int(a[4]) + 1, "the restart did not select the next epoch"
+assert open(epoch_f).read().split()[4] == b[4], "the epoch file and the record disagree"
+assert abs(float(b[5]) - float(after.split()[0])) < 1e-3, "the record's game time is not the boot's game time"
+if fresh == "1":
+    assert int(rows[0][4]) == 0 and abs(float(rows[0][5]) - float(start)) < 1e-3, "a fresh world starts at epoch 0 at its first game instant"
+print("   ok: %d boots recorded, last epoch %s at game time %s" % (len(rows), b[4], b[5]))
+EOF
 
 stop_server
 if [ "$FAILED" = 0 ]; then say "all checks passed"; else say "some checks FAILED"; fi

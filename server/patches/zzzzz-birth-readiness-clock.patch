@@ -1,8 +1,12 @@
 Publish maternal eligibility at settled lockstep boundaries and save births there.
+A publication that fails is owed for its game time and retried every pass; a
+failed save of a new body is retried after 1 s, doubling to 30 s; failed
+publications count with the failed player saves in mtsClockNow.txt.
 
+diff --git a/server/server.cpp b/server/server.cpp
 --- a/server/server.cpp
 +++ b/server/server.cpp
-@@ -20854,18 +20854,42 @@
+@@ -20854,18 +20854,87 @@ static GridPos getAveragePopulationPos(
  // maxLivingChildrenPerMother and the early-birth cap, not cursed, in a
  // place where she may have babies), and the soonest game time (seconds,
  // 0 = none) a cooldown of an otherwise ready woman ends. Checked every
@@ -12,13 +16,29 @@ Publish maternal eligibility at settled lockstep boundaries and save births ther
 +// the sampled, settled game time and the highest player ID issued so far.
 +// Publish at boot, after every settled window, and after a birth at that
 +// same boundary. A wall heartbeat only proves the server is responding.
-+static void mtsStepBirthReady( char inRoundEnded = false ) {
++// A publication owed for a settled game time is retried every pass until it
++// is written; each boundary (or new body) that could not be published counts
++// once with the failed player saves in mtsClockNow.txt.
++static int mtsBirthReadyFailures = 0;
++
++static void mtsStepBirthReady( char inRoundEnded = false,
++                               char inRoundSaved = true ) {
      static double lastCheck = -1;
      static double lastWrite = -1;
      static int lastReady = -1;
      static double lastSoonest = -1;
-+    static double lastBoundary = -1;
-+    static int lastIssued = -1;
++    // turn mode: the game time last published, a publication owed for game
++    // time owedGame (-1 = none), the highest player ID in the last good
++    // player save and in the published file, and when a failed save for a
++    // new body may be tried again
++    static double publishedGame = -1;
++    static double owedGame = -1;
++    static int savedIssued = -1;
++    static int publishedIssued = -1;
++    static double nextSaveTry = -1;
++    static double saveRetryGap = 1;
++    static double failedGame = -1;
++    static int failedIssued = -1;
  
      if( ! SettingsManager::getIntSetting( "mtsNoCooldownBypass", 0 ) ) {
          return;
@@ -26,29 +46,58 @@ Publish maternal eligibility at settled lockstep boundaries and save births ther
 +    const char turn = MTSGameTime::turnClock();
 +    const double game = MTSGameTime::getCurrentTime();
 +    const int issued = nextID - 1;
-+    if( turn && ( ! MTSGameTime::paused() ||
-+                  ( lastBoundary >= 0 && lastBoundary != game &&
-+                    ! inRoundEnded ) ) ) {
-+        // Getting to the target in the middle of a server step is too early.
-+        // takeRoundEnd will call back after the final step has been applied.
-+        return;
-+        }
-+    if( turn && ! inRoundEnded && lastIssued >= 0 &&
-+        issued != lastIssued ) {
-+        // A new body arrived after the last round-end save while paused.
-+        // Include it before publishing its ID to the admission scheduler.
-+        mtsPlayerSavesRoundEnd();
-+        }
-+
-+    char refresh = turn && ( inRoundEnded || lastBoundary < 0 ||
-+                             issued != lastIssued );
      double wall = MTSGameTime::bookkeepingTime();
 -    if( lastCheck >= 0 && wall - lastCheck < 0.5 ) {
++    if( turn ) {
++        if( ! MTSGameTime::paused() ) {
++            // Getting to the target in the middle of a server step is too
++            // early. takeRoundEnd will call back after the final step.
++            return;
++            }
++        if( savedIssued < 0 ) {
++            // boot: the restored players are the saved ones
++            savedIssued = issued;
++            }
++        if( inRoundEnded ) {
++            owedGame = game;
++            if( inRoundSaved ) {
++                savedIssued = issued;
++                saveRetryGap = 1;
++                nextSaveTry = -1;
++                }
++            }
++        else if( publishedGame < 0 && owedGame < 0 ) {
++            owedGame = game;
++            }
++        else if( owedGame != game && publishedGame != game ) {
++            // paused at a new time before its round end: wait for it
++            return;
++            }
++        if( issued > savedIssued && wall >= nextSaveTry ) {
++            // A new body arrived after the last round-end save while paused.
++            // Include it before publishing its ID to the admission scheduler.
++            // A failed save is tried again after 1 s, doubling up to 30 s, so
++            // a broken disk cannot make every loop pass save every player.
++            int failedBefore = mtsPlayerSavesFailures();
++            mtsPlayerSavesRoundEnd();
++            if( mtsPlayerSavesFailures() == failedBefore ) {
++                savedIssued = issued;
++                saveRetryGap = 1;
++                nextSaveTry = -1;
++                }
++            else {
++                nextSaveTry = wall + saveRetryGap;
++                saveRetryGap = saveRetryGap * 2 > 30 ? 30 : saveRetryGap * 2;
++                }
++            }
++        }
++
++    char refresh = turn && ( owedGame == game || issued != publishedIssued );
 +    if( ! refresh && lastCheck >= 0 && wall - lastCheck < 0.5 ) {
          return;
          }
      lastCheck = wall;
-@@ -20907,7 +20931,7 @@
+@@ -20907,17 +20976,38 @@ static void mtsStepBirthReady() {
          ready++;
          }
  
@@ -57,33 +106,59 @@ Publish maternal eligibility at settled lockstep boundaries and save births ther
          wall - lastWrite < 3 ) {
          return;
          }
-@@ -20915,9 +20939,18 @@
-     if( f == NULL ) {
+     FILE *f = fopen( "mtsBirthReady.txt.tmp", "w" );
+-    if( f == NULL ) {
++    char written = f != NULL;
++    if( written ) {
++        if( turn ) {
++            fprintf( f, "%d %.0f %.6f %d\n", ready, soonest, game, issued );
++            }
++        else {
++            fprintf( f, "%d %.0f\n", ready, soonest );
++            }
++        written = fclose( f ) == 0 &&
++            rename( "mtsBirthReady.txt.tmp", "mtsBirthReady.txt" ) == 0;
++        }
++    if( ! written ) {
++        if( turn && ( failedGame != game || failedIssued != issued ) ) {
++            failedGame = game;
++            failedIssued = issued;
++            mtsBirthReadyFailures++;
++            AppLog::errorF( "MTS birth readiness: can't publish "
++                            "mtsBirthReady.txt for game time %.6f (%s); "
++                            "retrying every pass", game, strerror( errno ) );
++            }
          return;
          }
 -    fprintf( f, "%d %.0f\n", ready, soonest );
 -    fclose( f );
 -    rename( "mtsBirthReady.txt.tmp", "mtsBirthReady.txt" );
 +    if( turn ) {
-+        fprintf( f, "%d %.0f %.6f %d\n", ready, soonest, game, issued );
++        publishedGame = game;
++        publishedIssued = issued;
++        owedGame = -1;
 +        }
-+    else {
-+        fprintf( f, "%d %.0f\n", ready, soonest );
-+        }
-+    if( fclose( f ) != 0 ||
-+        rename( "mtsBirthReady.txt.tmp", "mtsBirthReady.txt" ) != 0 ) {
-+        return;
-+        }
-+    lastBoundary = game;
-+    lastIssued = issued;
      lastReady = ready;
      lastSoonest = soonest;
      lastWrite = wall;
-@@ -21469,6 +21502,7 @@
+@@ -21468,14 +21558,19 @@ int main( int inNumArgs, const char **inArgs ) {
+         // which handled everything due up to it: save the living players
          // (player-saves.patch; mtsPlayerSavesAtRoundEnd)
          if( MTSGameTime::takeRoundEnd() ) {
++            int failedBefore = mtsPlayerSavesFailures();
              mtsPlayerSavesRoundEnd();
-+            mtsStepBirthReady( true );
++            mtsStepBirthReady( true,
++                               mtsPlayerSavesFailures() == failedBefore );
              }
  
          // MTS patch: turn clock (mtsTurnClock) target poll + report (with
+         // round-end saves on, a pause is reported after its save)
+         // MTS patch (zz-save-failures.patch): a failed player save is
+         // reported with the pause
+-        MTSGameTime::setSaveFailures( mtsPlayerSavesFailures() );
++        // (zzzzz-birth-readiness-clock.patch: and failed eligibility reports)
++        MTSGameTime::setSaveFailures( mtsPlayerSavesFailures() +
++                                      mtsBirthReadyFailures );
+         MTSGameTime::turnStep( mtsPlayerSavesRoundEndOn() );
+         mtsStepBirthReady(); // MTS patch
+ 
