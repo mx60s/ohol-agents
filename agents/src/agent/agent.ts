@@ -876,6 +876,8 @@ export class Agent implements TurnAgent<TurnPlan> {
     const reconnectOnly = mode === "reconnect" || mode === "check-birth";
     this.status = "connecting";
     this.lifeSeq++;
+    // a phrase whose life ended without its record (no playLife end ran): written as unresolved, never in the new life
+    this.flushPhrase(true);
     const gd = this.gd;
     const turns = this.hooks.turns;
     const world = new World(gd, {
@@ -1117,6 +1119,8 @@ export class Agent implements TurnAgent<TurnPlan> {
       await this.betweenTurns(t0);
     }
     this.lastDied = world.dead;
+    // a phrase said on the life's last turn: its record now, from this life's world, with this life's id and name
+    if (this.pendingPhrase?.world === world) this.flushPhrase();
     // (without the turn clock a restore shifts the birth instant by the time since: sameBirthOf)
     if (this.lastBirth) this.lastBirth.seenAt = this.lastBirth.game ? this.lastBirth.seenAt : world.now() / 1000;
     this.dropThinking();
@@ -2430,7 +2434,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     // the study arms (no RESULT_HINTS) never wait after these lines: the record is written from what has arrived by the
     // agent's next decision (flushPhrase)
     if (!hints) {
-      this.pendingPhrase = { kind, words, myId, before: b };
+      this.pendingPhrase = { kind, words, myId, name: this.nameOf(), world: w, before: b };
       return "";
     }
     if (kind === "exile" || kind === "redeem") await body.waitForReply(FOLLOW_WAIT_MS, () => exileChanges(kind, myId, b.exBefore, w.exiledBy).length > 0, 50);
@@ -2452,9 +2456,8 @@ export class Agent implements TurnAgent<TurnPlan> {
     return "";
   }
 
-  /** who a phrase applied to, from what the world has received since it was said */
-  private phraseTargets(kind: PhraseKind, myId: number, b: PhraseBefore): { targets: number[]; followers?: number | null } {
-    const w = this.world;
+  /** who a phrase applied to, from what the world (by default the current one) has received since it was said */
+  private phraseTargets(kind: PhraseKind, myId: number, b: PhraseBefore, w: World | null = this.world): { targets: number[]; followers?: number | null } {
     if (!w) return { targets: [] };
     if (kind === "follow") {
       const l = w.leaders.get(myId);
@@ -2469,24 +2472,36 @@ export class Agent implements TurnAgent<TurnPlan> {
     return { targets: h ? [h.named!] : [] };
   }
 
-  private emitPhrase(kind: PhraseKind, words: string, done: { targets: number[]; followers?: number | null }) {
-    const w = this.world;
+  /**
+   * The "phrase" event. `of`: the life that said it (its world, player id and name) when that is not the current one;
+   * `unresolved`: nobody can tell any more whom it applied to (no targets, `unresolved: true`).
+   */
+  private emitPhrase(kind: PhraseKind, words: string, done: { targets: number[]; followers?: number | null }, of?: { world: World; playerId: number; name: string | null }, unresolved = false) {
+    const w = of ? of.world : this.world;
     const record: PhraseRecord = {
       kind, said: words,
       targets: done.targets.map((id) => ({ playerId: id, agentId: this.hooks.agentOf?.(id) ?? null, name: w?.players.get(id)?.name ?? w?.names.get(id) ?? null })),
       none: done.targets.length === 0,
       ...(kind === "order" ? { followers: done.followers ?? null } : {}),
+      ...(unresolved ? { unresolved: true as const } : {}),
     };
     const who = record.targets.map((t) => t.name ?? `player ${t.playerId}`).join(", ");
-    this.ev("phrase", `"${words}" -> ${who || "nobody"}`, { phrase: record });
+    const text = `"${words}" -> ${unresolved ? "unresolved (the life ended before the outcome was read)" : who || "nobody"}`;
+    if (of) this.log.emitEvent("phrase", { agentId: this.id, playerId: of.playerId, name: of.name, text, data: { phrase: record } });
+    else this.ev("phrase", text, { phrase: record });
   }
 
-  /** a phrase said without waiting (the study arms): its record, from what has arrived since; at the next decision */
-  private flushPhrase() {
+  /**
+   * A phrase said without waiting (the study arms): its record, from what its life's world has received since, with that
+   * life's player id and name; at the next decision, or when the life ends (death, a dropped connection). `unresolved`:
+   * the outcome can no longer be read (a new life is starting): written with no targets and marked so.
+   */
+  private flushPhrase(unresolved = false) {
     const p = this.pendingPhrase;
     if (!p) return;
     this.pendingPhrase = null;
-    this.emitPhrase(p.kind, p.words, this.phraseTargets(p.kind, p.myId, p.before));
+    const of = { world: p.world, playerId: p.myId, name: p.name };
+    this.emitPhrase(p.kind, p.words, unresolved ? { targets: [] } : this.phraseTargets(p.kind, p.myId, p.before, p.world), of, unresolved);
   }
 
   /** After "I FOLLOW ...": whom the server's FW message says we now follow (nothing if none came). */
@@ -2506,7 +2521,7 @@ export class Agent implements TurnAgent<TurnPlan> {
   }
   private lastSayGameS = -Infinity;
   /** a special phrase said without waiting for its outcome (no RESULT_HINTS): recorded at the next decision */
-  private pendingPhrase: { kind: PhraseKind; words: string; myId: number; before: PhraseBefore } | null = null;
+  private pendingPhrase: { kind: PhraseKind; words: string; myId: number; name: string | null; world: World; before: PhraseBefore } | null = null;
   /** the naming note of the latest line spoken (speak), e.g. "nobody was named: ..." */
   private lastSpeakNote = "";
   /** this reply's top-level "say" was spoken (a say-only reply records "spoke", not "did nothing") */

@@ -53,4 +53,6 @@ export interface PhraseRecord {
   none: boolean;
   /** ORDER: how many followers the server said got it (its notice to the speaker), null when it sent none */
   followers?: number | null;
+  /** said on a life's last turn and its life ended before its outcome could be read (no targets): see agent.ts flushPhrase */
+  unresolved?: true;
 }

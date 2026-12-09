@@ -118,9 +118,11 @@ A `phrase` event follows every special phrase an agent says (`agents/src/agent/p
 `I EXILE ...`, `I REDEEM ...`, `ORDER, ...` and the naming phrases (`YOU ARE ...`, `I AM ...`). Its `agentId`,
 `playerId` and `name` are the speaker's; `text` is `"<words>" -> <names>` (or `-> nobody`); `data.phrase` is
 `{kind: "follow" | "exile" | "redeem" | "order" | "naming" | "self-naming", said, targets: [{playerId, agentId, name}],
-none, followers?}`. The targets are what the game server sent every client after the line: with `RESULT_HINTS=1` the agent waits for
+none, followers?, unresolved?}`. The targets are what the game server sent every client after the line: with `RESULT_HINTS=1` the agent waits for
 it (up to 1.5 game seconds) and writes the record at once; without it (the study arms) the agent does not wait, except
-after `I FOLLOW` as it always has, and writes the record at its next decision from what has arrived by then: the new leader (FW), the people the speaker newly exiled or who lost an exile (EX; a redemption also clears
+after `I FOLLOW` as it always has, and writes the record at its next decision, or when the life ends (death, a dropped
+connection) if that comes first, from what its life's world has received by then (always with that life's `playerId` and
+`name`; a record that could not be read before a new login is written then with no targets and `unresolved: true`): the new leader (FW), the people the speaker newly exiled or who lost an exile (EX; a redemption also clears
 exiles the speaker's followers imposed), the person the naming mark names; for `ORDER` the speaker's direct followers
 when the server confirmed the order, and `followers` the count it reported (null when it sent no confirmation, e.g.
 nobody follows the speaker). `none: true` means nobody was affected. `agentId` is null for a target no agent plays,
