@@ -68,10 +68,16 @@ NO_SPEC=1. The long-prefill flags (--long-prefill-token-threshold, --max-num-par
 to what the next pilot shows: PERSON_NAMES=1, OBS_COMPACT=1 and today's pilot system prompt (deploy/study/shared.env +
 pilot.env; adult, child or thinking-turn variant from the recorded prompt). From agents/:
 
-    npx tsx src/tools/retrofit-turn.ts < turns.jsonl > retrofitted.jsonl
+    npx tsx src/tools/retrofit-turn.ts [--founder-languages off] < turns.jsonl > retrofitted.jsonl
 
 Input lines `{id, system, observation, reply, replies?}`; output lines the same with the new `system`, `observation`
-(the closing instruction kept), `reply` and `replies`, plus `problems` (empty when the conversion is exact). People are
+(the closing paragraphs converted too), `reply` and `replies`, plus `problems` ("<category>: what"; empty when the
+conversion is exact, and then no "#N" is left anywhere), `problemCategories` and `notes` (choices made without a
+problem, e.g. a history target named as it was at the time). Categories: person, wording (an old message the next
+prompt contradicts with no exact equivalent today: the old invalid-action, /ORDER and no-food messages; the old
+person-number errors are mapped to today's), language (speech not understood between founding families, which the next
+prompt says understand each other; `--founder-languages off` words the prompt for a world without that and reports
+none), join, system, input. People are
 renamed with people.ts on a world rebuilt from the page, the page compacted with compact.ts; what the page doesn't say
 (an unnamed person's flower out of view, a number shown nowhere with a name) is reported, not guessed.
 `retrofit-turn.test.ts` renders 100 varied states both ways through the harness and checks the retrofit of the old page
