@@ -27,45 +27,91 @@ case "$cmd" in
     ;;
   keep-stopped)
     # poll until the deploy has settled: `fly deploy --detach` returns before the machine updates are done, so a machine
-    # can still be started after a first look. Every listed machine found running (or starting) is stopped, once; the
-    # check ends when all listed machines are stopped (or suspended, or gone) on two looks in a row at least
-    # FLY_KEEP_STOPPED_MIN_S (30) after the start, or after FLY_KEEP_STOPPED_WAIT_S (180) with a warning. Machines not
-    # listed (running before the deploy) are never touched.
+    # can still be started after a first look. A listed machine found in any state but stopped, suspended, stopping or
+    # gone is stopped, and stopped again on every look while it is not (fly refuses to stop a machine that is being
+    # replaced, and the deploy then starts it). The check ends when all listed machines are stopped (or suspended, or gone)
+    # on two looks in a row at least FLY_KEEP_STOPPED_MIN_S (30) after the start. After FLY_KEEP_STOPPED_WAIT_S (180), or
+    # after FLY_KEEP_STOPPED_MAX_LIST_FAILS (6) failed machine lists in a row, it makes a last stop attempt on every listed
+    # machine not known to be stopped, says which machine is in which state, and fails. Machines not listed (running
+    # before the deploy) are never touched.
     [ "$#" -gt 0 ] || exit 0
     wait_s="${FLY_KEEP_STOPPED_WAIT_S:-180}"
     min_s="${FLY_KEEP_STOPPED_MIN_S:-30}"
     poll_s="${FLY_KEEP_STOPPED_POLL_S:-5}"
+    max_fails="${FLY_KEEP_STOPPED_MAX_LIST_FAILS:-6}"
     start=$SECONDS
-    stopped_again=" "
+    warned=" "
     prev=""
-    while :; do
-      now="$(states)"
-      cur=""
-      final=1
-      for id in "$@"; do
-        st="$(printf '%s\n' "$now" | awk -v id="$id" '$1 == id { print $2 }')"
-        cur="$cur $id=$st"
-        case "$st" in
-          stopped|suspended|destroyed|"") ;;
-          stopping) final=0 ;;
-          *)
-            final=0
-            case "$stopped_again" in
-              *" $id "*) ;;
-              *)
-                echo "WARNING: machine $id of $app was stopped before the deploy and is now $st: stopping it again (start it with fly machine start $id -a $app)" >&2
-                fly machine stop "$id" -a "$app" >&2 || true
-                stopped_again="$stopped_again$id "
-                ;;
-            esac
-            ;;
-        esac
+    now=""
+    known=0
+    fails=0
+    state_of() { printf '%s\n' "$now" | awk -v id="$1" '$1 == id { print $2 }'; }
+    is_stopped() { case "$1" in stopped|suspended|destroyed) return 0 ;; *) return 1 ;; esac; }
+    stop_one() {
+      if fly machine stop "$1" -a "$app" >&2; then return 0; fi
+      echo "WARNING: fly refused to stop machine $1 of $app (now ${2:-unknown}); trying again on the next look" >&2
+      return 0
+    }
+    # the last attempt: stop every listed machine not known to be stopped, look once more, and say where each one is
+    give_up() {
+      echo "ERROR: $1" >&2
+      if look="$(states)"; then now="$look"; known=1; else known=0; fi
+      for id in "${ids[@]}"; do
+        st=""
+        if [ "$known" = 1 ]; then
+          st="$(state_of "$id")"
+          if is_stopped "$st" || [ -z "$st" ]; then continue; fi
+        fi
+        echo "ERROR: last attempt to stop machine $id of $app (now: ${st:-unknown})" >&2
+        fly machine stop "$id" -a "$app" >&2 || echo "ERROR: fly refused to stop machine $id of $app" >&2
       done
-      if [ "$final" = 1 ] && [ "$cur" = "$prev" ] && [ $((SECONDS - start)) -ge "$min_s" ]; then break; fi
-      if [ "$final" = 1 ]; then prev="$cur"; else prev=""; fi
+      if look="$(states)"; then now="$look"; known=1; else known=0; fi
+      for id in "${ids[@]}"; do
+        if [ "$known" = 1 ]; then st="$(state_of "$id")"; else st="unknown (fly machine list failed)"; fi
+        if is_stopped "$st" || [ -z "$st" ]; then
+          echo "ERROR:   machine $id: ${st:-gone}" >&2
+        else
+          echo "ERROR:   machine $id: $st -- NOT STOPPED: stop it with fly machine stop $id -a $app" >&2
+        fi
+      done
+      echo "ERROR: check with fly machine list -a $app" >&2
+      exit 1
+    }
+    ids=("$@")
+    while :; do
+      if look="$(states)"; then
+        now="$look"
+        known=1
+        fails=0
+        cur=""
+        final=1
+        for id in "${ids[@]}"; do
+          st="$(state_of "$id")"
+          cur="$cur $id=$st"
+          if is_stopped "$st" || [ -z "$st" ]; then continue; fi
+          final=0
+          [ "$st" = stopping ] && continue
+          case "$warned" in
+            *" $id "*) echo "WARNING: machine $id of $app is still $st: stopping it again" >&2 ;;
+            *)
+              echo "WARNING: machine $id of $app was stopped before the deploy and is now $st: stopping it again (start it with fly machine start $id -a $app)" >&2
+              warned="$warned$id "
+              ;;
+          esac
+          stop_one "$id" "$st"
+        done
+        if [ "$final" = 1 ] && [ "$cur" = "$prev" ] && [ $((SECONDS - start)) -ge "$min_s" ]; then break; fi
+        if [ "$final" = 1 ]; then prev="$cur"; else prev=""; fi
+      else
+        fails=$((fails + 1))
+        prev=""
+        echo "WARNING: fly machine list -a $app failed ($fails in a row); trying again" >&2
+        if [ "$fails" -ge "$max_fails" ]; then
+          give_up "fly machine list -a $app failed $fails times in a row: cannot tell whether the machines stopped before the deploy ($*) are still stopped"
+        fi
+      fi
       if [ $((SECONDS - start)) -ge "$wait_s" ]; then
-        echo "WARNING: the machines of $app ($*) did not settle stopped within ${wait_s}s:$cur; check with fly machine list -a $app" >&2
-        exit 1
+        give_up "the machines of $app ($*) did not settle stopped within ${wait_s}s"
       fi
       sleep "$poll_s"
     done

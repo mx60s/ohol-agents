@@ -578,57 +578,105 @@ test("every test that runs a deploy script puts a fake fly first on PATH (never 
   assert.ok(runs >= 2);
 });
 
-test("fly-machines.sh: a deploy leaves a stopped machine stopped (one it started, even late, is stopped again; a running one never); the configs keep none running", () => {
+test("fly-machines.sh: a deploy leaves a stopped machine stopped (one it started, even late or after a refused stop, is stopped again; a running one never); the configs keep none running", () => {
   const dir = mkdtempSync(path.join(tmpdir(), "flym-"));
   try {
-    // a fake fly: each machine list answers the next line of states.txt (the last one again when they run out)
+    // a fake fly that behaves like the real one: each machine has a state (st/<id>); the deploy's plan ("<look> <id>
+    // <state>") moves machines at the given machine list call, and a "replacing" machine becomes "started" only if it is
+    // still replacing then; fly refuses to stop a machine that is replacing; a stopped machine is "stopping" until the next
+    // list; the list fails at the looks named in fail.txt ("all": always)
     const log = path.join(dir, "calls.log");
-    const states = path.join(dir, "states.txt");
+    const st = path.join(dir, "st");
+    const plan = path.join(dir, "plan.txt");
+    const fail = path.join(dir, "fail.txt");
     const n = path.join(dir, "n");
     writeFileSync(path.join(dir, "fly"), `#!/usr/bin/env bash
 echo "$*" >> "${log}"
 if [ "$1 $2" = "machine list" ]; then
-  i=$(cat "${n}" 2>/dev/null || echo 0); echo $((i + 1)) > "${n}"
-  total=$(wc -l < "${states}"); line=$((i + 1)); [ "$line" -gt "$total" ] && line=$total
-  sed -n "\${line}p" "${states}"
+  i=$(( $(cat "${n}" 2>/dev/null || echo 0) + 1 )); echo "$i" > "${n}"
+  for f in "${st}"/*; do [ "$(cat "$f")" = stopping ] && echo stopped > "$f"; done
+  while read -r t id s; do
+    [ "$t" = "$i" ] || continue
+    cur="$(cat "${st}/$id")"
+    if [ "$s" = started ] && [ "$cur" != replacing ]; then continue; fi
+    echo "$s" > "${st}/$id"
+  done < "${plan}"
+  if grep -qx -e "$i" -e all "${fail}" 2>/dev/null; then echo "Error: failed to list machines: connection reset" >&2; exit 1; fi
+  out=""; for f in "${st}"/*; do out="$out{\\\"id\\\":\\\"$(basename "$f")\\\",\\\"state\\\":\\\"$(cat "$f")\\\"},"; done
+  echo "[\${out%,}]"
 fi
+if [ "$1 $2" = "machine stop" ]; then
+  f="${st}/$3"; cur="$(cat "$f")"
+  case "$cur" in
+    replacing) echo "Error: failed to stop machine $3: machine is being replaced (state: replacing)" >&2; exit 1 ;;
+    started|starting|created) echo stopping > "$f" ;;
+  esac
+fi
+exit 0
 `, { mode: 0o755 });
     const env = { PATH: `${dir}:${process.env.PATH ?? ""}`, FLY_KEEP_STOPPED_POLL_S: "0", FLY_KEEP_STOPPED_MIN_S: "0", FLY_KEEP_STOPPED_WAIT_S: "5" };
-    const run = (...args: string[]) => spawnSync("bash", [path.join(study, "fly-machines.sh"), ...args], { encoding: "utf8", env: { ...env, PATH: `${dir}:${process.env.PATH ?? ""}` } });
-    const reset = (...rows: { id: string; state: string }[][]) => {
-      writeFileSync(states, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+    const run = (args: string[], extra: Record<string, string> = {}) => spawnSync("bash", [path.join(study, "fly-machines.sh"), ...args], { encoding: "utf8", env: { ...env, ...extra, PATH: `${dir}:${process.env.PATH ?? ""}` } });
+    const reset = (machines: Record<string, string>, steps: string[] = [], fails: string[] = []) => {
+      rmSync(st, { recursive: true, force: true });
+      mkdirSync(st);
+      for (const [id, s] of Object.entries(machines)) writeFileSync(path.join(st, id), s + "\n");
+      writeFileSync(plan, steps.map((l) => l + "\n").join(""));
+      writeFileSync(fail, fails.map((l) => l + "\n").join(""));
       rmSync(n, { force: true });
       rmSync(log, { force: true });
     };
-    const stops = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter((c) => c.startsWith("machine stop")) : []);
-    reset([{ id: "m1", state: "stopped" }, { id: "m2", state: "started" }, { id: "m3", state: "suspended" }]);
-    assert.equal(run("stopped", "app-x").stdout, "m1\nm3\n");
-    // the deploy (detached) has not touched m1 yet on the first look, then updates and starts it; m2 ran before and keeps
-    // running; m3 stays suspended
-    reset(
-      [{ id: "m1", state: "stopped" }, { id: "m2", state: "started" }, { id: "m3", state: "suspended" }],
-      [{ id: "m1", state: "replacing" }, { id: "m2", state: "replacing" }, { id: "m3", state: "suspended" }],
-      [{ id: "m1", state: "started" }, { id: "m2", state: "started" }, { id: "m3", state: "suspended" }],
-      [{ id: "m1", state: "stopping" }, { id: "m2", state: "started" }, { id: "m3", state: "suspended" }],
-      [{ id: "m1", state: "stopped" }, { id: "m2", state: "started" }, { id: "m3", state: "suspended" }],
-    );
-    const k = run("keep-stopped", "app-x", "m1", "m3");
+    const state = (id: string) => readFileSync(path.join(st, id), "utf8").trim();
+    const calls = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []);
+    const stops = () => calls().filter((c) => c.startsWith("machine stop"));
+    reset({ m1: "stopped", m2: "started", m3: "suspended" });
+    assert.equal(run(["stopped", "app-x"]).stdout, "m1\nm3\n");
+    // the deploy (detached) replaces m1 and m2 on the first look (a stop then is refused) and starts both on the third; m2
+    // ran before and keeps running; m3 stays suspended
+    reset({ m1: "stopped", m2: "started", m3: "suspended" }, ["1 m1 replacing", "1 m2 replacing", "3 m1 started", "3 m2 started"]);
+    const k = run(["keep-stopped", "app-x", "m1", "m3"]);
     assert.equal(k.status, 0, k.stderr);
     assert.match(k.stderr, /machine m1 of app-x was stopped before the deploy and is now replacing: stopping it again/);
-    assert.deepEqual(stops(), ["machine stop m1 -a app-x"], "m1 once; m2 (running before) never");
-    // not settled in time: a warning and a failing status
-    reset([{ id: "m1", state: "stopping" }]);
-    const late = run("keep-stopped", "app-x", "m1");
+    assert.match(k.stderr, /fly refused to stop machine m1 of app-x \(now replacing\); trying again/);
+    assert.match(k.stderr, /machine m1 of app-x is still started: stopping it again/);
+    assert.ok(stops().length >= 2 && stops().every((c) => c === "machine stop m1 -a app-x"), stops().join("; "));
+    assert.equal(state("m1"), "stopped");
+    assert.equal(state("m2"), "started", "running before the deploy: never touched");
+    assert.equal(state("m3"), "suspended");
+    // a failed machine list is tried again (the deploy starts m1 meanwhile), and m1 is still stopped
+    reset({ m1: "stopped" }, ["1 m1 replacing", "2 m1 started"], ["2", "3"]);
+    const flaky = run(["keep-stopped", "app-x", "m1"]);
+    assert.equal(flaky.status, 0, flaky.stderr);
+    assert.match(flaky.stderr, /fly machine list -a app-x failed \(2 in a row\); trying again/);
+    assert.equal(state("m1"), "stopped");
+    // the list keeps failing: after a bounded number of failures in a row, a last stop of every listed machine, and a
+    // loud failure that says it cannot tell their states; m2 still never touched
+    reset({ m1: "started", m2: "started" }, [], ["all"]);
+    const blind = run(["keep-stopped", "app-x", "m1"], { FLY_KEEP_STOPPED_MAX_LIST_FAILS: "3" });
+    assert.equal(blind.status, 1);
+    assert.match(blind.stderr, /ERROR: fly machine list -a app-x failed 3 times in a row/);
+    assert.match(blind.stderr, /ERROR: last attempt to stop machine m1 of app-x \(now: unknown\)/);
+    assert.match(blind.stderr, /ERROR: {3}machine m1: unknown \(fly machine list failed\)/);
+    assert.deepEqual(stops(), ["machine stop m1 -a app-x"]);
+    assert.equal(state("m1"), "stopped");
+    assert.equal(state("m2"), "started");
+    // not settled in time (m1 stays replacing): stopped on every look, a last attempt, and each machine's state said
+    reset({ m1: "stopped", m3: "stopped" }, ["1 m1 replacing"]);
+    const late = run(["keep-stopped", "app-x", "m1", "m3"], { FLY_KEEP_STOPPED_WAIT_S: "1" });
     assert.equal(late.status, 1);
-    assert.match(late.stderr, /did not settle stopped within 5s/);
+    assert.match(late.stderr, /ERROR: the machines of app-x \(m1 m3\) did not settle stopped within 1s/);
+    assert.match(late.stderr, /ERROR: last attempt to stop machine m1 of app-x \(now: replacing\)/);
+    assert.match(late.stderr, /ERROR: {3}machine m1: replacing -- NOT STOPPED: stop it with fly machine stop m1 -a app-x/);
+    assert.match(late.stderr, /ERROR: {3}machine m3: stopped\n/);
+    assert.ok(stops().length >= 3, stops().join("; "));
     // nothing was stopped before: nothing to do
-    assert.equal(run("keep-stopped", "app-x").status, 0);
+    assert.equal(run(["keep-stopped", "app-x"]).status, 0);
     // the deploy script's trap runs the check also when fly deploy fails (set -e)
     const snippet = `set -euo pipefail; trap "${path.join(study, "fly-machines.sh")} keep-stopped 'app-x' m1" EXIT; fly deploy --fail; false`;
-    reset([{ id: "m1", state: "started" }], [{ id: "m1", state: "stopped" }]);
+    reset({ m1: "started" });
     const failed = spawnSync("bash", ["-c", snippet], { encoding: "utf8", env });
     assert.notEqual(failed.status, 0);
     assert.deepEqual(stops(), ["machine stop m1 -a app-x"]);
+    assert.equal(state("m1"), "stopped");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
