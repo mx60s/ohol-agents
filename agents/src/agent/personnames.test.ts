@@ -8,6 +8,7 @@ import type { PlayerUpdate, ServerMessage } from "../protocol/types.ts";
 import { Acquaintances, PeopleView, resolvePerson } from "./people.ts";
 import { buildObservation } from "./observe.ts";
 import { birthEvent, speechEvent } from "./salience.ts";
+import { Body } from "../game/body.ts";
 import { checkActions, checkExclusiveAction } from "./reply.ts";
 import { describeAction } from "./agent.ts";
 import { systemPromptFor } from "./prompt.ts";
@@ -174,4 +175,44 @@ test("PERSON_NAMES: the system prompt asks for names or flowers, never # numbers
   assert.match(p, /Everyone wears a different flower in their hair\. Call someone whose name you don't know by their flower\./);
   const old = systemPromptFor(base);
   assert.match(old, /use the number after # as ID/);
+});
+
+test("PERSON_NAMES audit: a varied world through every agent-facing path shows no #<digits>", async () => {
+  const { w, acq, send, now } = world();
+  // the agent's own hookup (agent.ts): pointer notices name people as this character does
+  const v = new PeopleView(w, gd, acq, flowerOf, false, true);
+  w.personRef = (id) => v.ref(id, "someone");
+  // game pointer notices: leader, mother, a new baby in the family, an expert, a visitor
+  send({ type: "PS", says: [{ id: 1, isCurse: false, text: "MY LADY *leader 2 *map 1 0" }] });
+  send({ type: "PS", says: [{ id: 1, isCurse: false, text: "MY MOTHER ANNA *mother 2" }] });
+  send({ type: "PS", says: [{ id: 1, isCurse: false, text: "+FAMILY+ *baby 10 *map 0 1" }] });
+  send({ type: "PS", says: [{ id: 1, isCurse: false, text: "*expert 3 *map 4 4" }] });
+  send({ type: "PS", says: [{ id: 1, isCurse: false, text: "*visitor 6 *map -4 -4" }] });
+  // speech, a naming heard, someone carrying a baby, a death nearby
+  send({ type: "PS", says: [{ id: 2, isCurse: false, text: "HELLO SISTER" }] });
+  send({ type: "PS", says: [{ id: 3, isCurse: false, text: "YOU ARE MIRA" }] });
+  send({ type: "NM", names: [{ id: 5, first: "MIRA", last: "TIDEWICK" }] });
+  acq.sync(w);
+  const notices = w.heard.filter((h) => h.notice).map((h) => h.text);
+  assert.ok(notices.length >= 4, notices.join(" | "));
+  assert.match(notices.join(" | "), /Your leader is ANNA STONE \(your lady\)/);
+  assert.match(notices.join(" | "), /a new baby in your family: the baby boy with the purple iris/);
+  const ref = (id: number) => v.ref(id);
+  const texts: string[] = [
+    buildObservation(w, gd, { recipeHints: false, history: [], pastLifeNotes: [], goal: null, now: now(), flowerOf, people: acq, personNames: true, obsTrims: true, resultHints: true }),
+    buildObservation(w, gd, { recipeHints: false, history: [], pastLifeNotes: [], goal: null, now: now(), flowerOf, people: acq, personNames: true }),
+    ...notices,
+    ...w.heard.map((h) => v.quotedSpeech(h)),
+    ...w.heard.map((h) => speechEvent(w, h, 0, ref)?.reason ?? ""),
+    birthEvent(w, w.players.get(10)!, 0, ref)?.reason ?? "",
+    ...[2, 3, 4, 5, 6, 7, 10, 99].map((id) => v.ref(id)),
+    ...[2, 3, 5, 7, 10].map((id) => v.label(w.players.get(id)!, true)),
+  ];
+  // result lines from the body, with the agent's person naming
+  const body = new Body({ send: () => {} } as never, w, gd);
+  body.who = (id, fallback) => v.ref(id, fallback ?? "someone");
+  body.resultHints = true;
+  const b = body as unknown as { babyName(id: number): string; person(id: number): string };
+  texts.push(b.babyName(10), b.babyName(5), b.person(2), b.person(3));
+  for (const t of texts) assert.doesNotMatch(t, /#\d/, t);
 });

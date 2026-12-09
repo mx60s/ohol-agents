@@ -942,6 +942,8 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.body.interrupt = () => this.urgentSinceActionStart();
     // results name people (and graves) as this character knows them
     this.body.who = (id, fallback) => this.people(world)!.ref(id, fallback ?? (this.cfg.personNames ? "someone" : `#${id}`));
+    // PERSON_NAMES: the game's pointer notices ("Your leader is ...", a new baby in the family) name people the same way
+    if (this.cfg.personNames) world.personRef = (id) => this.people(world)!.ref(id, "someone");
     this.body.tileName = (x, y) => thingName(world, gd, this.people(world)!, x, y);
     // where people walk (docs/data-format.md, positions.jsonl)
     this.body.onWalk = (from, to) => this.log.write("positions.jsonl", { t: Date.now(), kind: "walk", id: world.selfId, from, to });

@@ -490,6 +490,8 @@ export class World {
   /** the server's "AS <TITLE>, YOU ISSUED AN ORDER TO YOUR N FOLLOWERS" notice: N, and a count of such notices */
   orderIssued: { followers: number; seq: number } | null = null;
   private orderIssuedSeq = 0;
+  /** PERSON_NAMES: how this character names a person in a game notice (set by the agent; absent = "#id") */
+  personRef?: (id: number) => string;
   /** player id -> the people who exiled them (EX) */
   exiledBy = new Map<number, Set<number>>();
   /** the emote we last asked for (Body.emote): its echo is not news to us */
@@ -710,7 +712,7 @@ export class World {
       case "PS":
         for (const s of m.says) {
           const p = this.players.get(s.id);
-          const r = readSpeechTags(s.text);
+          const r = readSpeechTags(s.text, this.personRef);
           // a private line about someone else (your leader, mother, a new baby, an expert...), sent as if we said it:
           // the client shows it as a pointer, not speech
           if (r.notice) {
@@ -1577,7 +1579,8 @@ export interface MapMark {
  * place if any, and for a private pointer line a plain notice instead
  * ("Your leader is #2 (your lady).").
  */
-export function readSpeechTags(raw: string): { text: string; notice: string | null; followerId: number | null; pointerId?: number | null; map?: MapMark } {
+/** `who`: how the character names a pointed-at person (PERSON_NAMES, people.ts PeopleView.ref); absent = "#id" as before */
+export function readSpeechTags(raw: string, who?: (id: number) => string): { text: string; notice: string | null; followerId: number | null; pointerId?: number | null; map?: MapMark } {
   if (OBS_LEGACY) return readSpeechTagsLegacy(raw);
   const tags: { k: string; nums: number[] }[] = [];
   const text = raw
@@ -1594,7 +1597,7 @@ export function readSpeechTags(raw: string): { text: string; notice: string | nu
   const pointer = tags.find((t) => t.k in NOTICE_TAGS);
   if (!pointer) return { text, notice: null, followerId: first(follower), ...map };
   const pointerId = pointer.k === "prop" ? null : first(pointer);
-  const id = pointerId != null ? ` #${pointerId}` : "";
+  const id = pointerId != null ? ` ${who ? who(pointerId) : `#${pointerId}`}` : "";
   if (pointer.k === "leader") {
     const title = /^MY\s+(.+)$/i.exec(text)?.[1]?.toLowerCase();
     return { text, notice: `Your leader is${id || " someone"}${title ? ` (your ${title})` : ""}.`, followerId: null, pointerId, ...map };
