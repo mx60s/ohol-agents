@@ -27,7 +27,7 @@ pilot overlay test in `agents/src/tools/study-config.test.ts` checks every one):
 | `THINK_HINT` | 0 | 1 | suppress the ordinary reminder about thinking |
 | `THINK_REMEMBER_MAX` | 0 | 2 | saving a memory takes a separate ordinary turn in the pilot |
 | `OHOL_SETTING_mtsAssignFounderSurnames` | 1 | 0 | each new founder starts with a distinct surname and chooses her first name by saying “I AM” followed by one name |
-| `OHOL_SETTING_mtsFollowLanguageFraction` | 0.95 | 0 | to choose a leader from another family, the pair must be able to understand 95% of the game's frequency-weighted speech sounds. Babies can inherit a leader |
+| `OHOL_SETTING_mtsFollowLanguageFraction` | 0.8 | 0 | to choose a leader from another family, the pair must be able to understand 80% of the game's frequency-weighted speech sounds. Babies can inherit a leader |
 | `THINK_NUDGE_EVERY_TURNS` | 25 | 50 | one scheduled reminder per game year for each eligible life |
 | `GOAL_AGE_REMINDER` | 0 | 0 | available for replaying the separate ten-turn goal-age trial |
 | `OBS_ACTIONS` | 20 | 30 | actions shown under YOUR LAST ACTIONS |

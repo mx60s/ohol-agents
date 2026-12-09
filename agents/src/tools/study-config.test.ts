@@ -613,8 +613,8 @@ test("the pilot overlay (EXTRA_ENV_FILE=pilot.env): on both arms the check passe
   assert.equal(c.thinkNudgeText, 'You could choose "think" to reflect on your goals and what you have learned.');
   assert.equal(e.server.mtsEveScatterStartCount, "6", "the six founders as in the study");
   assert.equal(c.goalAgeReminder, false, "the 25-turn schedule replaces the separate goal-age timer");
-  assert.equal(c.followLanguageFraction, 0.95);
-  assert.equal(e.server.mtsFollowLanguageFraction, "0.95");
+  assert.equal(c.followLanguageFraction, 0.8);
+  assert.equal(e.server.mtsFollowLanguageFraction, "0.8");
   assert.equal(e.server.mtsAssignFounderSurnames, "1", "the pilot assigns surnames at birth");
   assert.notEqual((effective([files.shared, files.control]) as any).server.mtsAssignFounderSurnames, "1");
   // the study's own files: nudge off, backup on, and every pilot play switch at the study's value
