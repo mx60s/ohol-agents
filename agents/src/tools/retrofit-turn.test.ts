@@ -143,3 +143,14 @@ test("retrofit: old wordings: the person-number errors become today's; others wi
     assert.ok(p.some((x) => x.startsWith("wording: ") && why.test(x)), `${line}: ${p.join("; ")}`);
   }
 });
+
+test("retrofit: a language-difference tag is a \"language\" problem unless --founder-languages off; that flag also words the prompt off", async () => {
+  const heard = '\n== HEARD RECENTLY ==\n- 1 turn ago, a man, 30, with a blue daisy (name unknown) [their language differs from yours]: "HELLO"\n';
+  const on = { ...CFG, founderLanguagesShared: true };
+  assert.ok(retrofitObservation(PAGE(heard), on).problems.includes("language: the page shows speech not understood between founding families"));
+  assert.deepEqual(retrofitObservation(PAGE(heard), CFG).problems, []);
+  const cfg = { ...CFG, exclusiveActions: true, thinkTurn: true, personNames: true, obsTrims: true, assignedFounderSurnames: true, actionList: false };
+  const sys = async (shared: boolean) => (await retrofitTurn({ id: 1, system: 'You are a person in a world.\n- {"type":"think"}', observation: PAGE(), reply: "{}" }, { ...cfg, founderLanguagesShared: shared })).system as string;
+  assert.match(await sys(true), /the founding families, and everyone born into them, have understood each other's languages from the start/);
+  assert.doesNotMatch(await sys(false), /founding families/);
+});

@@ -1,16 +1,19 @@
 // Retrofit recorded turns to what the next pilot shows: PERSON_NAMES=1, OBS_COMPACT=1 and today's pilot system prompt.
 // For fine-tune data recorded under the 9 Dec pilot format ("#N" player numbers, the long page).
 //
-//   npx tsx src/tools/retrofit-turn.ts [--env shared.env:pilot.env] < turns.jsonl > out.jsonl
-//   (from agents/; --env defaults to ../deploy/study/shared.env:../deploy/study/pilot.env)
+//   npx tsx src/tools/retrofit-turn.ts [--env shared.env:pilot.env] [--founder-languages on|off] < turns.jsonl > out.jsonl
+//   (from agents/; --env defaults to ../deploy/study/shared.env:../deploy/study/pilot.env; --founder-languages off
+//   builds the system prompt with the family-language sentence in its off form, as the 9 Dec world was, and then
+//   reports no "language" problems)
 //
 // Input, one JSON object a line: {id, system, observation, reply, replies?}. `observation` is the user message (the page,
 // with or without the closing paragraphs, which get the person conversion too); `reply` the model's JSON reply text;
 // `replies` (optional) other replies for the same turn (reference actions...), an object or an array of JSON texts or
 // objects. Any other fields are passed through. Output, one a line in the same order: {id, system, observation, reply,
 // replies?, problems, problemCategories, notes, ...}. `problems` are "<category>: what" for everything that could not be
-// converted exactly (categories: person, wording, join, system, input; see PROBLEM_CATEGORIES); a turn with
-// problems keeps the unconverted text there: drop those turns, or keep the categories you accept. A turn without problems has no "#N" anywhere (user message, system prompt, replies).
+// converted exactly (categories: person, wording, language, join, system, input; see PROBLEM_CATEGORIES); a turn with
+// problems keeps the unconverted text there: drop those turns, or keep the categories you accept (e.g. "language" with
+// --founder-languages off). A turn without problems has no "#N" anywhere (user message, system prompt, replies).
 // `notes` say where a choice had to be made without a problem.
 //
 // What it converts, with the live harness's own code wherever the page holds the facts (people.ts PeopleView and
@@ -198,16 +201,17 @@ export function pageWorld(m: PageModel): { w: World; pv: PeopleView } {
 
 export interface Retrofit {
   text: string;
-  /** "<category>: what" (categories: person, wording, join, system, input) */
+  /** "<category>: what" (categories: person, wording, language, join, system, input) */
   problems: string[];
   /** choices the conversion had to make without a problem (a history target's name at the time...) */
   notes: string[];
 }
 
 /** problem categories: person (a person reference that can't be converted exactly), wording (a recorded message the
- * harness words differently today and the page can't map), join (a conversion left a broken phrase),
+ * harness words differently today and the page can't map), language (speech shown as not understood between founder
+ * families, who all understand each other under mtsFounderLanguagesShared), join (a conversion left a broken phrase),
  * system, input */
-export const PROBLEM_CATEGORIES = ["person", "wording", "join", "system", "input"] as const;
+export const PROBLEM_CATEGORIES = ["person", "wording", "language", "join", "system", "input"] as const;
 export const categoryOf = (p: string) => p.slice(0, p.indexOf(":"));
 
 /** the person conversion of one page (the OBS_COMPACT pass comes after) */
@@ -400,7 +404,8 @@ export function mapOldWordings(text: string, problems: string[]): string {
   return out;
 }
 
-
+/** speech shown as not understood between people of founding families (in the 9 Dec run: everyone) */
+const LANGUAGE_MARKS = [/\[their language differs from yours\]/, /\[other family: their language differs from yours\]/, /UNDERSTAND EACH OTHER BETTER/];
 
 /** joins a conversion must never make; counted against the input so text that had them already is not blamed */
 const BROKEN_JOINS = [/\byour (?:the|a|an) /g, /\bthe the\b/g, /\b(?:a|an) the\b/g, /\bbaby (?:the|a|an) /g, / {2,}/g, /\(\(/g, /(?<!\d)\)\)/g, /\(\s*\)/g];
@@ -426,6 +431,8 @@ export function retrofitObservation(text: string, cfg: Record<string, unknown>):
     return h ? `${type} "${h}"` : all;
   });
   end = convertPersons(end, model, problems, notes);
+  // speech not understood between founding families (all of them understand each other under mtsFounderLanguagesShared)
+  if (cfg.founderLanguagesShared !== false && LANGUAGE_MARKS.some((re) => re.test(page))) problems.push("language: the page shows speech not understood between founding families");
   problems.push(...brokenJoins(text, out + end));
   return { text: out + end, problems, notes, model };
 }
@@ -526,6 +533,13 @@ async function main() {
   const ei = args.indexOf("--env");
   const env = ei >= 0 ? args[ei + 1].split(":") : [path.join(study, "shared.env"), path.join(study, "pilot.env")];
   const cfg = await pilotConfig(env);
+  // --founder-languages off: the system prompt's family-language sentence in its off form (the 9 Dec world did not
+  // share the founders' languages), and no "language" problems
+  const fl = args.indexOf("--founder-languages");
+  if (fl >= 0) {
+    if (!["on", "off"].includes(args[fl + 1])) throw new Error("--founder-languages on|off");
+    cfg.founderLanguagesShared = args[fl + 1] === "on";
+  }
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
   let n = 0, bad = 0;
   for await (const line of rl) {
