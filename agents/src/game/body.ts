@@ -842,6 +842,9 @@ export class Body {
     return s ? noFoodNextStep(this.world, this.gd, [s.x, s.y], maxDist) : "";
   }
 
+  /** the food tile the latest forage went for (its own x,y or the nearest it chose); null before any */
+  lastForageAt: [number, number] | null = null;
+
   /** Hand-pickable food near us: loose food, or things that yield food by hand. */
   foodSources(maxDist = 20): { x: number; y: number; d: number; id: number; gives: number }[] {
     const s = this.world.self;
@@ -867,6 +870,7 @@ export class Body {
   async forage(tx?: number, ty?: number, maxDist = 20): Promise<string> {
     const s = this.world.self;
     if (!s) return "no body";
+    this.lastForageAt = null;
     if (this.world.currentAge(s) < 3) return `you're a baby: you can't feed yourself yet. Say "F" so a woman picks you up and nurses you`;
     const full = this.world.food >= this.world.foodCapacity;
     const blocked = this.conditionBlock();
@@ -890,6 +894,7 @@ export class Body {
     const babyId = s.held.id < 0 ? -s.held.id : null;
     const toolId = s.held.id > 0 ? s.held.id : 0;
     const toolName = toolId ? this.gd.name(toolId) : "";
+    this.lastForageAt = [best.x, best.y];
     const a = await this.approach(best.x, best.y);
     if (a !== "arrived") return `couldn't reach the food at (${best.x},${best.y}): ${a}`;
     const parts: string[] = [];

@@ -548,7 +548,7 @@ export class Agent implements TurnAgent<TurnPlan> {
   private repeatNudgeAt = -Infinity;
   private repeatShown: { desc: string; n: number; cycle?: boolean } | null = null;
   /** THINK_NUDGE_ON_REPEAT: the latest decisions' first steps and the state after each, for short cycles (noteCycle) */
-  private cycleTrail: { key: string; desc: string; sig: string }[] = [];
+  private cycleTrail: { key: string; desc: string; sig: string; food?: number }[] = [];
   /** salient events queued so far (noteSalient), for counting what happened during a wait (pending keeps only 12) */
   private salientCount = 0;
   /** counts lives (logins); the turn coordinator ignores work left over from an earlier one */
@@ -1933,7 +1933,8 @@ export class Agent implements TurnAgent<TurnPlan> {
     else if (this.repeatRun?.key === key) this.repeatRun.n++;
     else this.repeatRun = { key, desc: action.type === "wait" ? "waiting" : desc, n: 1 };
     // short cycles: every first step counts, whether it worked or not; the state after it decides (cycleOf)
-    this.cycleTrail.push({ key, desc: action.type === "wait" ? "wait" : desc, sig: stateSig(w, action) });
+    const at = action.type === "forage" && !(Number.isFinite(action.x) && Number.isFinite(action.y)) ? this.body?.lastForageAt : null;
+    this.cycleTrail.push({ key, desc: action.type === "wait" ? "wait" : desc, sig: stateSig(w, action, at), food: w.food });
     if (this.cycleTrail.length > CYCLE_TRAIL) this.cycleTrail.shift();
   }
 
@@ -2781,11 +2782,13 @@ const CYCLE_TRAIL = 9;
  * step named. Two steps of a cycle that end in the same state made no net progress (a pick-up undone by a drop, a walk
  * there and back); a bush picked down, a bowl filled or a thing made changes it.
  */
-export function stateSig(w: World, a: Action): string {
+export function stateSig(w: World, a: Action, at?: [number, number] | null): string {
   const me = w.self;
   if (!me) return "";
   const [x, y] = w.posOf(me);
-  const tile = Number.isFinite(a.x) && Number.isFinite(a.y) ? JSON.stringify(w.objAt(a.x!, a.y!)) : "";
+  // the tile the step named, or the one it chose (forage without x,y goes for the nearest food: `at`)
+  const t: [number, number] | null = Number.isFinite(a.x) && Number.isFinite(a.y) ? [a.x!, a.y!] : at ?? null;
+  const tile = t ? `${t[0]},${t[1]}=${JSON.stringify(w.objAt(t[0], t[1]))}` : "";
   return `${JSON.stringify(me.held)}|${x},${y}|${tile}`;
 }
 
@@ -2794,9 +2797,9 @@ export function stateSig(w: World, a: Action): string {
  * (A B A B A B, or A B C A B C) and each step left the same state as the same step one cycle earlier, so the cycle
  * achieved nothing. N+1 (6 at the pilot's 5): three rounds of a 2-step cycle, two of a 3-step one; one step more than
  * the run of identical repeats, because one of its steps on its own may have worked. A run of one identical step is
- * the plain repeat rule's. Returns the cycle's steps ("use (3, 4), then drop (3, 4)") and how many rounds, or null.
+ * the plain repeat rule's. Food that went up between the two is progress (eating), so no cycle. Returns the cycle's steps ("use (3, 4), then drop (3, 4)") and how many rounds, or null.
  */
-export function cycleOf(trail: readonly { key: string; desc: string; sig: string }[], n: number): { desc: string; n: number } | null {
+export function cycleOf(trail: readonly { key: string; desc: string; sig: string; food?: number }[], n: number): { desc: string; n: number } | null {
   const len = n + 1;
   if (!(n > 0) || trail.length < len) return null;
   const last = trail.slice(-len);
@@ -2805,7 +2808,8 @@ export function cycleOf(trail: readonly { key: string; desc: string; sig: string
     const one = last.slice(0, p);
     if (new Set(one.map((s) => s.key)).size < 2) continue;
     let ok = true;
-    for (let i = 0; i + p < len && ok; i++) ok = last[i].key === last[i + p].key && last[i].sig === last[i + p].sig;
+    // the same state one cycle later, and no more food: eating is progress (food draining meanwhile is not a difference)
+    for (let i = 0; i + p < len && ok; i++) ok = last[i].key === last[i + p].key && last[i].sig === last[i + p].sig && !((last[i + p].food ?? 0) > (last[i].food ?? 0));
     if (ok) {
       const steps = last.slice(-p).map((s) => s.desc);
       return { desc: steps.join(", then "), n: Math.floor(len / p) };
