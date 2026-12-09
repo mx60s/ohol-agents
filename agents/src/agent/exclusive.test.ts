@@ -355,3 +355,28 @@ test("a goal timer can supply its own invitation and leave the choice to the age
   assert.equal(r.logged[1].thinkContext, "goal");
   assert.equal(r.logged.some((x) => x.kind === "think"), false);
 });
+
+test("an invented action type: the message names it, points at the listed action, lists the valid types, and nothing is done", () => {
+  const ex = (a: Record<string, unknown>, think = true) => checkExclusiveAction({ action: a }, false, think);
+  const pick = ex({ type: "pick_up", x: -285, y: 471 });
+  assert.ok("error" in pick);
+  assert.equal(pick.error, `"pick_up" is not an action you can choose, so you did nothing. To pick up a thing, use "use" with empty hands on its tile: {"type":"use","x":X,"y":Y}. The action types are: say, goal, remember, forget, use, drop, swap, take_out, eat, forage, undress, go, pick_up_baby, feed, give, jump, emote, command, wait, think, search`);
+  for (const t of ["pickup", "take", "grab", "Pick Up"]) {
+    const r = ex({ type: t, x: 1, y: 2 });
+    assert.ok("error" in r && r.error.includes(`To pick up a thing, use "use" with empty hands`), t);
+  }
+  const baby = ex({ type: "pick_up", person: "red poppy" });
+  assert.ok("error" in baby && baby.error.includes(`To pick up a baby, use "pick_up_baby"`));
+  const walk = ex({ type: "walk", x: 1, y: 2 });
+  assert.ok("error" in walk && walk.error.includes(`To walk, use "go"`));
+  const craft = ex({ type: "craft", item: "Sharp Stone" });
+  assert.ok("error" in craft && craft.error.includes("There is no crafting action") && !/types are: .*craft/.test(craft.error));
+  // no obvious mapping: just the name and the list
+  const odd = ex({ type: "dance" });
+  assert.ok("error" in odd && /^"dance" is not an action you can choose, so you did nothing\. The action types are: /.test(odd.error));
+  // think when it isn't offered is not listed
+  const t = ex({ type: "think" }, false);
+  assert.ok("error" in t && /^"think" is not an action/.test(t.error) && !/, think,/.test(t.error));
+  // never silently accepted
+  assert.ok("error" in ex({ type: "take", x: 1, y: 2 }));
+});

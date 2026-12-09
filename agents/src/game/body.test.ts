@@ -474,6 +474,21 @@ test("swap and take_out that do nothing say why: empty hands, full hands, not a 
   assert.equal(await body.takeOut(-1, 0), "take out at (-1,0): nothing happened (your hands are full: you're holding Sharp Stone; taking something out needs empty hands)");
 });
 
+test("RESULT_HINTS: take_out on a loose thing that is no container says picking it up is \"use\" with empty hands; not on a fixed one", async () => {
+  const id = (n: string) => gd.idByName(n)!;
+  const g = setup(0, [9, 9]);
+  g.setTile(1, 0, id("Big Hard Rock"));
+  g.setTile(0, 1, id("Stone"));
+  g.start();
+  const body = new Body(g.conn, g.world, gd);
+  body.resultHints = true;
+  assert.equal(await body.takeOut(0, 1), `take out at (0,1): nothing happened (the Stone is not a container; to pick it up, "use" it with empty hands)`);
+  assert.equal(await body.takeOut(0, 1, "Stone"), `take out at (0,1): not done: the Stone is not a container; to pick it up, "use" it with empty hands`);
+  assert.equal(await body.takeOut(1, 0), "take out at (1,0): nothing happened (the Big Hard Rock is not a container; it's fixed in place and can't be carried)");
+  body.resultHints = false;
+  assert.equal(await body.takeOut(0, 1), "take out at (0,1): nothing happened (the Stone is not a container)");
+});
+
 test("drop onto a container that won't take the item (a Fresh Grave has slots) says so", async () => {
   const g = setup(SHARP_STONE, [9, 9]);
   g.setTile(1, 0, gd.idByName("Fresh Grave")!);

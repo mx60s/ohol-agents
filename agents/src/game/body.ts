@@ -661,6 +661,12 @@ export class Body {
   }
 
   /** Take an item out of a container on a tile: the top one, or the thing named `item` (REMV x y i). */
+  /** RESULT_HINTS: "take_out" on a loose thing that is no container: picking it up is "use" with empty hands */
+  private pickUpHint(id: number): string {
+    const o = this.gd.get(id);
+    return this.resultHints && o && !o.permanent ? `; to pick it up, "use" it with empty hands` : "";
+  }
+
   async takeOut(x: number, y: number, item?: string): Promise<string> {
     const far = this.tooFar("take out", x, y);
     if (far) return far;
@@ -669,7 +675,7 @@ export class Body {
     let slot = -1;
     if (item) {
       const st = this.world.objAt(x, y);
-      if (!(this.gd.get(st.id)?.numSlots! > 0)) return `take out at (${x},${y}): not done: ${st.id ? `the ${this.gd.name(st.id)} is not a container` : "the tile is empty"}`;
+      if (!(this.gd.get(st.id)?.numSlots! > 0)) return `take out at (${x},${y}): not done: ${st.id ? `the ${this.gd.name(st.id)} is not a container${this.pickUpHint(st.id)}` : "the tile is empty"}`;
       const i = this.slotOf(st, item, `the ${this.gd.name(st.id)}`);
       if (typeof i === "string") return `take out at (${x},${y}): not done: ${i}`;
       slot = i;
@@ -688,7 +694,7 @@ export class Body {
     const fixed = o?.permanent ? `; it's fixed in place and can't be carried` : "";
     if (heldId !== 0) return `${out} (your hands are full: you're holding ${this.heldName()}; taking something out needs empty hands)`;
     if (there === 0) return `${out} (the tile at (${x},${y}) is empty)`;
-    if (o && !(o.numSlots > 0)) return `${out} (the ${this.gd.name(there)} is not a container${fixed})`;
+    if (o && !(o.numSlots > 0)) return `${out} (the ${this.gd.name(there)} is not a container${fixed}${this.pickUpHint(there)})`;
     if (o && !stack.contained.length) return `${out} (the ${this.gd.name(there)} has nothing in it${fixed})`;
     return out + this.tileNow(x, y, r.cellChanged);
   }

@@ -557,7 +557,7 @@ export function checkExclusiveAction(reply: Record<string, unknown>, craft: bool
     return { error: `optional fields must be text. ${FORMAT}` };
   }
   const type = a.type;
-  if (!Object.hasOwn(EXCLUSIVE_ARGS, type)) return { error: `choose one listed action type. ${FORMAT}` };
+  if (!Object.hasOwn(EXCLUSIVE_ARGS, type) || (type === "think" && !think) || (type === "craft" && !craft)) return { error: unknownTypeError(type, a, craft, think) };
   if ((type === "give" || type === "feed" || type === "pick_up_baby") && isObj(a.person)) {
     return names
       ? { error: `"person" is one text: the person's name, or their flower like "red poppy"; or put coordinates next to "type", like {"type":"${type}","x":X,"y":Y}` }
@@ -581,6 +581,52 @@ export function checkExclusiveAction(reply: Record<string, unknown>, craft: bool
   }
   if ("item" in a && !cleanText(a.item, 60)) return { error: `"item" needs a name` };
   return checkAction(reply, craft, think, names);
+}
+
+/**
+ * One-action replies: what the agent is told for an action type that isn't listed. It names the type it sent, points
+ * at the listed action that does what the word suggests (never done in its place: the agent is corrected, not
+ * rewritten), and lists the valid types.
+ */
+const SUGGEST: Record<string, (a: Record<string, unknown>) => string> = {
+  pick: (a) => ("person" in a || "baby" in a
+    ? `to pick up a baby, use "pick_up_baby"`
+    : `to pick up a thing, use "use" with empty hands on its tile: {"type":"use","x":X,"y":Y}`),
+  drop: () => `to put down what you hold, use "drop" (with "x","y" of an empty tile, or none for next to you)`,
+  go: () => `to walk, use "go" with "x","y"`,
+  give: () => `to hand something to a person, use "give"`,
+  eat: () => `to eat or put on what you hold, use "eat"`,
+  use: () => `to use what you hold (or bare hands) on a thing, use "use" with its "x","y"`,
+  make: () => `there is no crafting action: things are made by using one thing on another with "use"`,
+  say: () => `to speak, use "say" with "text"`,
+  search: () => `to look up how something is made, use "search" with "what"`,
+  forage: () => `to pick and eat food, use "forage"`,
+  take_out: () => `to take an item out of a container, use "take_out" with its "x","y"`,
+  wait: () => `to do nothing for a while, use "wait"`,
+  think: () => `to think it over, use "think" (when it is listed)`,
+};
+const SUGGEST_FOR: Record<string, string> = {
+  pick_up: "pick", pickup: "pick", pick: "pick", take: "pick", grab: "pick", get: "pick", collect: "pick", gather: "pick", lift: "pick", hold: "pick", carry: "pick", pick_up_item: "pick", pick_up_object: "pick",
+  put_down: "drop", set_down: "drop", place: "drop", put: "drop", release: "drop", throw: "drop",
+  walk: "go", move: "go", walk_to: "go", go_to: "go", goto: "go", move_to: "go", travel: "go", explore: "go", run: "go",
+  hand: "give", give_to: "give", pass: "give", hand_over: "give", offer: "give", share: "give",
+  consume: "eat", wear: "eat", put_on: "eat", dress: "eat", drink: "eat",
+  use_on: "use", interact: "use", apply: "use", combine: "use", chop: "use", dig: "use", cut: "use", plant: "use", fill: "use",
+  craft: "make", make: "make", build: "make", create: "make",
+  talk: "say", speak: "say", shout: "say", tell: "say", ask: "say", call: "say", sing: "say", name: "say",
+  lookup: "search", look_up: "search", recipe: "search", how_to: "search",
+  gather_food: "forage", harvest: "forage", eat_food: "forage", find_food: "forage",
+  takeout: "take_out", take_from: "take_out", remove: "take_out", take_out_item: "take_out",
+  idle: "wait", rest: "wait", sleep: "wait", stay: "wait",
+  plan: "think", reflect: "think",
+};
+
+export function unknownTypeError(type: string, a: Record<string, unknown>, craft: boolean, think: boolean): string {
+  const shown = cleanText(type, 24).replace(/[^A-Za-z0-9_ ]/g, "");
+  const n = normType(type);
+  const hint = SUGGEST[SUGGEST_FOR[n] ?? ""];
+  const valid = Object.keys(EXCLUSIVE_ARGS).filter((k) => (think || k !== "think") && (craft || k !== "craft"));
+  return `"${shown}" is not an action you can choose, so you did nothing.${hint ? ` ${hint(a).replace(/^./, (c) => c.toUpperCase())}.` : ""} The action types are: ${valid.join(", ")}`;
 }
 
 /** the reply also has top-level "say" words (then {"type":"say"} without text just means "speaking is my turn") */
