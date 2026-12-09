@@ -40,12 +40,13 @@ test("AgentView.thinking: set only while a thinking turn runs; the emote rides a
   const w = new World(gd, {});
   w.handle({ type: "PU", updates: [pu(3)] });
   assert.equal(w.selfId, 3);
-  const a = Object.create(Agent.prototype) as Agent & Record<string, unknown>;
-  Object.assign(a, { id: "a01", lifeIndex: 1, status: "alive", world: w, body: { heldName: () => "nothing" }, goal: null, lastThought: null, lastAction: null, lastSaid: null, thinkJob: null });
+  const a = Object.create(Agent.prototype) as Agent;
+  const set = (v: Record<string, unknown>) => Object.assign(a as unknown as Record<string, unknown>, v);
+  set({ id: "a01", lifeIndex: 1, status: "alive", world: w, body: { heldName: () => "nothing" }, goal: null, lastThought: null, lastAction: null, lastSaid: null, thinkJob: null });
   assert.equal(a.view().thinking, undefined);
-  a.thinkJob = { ended: false };
+  set({ thinkJob: { ended: false } });
   assert.equal(a.view().thinking, true);
-  a.thinkJob = { ended: true };
+  set({ thinkJob: { ended: true } });
   assert.equal(a.view().thinking, undefined);
   w.handle({ type: "PE", emotes: [{ id: 3, emot: 35 }] });
   assert.equal(a.view().emote?.word, "wait");
