@@ -550,7 +550,7 @@ export class Population implements SpeechSink {
         if (!to || !me) return;
         // as the receiver knows the giver (a stranger by description)
         const who = to.personRef(me.id);
-        to.noteSalient({ reason: `${who} put ${/^[AEIOU]/i.test(item) ? "an" : "a"} ${item} down next to you at (${at[0]}, ${at[1]})`, urgent: false, t: Date.now() });
+        to.noteSalient({ reason: givenNotice(who, item, at), urgent: false, t: Date.now() });
       },
     };
     // the civ mean of a newborn's genome: our living adults, ages from the game
@@ -2220,4 +2220,11 @@ export function readTurnState(logDir: string): SavedTurnState | null {
   } catch {
     return null;
   }
+}
+
+/** the receiver's notice of a give: "LIRA put a Stone down next to you at (3, 4)"; a baby already described (PERSON_NAMES:
+ * "the baby girl with the red rose") takes no second article */
+export function givenNotice(who: string, item: string, at: [number, number]): string {
+  const thing = /^(a|an|the) /.test(item) ? item : `${/^[AEIOU]/i.test(item) ? "an" : "a"} ${item}`;
+  return `${who} put ${thing} down next to you at (${at[0]}, ${at[1]})`;
 }
