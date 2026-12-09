@@ -5,7 +5,9 @@ The founders are the first mtsEveScatterStartCount Eves of the world
 (default 6) that arrive within mtsFounderLanguagesWindowSeconds game
 seconds (default 120) of the first one, i.e. the founders who enter
 together at world start; a later Eve is not one of them and learns other
-languages as anyone does. Every living founder knows every other founder
+languages as anyone does. Switched on in a world already running (the
+first Eve it sees arrived longer than the window ago), the set closes
+empty: no living Eve becomes a founder mid-run. Every living founder knows every other founder
 lineage's language completely (language.cpp mtsLearnLanguageFully), as if
 language-learning.patch had already run to the end for that pair, and so
 does every living member of a founder lineage (everyone born into those
@@ -68,7 +70,7 @@ zzzz-follow-language.patch.
 +    }
 --- a/server/server.cpp
 +++ b/server/server.cpp
-@@ -15172,6 +15172,165 @@
+@@ -15172,6 +15172,179 @@
  
      if( ! mtsSaveLanguageLearning( mtsLangFile ) ) {
          AppLog::errorF( "MTS language learning: can't write %s",
@@ -84,7 +86,9 @@ zzzz-follow-language.patch.
 +// (default 6) that arrive within mtsFounderLanguagesWindowSeconds game seconds
 +// (default 120) of the first one: the founders who enter together at world
 +// start. A later Eve is not one of them and learns other languages as anyone
-+// does. Every living member of a founder lineage (the founders and everyone
++// does. Switched on in a world already running (its first Eve seen arrived
++// longer than the window ago), it closes the set empty: no living Eve becomes
++// a founder mid-run (the agents' resume check refuses such a change too). Every living member of a founder lineage (the founders and everyone
 +// born into their families) knows every other founder lineage's language
 +// completely, as if language-learning.patch had run to the end for them, and
 +// keeps it: checked again every step, so a baby whose first map was made
@@ -185,11 +189,23 @@ zzzz-follow-language.patch.
 +                continue;
 +                }
 +            if( firstEveTime < 0 ) {
++                if( now - o->trueStartTimeSeconds > window ) {
++                    // switched on in a world that was already running: its
++                    // Eves did not just arrive, so nobody becomes a founder
++                    closed = true;
++                    setChanged = true;
++                    AppLog::infoF( "MTS founder languages: switched on in a "
++                                   "running world (Eve %d arrived %.0f s "
++                                   "ago): no founders",
++                                   o->id, now - o->trueStartTimeSeconds );
++                    break;
++                    }
 +                firstEveTime = now;
 +                setChanged = true;
 +                }
 +            if( founderIDs.size() < startCount &&
-+                now - firstEveTime <= window ) {
++                now - firstEveTime <= window &&
++                now - o->trueStartTimeSeconds <= window ) {
 +                founderIDs.push_back( o->id );
 +                founderLineages.push_back( o->lineageEveID );
 +                setChanged = true;
@@ -234,7 +250,7 @@ zzzz-follow-language.patch.
                          mtsLangFile );
          }
      }
-@@ -22212,6 +22371,7 @@
+@@ -22212,6 +22385,7 @@
          
          stepLanguage();
          mtsStepLanguageLearning(); // MTS patch

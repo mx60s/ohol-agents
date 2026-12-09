@@ -848,3 +848,25 @@ test("thoughtExcerpt: the last complete sentences from a sentence boundary, abou
   assert.match(e2, /Sentence number 29 is here\.$/);
   assert.ok(e2.length <= 120);
 });
+
+test("resume: switching mtsFounderLanguagesShared (or PERSON_NAMES) on for a running world is refused", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const path = await import("node:path");
+  const { resumedSettingsProblems } = await import("../tools/adapter-probe.ts");
+  const { RESUME_FIELDS } = await import("../tools/study-config.ts");
+  for (const k of ["founderLanguagesShared", "personNames"]) assert.ok(RESUME_FIELDS.includes(k), k);
+  const dir = mkdtempSync(path.join(tmpdir(), "resume-founders-"));
+  mkdirSync(path.join(dir, "research"), { recursive: true });
+  mkdirSync(path.join(dir, "p1-a-1"), { recursive: true });
+  writeFileSync(path.join(dir, "research", "current-run.json"), JSON.stringify({ runId: "p1-a", halted: false }));
+  const was = { founderLanguagesShared: false, personNames: false };
+  writeFileSync(path.join(dir, "p1-a-1", "settings.json"), JSON.stringify({ effective: { config: was } }));
+  assert.deepEqual(resumedSettingsProblems(dir, was, false).problems, []);
+  assert.match(resumedSettingsProblems(dir, { ...was, founderLanguagesShared: true }, false).problems[0], /founderLanguagesShared false; the settings now say true/);
+  assert.match(resumedSettingsProblems(dir, { ...was, personNames: true }, false).problems[0], /personNames false; the settings now say true/);
+  // a run recorded before the field existed (the pilot running now) counts as different
+  writeFileSync(path.join(dir, "p1-a-1", "settings.json"), JSON.stringify({ effective: { config: {} } }));
+  assert.ok(resumedSettingsProblems(dir, { founderLanguagesShared: true }, false).problems.length);
+  assert.deepEqual(resumedSettingsProblems(dir, { founderLanguagesShared: true }, true).problems, [], "a new run (fresh world) is fine");
+});

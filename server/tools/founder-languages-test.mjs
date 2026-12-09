@@ -19,6 +19,8 @@ const root = fileURLToPath(new URL("../../", import.meta.url));
 const args = process.argv.slice(2);
 const build = path.resolve(args[0] ?? path.join(root, ".ohol-build"));
 const defaultSeed = "818632245 2460700523";
+// FOUNDER_TEST_MODE=mid-run: the setting is off at world start and switched on later: nobody may become a founder
+const midRun = process.env.FOUNDER_TEST_MODE === "mid-run";
 const world = fs.mkdtempSync(path.join(os.tmpdir(), "ohol-founder-languages-"));
 const settings = path.join(world, "settings");
 const nowFile = path.join(world, "mtsClockNow.txt");
@@ -48,7 +50,7 @@ server = spawn(path.join(root, "server/run.sh"), [build, world], {
     OHOL_SETTING_mtsLangFullSeconds: "300",
     OHOL_SETTING_mtsLangTickSeconds: "6", OHOL_SETTING_mtsLangLog: "0",
     OHOL_SETTING_mtsFollowLanguageFraction: "0.95",
-    OHOL_SETTING_mtsFounderLanguagesShared: "1",
+    OHOL_SETTING_mtsFounderLanguagesShared: midRun ? "0" : "1",
   },
 });
 ended = once(server, "exit");
@@ -134,7 +136,29 @@ async function worldUp() {
   }, "world did not start", 45000);
 }
 
+async function checkMidRun() {
+  await worldUp();
+  fs.writeFileSync(path.join(world, "contentSettings", "raceSpecialBiomes.ini"), "");
+  await advance(1);
+  const a = await login("founder-a"), b = await login("founder-b");
+  await advance(2);
+  await say(a, "I AM TASHA PINE");
+  // the world runs on for longer than the founders' window, then the setting is switched on
+  for (let i = 0; i < 14; i++) await advance(10);
+  setSetting("mtsFounderLanguagesShared", "1");
+  await advance(3);
+  const set = fs.readFileSync(path.join(world, "mtsFounderLanguages.txt"), "utf8");
+  assert.doesNotMatch(set, /^F /m, "a living Eve became a founder mid-run: " + set);
+  assert.match(set, /^C$/m);
+  const before = b.heard.length;
+  await say(a, "HELLO FRIEND CAN YOU BRING BERRIES HOME TO MY FAMILY");
+  await until(() => b.heard.slice(before).some(h => h.id === a.id), "no speech heard");
+  assert.notEqual(b.heard.slice(before).find(h => h.id === a.id).text, "HELLO FRIEND CAN YOU BRING BERRIES HOME TO MY FAMILY", "founders understood each other after a mid-run switch");
+  console.log("Switched on mid-run: no founders, speech still scrambled.");
+}
+
 async function checkWorld() {
+  if (midRun) return checkMidRun();
   await worldUp();
   // no polylingual race: the language barrier alone decides
   const racesFile = path.join(world, "contentSettings", "raceSpecialBiomes.ini");
