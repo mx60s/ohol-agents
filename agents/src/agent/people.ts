@@ -387,7 +387,9 @@ export class PeopleView {
       }
     }
     for (const g of dups()) {
-      g.sort((a, b) => this.w.currentAge(b) - this.w.currentAge(a) || a.id - b.id);
+      // by the age as shown (ageText), so the order can be read back from the page (tools/retrofit-turn.ts)
+      const shown = (p: Player) => Number(ageText(this.w.currentAge(p)));
+      g.sort((a, b) => shown(b) - shown(a) || a.id - b.id);
       g.forEach((p, i) => {
         const h = out.get(p.id)!;
         const nth = ORDINALS[i] ?? `number ${i + 1}`;

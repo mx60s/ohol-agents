@@ -1,0 +1,91 @@
+// The retrofit of a page rendered with the 9 Dec pilot's switches ("#N", no OBS_COMPACT) must give exactly the page the
+// harness renders for the same world with the next pilot's (PERSON_NAMES=1, OBS_COMPACT=1); replies' person numbers
+// become the handles PERSON_NAMES resolves; what the page can't tell is reported.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { render, OLD, NEW, handleIn, randomState } from "./retrofit-fixtures.ts";
+import { retrofitObservation, retrofitReply, retrofitTurn, splitEnding, readPage } from "./retrofit-turn.ts";
+import { resolvePerson } from "../agent/people.ts";
+import { peopleShown } from "../agent/observe.ts";
+import { systemPromptFor } from "../agent/prompt.ts";
+
+const CFG = { obsCompact: true, turnClock: true, turnGameS: 2.4, timeScale: 0.33 };
+
+test("retrofit: 100 varied states rendered both ways: the retrofit of the old page is exactly the new page", () => {
+  const failures: string[] = [];
+  for (let seed = 1; seed <= 100; seed++) {
+    const s = randomState(seed);
+    const old = render(s, OLD).observation;
+    const want = render(s, NEW).observation;
+    const r = retrofitObservation(old, CFG);
+    if (r.problems.length) failures.push(`${s.name}: problems ${r.problems.join("; ")}`);
+    if (r.text !== want) {
+      const a = r.text.split("\n"), b = want.split("\n");
+      const i = a.findIndex((l, k) => l !== b[k]);
+      failures.push(`${s.name}: line ${i}\n  got:  ${a[i]}\n  want: ${b[i]}`);
+    }
+    assert.doesNotMatch(want, /#\d/);
+  }
+  assert.deepEqual(failures, []);
+});
+
+test("retrofit: the states cover held babies, unnamed people, namesakes, followers, notices and own names", () => {
+  const pages = Array.from({ length: 40 }, (_, i) => render(randomState(i + 1), OLD).observation).join("\n");
+  for (const re of [/^Holding: baby #\d+/m, /\(no first name, STONE family, baby (girl|boy)/, /#\d+ LIRA II STONE/, /#\d+ LIRA STONE/, /^Your followers: /m, /notice from the game: "Your leader is #5/, /a new baby in your family: #\d+/, /\(as you know (her|him)\)/, /carried by #/, /^Your babies: /m, /holding baby #/]) assert.match(pages, re);
+});
+
+test("retrofit: a reply's person number becomes the handle the new harness resolves to the same person", () => {
+  for (let seed = 1; seed <= 40; seed++) {
+    const s = randomState(seed);
+    const old = render(s, OLD);
+    const neu = render(s, NEW);
+    const model = readPage(splitEnding(old.observation).page);
+    const w = neu.world;
+    for (const p of peopleShown(w)) {
+      if (!old.agent.people()!.known(p.id)) continue;
+      const problems: string[] = [];
+      const reply = retrofitReply(`{"thought":"t","action":{"type":"give","person":${p.id}}}`, model, problems) as string;
+      assert.deepEqual(problems, [], `${s.name} #${p.id}`);
+      const who = JSON.parse(reply).action.person as string;
+      assert.equal(who, handleIn(neu.agent, p.id), `${s.name} #${p.id}`);
+      const r = resolvePerson(neu.agent.people(w)!, who, peopleShown(w));
+      assert.deepEqual(r, { id: p.id }, `${s.name}: "${who}"`);
+    }
+  }
+});
+
+test("retrofit: strict: an unnamed person not in view, a number nowhere on the page, spoken #N are reported", () => {
+  const page = "== YOU ==\n#1 MARA STONE (woman, 30), generation 2.\nAge 30.2 of at most 60. At (0, 0), grassland.\n\n== HEARD RECENTLY ==\n- 2 turns ago, #9 (no name, baby boy, 0.4): \"F\"\n- 1 turn ago, notice from the game: \"Your leader is #44 (your lady).\"";
+  const r = retrofitObservation(page, CFG);
+  assert.ok(r.problems.some((p) => /#9 has no name and the page does not show their flower/.test(p)), r.problems.join("; "));
+  assert.ok(r.problems.some((p) => /#44 is not on the page/.test(p)));
+  assert.ok(r.problems.includes("a #N remains"));
+  const problems: string[] = [];
+  retrofitReply('{"say":"HELLO #4","action":{"type":"give","person":77}}', r.model, problems);
+  assert.ok(problems.some((p) => /spoken words contain #N/.test(p)));
+  assert.ok(problems.some((p) => /"person" 77 is not in view/.test(p)));
+});
+
+test("retrofit-turn: the system prompt is today's pilot prompt for the record's kind; the closing instruction is kept", async () => {
+  const s = randomState(3);
+  const old = render(s, OLD).observation;
+  const ending = "\n\nChoose one action for this turn from the options above. Reply with a JSON object only.";
+  const cfg = { ...CFG, exclusiveActions: true, thinkTurn: true, thinkTurns: 6, personNames: true, obsTrims: true, assignedFounderSurnames: true, actionList: false };
+  const adult = 'You are a person in a world.\n- {"type":"think"}  spend this turn thinking.';
+  const out = await retrofitTurn({ id: "x", system: adult, observation: old + ending, reply: '{"action":{"type":"go","x":1,"y":2}}', extra: 7 }, cfg);
+  assert.equal(out.system, systemPromptFor(cfg as never, null, { child: false, thinking: false, assignedFounderSurnames: true }));
+  assert.equal(out.observation, render(s, NEW).observation + ending);
+  assert.equal(out.reply, '{"action":{"type":"go","x":1,"y":2}}');
+  assert.equal(out.extra, 7);
+  const child = await retrofitTurn({ id: "y", system: "You are a person in a world.\nno think here", observation: old + ending, reply: "{}" }, cfg);
+  assert.equal(child.system, systemPromptFor(cfg as never, null, { child: true, assignedFounderSurnames: true }));
+});
+
+test("OBS_TRIMS under PERSON_NAMES: the arms-full result is shortened with the baby as named, as the retrofit of \"(baby #N)\" gives", async () => {
+  const { trimLine } = await import("../agent/trims.ts");
+  assert.equal(trimLine("- 1 turn ago: use (1, 2) -> use at (1,2): nothing happened (your arms are full: you're carrying baby #7 LIRA; put the baby down first)"), "- 1 turn ago: use (1, 2) -> use at (1,2): nothing happened: your arms are full (baby #7)");
+  assert.equal(trimLine("- 1 turn ago: use (1, 2) -> use at (1,2): nothing happened (your arms are full: you're carrying baby LIRA; put the baby down first)"), "- 1 turn ago: use (1, 2) -> use at (1,2): nothing happened: your arms are full (baby LIRA)");
+  assert.equal(trimLine("- x: nothing happened (your arms are full: you're carrying the baby boy with the red rose; put the baby down first)"), "- x: nothing happened: your arms are full (the baby boy with the red rose)");
+  const page = "== YOU ==\n#1 MARA STONE (woman, 30), generation 2.\nAge 30.2 of at most 60. At (0, 0), grassland.\n\n== PEOPLE NEAR YOU ==\n- #7 LIRA STONE (baby girl, 1.0, red rose) [your child] at (0, 0), carried by #1 MARA STONE\n\n== YOUR LAST ACTIONS ==\n- 1 turn ago: use (1, 2) -> use at (1,2): nothing happened: your arms are full (baby #7)";
+  assert.match(retrofitObservation(page, CFG).text, /nothing happened: your arms are full \(baby LIRA STONE\)$/m);
+});

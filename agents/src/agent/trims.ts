@@ -7,6 +7,7 @@
 // - -> you let go of "<note>"      -> -> done
 // - nothing happened (your arms are full: you're carrying baby #N NAME; put the baby down first)
 //                                  -> nothing happened: your arms are full (baby #N)
+//                                  (PERSON_NAMES: the baby as named, "(baby LIRA)", "(the baby boy with the red rose)")
 // - you're full (food N/N), so you can't eat; to pick food to carry, empty your hands and forage or use bare hands
 //                                  -> you're full (food N/N): not eaten
 // - " (you don't know their name yet)" -> " (name unknown)"
@@ -22,6 +23,9 @@ export function trimLine(line: string): string {
   if (m) return `${m[1]}done`;
   m = /^(.*)nothing happened \(your arms are full: you're carrying baby (#\d+)[^)]*\)(.*)$/.exec(line);
   if (m) return `${m[1]}nothing happened: your arms are full (baby ${m[2]})${m[3]}`;
+  // PERSON_NAMES: the baby as named there ("baby LIRA", "the baby boy with the red rose")
+  m = /^(.*)nothing happened \(your arms are full: you're carrying ([^;#()]+); put the baby down first\)(.*)$/.exec(line);
+  if (m) return `${m[1]}nothing happened: your arms are full (${m[2]})${m[3]}`;
   m = /^(.* -> )you're full \(food (\d+\/\d+)\), so you can't eat; to pick food to carry, empty your hands and forage or use bare hands$/.exec(line);
   if (m) return `${m[1]}you're full (food ${m[2]}): not eaten`;
   return line;

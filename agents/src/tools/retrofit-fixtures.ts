@@ -155,3 +155,97 @@ export function render(s: FixtureState, mode: Mode): { agent: Agent; observation
   return { agent, observation, world: w };
 }
 
+const id = (n: string) => gd.idByName(n)!;
+
+const FLOWERS = ["red rose", "pink milkweed", "white lily", "blue daisy", "yellow tulip", "purple iris", "orange poppy", "white squash blossom", "pink wild rose", "blue forget-me-not", "red cactus flower", "purple lily"];
+const FIRST = ["LIRA", "LIRA II", "LYRA", "KAELA", "ASH", "OREN", "WREN", "TASHA"];
+
+/** varied states from a seed: family (named, unnamed babies, namesakes), strangers, someone named by the character */
+export function randomState(seed: number): FixtureState {
+  // mulberry32
+  let a = (seed * 0x9e3779b9) >>> 0;
+  const rnd = () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const pick = <T,>(xs: readonly T[]) => xs[Math.floor(rnd() * xs.length)];
+  const flowers = [...FLOWERS];
+  const flower = () => (rnd() < 0.85 && flowers.length ? flowers.splice(Math.floor(rnd() * flowers.length), 1)[0] : null);
+  const selfBaby = rnd() < 0.2;
+  const mother: FixturePerson = { id: 5, x: 1, y: 1, age: 38, female: true, name: ["KAELA", "STONE"], flower: flower(), ancestors: [], eveId: 5 };
+  const self: FixtureState["self"] = {
+    id: 1, x: 0, y: 0, age: selfBaby ? 0.3 + rnd() * 2 : 14 + Math.floor(rnd() * 25) + 0.3, female: selfBaby ? rnd() < 0.5 : true,
+    name: selfBaby && rnd() < 0.6 ? undefined : ["MARA", "STONE"], flower: flower(), ancestors: [5], eveId: 5,
+    food: 1 + Math.floor(rnd() * 19), capacity: 20, heat: Math.round(rnd() * 100) / 100, foodTime: 3 + rnd() * 5,
+    yumBonus: rnd() < 0.3 ? 2 : 0, yumMultiplier: rnd() < 0.3 ? 2 : 0, craving: rnd() < 0.3 ? id("Gooseberry") : undefined,
+  };
+  const people: FixturePerson[] = [mother];
+  let next = 10;
+  const n = 2 + Math.floor(rnd() * 7);
+  for (let i = 0; i < n; i++) {
+    const kind = pick(selfBaby ? (["sibling", "stranger", "named-by-me"] as const) : (["baby", "baby", "sibling", "stranger", "named-by-me"] as const));
+    const at = () => [Math.floor(rnd() * 13) - 6, Math.floor(rnd() * 13) - 6] as const;
+    const [x, y] = at();
+    const pid = next++;
+    if (kind === "baby") people.push({ id: pid, x, y, age: rnd() * 2.5, female: rnd() < 0.5, name: rnd() < 0.3 ? [pick(FIRST), "STONE"] : undefined, flower: rnd() < 0.7 ? flower() : null, ancestors: [1, 5], eveId: 5 });
+    if (kind === "sibling") people.push({ id: pid, x, y, age: 3 + Math.floor(rnd() * 30), female: rnd() < 0.6, name: [pick(FIRST), "STONE"], flower: flower(), ancestors: [5], eveId: 5 });
+    if (kind === "stranger" || kind === "named-by-me") people.push({ id: pid, x, y, age: 3 + Math.floor(rnd() * 40), female: rnd() < 0.5, name: rnd() < 0.5 ? [pick(FIRST), "OAK"] : undefined, flower: flower(), ancestors: [200], eveId: 200 });
+  }
+  // the character's baby in its arms, or (a baby itself) in its mother's
+  const myBabies = people.filter((p) => p.ancestors[0] === 1);
+  if (!selfBaby && myBabies.length && rnd() < 0.5) {
+    const b = myBabies[0];
+    self.held = -b.id;
+    [b.x, b.y] = [0, 0];
+  }
+  if (selfBaby && rnd() < 0.6) {
+    mother.held = -1;
+    [mother.x, mother.y] = [0, 0];
+  }
+  const strangers = people.filter((p) => p.ancestors[0] === 200);
+  const ownNames: [number, string][] = strangers.filter(() => rnd() < 0.4).map((p) => [p.id, pick(["PIP", "ROSE", "LIRA"])]);
+  const family = people.filter((p) => p.eveId === 5 && p.id !== 5);
+  const leaders: [number, number][] = [];
+  if (rnd() < 0.7) leaders.push([1, 5]);
+  for (const f of family) if (rnd() < 0.3 && f.age >= 3) leaders.push([f.id, 1]);
+  const speakers = people.filter((p) => p.age >= 3);
+  const firstName = self.name?.[0];
+  const heard = speakers.filter(() => rnd() < 0.5).map((p, i) => ({ ago: 2 + i, id: p.id, text: rnd() < 0.4 && firstName ? `${firstName} COME HERE` : pick(["HELLO", "BERRIES THERE", "I AM HUNGRY"]) }));
+  const notices: { ago: number; text: string }[] = [];
+  if (leaders.some(([f]) => f === 1) && rnd() < 0.5) notices.push({ ago: 1, text: "MY LADY *leader 5 *map 1 1" });
+  const babyInView = myBabies[0];
+  if (babyInView && rnd() < 0.4) notices.push({ ago: 1, text: `A NEW OFFSPRING BABY *baby ${babyInView.id} *map ${babyInView.x} ${babyInView.y}` });
+  // the old page numbers only the people the character knows (family, someone it named): only they can be targeted
+  const targets = people.filter((p) => p.eveId === 5 || ownNames.some(([o]) => o === p.id));
+  const history: FixtureState["history"] = [];
+  let ago = 12;
+  for (let i = 0; i < 4 + Math.floor(rnd() * 5); i++) {
+    const t = pick(targets);
+    const reps = rnd() < 0.3 ? 2 + Math.floor(rnd() * 3) : 1;
+    const kind = pick(["give", "feed", "pick_up_baby", "go"] as const);
+    const action: Action = kind === "go" ? { type: "go", x: t.x, y: t.y } : { type: kind, person: t.id };
+    const result = kind === "give" ? () => "not holding anything to give"
+      : kind === "feed" ? (r: (id: number) => string) => `used bare hands on ${r(t.id)}: nothing happened`
+      : kind === "pick_up_baby" ? (_r: (id: number) => string, b: (id: number) => string) => `picked up ${b(t.id)}`
+      : () => "arrived";
+    for (let k = 0; k < reps && ago > 0; k++) history.push({ ago: ago--, action, result });
+  }
+  const thought = pick(["I should feed my baby.", "Find berries.", "Stay near my mother."]);
+  const thoughts = Array.from({ length: 1 + Math.floor(rnd() * 3) }, (_, i) => ({ ago: 3 - i, text: rnd() < 0.7 ? thought : "Look around." }));
+  const goal = rnd() < 0.7 ? { ago: Math.floor(rnd() * 300), text: "Keep the family fed." } : undefined;
+  const alerts = (r: (id: number) => string, b: (id: number) => string) => {
+    const out: string[] = [];
+    for (const h of heard) if (firstName && h.text.startsWith(firstName)) out.push(`${r(h.id)} said your name`);
+    if (babyInView && rnd() < 0.5) out.push(`${b(babyInView.id)} says "F" (hungry) 2 tiles away`);
+    return out;
+  };
+  // the alerts' random draws must be the same in both renderings
+  const fixed = alerts((x) => `@${x}`, (x) => `@${x}`);
+  const alertFn = (r: (id: number) => string, b: (id: number) => string) => fixed.map((s) => s.replace(/@(\d+)( says)?/g, (_m, x: string, says?: string) => (says ? `${b(Number(x))} says` : r(Number(x)))));
+  const things: [number, number, number][] = [[2, -3, id("Stone")], [-4, 4, id("Milkweed")], [6, 2, id("Wild Gooseberry Bush")]];
+  return { name: `random ${seed}`, self, people, leaders, ownNames, heard, notices, history, thoughts, goal, alerts: alertFn, things };
+}
+

@@ -1,0 +1,453 @@
+// Retrofit recorded turns to what the next pilot shows: PERSON_NAMES=1, OBS_COMPACT=1 and today's pilot system prompt.
+// For fine-tune data recorded under the 9 Dec pilot format ("#N" player numbers, the long page).
+//
+//   npx tsx src/tools/retrofit-turn.ts [--env shared.env:pilot.env] < turns.jsonl > retrofitted.jsonl
+//   (from agents/; --env defaults to ../deploy/study/shared.env:../deploy/study/pilot.env)
+//
+// Input, one JSON object a line: {id, system, observation, reply, replies?}. `observation` is the user message (the page,
+// with or without the closing instruction, which is kept as it is); `reply` the model's JSON reply text; `replies`
+// (optional) other replies for the same turn (reference actions...), an object or an array of JSON texts or objects.
+// Any other fields are passed through. Output, one a line in the same order: {id, system, observation, reply,
+// replies?, problems: string[], ...}. `problems` lists everything that could not be converted exactly; a turn with
+// problems keeps the unconverted text where it could not convert (so a "#N" may remain): drop or fix those turns.
+//
+// What it converts, with the live harness's own code wherever the page holds the facts (people.ts PeopleView and
+// playerLabel on a world rebuilt from the page, compact.ts for OBS_COMPACT, prompt.ts for the system prompt):
+// - "#N NAME ..." person labels and references -> the name, or for an unnamed person their flower description, exactly
+//   as PERSON_NAMES shows them (a person is known by name when the page shows them with a number; strangers are shown
+//   the same in both formats)
+// - person actions in the history ("give #12") and in replies ("person":12) -> the person's handle as PERSON_NAMES
+//   resolves it ("person":"LIRA II STONE", "the baby boy with the purple iris")
+// - "#N" in goals, notes, thoughts and the year lines, when the number resolves from the page (else a problem)
+// - the OBS_COMPACT edits (compact.ts compactObservation)
+// Results of old actions keep their wording apart from the person references. Strict: what the page does not say (an
+// unnamed person's flower when they are not in PEOPLE, a number that appears only bare) is reported, not guessed.
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { createInterface } from "node:readline";
+import { GameData } from "../game/gameData.ts";
+import { World, type Player } from "../game/world.ts";
+import { PeopleView, playerLabel } from "../agent/people.ts";
+import { peopleShown } from "../agent/observe.ts";
+import { compactContext, compactObservation, isFlowerLabel } from "../agent/compact.ts";
+import { systemPromptFor } from "../agent/prompt.ts";
+import { turnClock } from "../agent/turns.ts";
+
+const SEX = "baby girl|baby boy|girl|boy|woman|man|person";
+const NAME = String.raw`[A-Z][A-Z'-]*(?: [A-Z][A-Z'-]*)*`;
+const AGE = String.raw`\d+(?:\.\d)?`;
+const FLOWER = String.raw`[a-z][a-z -]*?`;
+const STAMP = String.raw`(?:just now|less than 1 turn ago|\d+ turns? ago|turn \d+)`;
+
+/** an old (ids) label: "#7 LIRA SIRGO (woman, 30, red rose)", "#8 (no name, baby boy, 0.4)", "#9 (no first name, LAGRO family, girl, 4)" */
+const LABEL = String.raw`#(\d+) (?:(${NAME}) )?\((?:(no name|no first name)(?:, (${NAME}) family)?, )?(${SEX}), (${AGE})(?:, (${FLOWER}))?\)`;
+/** one person token, in priority order: a label, a name the character gave ("#7 PIP (as you know her)"), "#N NAME", "#N" */
+const TOKEN = new RegExp(String.raw`(baby )?(?:${LABEL}|#(\d+) (?=${NAME} \(as you know (?:her|him|them)\))|#(\d+) (${NAME})|#(\d+)(?![\d]))`, "g");
+
+const femaleOf = (sex: string): boolean | null => (sex === "person" ? null : /girl|woman/.test(sex));
+
+interface Known {
+  id: number;
+  /** the name the page shows with the number (the character's own name for them: own) */
+  name: string | null;
+  own: boolean;
+  sex: string | null;
+  age: number | null;
+  /** the flower: undefined = not known from the page; null = they have none (their PEOPLE line shows none) */
+  flower?: string | null;
+  family: string | null;
+  /** position in PEOPLE (in view) */
+  at: [number, number] | null;
+  child: boolean;
+}
+
+export interface PageModel {
+  self: Known | null;
+  /** people the page shows with a number */
+  known: Map<number, Known>;
+  /** strangers in PEOPLE: no number; for the handles only */
+  strangers: { sex: string; age: number; flower: string | null; at: [number, number] }[];
+  /** the baby the character holds */
+  holding: number | null;
+  /** where the character stands (the Age line) */
+  selfAt: [number, number] | null;
+  /** the character has no first name yet but a family name (YOU) */
+  selfFamily: boolean;
+}
+
+function knownOf(m: PageModel, id: number): Known {
+  let k = m.known.get(id);
+  if (!k) m.known.set(id, (k = { id, name: null, own: false, sex: null, age: null, family: null, at: null, child: false }));
+  return k;
+}
+
+/** what the old page says about the people it numbers */
+export function readPage(text: string): PageModel {
+  const m: PageModel = { self: null, known: new Map(), strangers: [], holding: null, selfAt: null, selfFamily: false };
+  const lines = text.split("\n");
+  let section = "";
+  for (const line of lines) {
+    const h = /^== (.+?) ==$/.exec(line);
+    if (h) {
+      section = h[1];
+      continue;
+    }
+    if (section === "YOU" && !m.self) {
+      const s = new RegExp(`^${LABEL}, `).exec(line);
+      if (s) {
+        const k = knownOf(m, Number(s[1]));
+        Object.assign(k, { name: s[2] ?? null, sex: s[5], age: Number(s[6]), family: s[4] ?? null });
+        m.self = k;
+        k.flower = null;
+        continue;
+      }
+    }
+    if (section === "YOU") {
+      const held = /^Holding: baby #(\d+)/.exec(line);
+      if (held) m.holding = Number(held[1]);
+      const at = /^Age \d+(?:\.\d+)? of at most \d+\. At \((-?\d+), (-?\d+)\)/.exec(line);
+      if (at) m.selfAt = [Number(at[1]), Number(at[2])];
+      if (/^Your surname is /.test(line)) m.selfFamily = true;
+      // the character's own flower: shown iff it has one
+      const f = /^You wear an? (.+) in your hair\.$/.exec(line);
+      if (f && m.self) m.self.flower = f[1];
+    }
+    // every label anywhere: names, sex, age (a flower only from PEOPLE, below)
+    for (const t of line.matchAll(new RegExp(LABEL, "g"))) {
+      const k = knownOf(m, Number(t[1]));
+      if (t[2] && !k.name) k.name = t[2];
+      if (t[4] && !k.family) k.family = t[4];
+    }
+    for (const t of line.matchAll(new RegExp(String.raw`#(\d+) (${NAME}) \(as you know (?:her|him|them)\)`, "g"))) Object.assign(knownOf(m, Number(t[1])), { name: t[2], own: true });
+    for (const t of line.matchAll(new RegExp(String.raw`#(\d+) (${NAME})`, "g"))) {
+      const k = knownOf(m, Number(t[1]));
+      if (!k.name) k.name = t[2];
+    }
+    if (section === "PEOPLE NEAR YOU" || section === "PEOPLE") {
+      const at = / at \((-?\d+), (-?\d+)\)/.exec(line);
+      const pos: [number, number] | null = at ? [Number(at[1]), Number(at[2])] : null;
+      const lab = new RegExp(`^- ${LABEL}`).exec(line);
+      if (lab && pos) {
+        const k = knownOf(m, Number(lab[1]));
+        Object.assign(k, { sex: lab[5], age: Number(lab[6]), flower: lab[7] ?? null, at: pos, child: line.includes("[your child]") });
+        continue;
+      }
+      const own = new RegExp(String.raw`^- #(\d+) (${NAME}) \(as you know (?:her|him|them)\), (${SEX}), (${AGE})(?:, with an? (${FLOWER}))?(?:, [^\[]*?)? (?:\[[^\]]*\] )?at \(`).exec(line);
+      if (own && pos) {
+        Object.assign(knownOf(m, Number(own[1])), { name: own[2], own: true, sex: own[3], age: Number(own[4]), flower: own[5] ?? null, at: pos, child: line.includes("[your child]") });
+        continue;
+      }
+      const st = new RegExp(String.raw`^- an? (${SEX}), (${AGE})(?:, with an? (${FLOWER}))?[,( ]`).exec(line);
+      if (st && pos) m.strangers.push({ sex: st[1], age: Number(st[2]), flower: st[3] && isFlowerLabel(st[3]) ? st[3] : null, at: pos });
+    }
+  }
+  return m;
+}
+
+const gd = new GameData();
+
+/** a world with the page's people, for PeopleView: who is in view where, their names, flowers, sex and age */
+export function pageWorld(m: PageModel): { w: World; pv: PeopleView } {
+  const w = new World(gd, {}, () => 0);
+  const players = new Map<number, Player>();
+  const self = m.self;
+  const mk = (id: number, sex: string | null, age: number, at: [number, number], name: string | null, ancestors: number[]): Player =>
+    ({ id, name, female: femaleOf(sex ?? "person"), age, ageRate: 0, ageAt: 0, x: at[0], y: at[1], held: { id: 0, contained: [] }, clothing: [], ancestors, eveId: null, moving: false } as unknown as Player);
+  if (self) {
+    w.selfId = self.id;
+    const p = mk(self.id, self.sex, self.age ?? 30, m.selfAt ?? [0, 0], self.name, [-1]);
+    if (m.holding) p.held = { id: -m.holding, contained: [] };
+    if (m.selfFamily && !self.name) {
+      p.eveId = 3_000_000;
+      w.founderSurnames.set(3_000_000, "FAMILY");
+    }
+    players.set(self.id, p);
+  }
+  // self's position: the PEOPLE coordinates are absolute, and only distances between people matter here
+  for (const k of m.known.values()) {
+    if (k === self || !k.at || k.age == null) continue;
+    const p = mk(k.id, k.sex, k.age, k.at, k.own ? k.name : k.name, k.child && self ? [self.id] : []);
+    if (k.family) {
+      p.eveId = 1_000_000 + k.id;
+      w.founderSurnames.set(p.eveId, k.family);
+    }
+    players.set(k.id, p);
+  }
+  let sid = -1_000;
+  for (const s of m.strangers) players.set(sid, mk(sid--, s.sex, s.age, s.at, null, []));
+  for (const [id, p] of players) w.players.set(id, p);
+  // the self's own position: the Age line's "At (x, y)" is read by the caller (setSelfAt)
+  const flowers = new Map<number, string | null>();
+  for (const k of m.known.values()) if (k.flower !== undefined) flowers.set(k.id, k.flower);
+  let i = -1_000;
+  for (const s of m.strangers) flowers.set(i--, s.flower);
+  const knownIds = new Set([...m.known.values()].filter((k) => !k.own).map((k) => k.id));
+  const own = new Map([...m.known.values()].filter((k) => k.own && k.name).map((k) => [k.id, { name: k.name!, own: true }]));
+  const acq = {
+    knows: (_w: World, id: number) => knownIds.has(id) || own.has(id),
+    knowsTruly: (_w: World, id: number) => knownIds.has(id),
+    isFamily: () => true,
+    names: own,
+  };
+  const pv = new PeopleView(w, gd, acq as never, (id) => flowers.get(id) ?? null, true, true);
+  return { w, pv };
+}
+
+export interface Retrofit {
+  text: string;
+  problems: string[];
+}
+
+/** the person conversion of one page (the OBS_COMPACT pass comes after) */
+export function convertPersons(text: string, m: PageModel, problems: string[]): string {
+  const { w, pv } = pageWorld(m);
+  const handles = pv.handles(peopleShown(w));
+  // out of view: a person the page names is named so in a reply too (people.ts PeopleView.handle: the known name first)
+  const handleOf = (id: number): string | null => handles.get(id) ?? m.known.get(id)?.name ?? null;
+  const problem = (s: string) => {
+    if (!problems.includes(s)) problems.push(s);
+  };
+  /** an unnamed known person's label needs their flower: from PEOPLE (or the label itself) */
+  const flowerFor = (id: number, inLabel: string | undefined): string | null | undefined => {
+    const k = m.known.get(id);
+    if (k?.flower !== undefined) return k.flower;
+    if (inLabel) return inLabel;
+    return undefined;
+  };
+  const refOf = (id: number): string | null => {
+    if (w.players.has(id)) return pv.ref(id);
+    const k = m.known.get(id);
+    return k?.name && !k.own ? k.name : null;
+  };
+  const token = (line: string, ctx: string): string =>
+    line.replace(TOKEN, (all, baby: string | undefined, lid?: string, lname?: string, nameless?: string, family?: string, sex?: string, age?: string, flower?: string, ownId?: string, rid?: string, rname?: string, bare?: string) => {
+      const b = baby ?? "";
+      const keepBaby = (r: string) => (b && /^(a|an|the) |^someone$/.test(r) ? r : `${b}${r}`);
+      if (lid) {
+        const id = Number(lid);
+        if (flower && !isFlowerLabel(flower)) {
+          problem(`${ctx}: "${all}": not a flower in the label`);
+          return all;
+        }
+        if (lname) return `${b}${lname} (${sex}, ${age}${flower ? `, ${flower}` : ""})`;
+        if (!nameless) {
+          problem(`${ctx}: "${all}": a label without a name or "no name"`);
+          return all;
+        }
+        const f = flowerFor(id, flower);
+        if (f === undefined) {
+          problem(`${ctx}: #${id} has no name and the page does not show their flower`);
+          return all;
+        }
+        // "no first name": the family has a name (the character's own label leaves it out)
+        const fam = nameless === "no first name" ? family ?? "FAMILY" : null;
+        const p = { id, name: null, female: femaleOf(sex!), age: Number(age), ageRate: 0, ageAt: 0, ancestors: [], eveId: fam ? 2_000_000 + id : null } as unknown as Player;
+        if (fam) w.founderSurnames.set(2_000_000 + id, fam);
+        return keepBaby(playerLabel(w, gd, p, f, true));
+      }
+      if (ownId) return `${b}`;
+      if (rid) {
+        const k = m.known.get(Number(rid));
+        // the name the page shows for them, and whatever capitals followed it
+        const name = k?.name && (rname === k.name || rname!.startsWith(`${k.name} `)) ? k.name : rname!;
+        return `${b}${name}${rname!.slice(name.length)}`;
+      }
+      const id = Number(bare);
+      const r = refOf(id);
+      if (r == null) {
+        problem(`${ctx}: #${id} is not on the page with a name or in PEOPLE`);
+        return all;
+      }
+      return keepBaby(r);
+    });
+  const out: string[] = [];
+  let section = "";
+  /** JUST HAPPENED lists each line once (agent.ts observation: a Set of the alerts); two people may now read alike */
+  const happened = new Set<string>();
+  for (const line of text.split("\n")) {
+    const h = /^== (.+?) ==$/.exec(line);
+    if (h) {
+      section = h[1];
+      out.push(line);
+      continue;
+    }
+    const ctx = section || "top";
+    if (section === "JUST HAPPENED" && line.startsWith("- ")) {
+      const c = token(line, ctx);
+      if (!happened.has(c)) out.push(c);
+      happened.add(c);
+      continue;
+    }
+    // the character itself
+    if (section === "YOU" && m.self && new RegExp(`^${LABEL}, `).test(line)) {
+      const s = new RegExp(`^${LABEL}, (.*)$`).exec(line)!;
+      out.push(`You: ${playerLabel(w, gd, { ...w.self!, name: m.self.name }, null, true)}, ${s[8]}`);
+      continue;
+    }
+    // your own nameless baby
+    const nb = /^Your baby #(\d+) (has no name yet: .*)$/.exec(line);
+    if (nb) {
+      const r = refOf(Number(nb[1]));
+      if (r == null) problem(`${ctx}: your nameless baby #${nb[1]} is not in PEOPLE`);
+      out.push(r == null ? line : `Your baby (${r}) ${nb[2]}`);
+      continue;
+    }
+    // children out of sight: "#12 LIRA (girl, 9)" -> "LIRA (girl, 9)"; "#12 (baby girl, 1.2)" -> "no name (baby girl, 1.2, <flower>)"
+    if (/^Your children out of sight: /.test(line)) {
+      out.push(line.replace(new RegExp(String.raw`#(\d+)(?: (${NAME}))? \((${SEX}), (${AGE})\)`, "g"), (all, id: string, name: string | undefined, sex: string, age: string) => {
+        if (name) return `${name} (${sex}, ${age})`;
+        const f = m.known.get(Number(id))?.flower;
+        if (f === undefined) {
+          problem(`${ctx}: child #${id} out of sight has no name and the page does not show their flower`);
+          return all;
+        }
+        return `no name (${sex}, ${age}${f ? `, ${f}` : ""})`;
+      }));
+      continue;
+    }
+    // history: a person action's target -> the handle a PERSON_NAMES reply would have used
+    let l = line;
+    if (section === "YOUR LAST ACTIONS") {
+      l = l.replace(new RegExp(`^(- ${STAMP}: (?:pick_up_baby|feed|give)) #(\\d+)( -> |$)`), (all, pre: string, id: string, post: string) => {
+        const hd = handleOf(Number(id));
+        if (!hd) {
+          problem(`${ctx}: the target #${id} of "${pre.replace(/^- [^:]+: /, "")}" is not in view: no handle`);
+          return all;
+        }
+        return `${pre} "${hd}"${post}`;
+      });
+    }
+    out.push(token(l, ctx));
+  }
+  return out.join("\n");
+}
+
+/** the observation and its closing paragraphs (the instruction, a hint), split */
+export function splitEnding(text: string): { page: string; ending: string } {
+  const paras = text.split("\n\n");
+  let i = paras.length;
+  while (i > 1 && !paras[i - 1].startsWith("== ")) i--;
+  // the last section's own paragraph runs to its end; anything after it that is not a section is the ending
+  return { page: paras.slice(0, i).join("\n\n"), ending: i < paras.length ? `\n\n${paras.slice(i).join("\n\n")}` : "" };
+}
+
+/** one page: persons, then OBS_COMPACT */
+export function retrofitObservation(text: string, cfg: Record<string, unknown>): Retrofit & { model: PageModel } {
+  const problems: string[] = [];
+  const { page, ending } = splitEnding(text);
+  const model = readPage(page);
+  if (!model.self) problems.push("YOU: the character's own line (#N NAME (...)) was not found");
+  let out = convertPersons(page, model, problems);
+  if (cfg.obsCompact !== false) out = compactObservation(out, compactContext(turnClock(cfg)));
+  if (/#\d/.test(out)) problems.push("a #N remains");
+  return { text: out + ending, problems, model };
+}
+
+const PERSON_KEYS = ["person", "person_id", "player", "target_id", "baby"];
+
+/** a reply (JSON text or object): person ids -> handles, "#N" in its texts -> names (say: reported, never changed) */
+export function retrofitReply(reply: unknown, model: PageModel, problems: string[], label = "reply"): unknown {
+  const { w, pv } = pageWorld(model);
+  const inView = pv.handles(peopleShown(w));
+  const handles = { get: (id: number) => inView.get(id) ?? model.known.get(id)?.name ?? undefined };
+  const asText = typeof reply === "string";
+  let text = asText ? (reply as string) : JSON.stringify(reply);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    parsed = undefined;
+  }
+  if (parsed === undefined) {
+    // a reference action as text: "pick_up_baby #10"
+    text = text.replace(/\b(pick_up_baby|feed|give) #(\d+)\b/g, (all, type: string, id: string) => {
+      const h = handles.get(Number(id));
+      if (!h) problems.push(`${label}: #${id} is not in view: no handle`);
+      return h ? `${type} "${h}"` : all;
+    });
+    if (/#\d/.test(text)) problems.push(`${label}: a #N remains in a reply that is not JSON`);
+    return text;
+  }
+  // numbers under person keys
+  text = text.replace(new RegExp(`"(${PERSON_KEYS.join("|")})"\\s*:\\s*(\\d+)`, "g"), (all, _k: string, id: string) => {
+    const h = handles.get(Number(id));
+    if (!h) {
+      problems.push(`${label}: "person" ${id} is not in view: no handle`);
+      return all;
+    }
+    return `"person":${JSON.stringify(h)}`;
+  });
+  // "#N" inside strings: names where the page resolves them
+  const say = /"say"\s*:\s*"(?:[^"\\]|\\.)*#\d/.test(text) || /"type"\s*:\s*"say"[^}]*"text"\s*:\s*"(?:[^"\\]|\\.)*#\d/.test(text);
+  if (say) problems.push(`${label}: spoken words contain #N (not changed)`);
+  if (/#\d/.test(text) && !say) {
+    const sub: string[] = [];
+    text = text.replace(/"((?:[^"\\]|\\.)*)"/g, (all, inner: string) => (/#\d/.test(inner) ? JSON.stringify(convertPersons(JSON.parse(all), model, sub)) : all));
+    for (const s of sub) problems.push(`${label}: ${s.replace(/^top: /, "")}`);
+  }
+  return asText ? text : JSON.parse(text);
+}
+
+/** the system prompt the pilot shows today for the old record's kind (adult, child under 3, thinking turn) */
+export function newSystemPrompt(oldSystem: string, observation: string, cfg: Record<string, unknown>, problems: string[]): string {
+  const thinking = /This is a thinking turn\./.test(oldSystem);
+  const child = !thinking && !oldSystem.includes('{"type":"think"}');
+  // an Eve with no name and no assigned surname names herself and her family; everyone else: the pilot's setting
+  const freeEve = /You have no name yet, and neither does your family/.test(observation);
+  if (!oldSystem.startsWith("You are a person in a world.")) problems.push("system: not a recognised pilot system prompt");
+  return systemPromptFor(cfg as never, null, { child, thinking, assignedFounderSurnames: freeEve ? false : !!cfg.assignedFounderSurnames });
+}
+
+/** the pilot's effective configuration (study-config.ts effective: the env files through config.ts) */
+async function pilotConfig(envFiles: string[]): Promise<Record<string, unknown>> {
+  const { effective } = await import("./study-config.ts");
+  const e = effective(envFiles) as { config: Record<string, unknown> };
+  return e.config;
+}
+
+export async function retrofitTurn(t: Record<string, unknown>, cfg: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const problems: string[] = [];
+  const obs = typeof t.observation === "string" ? t.observation : "";
+  if (!obs) problems.push("no observation");
+  const o = retrofitObservation(obs, cfg);
+  problems.push(...o.problems);
+  const out: Record<string, unknown> = { ...t };
+  out.system = newSystemPrompt(typeof t.system === "string" ? t.system : "", obs, cfg, problems);
+  out.observation = o.text;
+  if (t.reply !== undefined) out.reply = retrofitReply(t.reply, o.model, problems);
+  if (t.replies !== undefined) {
+    if (Array.isArray(t.replies)) out.replies = t.replies.map((r, i) => retrofitReply(r, o.model, problems, `replies[${i}]`));
+    else if (t.replies && typeof t.replies === "object") out.replies = Object.fromEntries(Object.entries(t.replies).map(([k, r]) => [k, retrofitReply(r, o.model, problems, `replies.${k}`)]));
+  }
+  out.problems = problems;
+  return out;
+}
+
+async function main() {
+  const args = process.argv.slice(2);
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const study = path.resolve(here, "../../../deploy/study");
+  const ei = args.indexOf("--env");
+  const env = ei >= 0 ? args[ei + 1].split(":") : [path.join(study, "shared.env"), path.join(study, "pilot.env")];
+  const cfg = await pilotConfig(env);
+  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  let n = 0, bad = 0;
+  for await (const line of rl) {
+    if (!line.trim()) continue;
+    n++;
+    let t: Record<string, unknown>;
+    try {
+      t = JSON.parse(line);
+    } catch (e) {
+      bad++;
+      process.stdout.write(JSON.stringify({ id: null, problems: [`line ${n}: not JSON (${(e as Error).message})`] }) + "\n");
+      continue;
+    }
+    const r = await retrofitTurn(t, cfg);
+    if ((r.problems as string[]).length) bad++;
+    process.stdout.write(JSON.stringify(r) + "\n");
+  }
+  process.stderr.write(`retrofit-turn: ${n} turns, ${bad} with problems\n`);
+}
+
+if (process.argv[1]?.endsWith("retrofit-turn.ts")) await main();

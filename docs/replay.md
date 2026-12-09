@@ -61,3 +61,20 @@ A smoke test against a fake server (no GPU) is how the tools were checked; nothi
 EAGLE: serve.sh runs EAGLE-3 (RedHatAI/Qwen3-32B-Thinking-speculator.eagle3) by default; the sweep's no_eagle run uses
 NO_SPEC=1. The long-prefill flags (--long-prefill-token-threshold, --max-num-partial-prefills,
 --max-long-partial-prefills) exist in recent vLLM; if the pod's version refuses them the run logs it and goes on.
+
+## Retrofit of recorded turns (fine-tune data)
+
+`agents/src/tools/retrofit-turn.ts` converts turns recorded under the 9 Dec pilot format ("#N" numbers, the long page)
+to what the next pilot shows: PERSON_NAMES=1, OBS_COMPACT=1 and today's pilot system prompt (deploy/study/shared.env +
+pilot.env; adult, child or thinking-turn variant from the recorded prompt). From agents/:
+
+    npx tsx src/tools/retrofit-turn.ts < turns.jsonl > retrofitted.jsonl
+
+Input lines `{id, system, observation, reply, replies?}`; output lines the same with the new `system`, `observation`
+(the closing instruction kept), `reply` and `replies`, plus `problems` (empty when the conversion is exact). People are
+renamed with people.ts on a world rebuilt from the page, the page compacted with compact.ts; what the page doesn't say
+(an unnamed person's flower out of view, a number shown nowhere with a name) is reported, not guessed.
+`retrofit-turn.test.ts` renders 100 varied states both ways through the harness and checks the retrofit of the old page
+equals the new one; `src/tools/retrofit-sample.ts <run dir> [n]` runs it over recorded pilot turns and counts the problems.
+Not covered: wording changed by commits after the 9 Dec pilot (kept as recorded); "N people spoke nearby" counts in
+JUST HAPPENED when two speakers' names now read alike; a pointer notice whose person changed age band since it arrived.
