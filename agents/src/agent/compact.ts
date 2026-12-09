@@ -55,12 +55,14 @@ export function personAge(age: number): string {
   return age < 1 ? "newborn" : String(Math.floor(age + 1e-9));
 }
 
-/** "(set 7 years ago, when you were 13)" from the goal's age in turns and the character's age now */
+/**
+ * "(set 2 years ago, when you were 14)" from the goal's age in turns and the character's age now (as the Age line has
+ * it): the age then is floor(age - elapsed years), and the years ago are counted in the same whole years the page shows
+ * ("Age 16." and "when you were 14": 2 years ago), so the two never disagree
+ */
 export function goalYears(turns: number, age: number, turnsPerYear: number): string {
-  const years = turns / turnsPerYear;
-  const n = Math.floor(years + 1e-9);
-  // in whole years, as the page shows ages: "Age 20." and set 7 years ago -> "when you were 13"
-  const then = Math.max(0, Math.floor(age + 1e-9) - n);
+  const then = Math.max(0, Math.floor(age - turns / turnsPerYear + 1e-9));
+  const n = Math.max(0, Math.floor(age + 1e-9) - then);
   if (n === 0) return "(set this year)";
   return `(set ${n === 1 ? "last year" : `${n} years ago`}, when you were ${then})`;
 }

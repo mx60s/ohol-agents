@@ -65,7 +65,7 @@ test("OBS_COMPACT: words for heat, age, food and the goal's age; newborns, whole
   const o = render(state({ things: [[1, 2, id("Milkweed")], [-2, -1, id("Stone")]] }), COMPACT).observation;
   assert.match(o, /^Heat: very cold\.$/m);
   assert.match(o, /^Age 20\. At \(0, 0\), grassland\.$/m);
-  assert.match(o, /^Your current goal \(set 7 years ago, when you were 13\): Keep my babies fed\.$/m);
+  assert.match(o, /^Your current goal \(set 8 years ago, when you were 12\): Keep my babies fed\.$/m);
   assert.match(o, /- LYRA STONE \(woman, 40, red rose in hair\) \[your mother\]/);
   assert.match(o, /- a baby boy, newborn, with a purple iris \(no first name, STONE family\)/);
   assert.doesNotMatch(o, /Craving|Bonus food|Yum chain|Drains|of at most 60|0\.5 ideal|becomes /);
@@ -80,7 +80,16 @@ test("OBS_COMPACT: words for heat, age, food and the goal's age; newborns, whole
   assert.deepEqual([0.4, 0.99, 1, 2.9, 30].map(personAge), ["newborn", "newborn", "1", "2", "30"]);
   assert.equal(goalYears(10, 20.5, 25), "(set this year)");
   assert.equal(goalYears(30, 20.5, 25), "(set last year, when you were 19)");
-  assert.equal(goalYears(189, 20.2, 25), "(set 7 years ago, when you were 13)");
+  // floor(age - elapsed): 16.0 - 26/25 = 14.96 -> 14, two whole years before "Age 16."
+  assert.equal(goalYears(26, 16.0, 25), "(set 2 years ago, when you were 14)");
+  assert.equal(goalYears(189, 20.2, 25), "(set 8 years ago, when you were 12)");
+  assert.equal(goalYears(20, 16.9, 25), "(set this year)");
+  for (let turns = 0; turns < 400; turns += 7) for (const age of [3.0, 9.4, 16.0, 20.2, 33.9]) {
+    const m = /when you were (\d+)/.exec(goalYears(turns, age, 25));
+    const then = Math.max(0, Math.floor(age - turns / 25 + 1e-9));
+    if (m) assert.equal(Number(m[1]), then, `${turns} ${age}`);
+    else assert.equal(then, Math.floor(age), `${turns} ${age}`);
+  }
 });
 
 test("OBS_COMPACT: no \"said your name\" when HEARD RECENTLY shows the words; kept when it does not", () => {
