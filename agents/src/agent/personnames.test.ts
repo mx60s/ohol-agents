@@ -283,3 +283,81 @@ test("PERSON_NAMES: a name resolves only among the people the observation shows 
   send({ type: "NM", names: [{ id: 33, first: "PIP", last: "STONE" }] });
   assert.equal(target("PIP"), 33);
 });
+
+test("resolvePerson property: in varied worlds every reference an error lists resolves to exactly the person it was listed for", () => {
+  let seed = 12345;
+  const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+  const pick = <T,>(xs: readonly T[]) => xs[Math.floor(rnd() * xs.length)];
+  const FLOWER_POOL = ["red rose", "pink wild rose", "white lily", "blue daisy", "yellow tulip", "purple iris", "red poppy", "white daisy"];
+  const NAMES = ["LYRA", "ASH", "WREN", "ANNA", "ANNA II"];
+  let checked = 0;
+  for (let round = 0; round < 300; round++) {
+    const { w, acq, send } = world();
+    // drop the fixed people but me; add 2..10 random ones close together (collisions on and next to tiles)
+    for (const id of [...w.players.keys()]) if (id !== 1) w.players.delete(id);
+    const flowers: Record<number, string> = {};
+    const free = [...FLOWER_POOL];
+    const n = 2 + Math.floor(rnd() * 9);
+    for (let i = 0; i < n; i++) {
+      const id = 40 + i;
+      const kind = pick(["newborn", "family", "stranger", "named-by-me"] as const);
+      const age = kind === "newborn" ? 0.1 + rnd() * 2 : 1 + Math.floor(rnd() * 50);
+      send({ type: "PU", updates: [pu(id, Math.floor(rnd() * 5) - 2, Math.floor(rnd() * 5) - 2, age, rnd() < 0.5)] });
+      const mine = kind === "newborn" || kind === "family";
+      send({ type: "LN", lineages: [{ id, ancestors: kind === "newborn" ? [1, 100] : mine ? [100] : [300], eveId: mine ? 100 : 300 }] });
+      if (kind === "family" || kind === "stranger") send({ type: "NM", names: [{ id, first: pick(NAMES), last: kind === "family" ? "STONE" : "OAK" }] });
+      if (kind === "named-by-me") acq.learn(id, pick([...NAMES, "STONE"]), true);
+      if (kind !== "newborn" && free.length && rnd() < 0.5) flowers[id] = free.splice(Math.floor(rnd() * free.length), 1)[0];
+    }
+    const fo = (id: number) => flowers[id] ?? null;
+    const v = new PeopleView(w, gd, acq, fo, false, true);
+    const people = others(w);
+    const r = (s: string) => resolvePerson(v, s, people);
+    const quoted = (e: string) => [...e.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+    const nobody = r("zzz qqq");
+    assert.ok("error" in nobody);
+    const listedAll = quoted(nobody.error.split("people in view: ")[1]);
+    assert.equal(listedAll.length, Math.min(8, people.length));
+    listedAll.forEach((h, i) => {
+      assert.deepEqual(r(h), { id: people[i].id }, `round ${round}: "${h}" was listed for #${people[i].id}; ${nobody.error}`);
+      checked++;
+    });
+    // the lists of an ambiguous text too
+    for (const q of ["the woman", "the man", "the baby", "your newborn baby", "my baby", ...NAMES]) {
+      const res = r(q);
+      if (!("error" in res) || !res.error.includes("fits more than one person")) continue;
+      const hs = quoted(res.error.split(" fits more than one person: ")[1]);
+      assert.equal(new Set(hs).size, hs.length, res.error);
+      for (const h of hs) {
+        const back = r(h);
+        assert.ok("id" in back, `round ${round}: "${h}" does not resolve: ${JSON.stringify(back)}`);
+        checked++;
+      }
+    }
+    // the speaker's own full name is never a stranger it calls STONE
+    const me = r("MARA STONE");
+    assert.ok(!("id" in me) || v.knownName(w.players.get(me.id)!) === "MARA STONE", `round ${round}: MARA STONE -> ${JSON.stringify(me)}`);
+  }
+  assert.ok(checked > 1000, String(checked));
+});
+
+test("resolvePerson: two look-alikes on and next to a tile, two newborns, and the speaker's own name", () => {
+  const { w, acq, send } = world();
+  for (const id of [...w.players.keys()]) if (id !== 1) w.players.delete(id);
+  // two flowerless women of another family at (4, 4) and (5, 4); two own newborns, no flowers; a stranger I call STONE
+  send({ type: "PU", updates: [pu(50, 4, 4, 30, true), pu(51, 5, 4, 30, true), pu(52, 0, 1, 0.2, true), pu(53, 1, 1, 0.5, false), pu(54, -2, 0, 30, false)] });
+  send({ type: "LN", lineages: [{ id: 50, ancestors: [300], eveId: 300 }, { id: 51, ancestors: [300], eveId: 300 }, { id: 52, ancestors: [1, 100], eveId: 100 }, { id: 53, ancestors: [1, 100], eveId: 100 }, { id: 54, ancestors: [300], eveId: 300 }] });
+  acq.learn(54, "STONE", true);
+  const v = new PeopleView(w, gd, acq, () => null, false, true);
+  const r = (s: string) => resolvePerson(v, s, others(w));
+  assert.deepEqual(r("the woman at (4, 4)"), { id: 50 }, "exactly there first");
+  assert.deepEqual(r("the woman at (5,4)"), { id: 51 });
+  const hs = v.handles(others(w));
+  assert.equal(hs.get(53), "your first newborn baby", "the older one first");
+  assert.equal(hs.get(52), "your second newborn baby");
+  assert.deepEqual(r("your first newborn baby"), { id: 53 });
+  assert.deepEqual(r("my second newborn baby"), { id: 52 });
+  assert.match((r("my baby") as { error: string }).error, /fits more than one person: "your (first|second) newborn baby", "your (first|second) newborn baby"/);
+  assert.deepEqual(r("STONE"), { id: 54 });
+  assert.match((r("MARA STONE") as { error: string }).error, /^"MARA STONE" is you; /);
+});

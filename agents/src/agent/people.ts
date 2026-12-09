@@ -364,6 +364,40 @@ export class PeopleView {
     return `the ${sexWord(p.female, this.w.currentAge(p))} at (${x}, ${y})`;
   }
 
+  /**
+   * PERSON_NAMES: a handle for each of `people` that is unique among them (resolvePerson matches a handle exactly before
+   * anything else, so each resolves to its own person): handle(), then for look-alikes the flower after a shared name,
+   * then an ordinal by age, oldest first ("the second woman at (4, 4)", "your first newborn baby").
+   */
+  handles(people: readonly Player[]): Map<number, string> {
+    const out = new Map(people.map((p) => [p.id, this.handle(p)] as const));
+    const dups = () => {
+      const groups = new Map<string, Player[]>();
+      for (const p of people) {
+        const k = handleKey(out.get(p.id)!);
+        groups.set(k, [...(groups.get(k) ?? []), p]);
+      }
+      return [...groups.values()].filter((g) => g.length > 1);
+    };
+    for (const g of dups()) {
+      for (const p of g) {
+        const h = out.get(p.id)!;
+        const f = this.flower(p.id);
+        if (f && !/^(the|your) /.test(h)) out.set(p.id, `${h} with the ${f}`);
+      }
+    }
+    for (const g of dups()) {
+      g.sort((a, b) => this.w.currentAge(b) - this.w.currentAge(a) || a.id - b.id);
+      g.forEach((p, i) => {
+        const h = out.get(p.id)!;
+        const nth = ORDINALS[i] ?? `number ${i + 1}`;
+        const m = /^(the|your) (.*)$/.exec(h);
+        out.set(p.id, m ? `${m[1]} ${nth} ${m[2]}` : `the ${nth} ${h}`);
+      });
+    }
+    return out;
+  }
+
   /** the name this character knows for someone (their real one, or its own for them), or null */
   knownName(p: Player): string | null {
     const known = !this.acq || this.acq.knowsTruly(this.w, p.id);
@@ -407,6 +441,13 @@ export class PeopleView {
   }
 }
 
+const ORDINALS = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"];
+
+/** a handle or a "person" text compared as a whole: lower case, single spaces, "my" read as "your", "(4,4)" as "(4, 4)" */
+function handleKey(s: string): string {
+  return cleanQuote(s).toLowerCase().replace(/\s*,\s*/g, ", ").replace(/\(\s+/g, "(").replace(/\s+\)/g, ")").replace(/^my /, "your ").replace(/[.!]+$/, "").trim();
+}
+
 /** lower case, letters/digits/hyphens/apostrophes as words, single spaces, padded for whole-word search */
 const normWords = (s: string) => ` ${s.toLowerCase().replace(/\([^)]*\)/g, " ").replace(/[^a-z0-9'-]+/g, " ").trim()} `;
 
@@ -422,12 +463,22 @@ const normWords = (s: string) => ` ${s.toLowerCase().replace(/\([^)]*\)/g, " ").
  * id, or a message listing each candidate, or everyone in view, by a reference that resolves.
  */
 export function resolvePerson(view: PeopleView, text: string, people: readonly Player[]): { id: number } | { error: string } {
-  const t = normWords(text);
+  let t = normWords(text);
   const said = cleanQuote(text);
-  const list = (ps: readonly Player[]) => ps.slice(0, 8).map((p) => `"${view.handle(p)}"`).join(", ") + (ps.length > 8 ? ` and ${ps.length - 8} more` : "");
+  const handles = view.handles(people);
+  const list = (ps: readonly Player[]) => ps.slice(0, 8).map((p) => `"${handles.get(p.id)}"`).join(", ") + (ps.length > 8 ? ` and ${ps.length - 8} more` : "");
   const choices = () => (people.length ? `people in view: ${list(people)}` : "nobody is in view");
   if (!t.trim()) return { error: `"person" is empty; ${choices()}` };
+  // 0. a handle as listed (unique among the people in view)
+  const key = handleKey(text);
+  const listed = people.filter((p) => handleKey(handles.get(p.id)!) === key);
+  if (listed.length === 1) return { id: listed[0].id };
   const bare = t.trim().replace(/^(the|a|an|my|your) /, "");
+  // the speaker's own full name is not someone else's shorter name inside it (a stranger it calls STONE)
+  const me = view.w.self;
+  const myName = me ? me.name ?? view.w.names.get(me.id) ?? null : null;
+  const mine = myName && myName.trim().includes(" ") ? normWords(myName) : null;
+  const isMe = !!mine && bare === mine.trim();
   const has = (phrase: string) => !!phrase.trim() && t.includes(normWords(phrase));
   const flowerOf = (p: Player) => view.flowerOf?.(p.id) ?? null;
   const shapeOf = (f: string) => {
@@ -445,8 +496,8 @@ export function resolvePerson(view: PeopleView, text: string, people: readonly P
     }
     return out;
   };
-  const narrow = (found: Player[]) => {
-    if (found.length < 2) return found;
+  const narrow = (found: Player[], strict = false) => {
+    if (found.length < 2 && !strict) return found;
     const female = /\b(woman|lady|girl|she|her)\b/.test(t);
     const male = /\b(man|boy|he|him)\b/.test(t);
     let n = female !== male ? found.filter((p) => p.female === female) : found;
@@ -457,10 +508,12 @@ export function resolvePerson(view: PeopleView, text: string, people: readonly P
         return stage === "baby" ? a < 3 : stage === "child" ? a >= 3 && a < 14 : a >= 14;
       });
     }
-    return n.length ? n : found;
+    return n.length || strict ? n : found;
   };
   // 1. the whole text
   let found = people.filter((p) => [view.knownName(p), flowerOf(p)].some((x) => x && normWords(x).trim() === bare));
+  if (!found.length && isMe) return { error: `"${said}" is you; ${choices()}` };
+  if (mine) t = t.split(mine).join(" ");
   // 2. full names and flower labels inside it
   if (!found.length) found = longest((p) => [view.knownName(p), flowerOf(p)]);
   // 3. looser
@@ -470,11 +523,15 @@ export function resolvePerson(view: PeopleView, text: string, people: readonly P
       const f = flowerOf(p);
       return [view.knownName(p)?.split(/\s+/)[0], f ? shapeOf(f) : null];
     });
-    if (!found.length && coords.length) {
+    // coordinates: exactly there first, else within a tile
+    for (const within of [0, 1]) {
+      if (found.length || !coords.length) break;
       found = people.filter((p) => {
         const [x, y] = view.w.posOf(p);
-        return coords.some(([cx, cy]) => Math.max(Math.abs(cx - x), Math.abs(cy - y)) <= 1);
+        return coords.some(([cx, cy]) => Math.max(Math.abs(cx - x), Math.abs(cy - y)) <= within);
       });
+      // exactly there, but not of the sex or age the text says: look within a tile
+      if (within === 0) found = narrow(found, true);
     }
     if (!found.length && /\bnewborn\b|\b(my|your) baby\b/.test(t)) {
       found = people.filter((p) => view.w.selfId != null && p.ancestors[0] === view.w.selfId && view.w.currentAge(p) < 3 && !flowerOf(p) && !view.knownName(p));
