@@ -71,7 +71,7 @@ export const ALLOWED: RegExp[] = [
 export const RESUME_FIELDS = [
   "llmOrdinaryThinking", "llmThinkCut", "llmReplyMaxTokens", "thinkTurn", "thinkTurns", "thinkTokens", "thinkAnswerTokens", "thinkCooldownTurns",
   "thinkMaxConcurrent", "thinkDeadlineMs", "thinkModel", "thinkRememberMax", "thinkHint", "thinkHintText", "thinkNudge", "thinkNudgeEveryTurns", "thinkNudgeText", "thinkNudgeShare", "thinkNudgeOnRepeat", "thinkNudgeRepeatGap", "thinkNudgeRepeatWording", "lifeStages", "lifeStagesClearNotes", "resultHints", "promptFacts", "babyCryWhenNursed", "waitWake", "obsYouCould", "obsTrims", "personNames", "summaryAtAct", "obsLayout", "obsActions", "actionList", "exclusiveActions", "rememberDedup", "rememberWording", "goalWording", "goalKeepStamp", "dangerAlertTiles", "dangerAlertCooldownRounds",
-  "controlAdapter", "mixedIdentity", "goalAgeReminder", "assignedFounderSurnames", "followLanguageFraction", "memoryYearThinking",
+  "controlAdapter", "mixedIdentity", "goalAgeReminder", "assignedFounderSurnames", "followLanguageFraction", "founderLanguagesShared", "memoryYearThinking",
   // the lockstep admission timing (JOIN_STAGGER_GAME_S, RESPAWN_DELAY_MIN/MAX_GAME_S, EVE_MIN_GAP_GAME_S,
   // FAMILY_ROOM_MAX_HOLD_GAME_S) and the fresh world's first game second (STUDY_GAME_START_S, read by server/run.sh)
   "gameAdmissions", "studyGameStartS",

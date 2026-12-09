@@ -668,6 +668,9 @@ test("the pilot overlay (EXTRA_ENV_FILE=pilot.env): on both arms the check passe
   assert.equal(c.goalAgeReminder, false, "the 25-turn schedule replaces the separate goal-age timer");
   assert.equal(c.followLanguageFraction, 0.8);
   assert.equal(e.server.mtsFollowLanguageFraction, "0.8");
+  assert.equal(e.server.mtsFounderLanguagesShared, "1", "the founding families understand each other from the start");
+  assert.equal(c.founderLanguagesShared, true);
+  assert.equal((effective([files.shared, files.control]) as any).server.mtsFounderLanguagesShared, "0", "off for the study");
   assert.equal(e.server.mtsAssignFounderSurnames, "1", "the pilot assigns surnames at birth");
   assert.notEqual((effective([files.shared, files.control]) as any).server.mtsAssignFounderSurnames, "1");
   // the study's own files: nudge off, backup on, and every pilot play switch at the study's value

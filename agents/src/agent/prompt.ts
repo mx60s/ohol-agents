@@ -33,6 +33,8 @@ export interface PromptOptions {
   /** The server assigns each new founder a different family surname at birth. */
   assignedFounderSurnames?: boolean;
   followLanguage?: boolean;
+  /** the founding families understand each other from the start (mtsFounderLanguagesShared, founder-languages.patch) */
+  founderLanguages?: boolean;
   /** In a long think the action has already been selected. */
   thinking?: boolean;
   /** game seconds the server adds to every food pip (FOOD_BONUS_S, see config.ts); default DEFAULT_FOOD_BONUS_S */
@@ -249,6 +251,9 @@ function goalGuidance(o: PromptOptions): string {
 
 const FOLLOW_LANGUAGE_RULE = "To choose a leader from another family, wait until you understand each other’s language well enough.";
 const FAMILY_LANGUAGE_RULE = "Each family has its own language. When you spend time in peace near someone from another family, you both gradually learn to understand each other, even in silence.";
+/** mtsFounderLanguagesShared=1 (founder-languages.patch): the founding families understand each other from the start */
+const FOUNDER_LANGUAGE_RULE = "Each family has its own language, but the founding families have understood each other's languages from the start, and young children pick up what their mother understands. When you spend time in peace near someone from another family, you both gradually learn to understand each other, even in silence.";
+const familyLanguageRule = (o: PromptOptions) => (o.founderLanguages ? FOUNDER_LANGUAGE_RULE : FAMILY_LANGUAGE_RULE);
 const GATE_SHARING_RULE = 'Say "THIS IS YOURS" to make the nearest other person a co-owner of your nearest owned gate. Both must be less than 20 tiles from you.';
 
 /** Every action the model may use, exactly as the parser accepts them (see reply.ts). */
@@ -345,7 +350,7 @@ A year lasts ${T(60)}. An Eve starts a family at age 14. Everyone else is born i
 You hold one thing at a time. You walk next to a target automatically. Using one thing on another can change either or both. Trees, bushes, big rocks and deposits stay in place.
 ${PROMPT_FACT_LINES.anchor}
 
-People within ${SPEECH_RADIUS_TILES} tiles can hear you. Digits are removed from speech, so give directions using landmarks. ${FAMILY_LANGUAGE_RULE} Some phrases have special effects.` : `You will live at most 60 years. Children are born into your family and carry its name. How you spend your life is up to you.
+People within ${SPEECH_RADIUS_TILES} tiles can hear you. Digits are removed from speech, so give directions using landmarks. ${familyLanguageRule(o)} Some phrases have special effects.` : `You will live at most 60 years. Children are born into your family and carry its name. How you spend your life is up to you.
 
 A year passes every ${T(60)}. The first woman of a family, an Eve, appears aged 14; everyone else is born a baby to a woman. Women aged 14 to 40 give birth from time to time.
 
@@ -360,7 +365,7 @@ Heat and cold make your food run out faster. If your food runs out, you starve.
 
 Each turn you see your food, warmth and age, what you hold and wear, the people and things near you, and what you hear. You hold one thing at a time. With empty hands you can pick up small things, and you can put down what you hold. Using what you hold on something can change one or both: this is how things are combined and made. Food you hold can be eaten; clothing you hold can be worn. Some things (trees, bushes, big rocks, deposits, piles) are fixed in place and can't be carried. You walk next to a target automatically.
 
-You can say whatever you want; people within ${SPEECH_RADIUS_TILES} tiles of you hear it. Numbers can't be spoken: they are removed. When giving directions to an area, name areas or describe landmarks instead.${archived ? "" : ` ${FAMILY_LANGUAGE_RULE}`} Some phrases also have specific consequences, whenever they are said:`;
+You can say whatever you want; people within ${SPEECH_RADIUS_TILES} tiles of you hear it. Numbers can't be spoken: they are removed. When giving directions to an area, name areas or describe landmarks instead.${archived ? "" : ` ${familyLanguageRule(o)}`} Some phrases also have specific consequences, whenever they are said:`;
   return `You are a person in a world.${o.personality ? ` You are ${o.personality}.` : ""} Everyone else is an independent mind like you. ${basics}
 - ${naming}
 - "I FOLLOW YOU": the nearest person becomes your leader. ${o.followLanguage ? FOLLOW_LANGUAGE_RULE + " " : ""}"ORDER, <words>": your followers get it as an order when they come within 10 tiles of you or of someone above them who has it.${o.promptFacts ? " Only people who follow you get orders." : ""}
@@ -429,7 +434,7 @@ CAMP PRIORITIES (in order)
 
 OTHER FACTS
 - Speech carries only nearby; babies can say 1-2 letters, children a word, adults a sentence.
-- ${FAMILY_LANGUAGE_RULE}
+- ${familyLanguageRule(o)}
 - ${founderNamingRule(o)} Founders always name themselves. A mother can name the baby she holds by saying "YOU ARE <FIRST>". Babies inherit their mother's surname. The game numbers repeated first names automatically.
 - Everyone wears a unique flower in their hair that others can see.
 - "I FOLLOW YOU" makes someone your leader. ${o.followLanguage ? FOLLOW_LANGUAGE_RULE + " " : ""}${GATE_SHARING_RULE}
@@ -457,7 +462,7 @@ function founderNamingRule(o: PromptOptions): string {
 }
 
 /** The system prompt for this config (cached: identical on every call). */
-export function systemPromptFor(cfg: object & ThinkPromptCfg & { craftMacro?: boolean; actionListMax?: number; actionList?: boolean; foodBonusS?: number; promptBaseline?: "new" | "playbook"; assignedFounderSurnames?: boolean; followLanguageFraction?: number; testerGoals?: readonly string[]; promptThinkingLimit?: boolean; llmReasoningCap?: boolean; llmReasoningMaxTokens?: number; rememberWording?: string; goalWording?: string; promptFacts?: boolean; personNames?: boolean; obsTrims?: boolean; obsActions?: number; obsLayout?: string; memoryYears?: boolean; memorySummary?: boolean; memoryYearLines?: number }, personality?: string | null, who: { child?: boolean; thinking?: boolean; assignedFounderSurnames?: boolean } = {}): string {
+export function systemPromptFor(cfg: object & ThinkPromptCfg & { craftMacro?: boolean; actionListMax?: number; actionList?: boolean; foodBonusS?: number; promptBaseline?: "new" | "playbook"; assignedFounderSurnames?: boolean; followLanguageFraction?: number; founderLanguagesShared?: boolean; testerGoals?: readonly string[]; promptThinkingLimit?: boolean; llmReasoningCap?: boolean; llmReasoningMaxTokens?: number; rememberWording?: string; goalWording?: string; promptFacts?: boolean; personNames?: boolean; obsTrims?: boolean; obsActions?: number; obsLayout?: string; memoryYears?: boolean; memorySummary?: boolean; memoryYearLines?: number }, personality?: string | null, who: { child?: boolean; thinking?: boolean; assignedFounderSurnames?: boolean } = {}): string {
   const clock = turnClock(cfg);
   const baseline = cfg.promptBaseline ?? "new";
   // the craft macro is on by default only with the playbook (config.ts does the same). ACTION_LIST=0: one action per
@@ -465,6 +470,7 @@ export function systemPromptFor(cfg: object & ThinkPromptCfg & { craftMacro?: bo
   const o: PromptOptions = { craft: cfg.craftMacro ?? baseline === "playbook", actionListMax: cfg.actionList === false ? 1 : cfg.actionListMax ?? 4, foodBonusS: foodBonusOf(cfg), baseline };
   if (cfg.exclusiveActions) o.exclusiveActions = true;
   o.followLanguage = (cfg.followLanguageFraction ?? 0) > 0;
+  if (cfg.founderLanguagesShared) o.founderLanguages = true;
   o.assignedFounderSurnames = who.assignedFounderSurnames ?? cfg.assignedFounderSurnames;
   if (cfg.testerGoals?.length) o.tester = true;
   if (cfg.rememberWording === "examples") o.rememberWording = "examples";
@@ -480,7 +486,7 @@ export function systemPromptFor(cfg: object & ThinkPromptCfg & { craftMacro?: bo
   if (think) o.think = think;
   if (think && o.exclusiveActions && who.thinking) o.thinking = true;
   const key = `${clock.cycleMs}|${clock.timeScale}|${o.craft}|${o.actionListMax}|${o.foodBonusS}|${o.baseline}|${o.tester === true}|${o.exclusiveActions === true}|${o.thinking === true}|${o.personality ?? ""}|${o.thinkingLimit ?? ""}${o.rememberWording ? `|rw:${o.rememberWording}` : ""}${o.goalWording ? `|gw:${o.goalWording}` : ""}${o.promptFacts ? "|facts" : ""}${o.personNames ? "|names" : ""}${o.historyNote ? `|hn:${o.historyNote}` : ""}${think ? `|think:${think.turns},${think.cooldownTurns},${think.rememberMax},${think.danger}` : ""}`;
-  const variant = key + (o.assignedFounderSurnames ? "|assigned-surnames" : "") + (o.followLanguage ? "|follow-language" : "");
+  const variant = key + (o.assignedFounderSurnames ? "|assigned-surnames" : "") + (o.followLanguage ? "|follow-language" : "") + (o.founderLanguages ? "|founder-languages" : "");
   let p = cache.get(variant);
   if (!p) cache.set(variant, (p = buildSystemPrompt(clock, o)));
   return p;

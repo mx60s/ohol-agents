@@ -37,7 +37,7 @@ export const CHUNKED = new Set(["llm.jsonl", "events.jsonl", "positions.jsonl"])
 export const WORLD_FILES = [
   "map.db", "mapTime.db", "biome.db", "floor.db", "floorTime.db", "grave.db", "eve.db", "meta.db", "lookTime.db", "playerStats.db", "statue.db",
   "statueTime.db", "biomeRandSeed.txt", "lastEveLocation.txt", "recentPlacements.txt", "eveRadius.txt", "landingLocations.txt",
-  "shutdownLongLineagePos.txt", "mapDummyRecall.txt", "playerSaves.txt", "mtsLineageFamilies.txt", "mtsLanguageLearning.txt",
+  "shutdownLongLineagePos.txt", "mapDummyRecall.txt", "playerSaves.txt", "mtsLineageFamilies.txt", "mtsLanguageLearning.txt", "mtsFounderLanguages.txt",
   "mtsFamilyNames.txt", "timeScaleEpoch.txt", "curses.db", "curseCount.db", "trust.db",
 ];
 /** a commit carries at most this many files, and about this many staged bytes */

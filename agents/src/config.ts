@@ -504,6 +504,8 @@ export const config = {
   promptBaseline: (env.PROMPT_BASELINE === "playbook" ? "playbook" : "new") as "new" | "playbook",
   assignedFounderSurnames: serverSwitch("mtsAssignFounderSurnames"),
   followLanguageFraction: Number(serverSettingText("mtsFollowLanguageFraction")),
+  /** the founding families understand each other's languages from the start (server founder-languages.patch); the prompt says so */
+  founderLanguagesShared: serverSwitch("mtsFounderLanguagesShared"),
   /**
    * 1 = mild reasoning cap on agent decisions: keep some reasoning, but at most
    * LLM_REASONING_MAX_TOKENS of it (0 = ask for effort "low" instead), within

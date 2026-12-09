@@ -1,0 +1,244 @@
+MTS patch: the founding families understand each other from the start
+(setting mtsFounderLanguagesShared, 0 or absent = off = as before).
+
+The founders are the first mtsEveScatterStartCount Eves of the world
+(default 6) that arrive within mtsFounderLanguagesWindowSeconds game
+seconds (default 120) of the first one, i.e. the founders who enter
+together at world start; a later Eve is not one of them and learns other
+languages as anyone does. Every living founder knows every other founder
+lineage's language completely (language.cpp mtsLearnLanguageFully), as if
+language-learning.patch had already run to the end for that pair; it is
+checked again every step. Children inherit it the stock way: a young
+child's first map for a pair of lineages is a copy of its living parent's
+(getPlayerLearningMap). So mtsFollowLanguageFraction passes between
+founders from the first turn. The founder set is kept in
+mtsFounderLanguages.txt (run dir) and the maps in mtsLanguageLearning.txt,
+so a restart or resume keeps both; deploy/start.sh deletes both with the
+world. No forgetting or drift. Apply after language-learning.patch and
+zzzz-follow-language.patch.
+
+--- a/server/language.h
++++ b/server/language.h
+@@ -61,3 +61,8 @@
+ #include "minorGems/util/SimpleVector.h"
+ int mtsLoadLanguageLearning( const char *inFileName,
+                              SimpleVector<int> *inLivePlayerIDs );
++
++// MTS patch (founder-languages.patch): inPlayerID knows the language between
++// these two lineages completely (every sound cluster), as if learning had
++// run to the end; true when that changed anything.
++char mtsLearnLanguageFully( int inEveIDA, int inEveIDB, int inPlayerID );
+--- a/server/language.cpp
++++ b/server/language.cpp
+@@ -1485,3 +1485,34 @@
+     fclose( f );
+     return count;
+     }
++
++
++
++// MTS patch (founder-languages.patch): the whole language between two
++// lineages, at once (the map a young child copies from its parent, stock
++// getPlayerLearningMap, then holds it all too).
++char mtsLearnLanguageFully( int inEveIDA, int inEveIDB, int inPlayerID ) {
++    if( inEveIDA == inEveIDB ) {
++        return false;
++        }
++    LanguageLearningMap *map =
++        mtsLearningMapFor( inEveIDA, inEveIDB, inPlayerID, true );
++    if( map == NULL ) {
++        return false;
++        }
++    char changed = false;
++    for( int s=0; s<NUM_CLUSTER_SETS; s++ ) {
++        for( int c=0; c<allClusterSizes[s]; c++ ) {
++            if( ! map->allMappings[s][c] ) {
++                map->allMappings[s][c] = true;
++                changed = true;
++                }
++            }
++        }
++    if( ! map->firstPhraseHeard ) {
++        // the stock first-hearing step would only add to a full map
++        map->firstPhraseHeard = true;
++        changed = true;
++        }
++    return changed;
++    }
+--- a/server/server.cpp
++++ b/server/server.cpp
+@@ -15175,10 +15175,166 @@
+                         mtsLangFile );
+         }
+     }
++
++
+ 
++// MTS patch (founder-languages.patch): the founding families understand each
++// other from the start (setting mtsFounderLanguagesShared, 0 or absent = off).
++// The founders are the first mtsEveScatterStartCount Eves of the world
++// (default 6) that arrive within mtsFounderLanguagesWindowSeconds game seconds
++// (default 120) of the first one: the founders who enter together at world
++// start. A later Eve is not one of them and learns other languages as anyone
++// does. Each living founder knows every other founder lineage's language
++// completely, as if language-learning.patch had run to the end for them, and
++// keeps it (checked again every step). Children get it the stock way: a young
++// child's first map for a pair of lineages is a copy of its living parent's
++// (language.cpp getPlayerLearningMap). The founder set (player and lineage
++// ids, the first Eve's time, and whether it is closed) is kept in
++// mtsFounderLanguages.txt in the run dir and the maps in
++// mtsLanguageLearning.txt, so a restart or resume (player saves) keeps both;
++// a world reset deletes both files. No forgetting or drift.
++
++static const char *mtsFounderLangFile = "mtsFounderLanguages.txt";
++
++static char mtsSaveFounderLanguages( SimpleVector<int> *inIDs,
++                                     SimpleVector<int> *inLineages,
++                                     double inFirstEveTime, char inClosed ) {
++    char *tmpName = autoSprintf( "%s.tmp", mtsFounderLangFile );
++    FILE *f = fopen( tmpName, "w" );
++    if( f == NULL ) {
++        delete [] tmpName;
++        return false;
++        }
++    fprintf( f, "T %.3f\n", inFirstEveTime );
++    for( int i=0; i<inIDs->size(); i++ ) {
++        fprintf( f, "F %d %d\n", inIDs->getElementDirect( i ),
++                 inLineages->getElementDirect( i ) );
++        }
++    if( inClosed ) {
++        fprintf( f, "C\n" );
++        }
++    char ok = ( fclose( f ) == 0 );
++    if( ok ) {
++        ok = ( rename( tmpName, mtsFounderLangFile ) == 0 );
++        }
++    delete [] tmpName;
++    return ok;
++    }
+ 
+ 
++static void mtsStepFounderLanguages() {
++    if( SettingsManager::getIntSetting( "mtsFounderLanguagesShared", 0 )
++        != 1 ) {
++        return;
++        }
++    static char loaded = false;
++    static SimpleVector<int> founderIDs;
++    static SimpleVector<int> founderLineages;
++    static double firstEveTime = -1;
++    static char closed = false;
+ 
++    char setChanged = false;
++    if( ! loaded ) {
++        loaded = true;
++        FILE *f = fopen( mtsFounderLangFile, "r" );
++        if( f != NULL ) {
++            char kind[4];
++            while( fscanf( f, " %3s", kind ) == 1 ) {
++                if( strcmp( kind, "T" ) == 0 ) {
++                    if( fscanf( f, "%lf", &firstEveTime ) != 1 ) {
++                        break;
++                        }
++                    }
++                else if( strcmp( kind, "F" ) == 0 ) {
++                    int id, lineage;
++                    if( fscanf( f, "%d %d", &id, &lineage ) != 2 ) {
++                        break;
++                        }
++                    founderIDs.push_back( id );
++                    founderLineages.push_back( lineage );
++                    }
++                else if( strcmp( kind, "C" ) == 0 ) {
++                    closed = true;
++                    }
++                else {
++                    break;
++                    }
++                }
++            fclose( f );
++            }
++        AppLog::infoF( "MTS founder languages: %d founders loaded from %s%s",
++                       founderIDs.size(), mtsFounderLangFile,
++                       closed ? " (closed)" : "" );
++        }
++
++    double now = Time::getCurrentTime();
++
++    if( ! closed ) {
++        int startCount =
++            SettingsManager::getIntSetting( "mtsEveScatterStartCount", 6 );
++        if( startCount < 1 ) {
++            startCount = 6;
++            }
++        double window = SettingsManager::getFloatSetting(
++            "mtsFounderLanguagesWindowSeconds", 120.0f );
++        for( int i=0; i<players.size(); i++ ) {
++            LiveObject *o = players.getElement( i );
++            if( o->error || ! o->isEve || o->isTutorial || o->isGhost ||
++                founderIDs.getElementIndex( o->id ) != -1 ) {
++                continue;
++                }
++            if( firstEveTime < 0 ) {
++                firstEveTime = now;
++                setChanged = true;
++                }
++            if( founderIDs.size() < startCount &&
++                now - firstEveTime <= window ) {
++                founderIDs.push_back( o->id );
++                founderLineages.push_back( o->lineageEveID );
++                setChanged = true;
++                AppLog::infoF( "MTS founder languages: founder %d "
++                               "(lineage %d)", o->id, o->lineageEveID );
++                }
++            }
++        if( founderIDs.size() >= startCount ||
++            ( firstEveTime >= 0 && now - firstEveTime > window ) ) {
++            closed = true;
++            setChanged = true;
++            AppLog::infoF( "MTS founder languages: %d founders, closed",
++                           founderIDs.size() );
++            }
++        }
++    if( setChanged &&
++        ! mtsSaveFounderLanguages( &founderIDs, &founderLineages,
++                                   firstEveTime, closed ) ) {
++        AppLog::errorF( "MTS founder languages: can't write %s",
++                        mtsFounderLangFile );
++        }
++
++    // every living founder knows every other founder lineage's language
++    char mapsChanged = false;
++    for( int i=0; i<players.size(); i++ ) {
++        LiveObject *o = players.getElement( i );
++        if( o->error || founderIDs.getElementIndex( o->id ) == -1 ) {
++            continue;
++            }
++        for( int j=0; j<founderLineages.size(); j++ ) {
++            int other = founderLineages.getElementDirect( j );
++            if( other != o->lineageEveID &&
++                mtsLearnLanguageFully( o->lineageEveID, other, o->id ) ) {
++                mapsChanged = true;
++                }
++            }
++        }
++    if( mapsChanged && ! mtsSaveLanguageLearning( mtsLangFile ) ) {
++        AppLog::errorF( "MTS founder languages: can't write %s",
++                        mtsLangFile );
++        }
++    }
++
++
++
++
+ void apocalypseStep() {
+     
+     double curTime = Time::getCurrentTime();
+@@ -22212,6 +22368,7 @@
+         
+         stepLanguage();
+         mtsStepLanguageLearning(); // MTS patch
++        mtsStepFounderLanguages(); // MTS patch
+ 
+         
+         double secPerYear = 1.0 / getAgeRate();
