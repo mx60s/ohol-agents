@@ -1,15 +1,17 @@
 // Retrofit recorded turns to what the next pilot shows: PERSON_NAMES=1, OBS_COMPACT=1 and today's pilot system prompt.
 // For fine-tune data recorded under the 9 Dec pilot format ("#N" player numbers, the long page).
 //
-//   npx tsx src/tools/retrofit-turn.ts [--env shared.env:pilot.env] < turns.jsonl > retrofitted.jsonl
+//   npx tsx src/tools/retrofit-turn.ts [--env shared.env:pilot.env] < turns.jsonl > out.jsonl
 //   (from agents/; --env defaults to ../deploy/study/shared.env:../deploy/study/pilot.env)
 //
 // Input, one JSON object a line: {id, system, observation, reply, replies?}. `observation` is the user message (the page,
-// with or without the closing instruction, which is kept as it is); `reply` the model's JSON reply text; `replies`
-// (optional) other replies for the same turn (reference actions...), an object or an array of JSON texts or objects.
-// Any other fields are passed through. Output, one a line in the same order: {id, system, observation, reply,
-// replies?, problems: string[], ...}. `problems` lists everything that could not be converted exactly; a turn with
-// problems keeps the unconverted text where it could not convert (so a "#N" may remain): drop or fix those turns.
+// with or without the closing paragraphs, which get the person conversion too); `reply` the model's JSON reply text;
+// `replies` (optional) other replies for the same turn (reference actions...), an object or an array of JSON texts or
+// objects. Any other fields are passed through. Output, one a line in the same order: {id, system, observation, reply,
+// replies?, problems, problemCategories, notes, ...}. `problems` are "<category>: what" for everything that could not be
+// converted exactly (categories: person, system, input; see PROBLEM_CATEGORIES); a turn with
+// problems keeps the unconverted text there: drop those turns, or keep the categories you accept. A turn without problems has no "#N" anywhere (user message, system prompt, replies).
+// `notes` say where a choice had to be made without a problem.
 //
 // What it converts, with the live harness's own code wherever the page holds the facts (people.ts PeopleView and
 // playerLabel on a world rebuilt from the page, compact.ts for OBS_COMPACT, prompt.ts for the system prompt):
@@ -195,17 +197,28 @@ export function pageWorld(m: PageModel): { w: World; pv: PeopleView } {
 
 export interface Retrofit {
   text: string;
+  /** "<category>: what" (categories: person, system, input) */
   problems: string[];
+  /** choices the conversion had to make without a problem (a history target's name at the time...) */
+  notes: string[];
 }
 
+/** problem categories: person (a person reference that can't be converted exactly),
+ * system, input */
+export const PROBLEM_CATEGORIES = ["person", "system", "input"] as const;
+export const categoryOf = (p: string) => p.slice(0, p.indexOf(":"));
+
 /** the person conversion of one page (the OBS_COMPACT pass comes after) */
-export function convertPersons(text: string, m: PageModel, problems: string[]): string {
+export function convertPersons(text: string, m: PageModel, problems: string[], notes: string[] = []): string {
   const { w, pv } = pageWorld(m);
   const handles = pv.handles(peopleShown(w));
   // out of view: a person the page names is named so in a reply too (people.ts PeopleView.handle: the known name first)
   const handleOf = (id: number): string | null => handles.get(id) ?? m.known.get(id)?.name ?? null;
-  const problem = (s: string) => {
-    if (!problems.includes(s)) problems.push(s);
+  const problem = (s: string, cat = "person") => {
+    if (!problems.includes(`${cat}: ${s}`)) problems.push(`${cat}: ${s}`);
+  };
+  const note = (s: string) => {
+    if (!notes.includes(s)) notes.push(s);
   };
   /** an unnamed known person's label needs their flower: from PEOPLE (or the label itself) */
   const flowerFor = (id: number, inLabel: string | undefined): string | null | undefined => {
@@ -331,16 +344,25 @@ export function splitEnding(text: string): { page: string; ending: string } {
   return { page: paras.slice(0, i).join("\n\n"), ending: i < paras.length ? `\n\n${paras.slice(i).join("\n\n")}` : "" };
 }
 
-/** one page: persons, then OBS_COMPACT */
+/** one page: persons, then OBS_COMPACT; the closing paragraphs get the person conversion too */
 export function retrofitObservation(text: string, cfg: Record<string, unknown>): Retrofit & { model: PageModel } {
   const problems: string[] = [];
+  const notes: string[] = [];
   const { page, ending } = splitEnding(text);
   const model = readPage(page);
-  if (!model.self) problems.push("YOU: the character's own line (#N NAME (...)) was not found");
-  let out = convertPersons(page, model, problems);
+  if (!model.self) problems.push("person: YOU: the character's own line (#N NAME (...)) was not found");
+  let out = convertPersons(page, model, problems, notes);
   if (cfg.obsCompact !== false) out = compactObservation(out, compactContext(turnClock(cfg), gd));
-  if (/#\d/.test(out)) problems.push("a #N remains");
-  return { text: out + ending, problems, model };
+  // the closing paragraphs: a repeat or cycle sentence names the repeated action ("(feed #8)") as the history does
+  const { w, pv } = pageWorld(model);
+  const handles = pv.handles(peopleShown(w));
+  let end = ending.replace(/\b(pick_up_baby|feed|give) #(\d+)\b/g, (all, type: string, id: string) => {
+    const h = handles.get(Number(id)) ?? model.known.get(Number(id))?.name;
+    if (!h) problems.push(`person: closing: the target #${id} of "${type}" is not in view: no handle`);
+    return h ? `${type} "${h}"` : all;
+  });
+  end = convertPersons(end, model, problems, notes);
+  return { text: out + end, problems, notes, model };
 }
 
 const PERSON_KEYS = ["person", "person_id", "player", "target_id", "baby"];
@@ -362,28 +384,28 @@ export function retrofitReply(reply: unknown, model: PageModel, problems: string
     // a reference action as text: "pick_up_baby #10"
     text = text.replace(/\b(pick_up_baby|feed|give) #(\d+)\b/g, (all, type: string, id: string) => {
       const h = handles.get(Number(id));
-      if (!h) problems.push(`${label}: #${id} is not in view: no handle`);
+      if (!h) problems.push(`person: ${label}: #${id} is not in view: no handle`);
       return h ? `${type} "${h}"` : all;
     });
-    if (/#\d/.test(text)) problems.push(`${label}: a #N remains in a reply that is not JSON`);
+
     return text;
   }
   // numbers under person keys
   text = text.replace(new RegExp(`"(${PERSON_KEYS.join("|")})"\\s*:\\s*(\\d+)`, "g"), (all, _k: string, id: string) => {
     const h = handles.get(Number(id));
     if (!h) {
-      problems.push(`${label}: "person" ${id} is not in view: no handle`);
+      problems.push(`person: ${label}: "person" ${id} is not in view: no handle`);
       return all;
     }
     return `"person":${JSON.stringify(h)}`;
   });
   // "#N" inside strings: names where the page resolves them
   const say = /"say"\s*:\s*"(?:[^"\\]|\\.)*#\d/.test(text) || /"type"\s*:\s*"say"[^}]*"text"\s*:\s*"(?:[^"\\]|\\.)*#\d/.test(text);
-  if (say) problems.push(`${label}: spoken words contain #N (not changed)`);
+  if (say) problems.push(`person: ${label}: spoken words contain #N (not changed)`);
   if (/#\d/.test(text) && !say) {
     const sub: string[] = [];
     text = text.replace(/"((?:[^"\\]|\\.)*)"/g, (all, inner: string) => (/#\d/.test(inner) ? JSON.stringify(convertPersons(JSON.parse(all), model, sub)) : all));
-    for (const s of sub) problems.push(`${label}: ${s.replace(/^top: /, "")}`);
+    for (const s of sub) problems.push(s.replace(/^(\w+): (?:top: )?/, `$1: ${label}: `));
   }
   return asText ? text : JSON.parse(text);
 }
@@ -408,7 +430,7 @@ async function pilotConfig(envFiles: string[]): Promise<Record<string, unknown>>
 export async function retrofitTurn(t: Record<string, unknown>, cfg: Record<string, unknown>): Promise<Record<string, unknown>> {
   const problems: string[] = [];
   const obs = typeof t.observation === "string" ? t.observation : "";
-  if (!obs) problems.push("no observation");
+  if (!obs) problems.push("input: no observation");
   const o = retrofitObservation(obs, cfg);
   problems.push(...o.problems);
   const out: Record<string, unknown> = { ...t };
@@ -419,7 +441,16 @@ export async function retrofitTurn(t: Record<string, unknown>, cfg: Record<strin
     if (Array.isArray(t.replies)) out.replies = t.replies.map((r, i) => retrofitReply(r, o.model, problems, `replies[${i}]`));
     else if (t.replies && typeof t.replies === "object") out.replies = Object.fromEntries(Object.entries(t.replies).map(([k, r]) => [k, retrofitReply(r, o.model, problems, `replies.${k}`)]));
   }
-  out.problems = problems;
+  // nothing anywhere may still show a person number: the whole user message, the system prompt, every reply
+  const left: [string, unknown][] = [["observation", out.observation], ["system", out.system], ["reply", out.reply], ["replies", out.replies]];
+  for (const [where, v] of left) {
+    if (v === undefined) continue;
+    const text = typeof v === "string" ? v : JSON.stringify(v);
+    if (/#\d/.test(text)) problems.push(`person: a #N remains in the ${where}`);
+  }
+  out.problems = [...new Set(problems)];
+  out.problemCategories = [...new Set((out.problems as string[]).map(categoryOf))].sort();
+  out.notes = o.notes;
   return out;
 }
 
@@ -440,7 +471,7 @@ async function main() {
       t = JSON.parse(line);
     } catch (e) {
       bad++;
-      process.stdout.write(JSON.stringify({ id: null, problems: [`line ${n}: not JSON (${(e as Error).message})`] }) + "\n");
+      process.stdout.write(JSON.stringify({ id: null, problems: [`input: line ${n}: not JSON (${(e as Error).message})`], problemCategories: ["input"], notes: [] }) + "\n");
       continue;
     }
     const r = await retrofitTurn(t, cfg);

@@ -23,19 +23,35 @@ const { effective } = await import("./study-config.ts");
 const study = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../../deploy/study");
 const cfg = (effective([path.join(study, "shared.env"), path.join(study, "pilot.env")]) as { config: Record<string, unknown> }).config;
 const causes = new Map<string, number>();
-let bad = 0;
+const byCategory = new Map<string, number>();
+const marks: [string, RegExp][] = [["#digits", /#\d/], ["number after #", /number after #/], ["your the", /\byour the\b/], ["language tag", /their language differs from yours/]];
+const inClean = new Map(marks.map(([k]) => [k, 0]));
+let bad = 0, clean = 0, noted = 0;
 let shown = 0;
 for (const r of pick) {
   const system = readFileSync(path.join(dir, "prompts", `${r.systemSha}.txt`), "utf8");
   const user = r.messages.find((m: { role: string }) => m.role === "user")?.content ?? r.observation;
   const out = await retrofitTurn({ id: `${r.agentId}:${r.t}`, system, observation: user, reply: r.reply }, cfg);
   const p = out.problems as string[];
+  if ((out.notes as string[]).length) noted++;
   if (p.length) bad++;
+  else {
+    clean++;
+    const all = [out.observation, out.system, typeof out.reply === "string" ? out.reply : JSON.stringify(out.reply)].join("\n");
+    for (const [k, re] of marks) if (re.test(all)) inClean.set(k, inClean.get(k)! + 1);
+  }
+  for (const c of out.problemCategories as string[]) byCategory.set(c, (byCategory.get(c) ?? 0) + 1);
   for (const x of new Set(p.map((s) => s.replace(/#\d+/g, "#N").replace(/-?\d+/g, "9").replace(/"[^"]*"/g, '"…"')))) causes.set(x, (causes.get(x) ?? 0) + 1);
   if (p.length && shown < show) {
     shown++;
     console.log(`--- ${out.id}\n${p.join("\n")}`);
   }
 }
-console.log(`${pick.length} turns, ${bad} with problems (${((100 * bad) / pick.length).toFixed(1)}%)`);
-for (const [k, v] of [...causes].sort((a, b) => b[1] - a[1]).slice(0, 15)) console.log(`${String(v).padStart(4)}  ${k}`);
+const pct = (k: number) => `${((100 * k) / pick.length).toFixed(1)}%`;
+console.log(`${pick.length} turns, ${bad} with problems (${pct(bad)}), ${clean} clean, ${noted} with notes`);
+console.log("turns by problem category:");
+for (const [k, v] of [...byCategory].sort((a, b) => b[1] - a[1])) console.log(`${String(v).padStart(6)}  ${k} (${pct(v)})`);
+console.log("clean turns still containing:");
+for (const [k, v] of inClean) console.log(`${String(v).padStart(6)}  ${k}`);
+console.log("commonest problems:");
+for (const [k, v] of [...causes].sort((a, b) => b[1] - a[1]).slice(0, 20)) console.log(`${String(v).padStart(6)}  ${k}`);

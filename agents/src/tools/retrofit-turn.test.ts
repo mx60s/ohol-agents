@@ -9,7 +9,9 @@ import { resolvePerson } from "../agent/people.ts";
 import { peopleShown } from "../agent/observe.ts";
 import { systemPromptFor } from "../agent/prompt.ts";
 
-const CFG = { obsCompact: true, turnClock: true, turnGameS: 2.4, timeScale: 0.33 };
+// the fixtures' strangers are of a family outside the founders: their speech is not understood, as in a world without
+// shared founder languages (the language problem is tested on its own)
+const CFG = { obsCompact: true, turnClock: true, turnGameS: 2.4, timeScale: 0.33, founderLanguagesShared: false };
 
 test("retrofit: 100 varied states rendered both ways: the retrofit of the old page is exactly the new page", () => {
   const failures: string[] = [];
@@ -59,7 +61,6 @@ test("retrofit: strict: an unnamed person not in view, a number nowhere on the p
   const r = retrofitObservation(page, CFG);
   assert.ok(r.problems.some((p) => /#9 has no name and the page does not show their flower/.test(p)), r.problems.join("; "));
   assert.ok(r.problems.some((p) => /#44 is not on the page/.test(p)));
-  assert.ok(r.problems.includes("a #N remains"));
   const problems: string[] = [];
   retrofitReply('{"say":"HELLO #4","action":{"type":"give","person":77}}', r.model, problems);
   assert.ok(problems.some((p) => /spoken words contain #N/.test(p)));
@@ -88,4 +89,26 @@ test("OBS_TRIMS under PERSON_NAMES: the arms-full result is shortened with the b
   assert.equal(trimLine("- x: nothing happened (your arms are full: you're carrying the baby boy with the red rose; put the baby down first)"), "- x: nothing happened: your arms are full (the baby boy with the red rose)");
   const page = "== YOU ==\n#1 MARA STONE (woman, 30), generation 2.\nAge 30.2 of at most 60. At (0, 0), grassland.\n\n== PEOPLE NEAR YOU ==\n- #7 LIRA STONE (baby girl, 1.0, red rose) [your child] at (0, 0), carried by #1 MARA STONE\n\n== YOUR LAST ACTIONS ==\n- 1 turn ago: use (1, 2) -> use at (1,2): nothing happened: your arms are full (baby #7)";
   assert.match(retrofitObservation(page, CFG).text, /nothing happened: your arms are full \(baby LIRA STONE\)$/m);
+});
+
+const PAGE = (extra = "", history = "") => `== YOU ==
+#1 MARA STONE (woman, 30), generation 2.
+Age 30.2 of at most 60. At (0, 0), grassland.
+
+== PEOPLE NEAR YOU ==
+- #7 (no first name, STONE family, baby girl, 0.4, orange milkweed) [your child] at (1, 0)
+- #8 LIRA STONE (girl, 4, red rose) [your child] at (2, 0)
+- a man, 30, with a blue daisy (name unknown) at (5, 5)
+${extra}
+== YOUR LAST ACTIONS ==
+${history}`;
+
+test("retrofit: the closing paragraphs are converted too; a #N left anywhere (page, closing, system, replies) is a problem", async () => {
+  const ending = "\n\nYou have done the same thing (feed #8) 5 times in a row. You could choose \"think\" to step back. Reply with a JSON object only.";
+  const out = await retrofitTurn({ id: 1, system: "You are a person in a world.\n- {\"type\":\"think\"}", observation: PAGE("", "- 1 turn ago: feed #8 -> nothing happened") + ending, reply: "{}" }, CFG);
+  assert.match(out.observation as string, /You have done the same thing \(feed "LIRA STONE"\) 5 times in a row\./);
+  assert.deepEqual(out.problems, []);
+  const bad = await retrofitTurn({ id: 2, system: "You are a person in a world.", observation: PAGE() + "\n\nYou have done the same thing (feed #99) 5 times.", reply: "{}" }, CFG);
+  assert.ok((bad.problems as string[]).includes("person: a #N remains in the observation"), (bad.problems as string[]).join("; "));
+  assert.ok((bad.problemCategories as string[]).includes("person"));
 });
