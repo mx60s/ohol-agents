@@ -26,6 +26,8 @@ export interface CompactContext {
   turnsPerYear: number;
   /** names of plants' growth stages (plantStageNames): only their timers go from THINGS; absent = none go */
   plantStages?: ReadonlySet<string>;
+  /** the character's age (unrounded; the live harness has it): babyhood is read from it, else from the Age line */
+  age?: number;
 }
 
 const stageCache = new WeakMap<GameData, Set<string>>();
@@ -71,18 +73,23 @@ export function compactContext(clock: TurnClock, gd?: GameData): CompactContext 
 const FLOWER_LABELS = new Set(FLOWER_COLORS.flatMap((c) => FLOWER_SHAPES.map((s) => `${c.name} ${s.name}`)));
 export const isFlowerLabel = (s: string) => FLOWER_LABELS.has(s);
 
-/** heat 0-1 (as the observation prints it, two decimals) as a word */
-export function heatWord(heat: number): string {
-  if (heat < 0.2) return "very cold";
-  if (heat < 0.35) return "cold";
-  if (heat <= 0.65) return "comfortable";
-  if (heat <= 0.8) return "hot";
-  return "very hot";
+/**
+ * heat 0-1 as a word. `label`: the page's own judgement ("too cold" / "ok" / "too hot", made from the unrounded heat),
+ * which decides cold / comfortable / hot so the two never disagree; the shown value only adds "very"
+ */
+export function heatWord(heat: number, label?: string): string {
+  const side = label === "too cold" ? -1 : label === "too hot" ? 1 : label === "ok" ? 0 : heat < 0.35 ? -1 : heat > 0.65 ? 1 : 0;
+  if (side < 0) return heat < 0.2 ? "very cold" : "cold";
+  if (side > 0) return heat > 0.8 ? "very hot" : "hot";
+  return "comfortable";
 }
 
-/** food pips of capacity as a word; a baby (under 3) starves at 2 pips, anyone else at 3 (observe.ts foodLine) */
-export function foodWord(food: number, capacity: number, baby: boolean): string {
-  if (food <= (baby ? 2 : 3)) return baby ? "starving: say F so a woman picks you up" : "starving: eat now";
+/**
+ * food pips of capacity as a word; a baby (under 3) starves at 2 pips, anyone else at 3 (observe.ts foodLine). nursed:
+ * held by a woman who nurses, so the food doesn't drain: never "starving"
+ */
+export function foodWord(food: number, capacity: number, baby: boolean, nursed = false): string {
+  if (food <= (baby ? 2 : 3) && !nursed) return baby ? "starving: say F so a woman picks you up" : "starving: eat now";
   if (food >= capacity) return "full";
   if (food <= capacity * 0.4) return "hungry";
   if (food <= capacity * 0.7) return "getting hungry";
@@ -159,12 +166,18 @@ function collapseHistory(lines: string[]): string[] {
   return out;
 }
 
-/** "Food: 9/20, hungry. Drains ..." -> "Food: 9 of 20 (getting hungry)."; null if the line is not a food line */
+/**
+ * "Food: 9/20, hungry. Drains ..." -> "Food: 9 of 20 (hungry)."; at 0 the page's own death warning stays ("Food: 0 of 20
+ * (empty: you starve to death in about 3 turns unless you eat)."); null if the line is not a food line
+ */
 export function compactFoodLine(line: string, baby: boolean): string | null {
   const m = /^Food: (\d+)\/(\d+)(.*)$/.exec(line);
   if (!m) return null;
   const nursed = /your food doesn't drain while she holds you\./i.test(m[3]);
-  return `Food: ${m[1]} of ${m[2]} (${foodWord(Number(m[1]), Number(m[2]), baby)}).${nursed ? " Your food doesn't drain while she holds you." : ""}`;
+  const drain = nursed ? " Your food doesn't drain while she holds you." : "";
+  const death = /(you starve to death in .+? unless you eat)/.exec(m[3]);
+  if (Number(m[1]) === 0 && death && !nursed) return `Food: 0 of ${m[2]} (empty: ${death[1]}).`;
+  return `Food: ${m[1]} of ${m[2]} (${foodWord(Number(m[1]), Number(m[2]), baby, nursed)}).${drain}`;
 }
 
 /** people's ages and the flowers after them, anywhere in a line (see the header) */
@@ -186,7 +199,7 @@ export function compactObservation(text: string, ctx: CompactContext): string {
     const n = /^(?:You: |#\d+ )([A-Z][A-Z'-]*)(?: [A-Z][A-Z'-]*)* \(/.exec(l);
     if (n && first == null) first = n[1];
   }
-  const baby = age != null && age < 3;
+  const baby = (ctx.age ?? age ?? 99) < 3;
   // HEARD RECENTLY: who said what, to drop JUST HAPPENED's "said your name" when the words are shown
   const heard: { who: string; words: string }[] = [];
   let section = "";
@@ -230,14 +243,16 @@ export function compactObservation(text: string, ctx: CompactContext): string {
         holding = compactPeople(raw);
         continue;
       }
-      const heat = /^Heat (\d+(?:\.\d+)?) \(0\.5 ideal; [^)]*\)\.$/.exec(raw);
+      const heat = /^Heat (\d+(?:\.\d+)?) \(0\.5 ideal; ([^)]*)\)\.$/.exec(raw);
       if (heat) {
-        out.push(`Heat: ${heatWord(Number(heat[1]))}.`);
+        out.push(`Heat: ${heatWord(Number(heat[1]), heat[2])}.`);
         continue;
       }
       const a = /^Age (\d+(?:\.\d+)?) of at most \d+\.(.*)$/.exec(raw);
       if (a) {
-        out.push(compactPeople(`Age ${Math.floor(Number(a[1]) + 1e-9)}.${a[2]}`));
+        // as the person labels say it: "newborn" under 1
+        const shown = personAge(Number(a[1]));
+        out.push(compactPeople(`${shown === "newborn" ? "Age: newborn" : `Age ${shown}`}.${a[2]}`));
         continue;
       }
       const g = /^Your current goal \(set (\d+) turns? ago\): (.*)$/.exec(raw);

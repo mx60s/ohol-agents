@@ -77,7 +77,11 @@ test("OBS_COMPACT: words for heat, age, food and the goal's age; newborns, whole
   const stages = plantStageNames(gd);
   for (const n of ["Milkweed", "Flowering Milkweed", "Fruiting Milkweed", "Wheat Sprouts", "Unripe Wheat"]) assert.ok(stages.has(n), n);
   for (const n of ["Fire", "Hot Coals", "Large Fast Fire", "Fresh Grave", "Bear Cave", "Rabbit Hole", "Firing Adobe Oven", "Burning Tinder"]) assert.ok(!stages.has(n), n);
-  assert.deepEqual([0.07, 0.2, 0.35, 0.65, 0.66, 0.81].map(heatWord), ["very cold", "cold", "comfortable", "comfortable", "hot", "very hot"]);
+  assert.deepEqual([0.07, 0.2, 0.35, 0.65, 0.66, 0.81].map((h) => heatWord(h)), ["very cold", "cold", "comfortable", "comfortable", "hot", "very hot"]);
+  // the page's own label (from the unrounded heat) decides the side: 0.3499 shows "0.35" but is "too cold"
+  assert.equal(heatWord(0.35, "too cold"), "cold");
+  assert.equal(heatWord(0.65, "too hot"), "hot");
+  assert.equal(heatWord(0.35, "ok"), "comfortable");
   assert.deepEqual([[20, 20], [15, 20], [14, 20], [8, 20], [3, 20]].map(([f, c]) => foodWord(f, c, false)), ["full", "fine", "getting hungry", "hungry", "starving: eat now"]);
   assert.equal(foodWord(2, 10, true), "starving: say F so a woman picks you up");
   assert.deepEqual([0.4, 0.99, 1, 2.9, 30].map(personAge), ["newborn", "newborn", "1", "2", "30"]);
@@ -111,4 +115,23 @@ test("OBS_COMPACT=0 (the study arms): the page is as before", () => {
   assert.match(o, /^- 7 turns ago: give "LIRA II STONE" -> not holding anything to give$/m);
   assert.match(o, /^- LYRA STONE said your name$/m);
   assert.match(o, /^== JUST HAPPENED ==$/m);
+});
+
+test("OBS_COMPACT: empty food keeps its death warning; a nursed baby or child is never told it is starving; the Age line says newborn as the labels do", () => {
+  const page = (food: string, age = "20.2") => `== YOU ==\nYou: MARA STONE (woman, 20), generation 2.\nAge ${age} of at most 60. At (0, 0), grassland.\n${food}\nHeat 0.3499 (0.5 ideal; too cold).`;
+  const empty = compactObservation(page("Food: 0/20, STARVING - EAT NOW: empty; you starve to death in about 3 turns unless you eat (at the next drain; it drains 1 pip every ~3 turns)."), { turnsPerYear: 25 });
+  assert.match(empty, /^Food: 0 of 20 \(empty: you starve to death in about 3 turns unless you eat\)\.$/m);
+  assert.match(compactObservation(page("Food: 3/20, STARVING - EAT NOW. Drains 1 pip every ~3 turns."), { turnsPerYear: 25 }), /^Food: 3 of 20 \(starving: eat now\)\.$/m);
+  const nursed = compactObservation(page("Food: 1/10, STARVING - say F so a woman picks you up. You are being nursed by KAELA: your food doesn't drain while she holds you.", "0.4"), { turnsPerYear: 25 });
+  assert.match(nursed, /^Food: 1 of 10 \(hungry\)\. Your food doesn't drain while she holds you\.$/m);
+  assert.doesNotMatch(nursed, /starving/);
+  assert.match(nursed, /^Age: newborn\. At \(0, 0\)/m);
+  assert.match(compactObservation(page("Food: 2/10.", "2.9"), { turnsPerYear: 25, age: 2.95 }), /starving: say F/);
+  assert.match(compactObservation(page("Food: 2/10."), { turnsPerYear: 25 }), /^Heat: cold\.$/m, "the label decides, not the rounded 0.35");
+  // through the harness: a baby in its mother's arms
+  const s = state();
+  const baby = render({ ...s, self: { ...s.self, age: 0.5, held: 0, food: 1, capacity: 10 }, people: s.people.map((p) => (p.id === 5 ? { ...p, x: 0, y: 0, held: -1 } : p)).filter((p) => p.id !== 10) }, COMPACT).observation;
+  assert.match(baby, /^Food: 1 of 10 \(hungry\)\. Your food doesn't drain while she holds you\.$/m);
+  assert.match(baby, /^You: MARA STONE \(baby girl, newborn\)/m);
+  assert.match(baby, /^Age: newborn\./m);
 });

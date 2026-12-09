@@ -1642,7 +1642,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     // OBS_TRIMS: shorter wordings of repeated fixed text (agent/trims.ts); the recorded history is unchanged
     if (this.cfg.obsTrims) obs = trimObservation(obs);
     // OBS_COMPACT: a shorter, plainer page (agent/compact.ts), also a pass over the text
-    return this.cfg.obsCompact ? compactObservation(obs, compactContext(this.clock, this.gd)) : obs;
+    return this.cfg.obsCompact ? compactObservation(obs, { ...compactContext(this.clock, this.gd), age: world.currentAge(world.self!) }) : obs;
   }
 
   /** Apply a decision only after validating the whole choice in the exclusive pilot. */
