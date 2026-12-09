@@ -1545,6 +1545,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     // the ordinary replies' alarm: unreadable or cut off counts as failed (a parser or grammar fault can't run unnoticed)
     const cutOff = llmRes.finishReason === "length" || llmRes.finishReason === "max_tokens";
     this.llm.replyHealth?.record("single", parsed.ok && !cutOff, parsed.ok ? "reply cut off (finish reason length)" : parsed.reason);
+    this.llm.replyQuality?.reply(this.id, !parsed.ok, cutOff);
     if (this.llm.replyHealth) this.llm.replyHealth.sample = messages;
     if (!parsed.ok) return { kind: "unparseable", reason: parsed.reason, cut: llmRes.finishReason === "length", consumed };
     return { kind: "reply", reply: parsed.value as Record<string, any>, obsBuiltAt, obsWorldT, consumed, ...(trimmedFor ? { trimmed: true } : {}) };
@@ -1643,6 +1644,7 @@ export class Agent implements TurnAgent<TurnPlan> {
         this.repeatRun = null;
         this.record("(no valid action)", checked.error);
         this.ev("system", `invalid action: ${checked.error}`, { invalidAction: true });
+        this.llm.replyQuality?.invalid(this.id);
         return;
       }
       this.applyThought(cleanText(reply.thought, 400), at, true);
@@ -1696,6 +1698,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     if ("error" in checked) {
       this.record("(no valid action)", checked.error);
       this.ev("system", `invalid action: ${checked.error}`, { invalidAction: true });
+      this.llm.replyQuality?.invalid(this.id);
       return;
     }
     const deferred = say && sayAfter >= 0 ? { after: sayAfter, say } : undefined;

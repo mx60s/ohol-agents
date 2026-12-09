@@ -309,6 +309,8 @@ export class Population implements SpeechSink {
   private genomeTimer: NodeJS.Timeout | null = null;
   /** genome problems already announced ("lifeId|problem") */
   private genomeAnnounced = new Set<string>();
+  /** the lost-turns alert of ordinary replies (checkReplyQuality): when it last went out */
+  private replyQualityAlertAt: number | null = null;
   /** the latest genome check's problems (in /api/state study) */
   genomeProblems: { lifeId: string; problem: string }[] = [];
 
@@ -673,6 +675,7 @@ export class Population implements SpeechSink {
       this.llmDownAnnounced = false;
       this.log.emitEvent("system", { text: "LLM provider recovered" });
     }
+    this.checkReplyQuality();
   }
 
   /**
@@ -1765,6 +1768,31 @@ export class Population implements SpeechSink {
     void runAlert(this.cfg.logDir, this.cfg.runId, subject, text, status);
   }
 
+  /**
+   * Lost turns in ordinary replies (every 5 s, from checkLimits; EXCLUSIVE_ACTIONS=1 only): replies that were unreadable
+   * or read but without a valid action (agent/replyquality.ts), at LLM_REPLY_ALARM_FAIL_SHARE or more of at least
+   * LLM_REPLY_ALARM_MIN_CALLS replies in LLM_REPLY_ALARM_WINDOW_S, with at least one invalid action among them. An alert
+   * (repeated at most every PAUSE_REMIND_MS) and outages.jsonl "replies-lost"; nothing pauses (the replies' alarm, which
+   * counts only unreadable and cut-off replies, does that), and no reply is judged differently.
+   */
+  checkReplyQuality(now = Date.now()) {
+    if (!this.cfg.exclusiveActions || !this.started || this.halted || this.outage) return;
+    const q = this.llm.replyQuality;
+    if (!q) return;
+    const w = q.window();
+    const minCalls = this.cfg.llmReplyAlarmMinCalls ?? 30;
+    const share = this.cfg.llmReplyAlarmFailShare ?? 0.2;
+    if (w.replies < minCalls || w.invalid === 0 || w.lostShare < share) return;
+    if (this.replyQualityAlertAt != null && now - this.replyQualityAlertAt < PAUSE_REMIND_MS) return;
+    this.replyQualityAlertAt = now;
+    const top = Object.entries(q.byAgent).map(([id, c]) => ({ id, ...c })).filter((c) => c.invalid + c.unreadable > 0)
+      .sort((a, b) => b.invalid + b.unreadable - (a.invalid + a.unreadable)).slice(0, 5);
+    const text = `ordinary replies are losing turns: ${w.invalid} without a valid action and ${w.unreadable} unreadable of ${w.replies} in the last ${Math.round(q.windowMs / 60_000)} min (${Math.round(w.lostShare * 100)}%); most: ${top.map((c) => `${c.id} ${c.invalid} invalid, ${c.unreadable} unreadable of ${c.replies}`).join("; ")}`;
+    this.log.emitEvent("system", { text, data: { repliesLost: w } });
+    this.log.write("outages.jsonl", { t: now, event: "replies-lost", replies: w.replies, invalid: w.invalid, unreadable: w.unreadable, share: Math.round(w.lostShare * 1000) / 1000, top });
+    this.cutAlert(`ordinary replies losing turns (${Math.round(w.lostShare * 100)}%)`, `${text}. The run goes on (the replies' alarm pauses only for unreadable or cut-off replies). At most one such alert every ${Math.round(PAUSE_REMIND_MS / 60_000)} min.`, q.status());
+  }
+
 
 
   /** one minimal call to see whether the provider is back (the outcome updates the shared health); recorded in outages.jsonl */
@@ -2122,7 +2150,7 @@ export class Population implements SpeechSink {
         llmStreamStalls: this.llm.streamStalls,
         llmStreamEndedEarly: this.llm.streamEndedEarly,
         thinkCut: this.cfg.llmThinkCut !== "hard" ? this.llm.cutHealth.status() : null,
-        replies: this.llm.replyHealth.status(),
+        replies: { ...this.llm.replyHealth.status(), ...this.llm.replyQuality.status() },
         summaries: this.llm.summaryHealth.status(),
         ...(this.cfg.babyCryWhenNursed === false ? { cryHeld: this.cryHeld } : {}),
         ...(this.thinkGate ? { thinkTurns: { ...this.thinkGate.counts(), calls: this.llm.isolatedCalls, callFailures: this.llm.isolatedFailures } } : {}),

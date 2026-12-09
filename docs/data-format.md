@@ -539,6 +539,13 @@ share of `LLM_REPLY_ALARM_FAIL_SHARE` or more. The same records as a cut pause w
 probe-gave-up, probe-rearmed, resumed); a probe works when it returns a readable action that was not cut off. Counts:
 `stats.replies` (`singleCalls` = ordinary replies counted, `recentCalls` / `recentFailures` in the window, `failing`).
 
+`{t, event: "replies-lost", replies, invalid, unreadable, share, top: [{id, replies, unreadable, cutOff, invalid}]}`
+(`EXCLUSIVE_ACTIONS=1` only): in the replies' alarm window (`LLM_REPLY_ALARM_WINDOW_S`) at least
+`LLM_REPLY_ALARM_MIN_CALLS` ordinary replies came back and `LLM_REPLY_ALARM_FAIL_SHARE` or more of them lost the turn,
+unreadable or read without a valid action (at least one of the latter). An alert, at most every 30 min; nothing
+pauses and no reply is judged differently. `/api/state` `stats.replies` has the counts (`invalidActions`,
+`invalidShare`, `recentInvalid`, `recentLostShare`, `byAgent`).
+
 Control arm with `CONTROL_ADAPTER` (every kind of pause): when the pause's cause is
 gone, the run resumes only after every pod is seen to serve the run's pinned
 adapter build (GET `/v1/models`): `{t, event: "served-ok", kind, controlAdapter}`.

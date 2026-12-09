@@ -387,6 +387,14 @@ flagged only if the failing stretch lasted `LLM_OUTAGE_PAUSE_S`, and it resumes 
 prompt) returns a readable action that was not cut off. Counts in `/api/state` `stats.replies`. It runs with thinking on
 or off.
 
+The alarm does not count a reply that was read but carried no valid action, which loses the turn just the same (with
+`EXCLUSIVE_ACTIONS=1`, a reply with an extra field, a list or a mixed choice). Those are counted beside it, per agent and
+overall (`stats.replies` `invalidActions`, `invalidShare`, `recentInvalid`, `recentLostShare`, `byAgent`), and with
+`EXCLUSIVE_ACTIONS=1` an alert goes out (no pause) when unreadable and invalid replies together reach the alarm's share
+of at least its minimum number of replies in its window, with at least one invalid among them (outages.jsonl
+`replies-lost`, at most every 30 min). How a reply is judged is unchanged. The pilot report has the rates per agent and
+overall ("Reply quality").
+
 ## One action per turn (EXCLUSIVE_ACTIONS and ACTION_LIST)
 
 The pilot sets `EXCLUSIVE_ACTIONS=1` and `ACTION_LIST=0`. One ordinary decision contains exactly one

@@ -259,6 +259,8 @@ resamples, `--seed 1`.) It prints:
   action cumulative by hour, and the life records' count of uses that changed something.
 - **Exclusive actions** show how often each option was selected, how many replies were invalid and how many
   applied goal actions changed the stored goal. An identical goal retains its original date.
+- **Reply quality**: per agent slot and overall, the ordinary replies that came back, how many were unreadable and how
+  many were read but carried no valid action (as the run judged them at the time), and the share of turns lost.
 - **Thinking turns**: voluntary and after a nudge, per life-year at ages 3 or more (and for each group), outcomes, share
   of nudges followed, skipped nudges, interrupted share, thinking tokens.
 - **Effect (a)**, within each life: the 10 decisions before against the 10 after each completed thinking turn (outcome

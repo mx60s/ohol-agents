@@ -5,6 +5,7 @@ import type { LlmStatus } from "../api-types.ts";
 import { cleanPhrase } from "../safety.ts";
 import { replayFields, requestForLog } from "./replaylog.ts";
 import { CutHealth } from "./thinkcut.ts";
+import { ReplyQuality } from "./replyquality.ts";
 
 export interface ChatMessage {
   role: "system" | "user" | "assistant";
@@ -383,6 +384,8 @@ export class Llm {
    * The same class as the cut's: record("single", ok).
    */
   readonly replyHealth: CutHealth;
+  /** ordinary replies by agent, invalid actions included (agent/replyquality.ts): watched, never part of the alarm above */
+  readonly replyQuality: ReplyQuality;
   /** life summaries (ChatOptions.accounting "summary"): their own counts, outside the shared health */
   readonly summaryHealth = new SummaryHealth();
   private timeoutMs: number;
@@ -395,6 +398,7 @@ export class Llm {
     this.timeoutRetries = cfg.llmTimeoutRetries ?? 2;
     this.cutHealth = new CutHealth({ windowMs: cfg.llmThinkCutAlarmWindowMs ?? 120_000, minCalls: cfg.llmThinkCutAlarmMinCalls ?? 10, maxFailShare: cfg.llmThinkCutAlarmFailShare ?? 0.3 });
     this.replyHealth = new CutHealth({ windowMs: cfg.llmReplyAlarmWindowMs ?? 300_000, minCalls: cfg.llmReplyAlarmMinCalls ?? 30, maxFailShare: cfg.llmReplyAlarmFailShare ?? 0.2 }, Date.now, "ordinary replies were unreadable or cut off");
+    this.replyQuality = new ReplyQuality(cfg.llmReplyAlarmWindowMs ?? 300_000);
   }
 
   /** per-run cap (MAX_COST_USD) reached; 0 = no cap */

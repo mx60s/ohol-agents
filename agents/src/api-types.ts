@@ -223,10 +223,16 @@ export interface Stats {
   llmStreamStalls?: number;
   /** streamed calls whose stream ended without a finish reason */
   llmStreamEndedEarly?: number;
-  /** the ordinary replies' alarm (LLM_REPLY_ALARM_*): replies counted, unreadable or cut off, the recent window, failing */
+  /**
+   * the ordinary replies' alarm (LLM_REPLY_ALARM_*): replies counted, unreadable or cut off, the recent window, failing;
+   * and, watched only (agent/replyquality.ts), replies read but without a valid action: the count and share, those in the
+   * window, the window's share of lost turns (unreadable + invalid), and per agent
+   */
   replies?: {
     step2Calls: number; step2Failures: number; streamFailures: number; singleCalls: number; recentCalls: number; recentFailures: number;
     failing: { since: number; firstFailureAt: number; reason: string; calls: number; failures: number } | null; lastError: string | null;
+    invalidActions?: number; invalidShare?: number; recentInvalid?: number; recentLostShare?: number;
+    byAgent?: Record<string, { replies: number; unreadable: number; cutOff: number; invalid: number; invalidShare: number }>;
   };
   /**
    * Thinking turns (THINK_TURN=1; agent/thinkturn.ts), this process: started, how they ended (kept, interrupted,

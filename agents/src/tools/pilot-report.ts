@@ -54,6 +54,11 @@ export interface RunData {
   goalProposalLengths: { ordinary: number[]; thinking: number[] };
   /** Failed model calls (which can be retried while the clock is held) produced no choice. */
   failedRequests: number;
+  /**
+   * Ordinary replies per agent slot (llm.jsonl decisions that came back) and how the run judged them at the time
+   * (events.jsonl: "unparseable reply" = unreadable, "invalid action" = read but no valid action; either loses the turn)
+   */
+  replyQuality: Map<string, { replies: number; unreadable: number; invalid: number }>;
   skipped: number;
   /** [t, alive players seen] per positions snapshot (sampled), and per player [t, age] */
   population: [number, number][];
@@ -151,7 +156,12 @@ const cheb = (a: unknown, b: unknown) => (Array.isArray(a) && Array.isArray(b) ?
 export async function readRun(logDir: string, runId: string): Promise<RunData> {
   const lives = readLives(logDir, runId);
   const lifeOf = lifeIndex(lives);
-  const d: RunData = { runId, lives, decisions: new Map(), thinks: new Map(), acts: new Map(), goalEvents: { changed: 0, unchanged: 0 }, goalProposalLengths: { ordinary: [], thinking: [] }, failedRequests: 0, skipped: 0, population: [], ages: new Map(), inventions: [], firstT: Infinity, lastT: 0 };
+  const d: RunData = { runId, lives, decisions: new Map(), thinks: new Map(), acts: new Map(), goalEvents: { changed: 0, unchanged: 0 }, goalProposalLengths: { ordinary: [], thinking: [] }, failedRequests: 0, replyQuality: new Map(), skipped: 0, population: [], ages: new Map(), inventions: [], firstT: Infinity, lastT: 0 };
+  const quality = (id: string) => {
+    let q = d.replyQuality.get(id);
+    if (!q) d.replyQuality.set(id, (q = { replies: 0, unreadable: 0, invalid: 0 }));
+    return q;
+  };
   const push = <T>(m: Map<string, T[]>, k: string, v: T) => {
     const a = m.get(k);
     if (a) a.push(v);
@@ -189,6 +199,7 @@ export async function readRun(logDir: string, runId: string): Promise<RunData> {
           d.failedRequests++;
           continue;
         }
+        if (typeof r.agentId === "string") quality(r.agentId).replies++;
         const rf = replyFields(r.reply, exclusiveActions, r.bareAction === true, d.goalProposalLengths.ordinary);
         // Old logs, babies and decisions with thinking disabled have no context. Never infer it from nudge flags.
         const thinkContext: ThinkContext = THINK_CONTEXTS.includes(r.thinkContext) ? r.thinkContext : "unknown";
@@ -202,6 +213,10 @@ export async function readRun(logDir: string, runId: string): Promise<RunData> {
     }
     for (const f of generations(dir, "events.jsonl")) {
       for await (const e of lines(f)) {
+        if (e.kind === "system" && typeof e.agentId === "string" && (e.data?.parseError === true || e.data?.invalidAction === true)) {
+          quality(e.agentId)[e.data.parseError === true ? "unreadable" : "invalid"]++;
+          continue;
+        }
         if (e.kind !== "action" || e.playerId == null) continue;
         const a = e.data?.action;
         if (!a || typeof a !== "object" || a.type === "think" || e.data?.remember != null || e.data?.forget != null) continue;
@@ -239,6 +254,24 @@ export async function readRun(logDir: string, runId: string): Promise<RunData> {
     d.lastT = Math.max(d.lastT, l.diedAt ?? l.lostAt ?? l.bornAt);
   }
   return d;
+}
+
+/**
+ * Lost turns in ordinary replies, per agent slot and overall: unreadable, and read but without a valid action (with
+ * EXCLUSIVE_ACTIONS=1 a reply with an extra field, a list or a mixed choice), as the run judged them.
+ */
+export function replyQualitySection(d: Pick<RunData, "replyQuality">, L: string[], J: Record<string, unknown>) {
+  const rows = [...d.replyQuality.entries()].sort(([a], [b]) => a.localeCompare(b));
+  const total = rows.reduce((t, [, q]) => ({ replies: t.replies + q.replies, unreadable: t.unreadable + q.unreadable, invalid: t.invalid + q.invalid }), { replies: 0, unreadable: 0, invalid: 0 });
+  const rate = (n: number, of: number) => (of ? Math.round((n / of) * 10000) / 10000 : null);
+  const pct = (n: number, of: number) => (of ? `${((n / of) * 100).toFixed(1)}%` : "n/a");
+  const line = (q: { replies: number; unreadable: number; invalid: number }) =>
+    `replies ${q.replies}, unreadable ${q.unreadable} (${pct(q.unreadable, q.replies)}), without a valid action ${q.invalid} (${pct(q.invalid, q.replies)}), turns lost ${pct(q.unreadable + q.invalid, q.replies)}`;
+  L.push("", "== REPLY QUALITY ==");
+  L.push(`All agents  ${line(total)}`);
+  for (const [id, q] of rows) L.push(`  ${id}  ${line(q)}`);
+  const withRates = (q: { replies: number; unreadable: number; invalid: number }) => ({ ...q, unreadableRate: rate(q.unreadable, q.replies), invalidRate: rate(q.invalid, q.replies), lostRate: rate(q.unreadable + q.invalid, q.replies) });
+  J.replyQuality = { overall: withRates(total), byAgent: Object.fromEntries(rows.map(([id, q]) => [id, withRates(q)])) };
 }
 
 // ---------- statistics
@@ -530,6 +563,7 @@ export function report(d: RunData, opts: { boot: number; seed: number; notes?: s
   for (const [label, g] of [["Ordinary turns", ordinary], ["Long thinking turns", thinking]] as const) {
     L.push(`${label}  count ${g.count}, median ${g.median ?? "n/a"}, P95 ${f(g.p95 ?? NaN, 1)}, max ${g.max ?? "n/a"}, over 200 characters ${g.over200}`);
   }
+  replyQualitySection(d, L, J);
   const exclusive = decs.filter((x) => x.exclusiveActions);
   if (exclusive.length) {
     const choices: Record<string, number> = {};

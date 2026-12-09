@@ -10,6 +10,7 @@ import { decisionQuestion } from "./prompt.ts";
 import { NUDGED_REPLY_FORMAT } from "./thinknudge.ts";
 import { GOAL_REMINDER_TEXT } from "../tools/goal-reminder.ts";
 import { readThinkReply } from "./thinkturn.ts";
+import { ReplyQuality } from "./replyquality.ts";
 import type { Config } from "../config.ts";
 import type { EventLog } from "../events.ts";
 import type { Llm, ChatMessage, ChatOptions } from "./llm.ts";
@@ -118,8 +119,9 @@ function rig(thinkReply?: string, thinkRememberMax = 0) {
     write: (file: string, line: Record<string, unknown>) => { if (file === "llm.jsonl") logged.push(line); },
   } as unknown as EventLog;
   let text = "";
+  const replyQuality = new ReplyQuality();
   const llm = {
-    overBudget: false, chat: async (messages: ChatMessage[], opts: ChatOptions = {}) => {
+    overBudget: false, replyQuality, chat: async (messages: ChatMessage[], opts: ChatOptions = {}) => {
       calls.push(String(messages.at(-1)!.content));
       return { text: opts.isolated ? thinkReply : text, promptTokens: 0, completionTokens: 0, latencyMs: 1, model: "fake", costUsd: 0, finishReason: "stop" };
     },
@@ -146,7 +148,7 @@ function rig(thinkReply?: string, thinkRememberMax = 0) {
     assert.ok(plan);
     await agent.actTurn(plan);
   };
-  return { A, agent, game, logged, calls, events, turn };
+  return { A, agent, game, logged, calls, events, turn, replyQuality };
 }
 
 test("long pilot goals survive both return paths and the next prompt, while speech and memories stay bounded", async () => {
@@ -277,7 +279,7 @@ test("each goal, note, speech and body action spends one turn, produces one resu
 });
 
 test("an invalid combination is rejected before any effect, including a thought or a deferred utterance", async () => {
-  const { A, game, turn, events, calls } = rig();
+  const { A, game, turn, events, calls, replyQuality } = rig();
   await turn({ action: { type: "remember", text: "Keep this" } });
   const use = { type: "use", x: 1, y: 0 };
   await turn({ thought: "Hidden", goal: "Cook", say: "YOU ARE IVY", forget: 1, remember: "New", action: use });
@@ -290,6 +292,11 @@ test("an invalid combination is rejected before any effect, including a thought 
   assert.equal(events.filter((e) => e.kind === "action").length, 1);
   assert.equal(events.filter((e) => e.data?.invalidAction || e.data?.parseError).length, 3);
   assert.match(calls[2], /choose one action/);
+  // what is watched (stats.replies, the lost-turns alert): the two read-but-invalid replies too, per agent and overall
+  assert.deepEqual(replyQuality.totals, { replies: 4, unreadable: 1, cutOff: 0, invalid: 2 });
+  assert.deepEqual(replyQuality.byAgent.a1, { replies: 4, unreadable: 1, cutOff: 0, invalid: 2 });
+  assert.deepEqual(replyQuality.window(), { replies: 4, unreadable: 1, invalid: 2, lostShare: 0.75 });
+  assert.equal(replyQuality.status().invalidShare, 0.5);
 });
 
 test("thinking quietly remains available on the menu, and a blocked request is measured without a countdown", async () => {

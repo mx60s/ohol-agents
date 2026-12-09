@@ -214,3 +214,32 @@ test("windows and intervals: the statistics behave", () => {
   const dd = diffCI([1, 1, 1, 1], [0, 0, 0, 0], 100, 1);
   assert.deepEqual([dd.diff, dd.ci[0], dd.ci[1]], [1, 1, 1]);
 });
+
+test("reply quality: unreadable and invalid-action replies, as the run judged them, per agent and overall", async (t) => {
+  const logDir = mkdtempSync(path.join(tmpdir(), "pilotrep-q-"));
+  t.after(() => rmSync(logDir, { recursive: true, force: true }));
+  const dir = path.join(logDir, `${RUN}-2026-12-05T12-00-00-000Z`);
+  mkdirSync(dir, { recursive: true });
+  mkdirSync(path.join(logDir, "research"), { recursive: true });
+  const t0 = Date.UTC(2026, 11, 5, 12);
+  writeFileSync(path.join(logDir, "research", "lives.snapshot.json"), JSON.stringify([1, 2].map((pid) => ({
+    lifeId: `${RUN}:${pid}`, runId: RUN, agentId: `a0${pid}`, playerId: pid, bornAt: t0, ageAtBirth: 14, diedAt: null, ageAtDeath: null, deathReason: null, lostAt: null,
+    motherLifeId: null, motherPlayerId: null, childLifeIds: [], generation: 1, activity: { actions: 0, failedActions: 0, craft: 0 },
+  }))));
+  const llm: string[] = [];
+  const ev: string[] = [];
+  // a01: 10 replies, 1 unreadable, 2 without a valid action; a02: 5 replies, all fine; a failed request counts nowhere
+  for (let i = 0; i < 10; i++) llm.push(JSON.stringify({ t: t0 + i, agentId: "a01", playerId: 1, exclusiveActions: true, observation: "o", reply: '{"action":{"type":"wait"}}' }));
+  for (let i = 0; i < 5; i++) llm.push(JSON.stringify({ t: t0 + 20 + i, agentId: "a02", playerId: 2, exclusiveActions: true, observation: "o", reply: '{"action":{"type":"wait"}}' }));
+  llm.push(JSON.stringify({ t: t0 + 30, agentId: "a02", playerId: 2, error: "timed out" }));
+  ev.push(JSON.stringify({ t: t0 + 1, kind: "system", agentId: "a01", playerId: 1, text: "unparseable reply: expected one complete JSON object", data: { parseError: true } }));
+  for (const k of [2, 3]) ev.push(JSON.stringify({ t: t0 + k, kind: "system", agentId: "a01", playerId: 1, text: "invalid action: one action", data: { invalidAction: true } }));
+  writeFileSync(path.join(dir, "llm.jsonl"), llm.join("\n") + "\n");
+  writeFileSync(path.join(dir, "events.jsonl"), ev.join("\n") + "\n");
+  const r = report(await readRun(logDir, RUN), { boot: 10, seed: 1 });
+  const q = r.json.replyQuality as { overall: Record<string, number>; byAgent: Record<string, Record<string, number>> };
+  assert.deepEqual(q.overall, { replies: 15, unreadable: 1, invalid: 2, unreadableRate: 0.0667, invalidRate: 0.1333, lostRate: 0.2 });
+  assert.deepEqual(q.byAgent.a01, { replies: 10, unreadable: 1, invalid: 2, unreadableRate: 0.1, invalidRate: 0.2, lostRate: 0.3 });
+  assert.deepEqual(q.byAgent.a02, { replies: 5, unreadable: 0, invalid: 0, unreadableRate: 0, invalidRate: 0, lostRate: 0 });
+  assert.match(r.text, /== REPLY QUALITY ==\nAll agents  replies 15, unreadable 1 \(6\.7%\), without a valid action 2 \(13\.3%\), turns lost 20\.0%\n  a01  replies 10/);
+});
