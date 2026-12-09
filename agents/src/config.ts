@@ -661,6 +661,12 @@ export const config = {
    * Ids stay in logs and the API (agent/people.ts resolvePerson). Default 0: "#N" as before.
    */
   personNames: env.PERSON_NAMES === "1",
+  /**
+   * OBS_COMPACT=1: a shorter, plainer observation (agent/compact.ts): repeated history lines collapsed with a count, the
+   * hands and food lines at the end, words for heat, food and ages, no plant timers, cravings or yum lines, no "said
+   * your name" alert for words HEARD already shows. Default 0: as before.
+   */
+  obsCompact: env.OBS_COMPACT === "1",
   summaryAtAct: env.SUMMARY_AT_ACT === "1",
   obsLayout: (env.OBS_LAYOUT ?? "").trim() || "current",
   obsActions: env.OBS_ACTIONS ? Math.floor(Number(env.OBS_ACTIONS)) : 30,

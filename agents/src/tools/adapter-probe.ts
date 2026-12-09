@@ -126,6 +126,7 @@ export function resumedSettingsProblems(logDir: string, want: Record<string, unk
     // added with the founder languages and PERSON_NAMES: a run recorded before had both off
     if (!("founderLanguagesShared" in got)) got.founderLanguagesShared = false;
     if (!("personNames" in got)) got.personNames = false;
+    if (!("obsCompact" in got)) got.obsCompact = false;
     // Older runs used the model's configured reasoning settings for annual memory lines.
     if (!("memoryYearThinking" in got)) got.memoryYearThinking = true;
     // STUDY_GAME_START_S was read only by server/run.sh: the run's recorded environment says what it was

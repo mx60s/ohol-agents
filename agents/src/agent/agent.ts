@@ -14,6 +14,7 @@ import { ThinkCooldown, thinkCooldownPath, readThinkReply, thoughtExcerpt, THINK
 import { isLostModelError, type LifeRoute, type LifeRouteHandle } from "./router.ts";
 import { YearMemory, summaryMaxTokens, yearLinesPath, YEAR_LINE_REPLY_TOKENS, type YearLine } from "./memory.ts";
 import { KEPT_MAX, KeptMemory, keptMemoryPath } from "./kept.ts";
+import { compactContext, compactObservation } from "./compact.ts";
 import { buildObservation, peopleShown, locationSpeaker, seenText, thingName, THOUGHTS_SHOWN } from "./observe.ts";
 import { exileChanges, exileSnapshot, phraseKind, type PhraseKind, type PhraseRecord } from "./phrases.ts";
 import { Acquaintances, PeopleView, knownNamesPath, rememberedName, resolvePerson } from "./people.ts";
@@ -1639,7 +1640,9 @@ export class Agent implements TurnAgent<TurnPlan> {
     if (note) obs += `\n\n${note}`;
     if (alerts.length) obs += `\n\n== JUST HAPPENED ==\n${[...new Set(alerts)].map((a) => `- ${a}`).join("\n")}`;
     // OBS_TRIMS: shorter wordings of repeated fixed text (agent/trims.ts); the recorded history is unchanged
-    return this.cfg.obsTrims ? trimObservation(obs) : obs;
+    if (this.cfg.obsTrims) obs = trimObservation(obs);
+    // OBS_COMPACT: a shorter, plainer page (agent/compact.ts), also a pass over the text
+    return this.cfg.obsCompact ? compactObservation(obs, compactContext(this.clock)) : obs;
   }
 
   /** Apply a decision only after validating the whole choice in the exclusive pilot. */
