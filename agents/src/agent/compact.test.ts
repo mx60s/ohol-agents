@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { render, gd, type FixtureState } from "../tools/retrofit-fixtures.ts";
-import { compactObservation } from "./compact.ts";
+import { compactObservation, foodWord, goalYears, heatWord, personAge } from "./compact.ts";
 
 const id = (n: string) => gd.idByName(n)!;
 const NAMES = { personNames: true, obsCompact: false };
@@ -53,12 +53,34 @@ test("OBS_COMPACT: consecutive identical actions and thoughts collapse with a co
 test("OBS_COMPACT: the Holding and Food lines move to the very end, above the reply instruction", () => {
   const o = render(state(), COMPACT).observation;
   const lines = o.split("\n");
-  assert.match(lines.at(-2)!, /^Holding: a baby boy, 0\.4, with a purple iris \(no first name, STONE family\)\. Wearing: nothing\.$/);
-  assert.match(lines.at(-1)!, /^Food: 6\/20, hungry\. Drains /);
+  assert.match(lines.at(-2)!, /^Holding: a baby boy, newborn, with a purple iris \(no first name, STONE family\)\. Wearing: nothing\.$/);
+  assert.match(lines.at(-1)!, /^Food: 6 of 20 \(hungry\)\.$/);
   assert.equal(lines.at(-3), "");
   assert.equal(lines.filter((l) => /^(Holding|Food): /.test(l)).length, 2, "moved, not repeated");
   const you = o.slice(0, o.indexOf("== PEOPLE"));
   assert.doesNotMatch(you, /^(Holding|Food): /m);
+});
+
+test("OBS_COMPACT: words for heat, age, food and the goal's age; newborns, whole years, flowers in hair; no plant timers, craving or yum", () => {
+  const o = render(state({ things: [[1, 2, id("Milkweed")], [-2, -1, id("Stone")]] }), COMPACT).observation;
+  assert.match(o, /^Heat: very cold\.$/m);
+  assert.match(o, /^Age 20\. At \(0, 0\), grassland\.$/m);
+  assert.match(o, /^Your current goal \(set 7 years ago, when you were 13\): Keep my babies fed\.$/m);
+  assert.match(o, /- LYRA STONE \(woman, 40, red rose in hair\) \[your mother\]/);
+  assert.match(o, /- a baby boy, newborn, with a purple iris \(no first name, STONE family\)/);
+  assert.doesNotMatch(o, /Craving|Bonus food|Yum chain|Drains|of at most 60|0\.5 ideal|becomes /);
+  // the drain sentence and the numbers' old form are gone, the counts stay
+  assert.match(o, /^Food: 6 of 20 \(hungry\)\.$/m);
+  // the plant timer as the page without the switch shows it
+  const timers = ["== THINGS NEAR YOU ==", "- Milkweed x2: (1, 2) (3, 4) (nearest becomes Flowering Milkweed in less than 1 turn)", "- Fruiting Milkweed: (5, 5) (becomes Milkweed within 8 turns)", "- Fire: (6, 6) (gone in 3 turns)"];
+  assert.equal(compactObservation(timers.join("\n"), { turnsPerYear: 25 }), "== THINGS NEAR YOU ==\n- Milkweed x2: (1, 2) (3, 4)\n- Fruiting Milkweed: (5, 5)\n- Fire: (6, 6) (gone in 3 turns)");
+  assert.deepEqual([0.07, 0.2, 0.35, 0.65, 0.66, 0.81].map(heatWord), ["very cold", "cold", "comfortable", "comfortable", "hot", "very hot"]);
+  assert.deepEqual([[20, 20], [15, 20], [14, 20], [8, 20], [3, 20]].map(([f, c]) => foodWord(f, c, false)), ["full", "fine", "getting hungry", "hungry", "starving: eat now"]);
+  assert.equal(foodWord(2, 10, true), "starving: say F so a woman picks you up");
+  assert.deepEqual([0.4, 0.99, 1, 2.9, 30].map(personAge), ["newborn", "newborn", "1", "2", "30"]);
+  assert.equal(goalYears(10, 20.5, 25), "(set this year)");
+  assert.equal(goalYears(30, 20.5, 25), "(set last year, when you were 19)");
+  assert.equal(goalYears(189, 20.2, 25), "(set 7 years ago, when you were 13)");
 });
 
 test("OBS_COMPACT=0 (the study arms): the page is as before", () => {

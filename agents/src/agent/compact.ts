@@ -7,7 +7,14 @@
 //   with the most recent time, "- 2 turns ago: "..." (×3)"
 // - the "Holding: ... Wearing: ..." and "Food: ..." lines move from YOU to the very end of the observation, where the
 //   reply instruction follows them
+// - words for numbers: "Heat: very cold." (very cold / cold / comfortable / hot / very hot); "Age 20." (no "of at most
+//   60"); "Food: 20 of 20 (full)." (full / fine / getting hungry / hungry / starving; no drain-rate sentence); the goal's
+//   age in years and the age it was set at, "(set 7 years ago, when you were 13)"; a person's age under 1 as "newborn",
+//   else whole years; a flower after a person's sex and age reads "pink milkweed in hair"
+// - no plant timers ("(nearest becomes ... in N turns)") in THINGS NEAR YOU, no "Craving:" line, no bonus food / yum
+//   chain line (the game mechanics are unchanged)
 
+import { FLOWER_COLORS, FLOWER_SHAPES } from "../flowers.ts";
 import { STOCK_SECONDS_PER_YEAR } from "../game/world.ts";
 import { turnsFor, type TurnClock } from "./turns.ts";
 
@@ -19,6 +26,42 @@ export interface CompactContext {
 /** the context for a clock: a game year in turns */
 export function compactContext(clock: TurnClock): CompactContext {
   return { turnsPerYear: turnsFor(STOCK_SECONDS_PER_YEAR, clock) };
+}
+
+const FLOWER_LABELS = new Set(FLOWER_COLORS.flatMap((c) => FLOWER_SHAPES.map((s) => `${c.name} ${s.name}`)));
+export const isFlowerLabel = (s: string) => FLOWER_LABELS.has(s);
+
+/** heat 0-1 (as the observation prints it, two decimals) as a word */
+export function heatWord(heat: number): string {
+  if (heat < 0.2) return "very cold";
+  if (heat < 0.35) return "cold";
+  if (heat <= 0.65) return "comfortable";
+  if (heat <= 0.8) return "hot";
+  return "very hot";
+}
+
+/** food pips of capacity as a word; a baby (under 3) starves at 2 pips, anyone else at 3 (observe.ts foodLine) */
+export function foodWord(food: number, capacity: number, baby: boolean): string {
+  if (food <= (baby ? 2 : 3)) return baby ? "starving: say F so a woman picks you up" : "starving: eat now";
+  if (food >= capacity) return "full";
+  if (food <= capacity * 0.4) return "hungry";
+  if (food <= capacity * 0.7) return "getting hungry";
+  return "fine";
+}
+
+/** a person's age as shown: under 1 "newborn", else whole years */
+export function personAge(age: number): string {
+  return age < 1 ? "newborn" : String(Math.floor(age + 1e-9));
+}
+
+/** "(set 7 years ago, when you were 13)" from the goal's age in turns and the character's age now */
+export function goalYears(turns: number, age: number, turnsPerYear: number): string {
+  const years = turns / turnsPerYear;
+  const n = Math.floor(years + 1e-9);
+  // in whole years, as the page shows ages: "Age 20." and set 7 years ago -> "when you were 13"
+  const then = Math.max(0, Math.floor(age + 1e-9) - n);
+  if (n === 0) return "(set this year)";
+  return `(set ${n === 1 ? "last year" : `${n} years ago`}, when you were ${then})`;
 }
 
 const SEX = "baby girl|baby boy|girl|boy|woman|man|person";
@@ -74,9 +117,31 @@ function collapseHistory(lines: string[]): string[] {
   return out;
 }
 
+/** "Food: 9/20, hungry. Drains ..." -> "Food: 9 of 20 (getting hungry)."; null if the line is not a food line */
+export function compactFoodLine(line: string, baby: boolean): string | null {
+  const m = /^Food: (\d+)\/(\d+)(.*)$/.exec(line);
+  if (!m) return null;
+  const nursed = /your food doesn't drain while she holds you\./i.test(m[3]);
+  return `Food: ${m[1]} of ${m[2]} (${foodWord(Number(m[1]), Number(m[2]), baby)}).${nursed ? " Your food doesn't drain while she holds you." : ""}`;
+}
+
+/** people's ages and the flowers after them, anywhere in a line (see the header) */
+export function compactPeople(line: string): string {
+  return line
+    .replace(new RegExp(`\\b(${SEX}), (\\d+(?:\\.\\d+)?)(?=,|\\)| \\()`, "g"), (_m, sex: string, age: string) => `${sex}, ${personAge(Number(age))}`)
+    .replace(new RegExp(`([(,] ?)(${SEX}), (newborn|\\d+), ([a-z][a-z -]*?)\\)`, "g"), (m, pre: string, sex: string, age: string, f: string) => (isFlowerLabel(f) ? `${pre}${sex}, ${age}, ${f} in hair)` : m));
+}
+
 /** the whole observation, compacted (see the header); `text` is the observation without the reply instruction */
 export function compactObservation(text: string, ctx: CompactContext): string {
   const lines = text.split("\n");
+  // the character's age (the Age line, one decimal), read first: the goal line comes before it
+  let age: number | null = null;
+  for (const l of lines) {
+    const a = /^Age (\d+(?:\.\d+)?) of at most \d+\./.exec(l);
+    if (a && age == null) age = Number(a[1]);
+  }
+  const baby = age != null && age < 3;
   const out: string[] = [];
   let holding: string | null = null;
   let foodShown: string | null = null;
@@ -96,20 +161,41 @@ export function compactObservation(text: string, ctx: CompactContext): string {
       continue;
     }
     if (section === "YOU" || section === "") {
-      if (/^Food: \d+\/\d+/.test(raw)) {
-        foodShown = raw;
+      if (/^Craving: /.test(raw) || /^(Bonus food stored: |Yum chain: )/.test(raw)) continue;
+      const food = compactFoodLine(raw, baby);
+      if (food) {
+        foodShown = food;
         continue;
       }
       if (/^Holding: /.test(raw)) {
-        holding = raw;
+        holding = compactPeople(raw);
+        continue;
+      }
+      const heat = /^Heat (\d+(?:\.\d+)?) \(0\.5 ideal; [^)]*\)\.$/.exec(raw);
+      if (heat) {
+        out.push(`Heat: ${heatWord(Number(heat[1]))}.`);
+        continue;
+      }
+      const a = /^Age (\d+(?:\.\d+)?) of at most \d+\.(.*)$/.exec(raw);
+      if (a) {
+        out.push(compactPeople(`Age ${Math.floor(Number(a[1]) + 1e-9)}.${a[2]}`));
+        continue;
+      }
+      const g = /^Your current goal \(set (\d+) turns? ago\): (.*)$/.exec(raw);
+      if (g && age != null) {
+        out.push(`Your current goal ${goalYears(Number(g[1]), age, ctx.turnsPerYear)}: ${g[2]}`);
         continue;
       }
     }
-    if (hist) {
-      hist.push(raw);
+    if (section === "THINGS NEAR YOU" || section.startsWith("THINGS (")) {
+      out.push(compactPeople(raw.replace(/ \((?:nearest )?becomes [^()]+ (?:in|within) [^()]+\)$/, "")));
       continue;
     }
-    out.push(raw);
+    if (hist) {
+      hist.push(compactPeople(raw));
+      continue;
+    }
+    out.push(compactPeople(raw));
   }
   endHistory();
   while (out.length && !out[out.length - 1].trim()) out.pop();
