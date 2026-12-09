@@ -2,6 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readSpeechTags } from "./world.ts";
+import { spawnSync } from "node:child_process";
 
 test("an order keeps its words and names the nearest follower; tags are stripped", () => {
   assert.deepEqual(readSpeechTags("ORDER, PICK UP BABY *follower 3 *map 82 15 0"), { text: "ORDER, PICK UP BABY", notice: null, followerId: 3, map: { x: 82, y: 15, ageS: 0 } });
@@ -112,4 +113,22 @@ test("pointer answers (MOTH, LEAD, PROP) say where, from the server's mark when 
     assert.equal(g.world.heard.at(-1)!.text, cue);
     assert.equal(g.world.heard.at(-1)!.notice, true);
   }
+});
+
+test("OBS_LEGACY=1 with PERSON_NAMES: pointer notices name people as the character does, never #id; without a namer as before", () => {
+  const world = new URL("./world.ts", import.meta.url).href;
+  const code = `import { readSpeechTags } from ${JSON.stringify(world)};
+const who = (id) => id === 2 ? "LYRA STONE" : "the woman with the red rose";
+console.log(JSON.stringify([
+  readSpeechTags("MY LADY *leader 2 *map 82 15", who).notice,
+  readSpeechTags("A NEW OFFSPRING BABY *baby 43 *map -279 -17", who).notice,
+  readSpeechTags("MY LADY *leader 2 *map 82 15").notice,
+]));`;
+  const r = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", code], { env: { ...process.env, OBS_LEGACY: "1" }, encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  const [leader, baby, old] = JSON.parse(r.stdout) as string[];
+  assert.equal(leader, "Your leader is LYRA STONE (your lady).");
+  assert.match(baby, /the woman with the red rose/);
+  assert.doesNotMatch(leader + baby, /#\d/);
+  assert.equal(old, "Your leader is #2 (your lady).");
 });

@@ -1583,7 +1583,7 @@ export interface MapMark {
  */
 /** `who`: how the character names a pointed-at person (PERSON_NAMES, people.ts PeopleView.ref); absent = "#id" as before */
 export function readSpeechTags(raw: string, who?: (id: number) => string): { text: string; notice: string | null; followerId: number | null; pointerId?: number | null; map?: MapMark } {
-  if (OBS_LEGACY) return readSpeechTagsLegacy(raw);
+  if (OBS_LEGACY) return readSpeechTagsLegacy(raw, who);
   const tags: { k: string; nums: number[] }[] = [];
   const text = raw
     .replace(/\s*\*([a-z]+)((?:\s+-?\d+(?:\.\d+)?)*)/gi, (_m, k: string, nums: string) => {
@@ -1609,8 +1609,11 @@ export function readSpeechTags(raw: string, who?: (id: number) => string): { tex
   return { text, notice: `${text || NOTICE_TAGS[pointer.k]}${id ? ` (${NOTICE_TAGS[pointer.k]}:${id})` : ""}`, followerId: null, pointerId, ...map };
 }
 
-/** readSpeechTags as before the parity work (OBS_LEGACY=1): no map marks; mother and property lines as plain text */
-function readSpeechTagsLegacy(raw: string): { text: string; notice: string | null; followerId: number | null; pointerId?: number | null } {
+/**
+ * readSpeechTags as before the parity work (OBS_LEGACY=1): no map marks; mother and property lines as plain text.
+ * `who` (PERSON_NAMES): the pointed-at person as the character names them, as readSpeechTags; absent = "#id" as before.
+ */
+function readSpeechTagsLegacy(raw: string, who?: (id: number) => string): { text: string; notice: string | null; followerId: number | null; pointerId?: number | null } {
   const tags: { k: string; n: number | null }[] = [];
   const text = raw
     .replace(/\s*\*([a-z]+)((?:\s+-?\d+(?:\.\d+)?)*)/gi, (_m, k: string, nums: string) => {
@@ -1624,8 +1627,8 @@ function readSpeechTagsLegacy(raw: string): { text: string; notice: string | nul
   const follower = tags.find((t) => t.k === "follower");
   const pointer = tags.find((t) => t.k in names);
   if (!pointer) return { text, notice: null, followerId: follower?.n ?? null };
-  const id = pointer.n != null && Number.isFinite(pointer.n) ? ` #${pointer.n}` : "";
   const pointerId = pointer.n != null && Number.isFinite(pointer.n) ? pointer.n : null;
+  const id = pointerId != null ? ` ${who ? who(pointerId) : `#${pointerId}`}` : "";
   if (pointer.k === "leader") {
     const title = /^MY\s+(.+)$/i.exec(text)?.[1]?.toLowerCase();
     return { text, notice: `Your leader is${id || " someone"}${title ? ` (your ${title})` : ""}.`, followerId: null, pointerId };

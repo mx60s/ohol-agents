@@ -9,7 +9,7 @@ import { Acquaintances, PeopleView, resolvePerson } from "./people.ts";
 import { buildObservation } from "./observe.ts";
 import { birthEvent, speechEvent } from "./salience.ts";
 import { Body } from "../game/body.ts";
-import { checkActions, checkExclusiveAction } from "./reply.ts";
+import { checkAction, checkActions, checkExclusiveAction } from "./reply.ts";
 import { Agent, describeAction } from "./agent.ts";
 import { systemPromptFor } from "./prompt.ts";
 
@@ -157,6 +157,14 @@ test("PERSON_NAMES: the checks take a name or flower for person, and refuse numb
   assert.ok("error" in hash && /not a number/.test(hash.error));
   const none = ex({ type: "give" });
   assert.ok("error" in none && /their name as you know it, or their flower/.test(none.error));
+  // a number with coordinates: the coordinates say who; the number is dropped, never echoed as "#N"
+  // (the exclusive format refuses two targets anyway)
+  assert.deepEqual(ex({ type: "feed", person: 10, x: 0, y: 1 }), { error: 'choose only one target for "feed"' });
+  const withXY = checkAction({ action: { type: "feed", person: 10, x: 0, y: 1 } }, false, false, true);
+  assert.deepEqual(withXY, { action: { type: "feed", x: 0, y: 1 } });
+  assert.doesNotMatch(describeAction((withXY as { action: Parameters<typeof describeAction>[0] }).action), /#\d/);
+  const listed = checkActions({ action: { type: "pick_up_baby", person: 10, x: 0, y: 1 } }, false, 1, false, true, true);
+  assert.deepEqual(listed, { steps: [{ type: "pick_up_baby", x: 0, y: 1 }], notes: [] });
   // the list format too
   const l = checkActions({ action: { type: "give", person: "red poppy" } }, false, 1, false, true, true);
   assert.deepEqual(l, { steps: [{ type: "give", who: "red poppy" }], notes: [] });

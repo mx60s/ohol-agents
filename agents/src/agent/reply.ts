@@ -717,5 +717,8 @@ function checkOne(raw: unknown, craft: boolean, topSay = false, think = false, n
     return { error: `"worn" needs a clothing slot 0-5 (5 backpack); you did nothing` };
   // without PERSON_NAMES a person is a number (as before): a name is not read
   if (!names) delete a.who;
+  // PERSON_NAMES: a number is never a person (refused above without coordinates); with "x","y" the coordinates say
+  // who, and the number is dropped so no "#N" is echoed back (last actions, the "had moved" note)
+  else if (a.person !== undefined) delete a.person;
   return { action: a };
 }
