@@ -785,3 +785,23 @@ test("RESULT_HINTS: a bare or malformed ORDER, and /ORDER with nothing to repeat
   body.resultHints = false;
   assert.equal(await body.command("ORDER"), "/ORDER: no order to repeat");
 });
+
+test("give a baby under PERSON_NAMES: a described baby takes no second \"the\"", async () => {
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: -9, female: true });
+  g.addPlayer({ id: 9, x: 0, y: 0, age: 0.5, held: 0, female: true });
+  g.addPlayer({ id: 2, x: 3, y: 0, age: 12, held: 0, female: true });
+  g.start();
+  const body = new Body(g.conn, g.world, gd);
+  body.who = (id) => (id === 9 ? "the baby girl with the orange milkweed" : "LIRA STONE");
+  const r = await body.give(2);
+  assert.match(r.text, /^put the baby girl with the orange milkweed down next to LIRA STONE at /, r.text);
+  // ids mode as before
+  const g2 = new FakeGame(gd);
+  g2.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: -9, female: true });
+  g2.addPlayer({ id: 9, x: 0, y: 0, age: 0.5, held: 0, female: true });
+  g2.addPlayer({ id: 2, x: 3, y: 0, age: 12, held: 0, female: true });
+  g2.start();
+  const r2 = await new Body(g2.conn, g2.world, gd).give(2);
+  assert.match(r2.text, /^put the baby #9 down next to #2 at /, r2.text);
+});

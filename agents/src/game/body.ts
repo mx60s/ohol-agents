@@ -810,10 +810,12 @@ export class Body {
     const blocked = this.conditionBlock();
     if (blocked) return { text: `can't give: ${blocked}`, at: null, item: null };
     const item = this.heldName();
+    // "the Stone", "the baby #7"; a baby already described ("the baby girl with the red rose") takes no second "the"
+    const theItem = /^(a|an|the) /.test(item) ? item : `the ${item}`;
     const n = await this.nearPlayer(id);
     if (typeof n === "string") return { text: n, at: null, item: null };
     const spot = [n.p, ...DIRS8.map(([dx, dy]) => [n.p[0] + dx, n.p[1] + dy] as Pos)].find(([x, y]) => this.world.objAt(x, y).id === 0 && this.world.walkable(x, y)) ?? this.nearestEmpty(n.p, DROP_SEARCH_RADIUS);
-    if (!spot) return { text: `no empty tile next to ${this.person(id)} to put the ${item} down`, at: null, item: null };
+    if (!spot) return { text: `no empty tile next to ${this.person(id)} to put ${theItem} down`, at: null, item: null };
     this.lastDrop = null;
     const r = await this.drop(spot[0], spot[1]);
     // drop may have put it on another empty tile; the result says what happened to the tile and the hand
@@ -821,15 +823,15 @@ export class Body {
     const at = d?.at ?? spot;
     const nowHeld = this.world.self?.held.id ?? 0;
     const onTile = this.world.objAt(at[0], at[1]).id;
-    if (nowHeld === 0) return { text: `put the ${item} down next to ${this.person(id)} at (${at[0]},${at[1]}); they can pick it up`, at, item };
+    if (nowHeld === 0) return { text: `put ${theItem} down next to ${this.person(id)} at (${at[0]},${at[1]}); they can pick it up`, at, item };
     // the tile had a loose item by the time we dropped: the game swapped them
     if (held > 0 && nowHeld !== held && onTile === held)
       return {
-        text: `swapped next to ${this.person(id)} at (${at[0]},${at[1]}): you put down the ${item} and picked up the ${this.gd.name(nowHeld)} that was lying there (dropping onto an item swaps them); they can pick up the ${item}`,
+        text: `swapped next to ${this.person(id)} at (${at[0]},${at[1]}): you put down ${theItem} and picked up the ${this.gd.name(nowHeld)} that was lying there (dropping onto an item swaps them); they can pick up ${theItem}`,
         at,
         item,
       };
-    if (nowHeld === held && (!d || onTile === d.there)) return { text: `couldn't put the ${item} down next to ${this.person(id)}: ${r}`, at: null, item: null };
+    if (nowHeld === held && (!d || onTile === d.there)) return { text: `couldn't put ${theItem} down next to ${this.person(id)}: ${r}`, at: null, item: null };
     return { text: `give to ${this.person(id)}: ${r}`, at: null, item: null };
   }
 
