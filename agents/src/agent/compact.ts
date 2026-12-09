@@ -11,22 +11,61 @@
 //   60"); "Food: 20 of 20 (full)." (full / fine / getting hungry / hungry / starving; no drain-rate sentence); the goal's
 //   age in years and the age it was set at, "(set 7 years ago, when you were 13)"; a person's age under 1 as "newborn",
 //   else whole years; a flower after a person's sex and age reads "pink milkweed in hair"
-// - no plant timers ("(nearest becomes ... in N turns)") in THINGS NEAR YOU, no "Craving:" line, no bonus food / yum
+// - no growing plants' timers ("(nearest becomes Flowering Milkweed in N turns)") in THINGS NEAR YOU (plantStageNames;
+//   a fire's or an oven's stays), no "Craving:" line, no bonus food / yum
 //   chain line (the game mechanics are unchanged)
 // - JUST HAPPENED: no "<person> said your name" when HEARD RECENTLY shows that person saying it
 
 import { FLOWER_COLORS, FLOWER_SHAPES } from "../flowers.ts";
 import { STOCK_SECONDS_PER_YEAR } from "../game/world.ts";
 import { turnsFor, type TurnClock } from "./turns.ts";
+import type { GameData } from "../game/gameData.ts";
 
 export interface CompactContext {
   /** turns per game year (turns.ts turnsFor(60 game s)): the pilot's turn clock gives 25 */
   turnsPerYear: number;
+  /** names of plants' growth stages (plantStageNames): only their timers go from THINGS; absent = none go */
+  plantStages?: ReadonlySet<string>;
+}
+
+const stageCache = new WeakMap<GameData, Set<string>>();
+
+/**
+ * The names of growing plants' stages, from the object data: an object whose timed transitions (and theirs, a few steps
+ * on) stay among things that give no heat, can't hurt, never move, don't block the way, and include something that
+ * grows wild on the map. Milkweed -> Flowering Milkweed -> Fruiting Milkweed, Wheat Sprouts -> Unripe Wheat;
+ * not fire, coals, ovens, a grave, an animal's den or hole.
+ */
+export function plantStageNames(gd: GameData): Set<string> {
+  const hit = stageCache.get(gd);
+  if (hit) return hit;
+  const next = new Map<number, number[]>();
+  const movers = new Set<number>();
+  for (const t of gd.allTransitions()) {
+    if (t.move !== 0) movers.add(t.target).add(t.newTarget);
+    if (t.actor === -1 && t.target > 0 && t.newTarget > 0 && t.autoDecaySeconds > 0) next.set(t.target, [...(next.get(t.target) ?? []), t.newTarget]);
+  }
+  const ok = (id: number) => {
+    const o = gd.get(id);
+    return !!o && o.heat === 0 && o.deadlyDistance === 0 && !o.blocksWalking && !movers.has(id);
+  };
+  const out = new Set<string>();
+  for (const id of next.keys()) {
+    const seen = new Set([id]);
+    let cur = [id];
+    for (let i = 0; i < 8 && cur.length; i++) {
+      cur = cur.flatMap((c) => next.get(c) ?? []).filter((x) => !seen.has(x));
+      for (const x of cur) seen.add(x);
+    }
+    if ([...seen].every(ok) && [...seen].some((x) => (gd.get(x)?.mapChance ?? 0) > 0)) for (const x of seen) out.add(gd.name(x));
+  }
+  stageCache.set(gd, out);
+  return out;
 }
 
 /** the context for a clock: a game year in turns */
-export function compactContext(clock: TurnClock): CompactContext {
-  return { turnsPerYear: turnsFor(STOCK_SECONDS_PER_YEAR, clock) };
+export function compactContext(clock: TurnClock, gd?: GameData): CompactContext {
+  return { turnsPerYear: turnsFor(STOCK_SECONDS_PER_YEAR, clock), ...(gd ? { plantStages: plantStageNames(gd) } : {}) };
 }
 
 const FLOWER_LABELS = new Set(FLOWER_COLORS.flatMap((c) => FLOWER_SHAPES.map((s) => `${c.name} ${s.name}`)));
@@ -208,7 +247,9 @@ export function compactObservation(text: string, ctx: CompactContext): string {
       }
     }
     if (section === "THINGS NEAR YOU" || section.startsWith("THINGS (")) {
-      out.push(compactPeople(raw.replace(/ \((?:nearest )?becomes [^()]+ (?:in|within) [^()]+\)$/, "")));
+      // a growing plant's timer goes; a fire's, an oven's... stay
+      const timer = / \((?:nearest )?becomes ([^()]+?) (?:in|within) [^()]+\)$/.exec(raw);
+      out.push(compactPeople(timer && ctx.plantStages?.has(timer[1]) ? raw.slice(0, timer.index) : raw));
       continue;
     }
     if (section === "JUST HAPPENED") {

@@ -338,7 +338,7 @@ export function retrofitObservation(text: string, cfg: Record<string, unknown>):
   const model = readPage(page);
   if (!model.self) problems.push("YOU: the character's own line (#N NAME (...)) was not found");
   let out = convertPersons(page, model, problems);
-  if (cfg.obsCompact !== false) out = compactObservation(out, compactContext(turnClock(cfg)));
+  if (cfg.obsCompact !== false) out = compactObservation(out, compactContext(turnClock(cfg), gd));
   if (/#\d/.test(out)) problems.push("a #N remains");
   return { text: out + ending, problems, model };
 }

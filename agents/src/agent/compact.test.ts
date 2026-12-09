@@ -2,8 +2,8 @@
 // PERSON_NAMES on, and the study arms' page unchanged with the switch off.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { render, gd, type FixtureState } from "../tools/retrofit-fixtures.ts";
-import { compactObservation, foodWord, goalYears, heatWord, personAge } from "./compact.ts";
+import { render, gd, PILOT_CLOCK, type FixtureState } from "../tools/retrofit-fixtures.ts";
+import { compactContext, compactObservation, foodWord, goalYears, heatWord, personAge, plantStageNames } from "./compact.ts";
 
 const id = (n: string) => gd.idByName(n)!;
 const NAMES = { personNames: true, obsCompact: false };
@@ -72,8 +72,11 @@ test("OBS_COMPACT: words for heat, age, food and the goal's age; newborns, whole
   // the drain sentence and the numbers' old form are gone, the counts stay
   assert.match(o, /^Food: 6 of 20 \(hungry\)\.$/m);
   // the plant timer as the page without the switch shows it
-  const timers = ["== THINGS NEAR YOU ==", "- Milkweed x2: (1, 2) (3, 4) (nearest becomes Flowering Milkweed in less than 1 turn)", "- Fruiting Milkweed: (5, 5) (becomes Milkweed within 8 turns)", "- Fire: (6, 6) (gone in 3 turns)"];
-  assert.equal(compactObservation(timers.join("\n"), { turnsPerYear: 25 }), "== THINGS NEAR YOU ==\n- Milkweed x2: (1, 2) (3, 4)\n- Fruiting Milkweed: (5, 5)\n- Fire: (6, 6) (gone in 3 turns)");
+  const timers = ["== THINGS NEAR YOU ==", "- Milkweed x2: (1, 2) (3, 4) (nearest becomes Flowering Milkweed in less than 1 turn)", "- Fruiting Milkweed: (5, 5) (becomes Milkweed within 8 turns)", "- Unripe Wheat: (7, 7) (becomes Ripe Wheat in about 45 turns)", "- Fire: (6, 6) (becomes Hot Coals in about 20 turns)", "- Hot Coals: (6, 7) (becomes Ashes in about 45 turns)", "- Fresh Grave: (8, 8) (becomes Grave in about 45 turns)", "- Burning Tinder: (9, 9) (gone in 3 turns)"];
+  assert.equal(compactObservation(timers.join("\n"), compactContext(PILOT_CLOCK, gd)), "== THINGS NEAR YOU ==\n- Milkweed x2: (1, 2) (3, 4)\n- Fruiting Milkweed: (5, 5)\n- Unripe Wheat: (7, 7)\n" + timers.slice(4).join("\n"));
+  const stages = plantStageNames(gd);
+  for (const n of ["Milkweed", "Flowering Milkweed", "Fruiting Milkweed", "Wheat Sprouts", "Unripe Wheat"]) assert.ok(stages.has(n), n);
+  for (const n of ["Fire", "Hot Coals", "Large Fast Fire", "Fresh Grave", "Bear Cave", "Rabbit Hole", "Firing Adobe Oven", "Burning Tinder"]) assert.ok(!stages.has(n), n);
   assert.deepEqual([0.07, 0.2, 0.35, 0.65, 0.66, 0.81].map(heatWord), ["very cold", "cold", "comfortable", "comfortable", "hot", "very hot"]);
   assert.deepEqual([[20, 20], [15, 20], [14, 20], [8, 20], [3, 20]].map(([f, c]) => foodWord(f, c, false)), ["full", "fine", "getting hungry", "hungry", "starving: eat now"]);
   assert.equal(foodWord(2, 10, true), "starving: say F so a woman picks you up");
