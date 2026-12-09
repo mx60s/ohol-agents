@@ -3,11 +3,15 @@ MTS patch: the founding families understand each other from the start
 
 The founders are the first mtsEveScatterStartCount Eves of the world
 (default 6) that arrive within mtsFounderLanguagesWindowSeconds game
-seconds (default 120) of the first one, i.e. the founders who enter
+seconds (default 120) of the world's start, i.e. the founders who enter
 together at world start; a later Eve is not one of them and learns other
-languages as anyone does. Switched on in a world already running (the
-first Eve it sees arrived longer than the window ago), the set closes
-empty: no living Eve becomes a founder mid-run. Every living founder knows every other founder
+languages as anyone does. The world's start is the game time its first
+player arrived, recorded in mtsFounderLanguages.txt whether or not the
+setting is on (a world that ran before the record existed: the earliest
+arrival among the living when it is first seen), and moved by the
+player-saves restore shift like every saved time. Switched on in a world
+older than the window, the set closes empty: nobody becomes a founder
+mid-run, whether or not an Eve is alive then. Every living founder knows every other founder
 lineage's language completely (language.cpp mtsLearnLanguageFully), as if
 language-learning.patch had already run to the end for that pair, and so
 does every living member of a founder lineage (everyone born into those
@@ -70,7 +74,7 @@ zzzz-follow-language.patch.
 +    }
 --- a/server/server.cpp
 +++ b/server/server.cpp
-@@ -15172,6 +15172,179 @@
+@@ -15172,6 +15172,204 @@
  
      if( ! mtsSaveLanguageLearning( mtsLangFile ) ) {
          AppLog::errorF( "MTS language learning: can't write %s",
@@ -86,15 +90,18 @@ zzzz-follow-language.patch.
 +// (default 6) that arrive within mtsFounderLanguagesWindowSeconds game seconds
 +// (default 120) of the first one: the founders who enter together at world
 +// start. A later Eve is not one of them and learns other languages as anyone
-+// does. Switched on in a world already running (its first Eve seen arrived
-+// longer than the window ago), it closes the set empty: no living Eve becomes
-+// a founder mid-run (the agents' resume check refuses such a change too). Every living member of a founder lineage (the founders and everyone
++// does. The world's start is the game time its first player arrived,
++// recorded whether or not the setting is on and moved by the player-saves
++// restore shift (mtsRestoreShift) like every saved time. Switched on in a
++// world older than the window, it closes the set empty: nobody becomes a
++// founder mid-run, whether or not an Eve is alive then (the agents' resume
++// check refuses such a change too). Every living member of a founder lineage (the founders and everyone
 +// born into their families) knows every other founder lineage's language
 +// completely, as if language-learning.patch had run to the end for them, and
 +// keeps it: checked again every step, so a baby whose first map was made
 +// blank by the learning tick (it creates maps without a parent) gets the whole
 +// language at the next step. The founder set (player and lineage
-+// ids, the first Eve's time, and whether it is closed) is kept in
++// ids, the world's start, and whether it is closed) is kept in
 +// mtsFounderLanguages.txt in the run dir and the maps in
 +// mtsLanguageLearning.txt, so a restart or resume (player saves) keeps both;
 +// a world reset deletes both files. No forgetting or drift.
@@ -103,14 +110,14 @@ zzzz-follow-language.patch.
 +
 +static char mtsSaveFounderLanguages( SimpleVector<int> *inIDs,
 +                                     SimpleVector<int> *inLineages,
-+                                     double inFirstEveTime, char inClosed ) {
++                                     double inWorldStartTime, char inClosed ) {
 +    char *tmpName = autoSprintf( "%s.tmp", mtsFounderLangFile );
 +    FILE *f = fopen( tmpName, "w" );
 +    if( f == NULL ) {
 +        delete [] tmpName;
 +        return false;
 +        }
-+    fprintf( f, "T %.3f\n", inFirstEveTime );
++    fprintf( f, "T %.3f\n", inWorldStartTime );
 +    for( int i=0; i<inIDs->size(); i++ ) {
 +        fprintf( f, "F %d %d\n", inIDs->getElementDirect( i ),
 +                 inLineages->getElementDirect( i ) );
@@ -128,14 +135,13 @@ zzzz-follow-language.patch.
 +
 +
 +static void mtsStepFounderLanguages() {
-+    if( SettingsManager::getIntSetting( "mtsFounderLanguagesShared", 0 )
-+        != 1 ) {
-+        return;
-+        }
 +    static char loaded = false;
 +    static SimpleVector<int> founderIDs;
 +    static SimpleVector<int> founderLineages;
-+    static double firstEveTime = -1;
++    // the world's start: the game time its first player arrived, recorded
++    // whether or not the setting is on, so a world it is switched on in later
++    // knows how old it is
++    static double worldStartTime = -1;
 +    static char closed = false;
 +
 +    char setChanged = false;
@@ -146,7 +152,7 @@ zzzz-follow-language.patch.
 +            char kind[4];
 +            while( fscanf( f, " %3s", kind ) == 1 ) {
 +                if( strcmp( kind, "T" ) == 0 ) {
-+                    if( fscanf( f, "%lf", &firstEveTime ) != 1 ) {
++                    if( fscanf( f, "%lf", &worldStartTime ) != 1 ) {
 +                        break;
 +                        }
 +                    }
@@ -167,6 +173,13 @@ zzzz-follow-language.patch.
 +                }
 +            fclose( f );
 +            }
++        if( worldStartTime >= 0 && mtsRestoreShift != 0 ) {
++            // the player-saves restore shifted every saved time by the
++            // paused downtime: the world's start moves with them, so the
++            // world is as old as it was at the save
++            worldStartTime += mtsRestoreShift;
++            setChanged = true;
++            }
 +        AppLog::infoF( "MTS founder languages: %d founders loaded from %s%s",
 +                       founderIDs.size(), mtsFounderLangFile,
 +                       closed ? " (closed)" : "" );
@@ -174,7 +187,30 @@ zzzz-follow-language.patch.
 +
 +    double now = Time::getCurrentTime();
 +
-+    if( ! closed ) {
++    if( worldStartTime < 0 ) {
++        // the first player seen: the earliest arrival among the living (a
++        // world that ran before this record existed is at least that old)
++        for( int i=0; i<players.size(); i++ ) {
++            LiveObject *o = players.getElement( i );
++            if( o->error || o->isTutorial ) {
++                continue;
++                }
++            if( worldStartTime < 0 ||
++                o->trueStartTimeSeconds < worldStartTime ) {
++                worldStartTime = o->trueStartTimeSeconds;
++                }
++            }
++        if( worldStartTime >= 0 ) {
++            setChanged = true;
++            AppLog::infoF( "MTS founder languages: the world started at "
++                           "game time %.3f", worldStartTime );
++            }
++        }
++
++    char on = SettingsManager::getIntSetting( "mtsFounderLanguagesShared",
++                                              0 ) == 1;
++
++    if( on && ! closed && worldStartTime >= 0 ) {
 +        int startCount =
 +            SettingsManager::getIntSetting( "mtsEveScatterStartCount", 6 );
 +        if( startCount < 1 ) {
@@ -182,30 +218,21 @@ zzzz-follow-language.patch.
 +            }
 +        double window = SettingsManager::getFloatSetting(
 +            "mtsFounderLanguagesWindowSeconds", 120.0f );
-+        for( int i=0; i<players.size(); i++ ) {
++        double age = now - worldStartTime;
++        if( age > window && founderIDs.size() == 0 ) {
++            // switched on in a world older than the window: its Eves did not
++            // just arrive, so nobody becomes a founder, now or later
++            AppLog::infoF( "MTS founder languages: switched on in a world "
++                           "%.0f s old: no founders", age );
++            }
++        for( int i=0; age <= window && i<players.size(); i++ ) {
 +            LiveObject *o = players.getElement( i );
 +            if( o->error || ! o->isEve || o->isTutorial || o->isGhost ||
 +                founderIDs.getElementIndex( o->id ) != -1 ) {
 +                continue;
 +                }
-+            if( firstEveTime < 0 ) {
-+                if( now - o->trueStartTimeSeconds > window ) {
-+                    // switched on in a world that was already running: its
-+                    // Eves did not just arrive, so nobody becomes a founder
-+                    closed = true;
-+                    setChanged = true;
-+                    AppLog::infoF( "MTS founder languages: switched on in a "
-+                                   "running world (Eve %d arrived %.0f s "
-+                                   "ago): no founders",
-+                                   o->id, now - o->trueStartTimeSeconds );
-+                    break;
-+                    }
-+                firstEveTime = now;
-+                setChanged = true;
-+                }
 +            if( founderIDs.size() < startCount &&
-+                now - firstEveTime <= window &&
-+                now - o->trueStartTimeSeconds <= window ) {
++                o->trueStartTimeSeconds - worldStartTime <= window ) {
 +                founderIDs.push_back( o->id );
 +                founderLineages.push_back( o->lineageEveID );
 +                setChanged = true;
@@ -213,8 +240,7 @@ zzzz-follow-language.patch.
 +                               "(lineage %d)", o->id, o->lineageEveID );
 +                }
 +            }
-+        if( founderIDs.size() >= startCount ||
-+            ( firstEveTime >= 0 && now - firstEveTime > window ) ) {
++        if( founderIDs.size() >= startCount || age > window ) {
 +            closed = true;
 +            setChanged = true;
 +            AppLog::infoF( "MTS founder languages: %d founders, closed",
@@ -223,9 +249,12 @@ zzzz-follow-language.patch.
 +        }
 +    if( setChanged &&
 +        ! mtsSaveFounderLanguages( &founderIDs, &founderLineages,
-+                                   firstEveTime, closed ) ) {
++                                   worldStartTime, closed ) ) {
 +        AppLog::errorF( "MTS founder languages: can't write %s",
 +                        mtsFounderLangFile );
++        }
++    if( ! on ) {
++        return;
 +        }
 +
 +    // every living member of a founder lineage knows every other founder
@@ -250,7 +279,7 @@ zzzz-follow-language.patch.
                          mtsLangFile );
          }
      }
-@@ -22212,6 +22385,7 @@
+@@ -22212,6 +22410,7 @@
          
          stepLanguage();
          mtsStepLanguageLearning(); // MTS patch

@@ -19,8 +19,13 @@ const root = fileURLToPath(new URL("../../", import.meta.url));
 const args = process.argv.slice(2);
 const build = path.resolve(args[0] ?? path.join(root, ".ohol-build"));
 const defaultSeed = "818632245 2460700523";
-// FOUNDER_TEST_MODE=mid-run: the setting is off at world start and switched on later: nobody may become a founder
-const midRun = process.env.FOUNDER_TEST_MODE === "mid-run";
+// FOUNDER_TEST_MODE=mid-run: the setting is off at world start and switched on later: nobody may become a founder;
+// mid-run-no-eve: the same, switched on when no Eve is alive (the world's first player has died): a new Eve is no
+// founder either; restart-early: a restart inside the founders' window whose restore shifts the game time (the paused
+// downtime) keeps the window open, so the second founder still joins
+const mode = process.env.FOUNDER_TEST_MODE ?? "";
+const midRun = mode === "mid-run" || mode === "mid-run-no-eve";
+if (mode && !["mid-run", "mid-run-no-eve", "restart-early"].includes(mode)) throw Error("unknown FOUNDER_TEST_MODE " + mode);
 const world = fs.mkdtempSync(path.join(os.tmpdir(), "ohol-founder-languages-"));
 const settings = path.join(world, "settings");
 const nowFile = path.join(world, "mtsClockNow.txt");
@@ -157,7 +162,70 @@ async function checkMidRun() {
   console.log("Switched on mid-run: no founders, speech still scrambled.");
 }
 
+// a restart: SIGTSTP saves the players; `jump` game seconds pass while the server is down (the game clock file moved
+// on, as the time-scale clock does in real time), which the player-saves restore shifts every saved time by
+async function restart(jump = 0) {
+  await stopServer();
+  if (jump) {
+    const clock = path.join(world, "mtsClockGame.txt");
+    fs.writeFileSync(clock, (Number(fs.readFileSync(clock, "utf8").trim()) + jump).toFixed(6) + "\n");
+  }
+  fs.rmSync(nowFile, { force: true });
+  startServer();
+  await worldUp();
+  await advance(1);
+}
+
+async function checkMidRunNoEve() {
+  await worldUp();
+  fs.writeFileSync(path.join(world, "contentSettings", "raceSpecialBiomes.ini"), "");
+  await advance(1);
+  const a = await login("founder-a");
+  await advance(2);
+  // the world's first player dies (a restored player may end itself: player-saves.patch mtsEndRestored)
+  await restart();
+  const a2 = await login("founder-a");
+  assert.equal(a2.id, a.id, "player saves should restore founder a");
+  a2.conn.send("DIE 0 0");
+  const logFile = path.join(world, "log.txt");
+  await until(async () => (await advance(0.5), true) && new RegExp(`restored player ${a.id} \\(.*\\) ended by`).test(fs.readFileSync(logFile, "utf8")), "founder a did not die", 20000);
+  // no Eve alive; the world runs on past the founders' window, then the setting is switched on and a new Eve arrives
+  for (let i = 0; i < 14; i++) await advance(10);
+  setSetting("mtsFounderLanguagesShared", "1");
+  await advance(2);
+  const late = await login("late-eve");
+  assert.equal(late.lineages.get(late.id).eveId, late.id);
+  await advance(3);
+  const set = fs.readFileSync(path.join(world, "mtsFounderLanguages.txt"), "utf8");
+  assert.doesNotMatch(set, /^F /m, "a new Eve became a founder in an old world: " + set);
+  assert.match(set, /^T /m);
+  assert.match(set, /^C$/m);
+  console.log("Switched on with no Eve alive in an old world: no founders.");
+}
+
+async function checkRestartEarly() {
+  await worldUp();
+  fs.writeFileSync(path.join(world, "contentSettings", "raceSpecialBiomes.ini"), "");
+  await advance(1);
+  const a = await login("founder-a");
+  await advance(5);
+  assert.match(fs.readFileSync(path.join(world, "mtsFounderLanguages.txt"), "utf8"), new RegExp(`^F ${a.id} `, "m"));
+  // 500 game seconds of downtime, paused by the restore: the world is still 6 s old
+  await restart(500);
+  const a2 = await login("founder-a");
+  assert.equal(a2.id, a.id, "player saves should restore founder a");
+  assert.match(fs.readFileSync(path.join(world, "log.txt"), "utf8"), /game time shifted by (49\d|50\d) s/);
+  const b = await login("founder-b");
+  await advance(3);
+  const set = fs.readFileSync(path.join(world, "mtsFounderLanguages.txt"), "utf8");
+  assert.match(set, new RegExp(`^F ${b.id} ${b.id}$`, "m"), "the second founder did not join after an early restart: " + set);
+  assert.match(set, /^C$/m);
+  console.log("A restart inside the founders' window kept it open: the second founder joined.");
+}
+
 async function checkWorld() {
+  if (mode === "mid-run-no-eve") return checkMidRunNoEve();
+  if (mode === "restart-early") return checkRestartEarly();
   if (midRun) return checkMidRun();
   await worldUp();
   // no polylingual race: the language barrier alone decides
