@@ -1,7 +1,7 @@
 // deploy/study: the two arms' effective configurations differ only in the allow-list.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -530,8 +530,13 @@ test("launch-checks.sh refuses to play a new run on an old game world, and any w
   }
 });
 
-test("fly-deploy.sh: the control app only with --allow-control; a placeholder pod id in the world's effective files refuses (it would refuse to start in a loop)", () => {
-  const deploy = (...args: string[]) => spawnSync("bash", [path.join(study, "fly-deploy.sh"), ...args], { encoding: "utf8", env: { PATH: process.env.PATH ?? "" } });
+test("fly-deploy.sh: the control app only with --allow-control; a placeholder pod id in the world's effective files refuses (it would refuse to start in a loop)", (t) => {
+  // a fake fly first on PATH: the script must never reach the real CLI from a test (pilot.env may hold a real pod id)
+  const fake = mkdtempSync(path.join(tmpdir(), "fakefly-"));
+  const flyLog = path.join(fake, "calls.log");
+  writeFileSync(path.join(fake, "fly"), `#!/usr/bin/env bash\necho "$*" >> "${flyLog}"\nif [ "$1 $2" = "machine list" ]; then echo "[]"; fi\nexit 0\n`, { mode: 0o755 });
+  t.after(() => rmSync(fake, { recursive: true, force: true }));
+  const deploy = (...args: string[]) => spawnSync("bash", [path.join(study, "fly-deploy.sh"), ...args], { encoding: "utf8", env: { PATH: `${fake}:${process.env.PATH ?? ""}` } });
   const none = deploy();
   assert.equal(none.status, 2);
   assert.match(none.stderr, /usage: .*control\|pilot\|smoke\|mixed/);
@@ -550,6 +555,27 @@ test("fly-deploy.sh: the control app only with --allow-control; a placeholder po
   const app = deploy("pilot", "--app", "artificial-selection");
   assert.equal(app.status, 2);
   assert.match(app.stderr, /decides the app/);
+});
+
+test("every test that runs a deploy script puts a fake fly first on PATH (never the real CLI)", () => {
+  const src = path.resolve(study, "../../agents/src");
+  const files: string[] = [];
+  const walk = (d: string) => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      if (e.isDirectory()) walk(path.join(d, e.name));
+      else if (e.name.endsWith(".test.ts")) files.push(path.join(d, e.name));
+    }
+  };
+  walk(src);
+  let runs = 0;
+  for (const f of files) {
+    for (const line of readFileSync(f, "utf8").split("\n")) {
+      if (!/spawnSync\(/.test(line) || !/fly-(deploy|machines)\.sh/.test(line)) continue;
+      runs++;
+      assert.match(line, /PATH: `\$\{(fake|dir)\}:/, `${path.basename(f)}: ${line.trim().slice(0, 120)}`);
+    }
+  }
+  assert.ok(runs >= 2);
 });
 
 test("fly-machines.sh: a deploy leaves a stopped machine stopped (one it started is stopped again); the configs keep none running", () => {
