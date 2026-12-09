@@ -50,6 +50,17 @@ test("OBS_COMPACT: consecutive identical actions and thoughts collapse with a co
   assert.equal(compactObservation(lines.join("\n"), { turnsPerYear: 25 }), "== YOUR LAST ACTIONS ==\n- 2 turns ago to just now: wait 1 turn -> waited 1 turn (×3)");
 });
 
+test("OBS_COMPACT: the Holding and Food lines move to the very end, above the reply instruction", () => {
+  const o = render(state(), COMPACT).observation;
+  const lines = o.split("\n");
+  assert.match(lines.at(-2)!, /^Holding: a baby boy, 0\.4, with a purple iris \(no first name, STONE family\)\. Wearing: nothing\.$/);
+  assert.match(lines.at(-1)!, /^Food: 6\/20, hungry\. Drains /);
+  assert.equal(lines.at(-3), "");
+  assert.equal(lines.filter((l) => /^(Holding|Food): /.test(l)).length, 2, "moved, not repeated");
+  const you = o.slice(0, o.indexOf("== PEOPLE"));
+  assert.doesNotMatch(you, /^(Holding|Food): /m);
+});
+
 test("OBS_COMPACT=0 (the study arms): the page is as before", () => {
   const o = render(state(), NAMES).observation;
   assert.match(o, /^Heat 0\.07 \(0\.5 ideal; too cold\)\.$/m);

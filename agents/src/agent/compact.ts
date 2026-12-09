@@ -5,6 +5,8 @@
 // - YOUR LAST ACTIONS: consecutive identical action lines (same action, same result) become one line with a count,
 //   "- 4 to 1 turns ago: give "LIRA II" -> not holding anything to give (×4)"; consecutive identical thoughts become one,
 //   with the most recent time, "- 2 turns ago: "..." (×3)"
+// - the "Holding: ... Wearing: ..." and "Food: ..." lines move from YOU to the very end of the observation, where the
+//   reply instruction follows them
 
 import { STOCK_SECONDS_PER_YEAR } from "../game/world.ts";
 import { turnsFor, type TurnClock } from "./turns.ts";
@@ -76,6 +78,8 @@ function collapseHistory(lines: string[]): string[] {
 export function compactObservation(text: string, ctx: CompactContext): string {
   const lines = text.split("\n");
   const out: string[] = [];
+  let holding: string | null = null;
+  let foodShown: string | null = null;
   let hist: string[] | null = null;
   let section = "";
   const endHistory = () => {
@@ -91,6 +95,16 @@ export function compactObservation(text: string, ctx: CompactContext): string {
       if (section === "YOUR LAST ACTIONS") hist = [];
       continue;
     }
+    if (section === "YOU" || section === "") {
+      if (/^Food: \d+\/\d+/.test(raw)) {
+        foodShown = raw;
+        continue;
+      }
+      if (/^Holding: /.test(raw)) {
+        holding = raw;
+        continue;
+      }
+    }
     if (hist) {
       hist.push(raw);
       continue;
@@ -99,5 +113,7 @@ export function compactObservation(text: string, ctx: CompactContext): string {
   }
   endHistory();
   while (out.length && !out[out.length - 1].trim()) out.pop();
+  const moved = [holding, foodShown].filter((l): l is string => l != null);
+  if (moved.length) out.push("", ...moved);
   return out.join("\n");
 }
