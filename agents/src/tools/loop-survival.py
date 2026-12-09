@@ -77,7 +77,15 @@ def norm_action(a):
         return f"{t} {p}"
     return t
 
-ACT_LINE = re.compile(r"^- (just now|\d+ turns? ago): (.*)$")
+# also OBS_COMPACT's collapsed lines: "- 4 to 1 turns ago: give ... (×4)" (the newest of the run is what counts)
+ACT_LINE = re.compile(r"^- (just now|\d+ turns? ago|\d+ to \d+ turns ago|\d+ turns ago to just now): (.*?)(?: \(×\d+\))?$")
+# the age in either page form: "Age 25.7 of at most 60.", OBS_COMPACT "Age 25." or "Age: newborn." (0)
+AGE_LINE = re.compile(r"^Age (\d+(?:\.\d+)?)(?: of at most \d+)?\.|^Age: (newborn)\.", re.M)
+
+def age_of(obs):
+    m = AGE_LINE.search(obs)
+    if not m: return None
+    return 0.0 if m[2] else float(m[1])
 
 def newest_action_line(obs):
     i = obs.find("== YOUR LAST ACTIONS ==")
@@ -106,9 +114,8 @@ def load(run):
                 if (r.get("t"), key) in seen: continue
                 seen.add((r.get("t"), key))
                 obs = r.get("observation") or ""
-                m = re.search(r"Age ([\d.]+) of at most", obs)
                 decs[key].append({"t": r["t"], "round": r.get("round"), "act": norm_action(first_action(r.get("reply"))),
-                                  "age": float(m[1]) if m else None, "newest": newest_action_line(obs) if obs else None})
+                                  "age": age_of(obs), "newest": newest_action_line(obs) if obs else None})
     for key, ds in decs.items():
         ds.sort(key=lambda d: d["t"])
         age = None

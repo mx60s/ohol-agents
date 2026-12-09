@@ -10,6 +10,7 @@
 // (population and ages), inventions.jsonl. Files are streamed line by line; observations and reasoning are not kept.
 // Intervals are percentile bootstraps over lives (a life's thinking turns stay together).
 
+import { foodShown } from "../agent/compact.ts";
 import { createReadStream, existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -193,7 +194,9 @@ export async function readRun(logDir: string, runId: string): Promise<RunData> {
         if (r.kind != null || (typeof r.observation !== "string" && r.error == null)) continue;
         const lid = lifeOf(r.playerId, t);
         if (!lid) continue;
-        const food = typeof r.observation === "string" ? /Food: (\d+)\/(\d+)/.exec(r.observation) : null;
+        // either page form: "Food: 12/20" or OBS_COMPACT's "Food: 12 of 20"
+        const shown = typeof r.observation === "string" ? foodShown(r.observation) : null;
+        const food = shown ? [null, String(shown.food), String(shown.capacity)] : null;
         const exclusiveActions = r.exclusiveActions === true;
         if (r.error != null) {
           d.failedRequests++;

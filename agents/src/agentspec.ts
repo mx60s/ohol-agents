@@ -8,6 +8,7 @@
 // mirrored in OBSERVATION_LIMITS; agentspec.test.ts checks them against those
 // files' source, so a change there fails the tests instead of drifting.
 
+import { ageShown } from "./agent/compact.ts";
 import type http from "node:http";
 import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } from "node:fs";
 import path from "node:path";
@@ -334,8 +335,8 @@ const parseLine = <T>(l: string): T | null => {
 };
 
 function ageOf(observation: string): number | null {
-  const m = /\bAge (\d+(?:\.\d+)?) of at most 60\b/.exec(observation);
-  return m ? Number(m[1]) : null;
+  // either page form (OBS_COMPACT: "Age 25." / "Age: newborn.")
+  return ageShown(observation);
 }
 
 /** A reply as the harness used it: only known fields, each cleaned as agent.ts cleans it. */

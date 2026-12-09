@@ -286,3 +286,16 @@ export function compactObservation(text: string, ctx: CompactContext): string {
   if (moved.length) out.push("", ...moved);
   return out.join("\n");
 }
+
+/** food and capacity as a page shows them, either form ("Food: 12/20. ..." or OBS_COMPACT "Food: 12 of 20 (...)"), for the report tools */
+export function foodShown(page: string): { food: number; capacity: number } | null {
+  const m = /^Food: (\d+)(?:\/| of )(\d+)\b/m.exec(page);
+  return m ? { food: Number(m[1]), capacity: Number(m[2]) } : null;
+}
+
+/** the character's age as a page shows it ("Age 25.7 of at most 60.", OBS_COMPACT "Age 25." or "Age: newborn." = 0) */
+export function ageShown(page: string): number | null {
+  const m = /^Age (\d+(?:\.\d+)?)(?: of at most \d+)?\./m.exec(page);
+  if (m) return Number(m[1]);
+  return /^Age: newborn\./m.test(page) ? 0 : null;
+}

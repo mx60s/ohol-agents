@@ -4,6 +4,7 @@
 // where it can be (trims.ts, layout.ts, prompt.ts texts) and faithful text rules where it can't (stamps, sections),
 // checked against observe.ts on synthetic states (variants.test.ts).
 
+import { ageShown } from "../../agent/compact.ts";
 import { trimObservation } from "../../agent/trims.ts";
 import { layoutV2, RECENT_TURNS } from "../../agent/layout.ts";
 import { GOAL_FIELD, historyNoteLine, PROMPT_FACT_LINES, REMEMBER_FIELD } from "../../agent/prompt.ts";
@@ -50,8 +51,7 @@ export function keepActions(body: string, n: number): string {
 
 /** the age shown in YOU ("Age 29.9 of at most 60"), or null */
 export function ageOf(body: string): number | null {
-  const m = /^Age (\d+(?:\.\d+)?) of at most/m.exec(body);
-  return m ? Number(m[1]) : null;
+  return ageShown(body);
 }
 
 /**

@@ -135,3 +135,19 @@ test("OBS_COMPACT: empty food keeps its death warning; a nursed baby or child is
   assert.match(baby, /^You: MARA STONE \(baby girl, newborn\)/m);
   assert.match(baby, /^Age: newborn\./m);
 });
+
+test("report tools read the food and age of either page form", async () => {
+  const { foodShown, ageShown } = await import("./compact.ts");
+  const { conditionsOf } = await import("../tools/think-replay.ts");
+  const { ageOf } = await import("../tools/replay/variants.ts");
+  const old = render(state(), NAMES).observation;
+  const neu = render(state(), COMPACT).observation;
+  assert.deepEqual(foodShown(old), { food: 6, capacity: 20 });
+  assert.deepEqual(foodShown(neu), { food: 6, capacity: 20 });
+  assert.equal(ageShown(old), 20.2);
+  assert.equal(ageShown(neu), 20);
+  assert.equal(ageShown("Age: newborn. At (0, 0), grassland."), 0);
+  assert.equal(ageOf(neu), 20);
+  assert.equal(conditionsOf(old).foodBelowHalf, true);
+  assert.equal(conditionsOf(neu).foodBelowHalf, true);
+});

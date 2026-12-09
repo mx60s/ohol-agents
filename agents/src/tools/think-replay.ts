@@ -15,6 +15,7 @@
 // call, then one summary line per model ({summary: ...}). --models: one condition per name (base, the concision adapter,
 // personality adapters).
 
+import { foodShown } from "../agent/compact.ts";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { Llm } from "../agent/llm.ts";
 import { decisionCall } from "../agent/agent.ts";
@@ -42,10 +43,10 @@ export function withThinkAction(system: string, t: ThinkPromptOptions): string {
 /** what the observation shows: the last action failed, food below half, a dangerous animal in view or just reported */
 export function conditionsOf(obs: string): { failed: boolean; foodBelowHalf: boolean; danger: boolean } {
   const prev = prevResultOf(obs);
-  const f = /Food: (\d+)\/(\d+)/.exec(obs);
+  const f = foodShown(obs);
   return {
     failed: prev != null && stepFailed(prev),
-    foodBelowHalf: !!f && Number(f[1]) < Number(f[2]) / 2,
+    foodBelowHalf: !!f && f.food < f.capacity / 2,
     danger: /^DANGER: /m.test(obs) || /^- an? [a-z ]+ is (right here|\d+ tiles? away)/m.test(obs),
   };
 }
