@@ -6,6 +6,7 @@
 import type { World } from "../game/world.ts";
 import type { GameData } from "../game/gameData.ts";
 import type { Action } from "./reply.ts";
+import { peopleShown } from "./observe.ts";
 
 /**
  * True if a step's result text (from Body / Agent.execute) means it didn't
@@ -51,6 +52,8 @@ export interface Seen {
   t: number;
   tiles: Map<string, number>;
   people: Map<number, [number, number]>;
+  /** the people the observation showed (observe.ts peopleShown): PERSON_NAMES resolves names among these only */
+  shown?: number[];
   /** what we held */
   held: number;
 }
@@ -70,7 +73,7 @@ export function seenSnapshot(w: World, now = Date.now()): Seen {
       }
     for (const p of w.players.values()) people.set(p.id, w.posOf(p));
   }
-  return { t: now, tiles, people, held: me?.held.id ?? 0 };
+  return { t: now, tiles, people, shown: peopleShown(w, now).map((p) => p.id), held: me?.held.id ?? 0 };
 }
 
 const TILE_ACTIONS = new Set(["use", "swap", "take_out", "forage"]);

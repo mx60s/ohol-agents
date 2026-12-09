@@ -10,7 +10,7 @@ import { buildObservation } from "./observe.ts";
 import { birthEvent, speechEvent } from "./salience.ts";
 import { Body } from "../game/body.ts";
 import { checkActions, checkExclusiveAction } from "./reply.ts";
-import { describeAction } from "./agent.ts";
+import { Agent, describeAction } from "./agent.ts";
 import { systemPromptFor } from "./prompt.ts";
 
 const gd = new GameData();
@@ -247,4 +247,39 @@ test("resolvePerson: exact and longest matches win; every listed reference resol
     assert.ok(err.error.includes(`"${h}"`) || others(w).indexOf(p) >= 8, h);
     assert.deepEqual(r(h), { id: p.id }, `"${h}" resolves`);
   }
+});
+
+/** an agent on `w` with PERSON_NAMES on, for targetPerson */
+function namesAgent(w: World, acq: Acquaintances, fo: (id: number) => string | null = flowerOf) {
+  const llm = { overBudget: false, async complete() { throw new Error("no calls"); } };
+  const log = { emitEvent: () => ({}), write: () => {} };
+  const cfg = { runId: "t", recipeHints: false, craftMacro: false, llmModel: "fake", decisionIntervalMs: 50, memoryMode: "per-life", memorySummary: false, actionListMax: 3, personNames: true };
+  const a = new Agent("a1", cfg as never, gd, llm as never, log as never, undefined, { flowerOf: fo });
+  const A = a as unknown as Record<string, any>;
+  A.world = w;
+  A.acq = acq;
+  return (who: string): number | string => A.targetPerson({ type: "give", who }, false, 0, 0);
+}
+
+test("PERSON_NAMES: a name resolves only among the people the observation shows (not a relative far away the client still tracks)", () => {
+  const { w, acq, send, now } = world();
+  // #30 LYRA STONE, my sister, 300 tiles away (still in the client's players: they leave only at death); #31 LYRA OAK
+  // near me; #32 KESTREL STONE, 40 tiles away
+  send({ type: "PU", updates: [pu(30, 300, 0, 30, true), pu(31, 2, 2, 30, true), pu(32, 40, 0, 20, false)] });
+  send({ type: "LN", lineages: [{ id: 30, ancestors: [100], eveId: 100 }, { id: 31, ancestors: [300], eveId: 300 }, { id: 32, ancestors: [100], eveId: 100 }] });
+  send({ type: "NM", names: [{ id: 30, first: "LYRA", last: "STONE" }, { id: 31, first: "LYRA", last: "OAK" }, { id: 32, first: "KESTREL", last: "STONE" }] });
+  acq.learn(31, "LYRA OAK", true);
+  const target = namesAgent(w, acq);
+  const o = buildObservation(w, gd, { recipeHints: false, history: [], pastLifeNotes: [], goal: null, now: now(), flowerOf, people: acq, personNames: true });
+  assert.doesNotMatch(o, /KESTREL|LYRA STONE/);
+  assert.equal(target("LYRA"), 31, "the LYRA in view, not the sister 300 tiles away");
+  const far = target("KESTREL STONE");
+  assert.equal(typeof far, "string");
+  assert.match(far as string, /nobody in view is "KESTREL STONE"; people in view: /);
+  assert.doesNotMatch((far as string).split("people in view:")[1], /KESTREL|LYRA STONE/, "the list has only the people shown");
+  // my baby far away is on the "Your babies" line, so it can be named
+  send({ type: "PU", updates: [pu(33, 200, 0, 1, false)] });
+  send({ type: "LN", lineages: [{ id: 33, ancestors: [1, 100], eveId: 100 }] });
+  send({ type: "NM", names: [{ id: 33, first: "PIP", last: "STONE" }] });
+  assert.equal(target("PIP"), 33);
 });

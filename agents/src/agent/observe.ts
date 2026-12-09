@@ -309,8 +309,7 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
   if (danger) L.push(danger);
 
   // --- people
-  const people = [...w.players.values()].filter((p) => p.id !== me.id && dist(pos, w.posOf(p, now)) <= PEOPLE_RADIUS);
-  people.sort((a, b) => dist(pos, w.posOf(a, now)) - dist(pos, w.posOf(b, now)));
+  const people = peopleNear(w, now);
   L.push(``);
   L.push(o.obsTrims ? "== PEOPLE NEAR YOU ==" : "== PEOPLE ==");
   if (!people.length) L.push(`Nobody in sight.`);
@@ -333,8 +332,8 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
     L.push(`- ${pv.label(p, true, true)}${rel ? ` [${rel}]` : ""} at (${pp[0]}, ${pp[1]})${distance}${held}${wearing}${by ? `, carried by ${pv.ref(by.id)}` : w.isWalking(p, now) ? `, walking to (${p.x}, ${p.y})` : ""}${othersCondition(gd, p)}${thinking}`);
   }
   if (people.length > MAX_PEOPLE) L.push(`- ...and ${people.length - MAX_PEOPLE} more`);
-  const myBabies = [...w.players.values()].filter((p) => p.ancestors[0] === me.id && w.currentAge(p) < 3);
-  if (myBabies.length && me.female) {
+  const myBabies = babiesShown(w);
+  if (myBabies.length) {
     const parts = myBabies.map((b) => {
       const c = w.carrierOf(b);
       return `${o.personNames ? pv.ref(b.id) : `#${b.id}`} ${c ? (c.id === me.id ? "in your arms" : `held by ${pv.ref(c.id)}`) : `on the ground at (${w.posOf(b)[0]}, ${w.posOf(b)[1]})`}`;
@@ -780,6 +779,38 @@ function othersCondition(gd: GameData, p: Player): string {
   }
   if (c?.kind === "sickness") return `, SICK (${gd.name(p.held.id)}; hands taken)`;
   return p.dying ? (p.dyingSick ? ", SICK" : ", DYING") : "";
+}
+
+/** the PEOPLE list's people: everyone else within PEOPLE_RADIUS, nearest first (the list shows the first MAX_PEOPLE) */
+function peopleNear(w: World, now: number): Player[] {
+  const me = w.self;
+  if (!me) return [];
+  const pos = w.posOf(me, now);
+  const people = [...w.players.values()].filter((p) => p.id !== me.id && dist(pos, w.posOf(p, now)) <= PEOPLE_RADIUS);
+  return people.sort((a, b) => dist(pos, w.posOf(a, now)) - dist(pos, w.posOf(b, now)));
+}
+
+/** the "Your babies" line's babies (a mother's own under 3, wherever they are) */
+function babiesShown(w: World): Player[] {
+  const me = w.self;
+  if (!me || !me.female) return [];
+  return [...w.players.values()].filter((p) => p.ancestors[0] === me.id && w.currentAge(p) < 3);
+}
+
+/**
+ * Exactly the people an observation built at `now` shows: the PEOPLE list (within PEOPLE_RADIUS, the first MAX_PEOPLE),
+ * the speaker's own babies on the "Your babies" line, and a baby it holds. PERSON_NAMES actions resolve a name among
+ * these only (agent.ts targetPerson), nearest first.
+ */
+export function peopleShown(w: World, now = w.now()): Player[] {
+  const me = w.self;
+  if (!me) return [];
+  const out = new Map<number, Player>();
+  for (const p of peopleNear(w, now).slice(0, MAX_PEOPLE)) out.set(p.id, p);
+  for (const p of babiesShown(w)) out.set(p.id, p);
+  const held = me.held.id < 0 ? w.players.get(-me.held.id) : undefined;
+  if (held && held.id !== me.id) out.set(held.id, held);
+  return [...out.values()];
 }
 
 function dist(a: [number, number], b: [number, number]) {

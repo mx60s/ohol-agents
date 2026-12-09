@@ -14,7 +14,7 @@ import { ThinkCooldown, thinkCooldownPath, readThinkReply, thoughtExcerpt, THINK
 import { isLostModelError, type LifeRoute, type LifeRouteHandle } from "./router.ts";
 import { YearMemory, summaryMaxTokens, yearLinesPath, YEAR_LINE_REPLY_TOKENS, type YearLine } from "./memory.ts";
 import { KEPT_MAX, KeptMemory, keptMemoryPath } from "./kept.ts";
-import { buildObservation, locationSpeaker, seenText, thingName, THOUGHTS_SHOWN } from "./observe.ts";
+import { buildObservation, peopleShown, locationSpeaker, seenText, thingName, THOUGHTS_SHOWN } from "./observe.ts";
 import { exileChanges, exileSnapshot, phraseKind, type PhraseKind, type PhraseRecord } from "./phrases.ts";
 import { Acquaintances, PeopleView, knownNamesPath, rememberedName, resolvePerson } from "./people.ts";
 import { nudgeAssignment, NudgeSchedule, NUDGE_MIN_AGE, type NudgeAssignment } from "./thinknudge.ts";
@@ -2750,7 +2750,9 @@ export class Agent implements TurnAgent<TurnPlan> {
       const me = w.self;
       const pos = me ? w.posOf(me) : [0, 0];
       const d = (p: Player) => Math.max(Math.abs(w.posOf(p)[0] - pos[0]), Math.abs(w.posOf(p)[1] - pos[1]));
-      const people = [...w.players.values()].filter((p) => p.id !== w.selfId).sort((p, q) => d(p) - d(q));
+      // only the people the observation showed (not everyone the client was ever sent: they leave w.players only at death)
+      const shown = this.seen?.shown ?? peopleShown(w).map((p) => p.id);
+      const people = shown.map((id) => w.players.get(id)).filter((p): p is Player => !!p && p.id !== w.selfId).sort((p, q) => d(p) - d(q));
       const r = resolvePerson(this.people(w)!, a.who, people);
       return "id" in r ? r.id : r.error;
     }
