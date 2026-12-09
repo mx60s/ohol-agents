@@ -657,3 +657,21 @@ test("ACTION_LIST=0: a dropped connection mid-action says \"this action\", never
   assert.equal(said({}, true), "go to (1, 1) -> cut short: you lost touch with the world during this step; look again at what you hold and where you are");
   assert.equal(said({}, false), "(not done: go to (1, 1)) -> skipped: you lost touch with the world before these steps ran");
 });
+
+test("THINK_NUDGE_ON_REPEAT=3: a walk back and forth (a 2-step cycle) gets the same nudge, counted as a cycle; a think resets it", async () => {
+  const a = '{"action":{"type":"go","x":1,"y":1}}';
+  const b = '{"action":{"type":"go","x":0,"y":0}}';
+  const R = rig({ ...THINK_CFG, thinkNudgeOnRepeat: 3, thinkNudgeRepeatWording: "b" }, [a, b, a, b, '{"action":{"type":"think"}}', a, b, a, '{"action":{"type":"jump"}}']);
+  const thinkCalls = answerThinks(R);
+  const gate = new ThinkGate(0);
+  (R.A.hooks as Record<string, unknown>).thinkGate = gate;
+  await run(R, () => R.lines.some((l) => l.kind === "think") && R.calls.length >= 9);
+  const re = /You have gone round the same steps \(go \(1, 1\), then go \(0, 0\)\) 2 times and nothing has changed\. You could stop and think it over \("think"\)\./;
+  const shown = R.calls.map((c) => re.test(c.obs));
+  assert.equal(shown.indexOf(true), 4, "after four steps (N+1): two rounds of the cycle");
+  assert.equal(R.lines.find((l) => l.kind === "think")!.trigger, "repeat");
+  assert.match(thinkCalls[0], /You have gone round the same steps \(go \(1, 1\), then go \(0, 0\)\) 2 times, and nothing has changed\./);
+  const c = gate.counts();
+  assert.deepEqual([c.repeatShown, c.repeatFollowed, c.cycleShown, c.cycleFollowed], [1, 1, 1, 1]);
+  assert.equal(shown.lastIndexOf(true), 4, "not again right after the think (the count starts again, and the gap holds)");
+});

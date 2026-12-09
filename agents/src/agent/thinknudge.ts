@@ -150,4 +150,10 @@ export const REPEAT_TEXT = {
       ? `You have done the same thing (${desc}) ${n} times in a row and nothing has changed. You could stop and think it over ("think").`
       : `You have tried the same thing ${n} times in a row and nothing has changed. It may help to stop and think: call "think" this round.`,
   thinkSentence: (desc: string, n: number) => `You have done the same thing (${desc}) ${n} times in a row, and nothing has changed.`,
+  /** a short cycle of different steps that undo each other (agent.ts cycleOf) */
+  cycleLine: (wording: "a" | "b", n: number, desc: string) =>
+    wording === "b"
+      ? `You have gone round the same steps (${desc}) ${n} times and nothing has changed. You could stop and think it over ("think").`
+      : `You have repeated the same few steps ${n} times and nothing has changed. It may help to stop and think: call "think" this round.`,
+  cycleThinkSentence: (desc: string, n: number) => `You have gone round the same steps (${desc}) ${n} times, and nothing has changed.`,
 };

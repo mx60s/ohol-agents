@@ -37,7 +37,7 @@ type ThinkContext = typeof THINK_CONTEXTS[number] | "unknown";
 
 export interface Decision { t: number; round: number | null; nudge: boolean | null; goal: string | null; types: string[]; steps: number; food: number | null; cap: number | null; ok: boolean; exclusiveActions?: boolean; thinkContext?: ThinkContext }
 export interface Think {
-  t: number; playerId: number; startRound: number | null; endRound: number | null; outcome: string; trigger: string | null; group: string | null;
+  t: number; playerId: number; startRound: number | null; endRound: number | null; outcome: string; trigger: string | null; group: string | null; repeatCycle?: boolean;
   reasoningTokens: number | null; partialTokens: number | null; goal: string | null; remember: string[]; thought: string | null; interruptedBy: string | null;
 }
 export interface Act { t: number; type: string; desc: string; failed: boolean; dist: number; heldAfter: string | null }
@@ -180,7 +180,7 @@ export async function readRun(logDir: string, runId: string): Promise<RunData> {
           if (typeof r.reply === "string" && r.error == null && (r.outcome === "kept" || r.outcome === "interrupted-kept"))
             recordTopLevelGoal(r.reply, d.goalProposalLengths.thinking);
           push(d.thinks, lid, {
-            t, playerId: Number(r.playerId), startRound: r.startRound ?? null, endRound: r.endRound ?? null, outcome: String(r.outcome), trigger: r.trigger ?? null, group: r.nudgeGroup ?? null,
+            t, playerId: Number(r.playerId), startRound: r.startRound ?? null, endRound: r.endRound ?? null, outcome: String(r.outcome), trigger: r.trigger ?? null, group: r.nudgeGroup ?? null, ...(r.repeatCycle ? { repeatCycle: true } : {}),
             reasoningTokens: typeof r.reasoningTokens === "number" ? r.reasoningTokens : null, partialTokens: typeof r.partialTokens === "number" ? r.partialTokens : null,
             goal: r.set?.goal ?? null, remember: Array.isArray(r.set?.remember) ? r.set.remember : [], thought: r.set?.thought ?? null, interruptedBy: r.interruptedBy ?? null,
           });
@@ -604,7 +604,7 @@ export function report(d: RunData, opts: { boot: number; seed: number; notes?: s
   for (const t of allThinks) outcomes.set(t.outcome, (outcomes.get(t.outcome) ?? 0) + 1);
   L.push("", "== THINKING TURNS ==");
   L.push(`thinking turns: ${allThinks.length} (voluntary ${byTrig("voluntary").length}, after a nudge ${byTrig("nudge").length}); outcomes: ${[...outcomes.entries()].map(([k, v]) => `${k} ${v}`).join(", ") || "none"}`);
-  if (byTrig("repeat").length) L.push(`Thinking turns after a repetition reminder  ${byTrig("repeat").length}`);
+  if (byTrig("repeat").length) L.push(`Thinking turns after a repetition reminder  ${byTrig("repeat").length} (after a short cycle of different steps ${byTrig("repeat").filter((t) => t.repeatCycle).length})`);
   if (byTrig("goal").length) L.push(`Thinking turns after a goal review  ${byTrig("goal").length}`);
   L.push(`per life-year at ages 3+: all ${f(allThinks.length / years, 2)}, voluntary ${f(byTrig("voluntary").length / years, 2)}, after a nudge ${f(byTrig("nudge").length / years, 2)} (${f(years, 1)} life-years)`);
   L.push(`nudges shown ${nudgesShown}, followed ${byTrig("nudge").length} (${pct(byTrig("nudge").length / nudgesShown)}), skipped ${d.skipped}`);
@@ -616,7 +616,7 @@ export function report(d: RunData, opts: { boot: number; seed: number; notes?: s
     const vt = allThinks.filter((t) => groupOf(t.lid) === g && (t.trigger ?? "voluntary") === "voluntary").length;
     L.push(`  ${g} lives (${ls.length}, ${f(y, 1)} life-years): voluntary thinking turns per life-year ${f(vt / y, 2)}`);
   }
-  J.thinking = { total: allThinks.length, voluntary: byTrig("voluntary").length, nudge: byTrig("nudge").length, repeat: byTrig("repeat").length, goal: byTrig("goal").length, outcomes: Object.fromEntries(outcomes), perLifeYear: allThinks.length / years, nudgesShown, followedShare: byTrig("nudge").length / nudgesShown, skipped: d.skipped, interruptedShare: interrupted.length / allThinks.length, medianTokens: quantile(toks, 0.5) };
+  J.thinking = { total: allThinks.length, voluntary: byTrig("voluntary").length, nudge: byTrig("nudge").length, repeat: byTrig("repeat").length, repeatCycle: byTrig("repeat").filter((t) => t.repeatCycle).length, goal: byTrig("goal").length, outcomes: Object.fromEntries(outcomes), perLifeYear: allThinks.length / years, nudgesShown, followedShare: byTrig("nudge").length / nudgesShown, skipped: d.skipped, interruptedShare: interrupted.length / allThinks.length, medianTokens: quantile(toks, 0.5) };
 
   // --- (a) before / after
   const eff = thinkEffects(d);

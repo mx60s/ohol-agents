@@ -31,7 +31,7 @@ pilot overlay test in `agents/src/tools/study-config.test.ts` checks every one):
 | `THINK_NUDGE_EVERY_TURNS` | 25 | 50 | one scheduled reminder per game year for each eligible life |
 | `GOAL_AGE_REMINDER` | 0 | 0 | available for replaying the separate ten-turn goal-age trial |
 | `OBS_ACTIONS` | 20 | 30 | actions shown under YOUR LAST ACTIONS |
-| `THINK_NUDGE_ON_REPEAT` | 5 (wording b) | 0 | after five repeats without progress, offer `think` as one possible choice |
+| `THINK_NUDGE_ON_REPEAT` | 5 (wording b) | 0 | after five repeats without progress, or six decisions going round a cycle of 2 or 3 different steps that ends where it began (pick up, drop, pick up, ...), offer `think` as one possible choice |
 | `LIFE_STAGES` | 1, notes cleared | 0 | a line at each life stage; at 3 the goal, earlier thoughts and notes are cleared |
 | `REMEMBER_DEDUP` | 1 | 0 | a note much like an old one replaces it |
 | `GOAL_WORDING`, `REMEMBER_WORDING` | owner, examples | today | wording for the goal and memory choices |
@@ -55,7 +55,7 @@ See [the reply format](study-config.md#one-action-per-turn-exclusive_actions-and
 **What to measure.** Start with `thinkSelections.open` in the pilot report. It counts choices of `think` among
 valid decisions where the action was available and no prompt line encouraged it. `blocked` counts the same
 choices when a check such as the cooldown would prevent the action at decision time. `unprompted` combines
-those two groups. The report lists scheduled nudges, repetition nudges and generic hints separately.
+those two groups. The report lists scheduled nudges, repetition nudges and generic hints separately; repetition nudges for a short cycle are also counted on their own (`stats.thinkTurns.cycleShown`, `cycleFollowed`, beside `repeatShown`, `repeatFollowed`; `repeatCycle` on the decision and think lines in llm.jsonl).
 Babies and older logs without this context are unclassified. A request can be refused or interrupted.
 Check the separate thinking outcomes to see what ran and what was kept.
 

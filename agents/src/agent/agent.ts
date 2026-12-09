@@ -270,6 +270,8 @@ interface ThinkJob {
   ended: boolean;
   /** THINK_NUDGE=1: started on a decision that showed the nudge, or not */
   trigger?: "nudge" | "voluntary" | "repeat" | "goal";
+  /** trigger "repeat" for a short cycle of different steps rather than one repeated step (cycleOf) */
+  repeatCycle?: boolean;
 }
 
 
@@ -541,7 +543,9 @@ export class Agent implements TurnAgent<TurnPlan> {
    */
   private repeatRun: { key: string; desc: string; n: number } | null = null;
   private repeatNudgeAt = -Infinity;
-  private repeatShown: { desc: string; n: number } | null = null;
+  private repeatShown: { desc: string; n: number; cycle?: boolean } | null = null;
+  /** THINK_NUDGE_ON_REPEAT: the latest decisions' first steps and the state after each, for short cycles (noteCycle) */
+  private cycleTrail: { key: string; desc: string; sig: string }[] = [];
   /** salient events queued so far (noteSalient), for counting what happened during a wait (pending keeps only 12) */
   private salientCount = 0;
   /** counts lives (logins); the turn coordinator ignores work left over from an earlier one */
@@ -991,6 +995,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     // reconnect)
     if (!sameAsBefore) {
       this.repeatRun = null;
+      this.cycleTrail = [];
       this.repeatNudgeAt = -Infinity;
       this.repeatShown = null;
     }
@@ -1553,7 +1558,7 @@ export class Agent implements TurnAgent<TurnPlan> {
 
   /** THINK_NUDGE=1: decision lines say whether the nudge was shown on that decision */
   private nudgeField(): { nudge?: boolean; repeatNudge?: boolean } {
-    return { ...(this.cfg.thinkNudge ? { nudge: this.nudgeShown } : {}), ...((this.cfg.thinkNudgeOnRepeat ?? 0) > 0 ? { repeatNudge: !!this.repeatShown } : {}) };
+    return { ...(this.cfg.thinkNudge ? { nudge: this.nudgeShown } : {}), ...((this.cfg.thinkNudgeOnRepeat ?? 0) > 0 ? { repeatNudge: !!this.repeatShown, ...(this.repeatShown?.cycle ? { repeatCycle: true } : {}) } : {}) };
   }
 
   /** decision lines (replies, errors, held turns) made with LLM_ORDINARY_THINKING=off say so */
@@ -1625,7 +1630,10 @@ export class Agent implements TurnAgent<TurnPlan> {
   /** Apply a decision only after validating the whole choice in the exclusive pilot. */
   private async apply(d: Decision) {
     if (d.kind === "unparseable") {
-      if (this.cfg.exclusiveActions) this.repeatRun = null;
+      if (this.cfg.exclusiveActions) {
+        this.repeatRun = null;
+        this.cycleTrail = [];
+      }
       const cut = d.cut ? " (it was cut off: keep it short)" : "";
       // with thinking turns on, "think" is the thinking turn's label: an unreadable reply gets its own
       this.record(this.thinkOn ? "(unreadable reply)" : "think", `wasted turn: ${d.reason}${cut}. Reply with one JSON object like {"thought":"...","action":{"type":"go","x":3,"y":4}}`);
@@ -1643,6 +1651,7 @@ export class Agent implements TurnAgent<TurnPlan> {
       const checked = checkExclusiveAction(reply, this.cfg.craftMacro, canThink, !!this.cfg.testerGoals?.length, !!this.cfg.personNames);
       if ("error" in checked) {
         this.repeatRun = null;
+        this.cycleTrail = [];
         this.record("(no valid action)", checked.error);
         this.ev("system", `invalid action: ${checked.error}`, { invalidAction: true });
         this.llm.replyQuality?.invalid(this.id);
@@ -1654,6 +1663,7 @@ export class Agent implements TurnAgent<TurnPlan> {
       if (a.type === "goal" || a.type === "remember" || a.type === "forget") {
         // No body step runs. The choice still consumes this turn and breaks any run of failed attempts.
         this.repeatRun = null;
+        this.cycleTrail = [];
         this.lastAction = describeAction(a);
         if (a.type === "goal") {
           const goalChanged = this.applyGoal(a.text!, at);
@@ -1909,6 +1919,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     // nothing is counted under 3 (no thinking turn then; a baby's waits would carry over into its childhood)
     if (w.currentAge(me) < BABY_AGE) {
       this.repeatRun = null;
+      this.cycleTrail = [];
       return;
     }
     const key = action.type === "wait" ? "wait" : desc;
@@ -1916,6 +1927,9 @@ export class Agent implements TurnAgent<TurnPlan> {
     if (!counts) this.repeatRun = null;
     else if (this.repeatRun?.key === key) this.repeatRun.n++;
     else this.repeatRun = { key, desc: action.type === "wait" ? "waiting" : desc, n: 1 };
+    // short cycles: every first step counts, whether it worked or not; the state after it decides (cycleOf)
+    this.cycleTrail.push({ key, desc: action.type === "wait" ? "wait" : desc, sig: stateSig(w, action) });
+    if (this.cycleTrail.length > CYCLE_TRAIL) this.cycleTrail.shift();
   }
 
   /**
@@ -1929,15 +1943,23 @@ export class Agent implements TurnAgent<TurnPlan> {
     const w = this.world;
     const me = w?.self;
     if (!(N > 0) || !this.thinkOn || !w || !me || w.currentAge(me) < BABY_AGE) return null;
-    const run = this.repeatRun;
-    if (!run || run.n < N) return null;
+    const run = this.repeatRun && this.repeatRun.n >= N ? this.repeatRun : null;
+    const cycle = run ? null : cycleOf(this.cycleTrail, N);
+    if (!run && !cycle) return null;
     if (this.thinkBlock(this.obsUrgent, true)) return null;
     const round = this.round();
     if (round - this.repeatNudgeAt < (this.cfg.thinkNudgeRepeatGap ?? 15)) return null;
     this.repeatNudgeAt = round;
-    this.repeatShown = { desc: run.desc, n: run.n };
+    const wording = this.cfg.thinkNudgeRepeatWording === "b" ? "b" : "a";
+    if (cycle) {
+      this.repeatShown = { desc: cycle.desc, n: cycle.n, cycle: true };
+      this.hooks.thinkGate?.nudge("repeatShown");
+      this.hooks.thinkGate?.nudge("cycleShown");
+      return REPEAT_TEXT.cycleLine(wording, cycle.n, cycle.desc);
+    }
+    this.repeatShown = { desc: run!.desc, n: run!.n };
     this.hooks.thinkGate?.nudge("repeatShown");
-    return REPEAT_TEXT.line(this.cfg.thinkNudgeRepeatWording === "b" ? "b" : "a", run.n, run.desc);
+    return REPEAT_TEXT.line(wording, run!.n, run!.desc);
   }
 
   /** OBS_LAYOUT=v2: the world time of this life's turn 0 (turn = age x 25), fixed at its first observation */
@@ -2092,13 +2114,14 @@ export class Agent implements TurnAgent<TurnPlan> {
     const slot = this.hooks.thinkGate ? this.hooks.thinkGate.tryAcquire() : { release: () => {} };
     if (!slot) return THINK_TEXT.refusedFull;
     this.thinkCooldown.started(this.gameTimeNow());
-    // THINK_NUDGE_ON_REPEAT: a think ends the run of repeats (counting starts again after it)
+    // THINK_NUDGE_ON_REPEAT: a think ends the run of repeats and any cycle (counting starts again after it)
     this.repeatRun = null;
+    this.cycleTrail = [];
     // a fresh observation: nothing consumed (pending alerts stay for the return), no memory tick
     const observation = this.observation(w, this.pending.map((p) => p.reason), false);
     const messages: ChatMessage[] = [
       { role: "system", content: systemPromptFor(this.cfg, this.hooks.personality?.(me.id) ?? null, { thinking: true, assignedFounderSurnames: this.founderNamingMode(w) }) },
-      { role: "user", content: `${observation}\n\n${repeat ? `${REPEAT_TEXT.thinkSentence(repeat.desc, repeat.n)}\n\n` : ""}${thinkSuffix(t)}` },
+      { role: "user", content: `${observation}\n\n${repeat ? `${repeat.cycle ? REPEAT_TEXT.cycleThinkSentence(repeat.desc, repeat.n) : REPEAT_TEXT.thinkSentence(repeat.desc, repeat.n)}\n\n` : ""}${thinkSuffix(t)}` },
     ];
     const now = Date.now();
     const job: ThinkJob = {
@@ -2110,6 +2133,10 @@ export class Agent implements TurnAgent<TurnPlan> {
     };
     if (job.trigger === "nudge") this.hooks.thinkGate?.nudge("followed");
     if (job.trigger === "repeat") this.hooks.thinkGate?.nudge("repeatFollowed");
+    if (job.trigger === "repeat" && repeat?.cycle) {
+      job.repeatCycle = true;
+      this.hooks.thinkGate?.nudge("cycleFollowed");
+    }
     const model = this.cfg.thinkModel;
     const routeOpt = route ? { route: model === "route" ? route : { model, baseUrl: route.baseUrl, pod: route.pod ?? null } } : model !== "route" ? { model } : {};
     // one streamed request, no cut; a timed-out attempt is never re-sent (the attempt timeout is the deadline), a 5xx or
@@ -2297,6 +2324,7 @@ export class Agent implements TurnAgent<TurnPlan> {
       round: job.startRound, startRound: job.startRound, endRound, roundsOut, heldRounds, outcome, returnWaitMs,
       callMs: (res ? res.latencyMs : Date.now() - job.callStartedAt), observation: job.observation,
       ...(job.trigger ? { trigger: job.trigger, nudgeGroup: this.nudgeLife?.assignment.group ?? null } : {}),
+      ...(job.repeatCycle ? { repeatCycle: true } : {}),
       ...(res ? { reply: res.text, ...llmLogFields(res, this.log.dir ?? null), finishReason: res.finishReason } : this.callTags(job.route)),
       ...extra,
     });
@@ -2669,6 +2697,47 @@ export function askGraves(world: World, msgType: string, send: (cmd: string) => 
   for (const [x, y] of world.graveQueries()) send(`GRAVE ${x} ${y}`);
   // owned things too: who owns them (OWNER x y, answered with OW), as on hover
   for (const [x, y] of world.ownerQueries()) send(`OWNER ${x} ${y}`);
+}
+
+/** first steps kept for the cycle check: enough for three rounds of a 3-step cycle */
+const CYCLE_TRAIL = 9;
+
+/**
+ * What a step leaves behind, for the cycle check: what the agent holds, where it stands, and what lies on the tile the
+ * step named. Two steps of a cycle that end in the same state made no net progress (a pick-up undone by a drop, a walk
+ * there and back); a bush picked down, a bowl filled or a thing made changes it.
+ */
+export function stateSig(w: World, a: Action): string {
+  const me = w.self;
+  if (!me) return "";
+  const [x, y] = w.posOf(me);
+  const tile = Number.isFinite(a.x) && Number.isFinite(a.y) ? JSON.stringify(w.objAt(a.x!, a.y!)) : "";
+  return `${JSON.stringify(me.held)}|${x},${y}|${tile}`;
+}
+
+/**
+ * THINK_NUDGE_ON_REPEAT=N, short cycles: the last N+1 first steps go round a cycle of 2 or 3 different steps
+ * (A B A B A B, or A B C A B C) and each step left the same state as the same step one cycle earlier, so the cycle
+ * achieved nothing. N+1 (6 at the pilot's 5): three rounds of a 2-step cycle, two of a 3-step one; one step more than
+ * the run of identical repeats, because one of its steps on its own may have worked. A run of one identical step is
+ * the plain repeat rule's. Returns the cycle's steps ("use (3, 4), then drop (3, 4)") and how many rounds, or null.
+ */
+export function cycleOf(trail: readonly { key: string; desc: string; sig: string }[], n: number): { desc: string; n: number } | null {
+  const len = n + 1;
+  if (!(n > 0) || trail.length < len) return null;
+  const last = trail.slice(-len);
+  for (const p of [2, 3]) {
+    if (len < 2 * p) continue;
+    const one = last.slice(0, p);
+    if (new Set(one.map((s) => s.key)).size < 2) continue;
+    let ok = true;
+    for (let i = 0; i + p < len && ok; i++) ok = last[i].key === last[i + p].key && last[i].sig === last[i + p].sig;
+    if (ok) {
+      const steps = last.slice(-p).map((s) => s.desc);
+      return { desc: steps.join(", then "), n: Math.floor(len / p) };
+    }
+  }
+  return null;
 }
 
 export function describeAction(a: Action): string {
