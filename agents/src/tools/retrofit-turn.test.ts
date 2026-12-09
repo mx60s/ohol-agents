@@ -122,3 +122,24 @@ test("retrofit: \"your baby #N\" joins as the harness writes it; a broken join i
   assert.deepEqual(brokenJoins("a b", "your the baby  x"), ['join: a conversion made "your the "', 'join: a conversion made "  "']);
   assert.deepEqual(brokenJoins("x  y", "x  y"), [], "already in the input: not the conversion's");
 });
+
+test("retrofit: old wordings: the person-number errors become today's; others with no exact equivalent are reported as wording", () => {
+  const hist = [
+    '- 3 turns ago: (no valid action) -> "feed" needs "person": the number after # in the people list, or "x" and "y" of where the person stands; you did nothing',
+    '- 2 turns ago: (no valid action) -> use a numeric person ID or put coordinates next to "type", like {"type":"give","x":X,"y":Y}. Omit "person" when using coordinates',
+  ].join("\n");
+  const r = retrofitObservation(PAGE("", hist), CFG);
+  assert.match(r.text, /"feed" needs "person": their name as you know it, or their flower like "red poppy" \(or "x" and "y" of where they stand\); you did nothing/);
+  assert.match(r.text, /"person" is one text: the person's name, or their flower like "red poppy"; or put coordinates next to "type", like \{"type":"give","x":X,"y":Y\}/);
+  assert.deepEqual(r.problems, []);
+  assert.doesNotMatch(r.text, /number after #|numeric person ID/);
+  for (const [line, why] of [
+    ['- 1 turn ago: (no valid action) -> choose one listed action type. Reply with one JSON object like {"thought":"...","action":{"type":"go","x":3,"y":4}}', /invalid-action/],
+    ["- 1 turn ago: command ORDER -> /ORDER: no order to repeat", /ORDER/],
+    ["- 1 turn ago: forage (reflex: starving) -> no food you can pick by hand within 20 tiles", /no-food/],
+    ["- 1 turn ago: forage (3, 4) -> the Flint at (3,4) is not food: nothing there can be eaten by hand. No food you can pick by hand within 20 tiles.", /no-food/],
+  ] as const) {
+    const p = retrofitObservation(PAGE("", line), CFG).problems;
+    assert.ok(p.some((x) => x.startsWith("wording: ") && why.test(x)), `${line}: ${p.join("; ")}`);
+  }
+});

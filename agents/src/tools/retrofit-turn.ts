@@ -9,7 +9,7 @@
 // `replies` (optional) other replies for the same turn (reference actions...), an object or an array of JSON texts or
 // objects. Any other fields are passed through. Output, one a line in the same order: {id, system, observation, reply,
 // replies?, problems, problemCategories, notes, ...}. `problems` are "<category>: what" for everything that could not be
-// converted exactly (categories: person, join, system, input; see PROBLEM_CATEGORIES); a turn with
+// converted exactly (categories: person, wording, join, system, input; see PROBLEM_CATEGORIES); a turn with
 // problems keeps the unconverted text there: drop those turns, or keep the categories you accept. A turn without problems has no "#N" anywhere (user message, system prompt, replies).
 // `notes` say where a choice had to be made without a problem.
 //
@@ -33,6 +33,7 @@ import { PeopleView, playerLabel } from "../agent/people.ts";
 import { peopleShown } from "../agent/observe.ts";
 import { compactContext, compactObservation, isFlowerLabel } from "../agent/compact.ts";
 import { systemPromptFor } from "../agent/prompt.ts";
+import { checkExclusiveAction } from "../agent/reply.ts";
 import { turnClock } from "../agent/turns.ts";
 
 const SEX = "baby girl|baby boy|girl|boy|woman|man|person";
@@ -197,15 +198,16 @@ export function pageWorld(m: PageModel): { w: World; pv: PeopleView } {
 
 export interface Retrofit {
   text: string;
-  /** "<category>: what" (categories: person, join, system, input) */
+  /** "<category>: what" (categories: person, wording, join, system, input) */
   problems: string[];
   /** choices the conversion had to make without a problem (a history target's name at the time...) */
   notes: string[];
 }
 
-/** problem categories: person (a person reference that can't be converted exactly), join (a conversion left a broken phrase),
+/** problem categories: person (a person reference that can't be converted exactly), wording (a recorded message the
+ * harness words differently today and the page can't map), join (a conversion left a broken phrase),
  * system, input */
-export const PROBLEM_CATEGORIES = ["person", "join", "system", "input"] as const;
+export const PROBLEM_CATEGORIES = ["person", "wording", "join", "system", "input"] as const;
 export const categoryOf = (p: string) => p.slice(0, p.indexOf(":"));
 
 /** the person conversion of one page (the OBS_COMPACT pass comes after) */
@@ -349,20 +351,71 @@ export function splitEnding(text: string): { page: string; ending: string } {
   return { page: paras.slice(0, i).join("\n\n"), ending: i < paras.length ? `\n\n${paras.slice(i).join("\n\n")}` : "" };
 }
 
+/**
+ * Recorded results and errors whose wording changed after the 9 Dec pilot and that the next pilot's prompt contradicts.
+ * Each maps to today's wording from the harness's own code where the old line holds everything it needs, else the turn
+ * is reported (category "wording").
+ */
+const OLD_WORDINGS: { re: RegExp; now?: (m: RegExpExecArray) => string | null; why: string }[] = [
+  // reply.ts: a person-targeted action with no person, under PERSON_NAMES (the old text asked for "the number after #")
+  {
+    re: /"(pick_up_baby|feed|give)" needs "person": the number after # in the people list, or "x" and "y" of where the person stands; you did nothing/g,
+    now: (m) => errorOf({ action: { type: m[1] } }),
+    why: "the old \"needs person: the number after #\" error",
+  },
+  // reply.ts: "person" given as an object
+  {
+    re: /use a numeric person ID or put coordinates next to "type", like \{"type":"(pick_up_baby|feed|give)","x":X,"y":Y\}\. Omit "person" when using coordinates/g,
+    now: (m) => errorOf({ action: { type: m[1], person: { id: 1 } } }),
+    why: "the old \"use a numeric person ID\" error",
+  },
+  // reply.ts: today's message names the type the model wrote, which the old line does not keep
+  { re: /choose one listed action type\. Reply with one JSON object like/g, why: "the old invalid-action message (today's names the type written, which the record does not keep)" },
+  // body.ts: /ORDER today says how an order is given, from the followers at the time
+  { re: /\/ORDER: no order to repeat(?! \()/g, why: "the old /ORDER refusal (today's says how to give an order, from the followers at the time)" },
+  // body.ts: today's adds the next step from the food this character was shown earlier
+  { re: /[Nn]o food you can pick by hand within \d+ tiles(?!\. (?:Walk further|You saw))/g, why: "the old no-food message (today's adds where food was seen earlier or to walk on)" },
+];
+
+function errorOf(reply: Record<string, unknown>): string | null {
+  const r = checkExclusiveAction(reply, false, true, false, true);
+  return "error" in r ? r.error : null;
+}
+
+/** old wordings in history results: mapped, or reported */
+export function mapOldWordings(text: string, problems: string[]): string {
+  let out = text;
+  for (const w of OLD_WORDINGS) {
+    out = out.replace(w.re, (...args) => {
+      const m = args as unknown as RegExpExecArray;
+      const now = w.now?.(m) ?? null;
+      if (now == null) {
+        const p = `wording: ${w.why}`;
+        if (!problems.includes(p)) problems.push(p);
+        return m[0];
+      }
+      return now;
+    });
+  }
+  return out;
+}
+
+
+
 /** joins a conversion must never make; counted against the input so text that had them already is not blamed */
 const BROKEN_JOINS = [/\byour (?:the|a|an) /g, /\bthe the\b/g, /\b(?:a|an) the\b/g, /\bbaby (?:the|a|an) /g, / {2,}/g, /\(\(/g, /(?<!\d)\)\)/g, /\(\s*\)/g];
 export function brokenJoins(before: string, after: string): string[] {
   return BROKEN_JOINS.filter((re) => (after.match(re)?.length ?? 0) > (before.match(re)?.length ?? 0)).map((re) => `join: a conversion made "${(after.match(re) ?? [""])[0]}"`);
 }
 
-/** one page: persons, then OBS_COMPACT; the closing paragraphs get the person conversion too */
+/** one page: persons and old wordings, then OBS_COMPACT; the closing paragraphs get the person conversion too */
 export function retrofitObservation(text: string, cfg: Record<string, unknown>): Retrofit & { model: PageModel } {
   const problems: string[] = [];
   const notes: string[] = [];
   const { page, ending } = splitEnding(text);
   const model = readPage(page);
   if (!model.self) problems.push("person: YOU: the character's own line (#N NAME (...)) was not found");
-  let out = convertPersons(page, model, problems, notes);
+  let out = mapOldWordings(convertPersons(page, model, problems, notes), problems);
   if (cfg.obsCompact !== false) out = compactObservation(out, compactContext(turnClock(cfg), gd));
   // the closing paragraphs: a repeat or cycle sentence names the repeated action ("(feed #8)") as the history does
   const { w, pv } = pageWorld(model);
