@@ -14,7 +14,7 @@
 // converted exactly (categories: person, wording, language, join, system, input; see PROBLEM_CATEGORIES); a turn with
 // problems keeps the unconverted text there: drop those turns, or keep the categories you accept (e.g. "language" with
 // --founder-languages off). A turn without problems has no "#N" anywhere (user message, system prompt, replies).
-// `notes` say where a choice had to be made without a problem.
+// `notes` say where a choice had to be made without a problem (a history target named as it was at the time).
 //
 // What it converts, with the live harness's own code wherever the page holds the facts (people.ts PeopleView and
 // playerLabel on a world rebuilt from the page, compact.ts for OBS_COMPACT, prompt.ts for the system prompt):
@@ -238,6 +238,18 @@ export function convertPersons(text: string, m: PageModel, problems: string[], n
     const k = m.known.get(id);
     return k?.name && !k.own ? k.name : null;
   };
+  /** history results were written at the time: a bare "#N" there is someone without a name then, even if named now */
+  const unnamedRef = (id: number): string | null => {
+    const p = w.players.get(id);
+    if (!p || !p.name || m.known.get(id)?.own) return null;
+    const name = p.name;
+    p.name = null;
+    try {
+      return pv.ref(id);
+    } finally {
+      p.name = name;
+    }
+  };
   const token = (line: string, ctx: string): string =>
     line.replace(TOKEN, (all, baby: string | undefined, lid?: string, lname?: string, nameless?: string, family?: string, sex?: string, age?: string, flower?: string, ownId?: string, rid?: string, rname?: string, bare?: string) => {
       const b = baby ?? "";
@@ -277,13 +289,41 @@ export function convertPersons(text: string, m: PageModel, problems: string[], n
         return `${b}${name}${rname!.slice(name.length)}`;
       }
       const id = Number(bare);
-      const r = refOf(id);
+      const then = ctx === "YOUR LAST ACTIONS" ? unnamedRef(id) : null;
+      if (then) note(`history: #${id} had no name yet in a recorded result: written as "${then}"`);
+      const r = then ?? refOf(id);
       if (r == null) {
         problem(`${ctx}: #${id} is not on the page with a name or in PEOPLE`);
         return all;
       }
       return keepBaby(r);
     });
+  /**
+   * A history line's target as the model would have named it then (the live harness shows what it typed): the name the
+   * line's own result shows for them ("picked up baby #11 LARA"); unnamed in it ("picked up baby #11") while named now:
+   * their description without the name; no mention: as today. Either choice made is noted.
+   */
+  const targetAtTheTime = (id: number, result: string, what: string): string | null => {
+    const now = handleOf(id);
+    const k = m.known.get(id);
+    const shown = new RegExp(String.raw`#${id}(?: (${NAME}))?(?![\d])`).exec(result);
+    if (!shown) {
+      if (k?.name && !k.own) note(`history: "${what}" shows no name for #${id}: written with today's "${now}"`);
+      return now;
+    }
+    const then = shown[1] ?? null;
+    if (then && k?.name && (then === k.name || then.startsWith(`${k.name} `))) return now;
+    if (then) {
+      note(`history: "${what}": #${id} was ${then} at the time (now ${k?.name ?? "unnamed"}): written as ${then}`);
+      return then;
+    }
+    if (!k?.name || k.own) return now;
+    const p = w.players.get(id);
+    if (!p) return null;
+    const unnamed = pv.handle({ ...p, name: null });
+    note(`history: "${what}": #${id} had no name yet at the time: written as "${unnamed}"`);
+    return unnamed;
+  };
   const out: string[] = [];
   let section = "";
   /** JUST HAPPENED lists each line once (agent.ts observation: a Set of the alerts); two people may now read alike */
@@ -333,12 +373,20 @@ export function convertPersons(text: string, m: PageModel, problems: string[], n
     let l = line;
     if (section === "YOUR LAST ACTIONS") {
       l = l.replace(new RegExp(`^(- ${STAMP}: (?:pick_up_baby|feed|give)) #(\\d+)( -> |$)`), (all, pre: string, id: string, post: string) => {
-        const hd = handleOf(Number(id));
+        const hd = targetAtTheTime(Number(id), line.slice(line.indexOf(" -> ") + 4), pre.replace(/^- [^:]+: /, ""));
         if (!hd) {
           problem(`${ctx}: the target #${id} of "${pre.replace(/^- [^:]+: /, "")}" is not in view: no handle`);
           return all;
         }
         return `${pre} "${hd}"${post}`;
+      });
+    }
+    // OBS_TRIMS shortened "you're carrying baby #N NAME" to "(baby #N)": the name was dropped, not missing
+    if (section === "YOUR LAST ACTIONS") {
+      l = l.replace(/your arms are full \(baby #(\d+)\)/, (all, id: string) => {
+        const r = refOf(Number(id));
+        if (r == null) problem(`${ctx}: #${id} is not on the page with a name or in PEOPLE`);
+        return r == null ? all : `your arms are full (${/^(a|an|the) |^someone$/.test(r) ? r : `baby ${r}`})`;
       });
     }
     out.push(token(l, ctx));

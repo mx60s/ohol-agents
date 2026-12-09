@@ -154,3 +154,19 @@ test("retrofit: a language-difference tag is a \"language\" problem unless --fou
   assert.match(await sys(true), /the founding families, and everyone born into them, have understood each other's languages from the start/);
   assert.doesNotMatch(await sys(false), /founding families/);
 });
+
+test("retrofit: a history target is named as it was at the time, and the choice is noted", () => {
+  const hist = [
+    "- 3 turns ago: pick_up_baby #8 -> picked up baby #8",
+    "- 2 turns ago: pick_up_baby #8 -> picked up baby #8",
+    "- 1 turn ago: give #8 -> put the Stone down next to #8 LIRA STONE at (2,0); they can pick it up",
+    "- just now: give #8 -> not holding anything to give",
+  ].join("\n");
+  const r = retrofitObservation(PAGE("", hist), CFG);
+  assert.match(r.text, /^- 3 to 2 turns ago: pick_up_baby "the girl with the red rose" -> picked up the girl with the red rose \(×2\)$/m, r.text);
+  assert.match(r.text, /^- 1 turn ago: give "LIRA STONE" -> put the Stone down next to LIRA STONE/m);
+  assert.match(r.text, /^- just now: give "LIRA STONE" -> not holding anything to give$/m);
+  assert.ok(r.notes.some((n) => /#8 had no name yet at the time: written as "the girl with the red rose"/.test(n)), r.notes.join("; "));
+  assert.ok(r.notes.some((n) => /shows no name for #8: written with today's "LIRA STONE"/.test(n)));
+  assert.deepEqual(r.problems, []);
+});
