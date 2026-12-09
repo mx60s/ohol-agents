@@ -267,6 +267,9 @@ test("a mother sees where her baby is and hears orders without a duplicate issue
   assert.match(sys, /A fed baby can lie beside you while you work/);
   assert.doesNotMatch(sys, /wait until you understand each other/);
   assert.match(systemPromptFor({ exclusiveActions: true, followLanguageFraction: 0.95 }), /wait until you understand each other/);
+  // one choice a turn: waiting after speaking gives the other person a turn to answer
+  assert.match(sys, /^- \{"type":"wait","turns":N\}  do nothing for 1-4 turns; you are woken early if something important happens\. After you speak to someone, waiting gives them a turn to answer$/m);
+  assert.match(systemPromptFor({}), /^- \{"type":"wait","turns":N\}  do nothing for 1-4 turns; you are woken early if something important happens$/m, "the study's prompt is unchanged");
 });
 
 test("small observation fixes: notices, other families' language, baby hunger, baby death age, last-use hints", () => {

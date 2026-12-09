@@ -285,7 +285,7 @@ export function actionList(o: PromptOptions): string {
       `{"type":"remember","text":"..."}  save one memory in your own words for the rest of your life (up to 25 memories).${o.rememberWording === "examples" ? " The best memories are things that could still be useful to you years from now, like a lesson, a location or a promise." : ""}`,
       `{"type":"forget","number":N}  let go of one memory by its listed number`,
     ] : []),
-    `{"type":"wait","turns":N}  do nothing for 1-4 turns; you are woken early if something important happens`,
+    `{"type":"wait","turns":N}  do nothing for 1-4 turns; you are woken early if something important happens${o.exclusiveActions ? ". After you speak to someone, waiting gives them a turn to answer" : ""}`,
     ...(o.think ? [thinkActionLine(o.think)] : []),
     `{"type":"search","what":"<thing>"}  look up how a thing is made, step by step (the game's hint search)`,
   ].map((l) => `- ${l}`).join("\n");
