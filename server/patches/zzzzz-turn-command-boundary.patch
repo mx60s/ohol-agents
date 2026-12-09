@@ -1,0 +1,143 @@
+--- a/server/server.cpp
++++ b/server/server.cpp
+@@ -986,6 +986,8 @@
+ 
+         Socket *sock;
+         SimpleVector<char> *sockBuffer;
++        // Framed gameplay input for this connection, held until game time runs.
++        SimpleVector<char> mtsDeferredCommands;
+         
+         // indicates that some messages were sent to this player this 
+         // frame, and they need a FRAME terminator message
+@@ -1773,7 +1775,8 @@
+             }
+         }
+     
+-    if( ! foundAny ) {
++    if( ! foundAny && ! MTSGameTime::paused() ) {
++        // An OWNER query on a frozen world may inspect but cannot repair it.
+         // an orphaned owned object?
+         // this should never happen, but in case it ever does, clear
+         // it when we discover it.
+@@ -5603,6 +5606,7 @@
+     AppLog::infoF( "Player %d (%s) marked as disconnected (%s).",
+                    inPlayer->id, inPlayer->email, inReason );
+     inPlayer->connected = false;
++    inPlayer->mtsDeferredCommands.deleteAll();
+ 
+     // when player reconnects, they won't get a force PU message
+     // so we shouldn't be waiting for them to ack
+@@ -5638,6 +5642,58 @@
+         }
+     }
+ 
++
++
++// While the clock holds, transport and information requests must still be
++// able to pass earlier gameplay input. KA is consumed by getNextClientMessage.
++static char mtsMayRunWhilePaused( const char *inMessage ) {
++    const char *allowed[] = { "FORCE ", "PING ", "GRAVE ", "STATUE ",
++                              "OWNER ", "LEAD ", "MOTH ", "NONSENSE " };
++    for( unsigned i = 0; i < sizeof( allowed ) / sizeof( allowed[0] ); i++ ) {
++        if( strncmp( inMessage, allowed[i], strlen( allowed[i] ) ) == 0 ) {
++            return true;
++            }
++        }
++    return false;
++    }
++
++
++static char *mtsNextPlayerCommand( LiveObject *inPlayer,
++                                   char *outReceived ) {
++    char paused = MTSGameTime::paused();
++    SimpleVector<char> *pending = &( inPlayer->mtsDeferredCommands );
++    if( !paused && pending->size() > 0 ) {
++        return getNextClientMessage( pending );
++        }
++
++    char *message = getNextClientMessage( inPlayer->sockBuffer );
++    if( !paused || message == NULL || mtsMayRunWhilePaused( message ) ) {
++        return message;
++        }
++
++    // Store the complete wire command, so ordinary validation (position,
++    // inventory, speech limits, etc.) runs against the world at execution.
++    // Only new input wakes another pass. A held backlog does not busy-loop.
++    *outReceived = true;
++    if( strlen( message ) + pending->size() + 1 > 65536 ) {
++        setPlayerDisconnected( inPlayer, "Deferred command buffer full" );
++        }
++    else {
++        pending->appendElementString( message );
++        pending->push_back( '#' );
++        }
++    delete [] message;
++    return NULL;
++    }
++
++
++// The original continuous-clock rule uses a strict inequality. In turn mode
++// an exact one-game-second gap is sufficient, including right at a boundary.
++static char mtsMaySay( double inLastSayTime ) {
++    double elapsed = Time::getCurrentTime() - inLastSayTime;
++    return MTSGameTime::turnClock() ? elapsed >= minSayGapInSeconds :
++        elapsed > minSayGapInSeconds;
++    }
+ 
+ 
+ // if inOnePlayerOnly set, we only send to that player
+@@ -10403,8 +10459,9 @@
+     newObject.ghostDestroyed = false;
+ 
+ 
+-    // MTS patch: SAY flood gap on the wall clock in turn-clock mode
+-    newObject.lastSayTimeSeconds = MTSGameTime::bookkeepingTime();
++    // No previous utterance to rate-limit on a new turn-clock life.
++    newObject.lastSayTimeSeconds = Time::getCurrentTime() -
++        ( MTSGameTime::turnClock() ? minSayGapInSeconds : 0 );
+     newObject.firstEmoteTimeSeconds = Time::getCurrentTime();
+     
+     newObject.emoteCountInWindow = 0;
+@@ -23478,7 +23535,8 @@
+                 else {
+                     // don't even bother parsing message buffer for players
+                     // that are not currently connected
+-                    message = getNextClientMessage( nextPlayer->sockBuffer );
++                    message = mtsNextPlayerCommand( nextPlayer,
++                                                    &someClientMessageReceived );
+                     }
+                 }
+             
+@@ -25697,9 +25755,7 @@
+                             }
+                         }
+                     else if( m.type == SAY && m.saidText != NULL &&
+-                             MTSGameTime::bookkeepingTime() - // MTS patch
+-                             nextPlayer->lastSayTimeSeconds > 
+-                             minSayGapInSeconds ) {
++                             mtsMaySay( nextPlayer->lastSayTimeSeconds ) ) {
+ 
+                         FILE *sayLogFile = fopen( "sayLog.txt", "a" );
+ 
+@@ -25735,8 +25791,8 @@
+ 
+ 
+                         
+-                        nextPlayer->lastSayTimeSeconds = 
+-                            MTSGameTime::bookkeepingTime(); // MTS patch
++                        nextPlayer->lastSayTimeSeconds =
++                            Time::getCurrentTime();
+ 
+                         unsigned int sayLimit = getSayLimit( nextPlayer );
+                         
+--- a/server/mtsGameTime.h
++++ b/server/mtsGameTime.h
+@@ -64,7 +64,7 @@
+ // turnStep(), and never goes backwards. bookkeepingTime() is the wall clock
+ // in turn mode and the game clock otherwise, for server housekeeping that
+ // must keep working while paused (login timeout, closing dead players'
+-// sockets, the SAY flood gap).
++// sockets). Gameplay commands and their speech gap use game time.
+ 
+ #ifndef MTS_GAME_TIME_H
+ #define MTS_GAME_TIME_H

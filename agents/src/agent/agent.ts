@@ -6,7 +6,7 @@ import { parseMessage } from "../protocol/messages.ts";
 import { World, GraveBook, homesickNotice, type Heard, type Player, type SeenEvent, type TriedNothing } from "../game/world.ts";
 import { Body } from "../game/body.ts";
 import type { GameData } from "../game/gameData.ts";
-import { PEOPLE_RADIUS, type Config } from "../config.ts";
+import { OBS_LEGACY, PEOPLE_RADIUS, type Config } from "../config.ts";
 import type { EventLog } from "../events.ts";
 import type { AgentView } from "../api-types.ts";
 import { contextLengthError, describeLlmError, lifeCauseError, Llm, LlmDeadlineError, LlmStreamError, llmLogFields, type ChatMessage, type ChatOptions, type LlmResult } from "./llm.ts";
@@ -18,16 +18,16 @@ import { buildObservation, locationSpeaker, seenText, thingName, THOUGHTS_SHOWN 
 import { Acquaintances, PeopleView, knownNamesPath, rememberedName } from "./people.ts";
 import { nudgeAssignment, NudgeSchedule, NUDGE_MIN_AGE, type NudgeAssignment } from "./thinknudge.ts";
 import { stageLine, stepsCrossed } from "./lifestages.ts";
-import { REPEAT_TEXT } from "./thinknudge.ts";
+import { NUDGED_REPLY_FORMAT, REPEAT_TEXT } from "./thinknudge.ts";
 import { isHungryBabyCry } from "./salience.ts";
 
 /** BABY_CRY_WHEN_NURSED=0: the baby's history line for a cry it didn't utter (say "F" -> this) */
 export const BABY_CRY_HELD_RESULT = "not said: you were being nursed";
 import { nearDuplicate } from "./kept.ts";
 import { trimObservation } from "./trims.ts";
-import { foodBonusOf, REMEMBER_TEXT, systemPromptFor, thinkPromptOptions, thinkSuffix, THINK_TEXT } from "./prompt.ts";
+import { decisionQuestion, foodBonusOf, REMEMBER_TEXT, systemPromptFor, thinkPromptOptions, thinkSuffix, THINK_TEXT } from "./prompt.ts";
 import { firstNameKey, mergeSurnames, namingMissNote, namingSayAfterStep, reviewSpeech, surnameOf, type NamingContext } from "./naming.ts";
-import { parseReply, parseRemember, parseForget, checkActions, sanitizeAction, ONE_ACTION_TEXT, type Action } from "./reply.ts";
+import { parseReply, parseExclusiveReply, parseRemember, parseForget, checkActions, checkExclusiveAction, sanitizeAction, ONE_ACTION_TEXT, type Action } from "./reply.ts";
 import { parseIssue } from "./tester.ts";
 import { cutDecision, type CutHealth } from "./thinkcut.ts";
 import { stepFailed, stepLabel, seenSnapshot, staleness, type Seen } from "./steps.ts";
@@ -38,7 +38,7 @@ import { search, searchSection, searchSummary, type SearchResult } from "../game
 import { cleanText } from "../safety.ts";
 import type { TurnAgent, TurnLink, TurnStatus } from "../turnclock.ts";
 import { sameBirth } from "../lives.ts";
-import { frameShift, loadResumeState, resumeStatePath, saveResumeState, shiftResumeTimes, type ResumeState } from "./resumestate.ts";
+import { loadResumeState, recordedScaleAt, restoreTimestamp, resumeStatePath, saveResumeState, shiftResumeTimes, type ResumeState } from "./resumestate.ts";
 
 export { sanitizeAction, type Action };
 
@@ -86,9 +86,27 @@ export function personAt(w: World, x: number, y: number, seen?: Map<number, [num
 
 /** Optional hooks from Population (see logins.ts). */
 export interface AgentHooks {
+  /** Optional wording for a suggestion from the goal reviewer. */
+  goalReviewHint?: string;
+  /** Optional experiment. Only a suggestion can be returned. All ordinary thinking gates still apply. */
+  reviewGoal?(input: {
+    agentId: string; playerId: number; lifeIndex: number; round: number; goal: string; goalSetAt: number; lastGoalReminderAt?: number | null; worldTime: number;
+    /** Act windows opened before this decision; several logged rounds can retry that same frozen state. */
+    committedWindows?: number;
+    history: ReadonlyArray<{ t: number; n?: number; action: string; result: string }>;
+    /** Exact timestamps and this person's names for the people involved. Accessed only when a check is due. */
+    nearbyActivity?(): {
+      seen: ReadonlyArray<SeenEvent>; heard: ReadonlyArray<Heard>;
+      describeSeen(event: SeenEvent): string; speaker(id: number): string;
+    };
+    canNudge: boolean;
+  }): Promise<boolean>;
   /** awaited before every login: starting setup, respawn delay, run paused */
   /** resolves when the slot may log in; "end-body" = log in reconnect-only (RLOGIN) to end a rolled-back body, then go on as before */
-  beforeLogin?(agent: Agent): Promise<"end-body" | void>;
+  beforeLogin?(agent: Agent): Promise<import("../logins.ts").LoginPermit>;
+  loginFailed?(agent: Agent): void;
+  reconnectMissing?(agent: Agent): void;
+  rollbackCleanup?(agent: Agent, running: boolean): void;
   /** label of the flower a player wears ("blue daisy"), shown in observations */
   flowerOf?: (playerId: number) => string | null;
   /**
@@ -251,7 +269,7 @@ interface ThinkJob {
   /** recorded and released (kept, interrupted, dropped, ...) */
   ended: boolean;
   /** THINK_NUDGE=1: started on a decision that showed the nudge, or not */
-  trigger?: "nudge" | "voluntary" | "repeat";
+  trigger?: "nudge" | "voluntary" | "repeat" | "goal";
 }
 
 
@@ -340,12 +358,21 @@ export async function cappedDecision(
   return { ...r2, costUsd: r.costUsd + r2.costUsd, latencyMs: r.latencyMs + r2.latencyMs };
 }
 
-/** A life summary's request options (the note-taker or a year line): the decisions' reasoning cap, plain text. */
-export function summaryCallOptions(cfg: Parameters<typeof capOptions>[0] & Pick<Config, "llmDecisionMaxTokens" | "llmReasoningMaxTokens">, years: boolean): ChatOptions {
+/** Both writers use plain text. A year line with thinking off uses only its visible reply budget. */
+export function summaryCallOptions(cfg: Parameters<typeof capOptions>[0] & Partial<Pick<Config, "memoryYearThinking">>, years: boolean): ChatOptions {
+  if (years && cfg.memoryYearThinking === false) {
+    const off = cfg.llmReasoningStyle === "vllm"
+      ? { reasoning: null, extra: { chat_template_kwargs: { enable_thinking: false } } }
+      : { reasoning: { enabled: false } };
+    return { ...off, maxTokens: YEAR_LINE_REPLY_TOKENS, json: false, noFallback: true };
+  }
   const cap = capOptions(cfg);
   const reply = years ? YEAR_LINE_REPLY_TOKENS : undefined;
   return { ...(cap ? { ...cap, maxTokens: summaryMaxTokens(cfg.llmDecisionMaxTokens, cfg.llmReasoningMaxTokens, reply) } : {}), json: false };
 }
+
+/** Life summaries run in the background with their own deadline and attempt timeout. */
+export const SUMMARY_DEADLINE_MS = 120_000;
 
 /**
  * A thinking turn's request options (thinkturn.ts), less the deadline, abort signal and route: thinking on with budget
@@ -353,9 +380,6 @@ export function summaryCallOptions(cfg: Parameters<typeof capOptions>[0] & Pick<
  * attempt timeout is the deadline), a 5xx or network error is retried within it; a 400 is a failure (noFallback: the
  * budget is never stripped); isolated: never touches the shared provider health.
  */
-/** a life summary's (year line's) deadline and attempt timeout: it thinks (LLM_REASONING_MAX_TOKENS) and is not on a turn's path */
-export const SUMMARY_DEADLINE_MS = 120_000;
-
 export function thinkRequestOptions(cfg: Pick<Config, "llmReasoningStyle" | "thinkTokens" | "thinkAnswerTokens" | "llmThinkCutIdleMs" | "thinkDeadlineMs">): ChatOptions {
   const extra = cfg.llmReasoningStyle === "vllm"
     ? { chat_template_kwargs: { enable_thinking: true }, thinking_token_budget: cfg.thinkTokens }
@@ -391,13 +415,15 @@ export function decisionCall(
 }
 
 const BABY_AGE = 3;
+/** LOGIN went out but its result/body was lost. RLOGIN can query that same body without creating another. */
+class UnconfirmedBirth extends Error {}
 /** action results kept (the observation shows the last 15) */
 const HISTORY_MAX = 40;
 /** the context guard's shorter observation: history lines and memories shown */
 const OBS_SHORT_HISTORY = 8;
 const OBS_SHORT_MEMORY = 5;
-/** turn clock: wall ms between our SAY messages (the server's flood gap is 1 wall s) */
-const SAY_GAP_MS = 1100;
+/** Leave a small margin above the server's one-game-second speech interval. */
+const SAY_GAP_S = 1.1;
 
 export class Agent implements TurnAgent<TurnPlan> {
   status: AgentView["status"] = "waiting";
@@ -408,6 +434,7 @@ export class Agent implements TurnAgent<TurnPlan> {
   goal: string | null = null;
   /** World.now() of the decision that last set or changed the goal */
   goalSetAt: number | null = null;
+  private lastGoalReminderAt: number | null = null;
   lastThought: string | null = null;
   /** the last few thoughts of this life, newest last, with the World time they were had (shown dated, in full) */
   recentThoughts: { t: number; text: string }[] = [];
@@ -431,6 +458,8 @@ export class Agent implements TurnAgent<TurnPlan> {
   readonly kept: KeptMemory;
   private wake: (() => void) | null = null;
   private lastReflexAt = 0;
+  /** TURN_CLOCK: absolute server game seconds of this life's last starvation reflex. */
+  private lastReflexGameS: number | null = null;
   /** turn clock: why the last decideTurn() returned null, and the problem's text (TurnAgent.whyNone / lastProblem) */
   private noneWhy: "failed" | "adapter" | "refused" = "failed";
   /** the decision being acted on was made on the context guard's shorter observation (action events say so) */
@@ -504,6 +533,7 @@ export class Agent implements TurnAgent<TurnPlan> {
   /** the thinking nudge (THINK_NUDGE=1, thinknudge.ts): this life's group and schedule, and whether the latest decision showed it */
   private nudgeLife: { key: string; assignment: NudgeAssignment; schedule: NudgeSchedule | null } | null = null;
   private nudgeShown = false;
+  private goalNudgeShown = false;
   /**
    * THINK_NUDGE_ON_REPEAT (N > 0): the run of identical first steps that changed nothing (failed, did nothing, or a wait;
    * from age 3, reset by a think and a new life), the round its nudge was last shown, and whether the latest decision
@@ -566,7 +596,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.kept = new KeptMemory(cfg.logDir && cfg.runId ? keptMemoryPath(cfg.logDir, cfg.runId, id) : null, cfg.memoryMaxEntries ?? KEPT_MAX);
     // the notes' times are on this process's game-paced clock: each save records it against the server's game time, so a
     // restart can shift them as it shifts the rest of the saved state (resumestate.ts)
-    this.kept.frame = () => ({ now: this.world?.now() ?? Date.now(), gameTime: this.hooks.turns?.gameTime?.() ?? null });
+    this.kept.frame = () => ({ now: this.world?.now() ?? Date.now(), gameTime: this.hooks.turns?.gameTime?.() ?? null, timeScale: this.clock.timeScale });
     this.thinkCooldown = new ThinkCooldown(cfg.thinkTurn && cfg.logDir && cfg.runId ? thinkCooldownPath(cfg.logDir, cfg.runId, id) : null);
     this.stateFile = cfg.logDir && cfg.runId ? resumeStatePath(cfg.logDir, cfg.runId, id) : null;
     const years = !!cfg.memoryYears && !cfg.memorySummary;
@@ -576,14 +606,11 @@ export class Agent implements TurnAgent<TurnPlan> {
       everyTurns: Math.max(1, Math.floor(cfg.memorySummaryTurns ?? 25)),
       lockstep: !!clock.lockstep,
       cycleMs: clock.cycleMs,
-      // the agents' own model, under the same reasoning cap as decisions; plain text, not JSON
-      // max_tokens leaves room for the 8 lines after the reasoning budget
       call: (messages) => {
         // the life's own model (its adapter in the mixed arm); never another model while it isn't ready
         const route = this.route ? this.route.route() : null;
         if (this.route && !route) return Promise.reject(new Error("adapter not ready"));
-        // a life summary runs beside play (never awaited by a turn) and thinks for up to LLM_REASONING_MAX_TOKENS: it keeps
-        // a deadline and attempt timeout of its own (SUMMARY_DEADLINE_MS), not the ordinary decision's
+        // a life summary runs beside play and keeps a deadline and attempt timeout of its own
         const ms = Math.max(this.cfg.llmCallDeadlineMs ?? 0, SUMMARY_DEADLINE_MS);
         // its own health accounting (llm.ts SummaryHealth): a slow or failed summary never counts toward the outage clock
         // or the decisions' shared backoff
@@ -688,10 +715,12 @@ export class Agent implements TurnAgent<TurnPlan> {
     if (!this.stateFile || !w || !me || w.dead || this.stopped) return;
     const st: ResumeState = {
       v: 1, playerId: me.id, savedAt: Date.now(), now: w.now(), gameTime: this.hooks.turns?.gameTime?.() ?? null, clean, bodyExact,
-      body: this.bodyMark(w), history: this.history, historyN: this.historyN, goal: this.goal, goalSetAt: this.goalSetAt,
+      ...(this.hooks.turns ? { timeScale: this.clock.timeScale } : {}),
+      body: this.bodyMark(w), history: this.history, historyN: this.historyN, goal: this.goal, goalSetAt: this.goalSetAt, lastGoalReminderAt: this.lastGoalReminderAt,
       lastThought: this.lastThought, recentThoughts: this.recentThoughts, lastAction: this.lastAction, lastSaid: this.lastSaid,
       lastSearch: this.lastSearch, pastLifeNotes: this.pastLifeNotes, lifeTurn0: this.lifeTurn0, stageAge: this.stageAge,
       pending: this.pending, stepsLeft: this.stepsLeft,
+      ...(this.lastReflexGameS != null ? { lastReflexGameS: this.lastReflexGameS } : {}),
     };
     saveResumeState(this.stateFile, st);
   }
@@ -705,13 +734,16 @@ export class Agent implements TurnAgent<TurnPlan> {
     // LIFE_STAGES: the age at the last saved decision, so a step passed while the service was down is shown and applied
     // at the next decision (none saved: read from the age at the next decision; steps already passed are not shown)
     this.stageAge = st?.stageAge ?? null;
+    const reflexAt = st?.lastReflexGameS;
+    this.lastReflexGameS = typeof reflexAt === "number" && Number.isFinite(reflexAt) ? reflexAt : null;
     if (!st) return { st: null, stepsCut: 0 };
-    const k = this.cfg.timeScale && this.cfg.timeScale > 0 ? this.cfg.timeScale : 1;
-    st = shiftResumeTimes(st, world.now(), this.hooks.turns?.gameTime?.() ?? null, k);
+    if (st.gameTime != null && st.timeScale == null) st.timeScale = recordedScaleAt(this.cfg.logDir, this.cfg.runId, st.savedAt);
+    st = shiftResumeTimes(st, world.now(), this.hooks.turns?.gameTime?.() ?? null, this.clock.timeScale);
     this.history = st.history.slice(-HISTORY_MAX);
     this.historyN = st.historyN;
     this.goal = st.goal;
     this.goalSetAt = st.goalSetAt;
+    this.lastGoalReminderAt = st.lastGoalReminderAt ?? null;
     this.lastThought = st.lastThought;
     this.recentThoughts = st.recentThoughts;
     this.lastAction = st.lastAction;
@@ -733,27 +765,36 @@ export class Agent implements TurnAgent<TurnPlan> {
     return { st, stepsCut: cut };
   }
 
-  /** what this life chose to remember, after a restart: its times shifted into this process's clock (kept.ts frame) */
+  /** Restore notes in this process's clock. An old note frame's clock was anchored to wall time at session start. */
   private restoreKept(world: World, playerId: number) {
-    const k = this.cfg.timeScale && this.cfg.timeScale > 0 ? this.cfg.timeScale : 1;
-    this.kept.restore(playerId, (savedNow, savedGame) => frameShift(savedNow, savedGame, world.now(), this.hooks.turns?.gameTime?.() ?? null, k));
+    this.kept.restore(playerId, (savedNow, savedGame, scale) => {
+      const oldScale = scale ?? recordedScaleAt(this.cfg.logDir, this.cfg.runId, savedNow);
+      return restoreTimestamp({ now: savedNow, gameTime: savedGame, timeScale: oldScale }, world.now(), this.hooks.turns?.gameTime?.() ?? null, this.clock.timeScale);
+    });
   }
 
   /** Runs lives forever. */
   async run() {
     while (!this.stopped) {
-      let endBody = false;
-      if (this.hooks.beforeLogin) {
-        endBody = (await this.hooks.beforeLogin(this)) === "end-body";
-        if (this.stopped) break;
-      }
+      const permit = await this.hooks.beforeLogin?.(this);
+      if (this.stopped || permit === "stopped") break;
+      let failed = false;
       try {
-        await this.live(endBody);
+        try {
+          await this.live(permit);
+        } catch (e) {
+          if (!(e instanceof UnconfirmedBirth) || this.stopped) throw e;
+          this.ev("system", "Birth login lost its confirmation. Checking whether the server created the body.", { checkingBirth: true });
+          await this.live("check-birth");
+        }
       } catch (e) {
+        failed = true;
+        this.hooks.loginFailed?.(this);
+        if (this.stopped) break;
         // out of reach and the game server did not answer at all (connection refused, closed or timed out before any
         // login reply): the server is down, an outage for the turn clock (no bound); a login it answered is not
         if (this.awayFrom != null) {
-          this.awayUnreachable = !/^(login (REJECTED|NO_LIFE_TOKENS|SERVER_FULL|SHUTDOWN)|no self PU after login)$/.test((e as Error)?.message ?? "");
+          this.awayUnreachable = !/^(login (REJECTED|NO_RECONNECT_BODY|NO_LIFE_TOKENS|SERVER_FULL|SHUTDOWN)|no self PU after login)$/.test((e as Error)?.message ?? "");
           // nothing listening at all: the game server process was down (a restart), not one connection lost
           if ((e as { code?: string })?.code === "ECONNREFUSED") this.serverDownSeen = true;
         }
@@ -762,6 +803,8 @@ export class Agent implements TurnAgent<TurnPlan> {
       }
       this.status = "waiting";
       // out of reach (connection lost): log back in quickly, backing off while the server doesn't take us
+      if (this.stopped) break;
+      if (!failed && this.hooks.loginFailed && this.cfg.turnClock && this.lastDied) continue;
       await sleep(this.awayFrom != null ? Math.min(5000, 250 * 2 ** this.reconnectTries++) : 5000);
     }
   }
@@ -772,7 +815,7 @@ export class Agent implements TurnAgent<TurnPlan> {
 
   /** how this character sees people right now (its name rules; people.ts) */
   people(world: World | null = this.world): PeopleView | undefined {
-    return world ? new PeopleView(world, this.gd, this.acq, this.hooks.flowerOf) : undefined;
+    return world ? new PeopleView(world, this.gd, this.acq, this.hooks.flowerOf, this.cfg.obsTrims) : undefined;
   }
 
   /** someone as this character would mention them ("#7 AURORA", or a stranger's description) */
@@ -810,7 +853,7 @@ export class Agent implements TurnAgent<TurnPlan> {
         const pv = this.people(world)!;
         const sp = h.speakerId != null ? world.players.get(h.speakerId) : undefined;
         const who = h.speakerId != null ? (sp ? pv.label(sp) : pv.ref(h.speakerId)) : locationSpeaker(world, gd, h.x, h.y);
-        this.mem.heard(`${who}${h.speakerId != null ? (h.read ? " read aloud" : " said") : ""}: "${pv.tags(h.text)}"`);
+        this.mem.heard(`${who}${h.speakerId != null ? (h.read ? " read aloud" : " said") : ""}: ${pv.quotedSpeech(h)}`);
       }
       this.noteSalient(speechEvent(world, h, Date.now(), this.refIn(world), !!this.cfg.resultHints));
       this.noteSalient(fightNoticeEvent(world, h));
@@ -821,7 +864,9 @@ export class Agent implements TurnAgent<TurnPlan> {
    * One login and the life it gives. endBody: reconnect-only (RLOGIN): the server hands back a body it holds for our
    * email or answers REJECTED (nothing is created); whatever body comes back that is no open life of ours is ended.
    */
-  private async live(endBody = false) {
+  private async live(mode: "end-body" | "reconnect" | "check-birth" | void) {
+    const endBody = mode === "end-body";
+    const reconnectOnly = mode === "reconnect" || mode === "check-birth";
     this.status = "connecting";
     this.lifeSeq++;
     const gd = this.gd;
@@ -854,7 +899,11 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.obsUrgent = false;
     this.babyCryRound = null;
     this.woundsSeen = new Map();
-    const conn = new Connection({ host: this.cfg.oholHost, port: this.cfg.oholPort, email: this.email, ...(endBody ? { reconnect: true } : {}) });
+    const conn = new Connection({ host: this.cfg.oholHost, port: this.cfg.oholPort, email: this.email, reconnect: endBody, reconnectStatus: reconnectOnly });
+    this.conn = conn;
+    let birthLoginSent = false;
+    if (this.hooks.loginFailed && !endBody && !reconnectOnly) conn.once("sent", () => { birthLoginSent = true; });
+    const loginError = (e: Error) => birthLoginSent ? new UnconfirmedBirth(e.message, { cause: e }) : e;
     conn.on("message", (raw) => {
       try {
         world.handle(parseMessage(raw));
@@ -866,14 +915,22 @@ export class Agent implements TurnAgent<TurnPlan> {
     });
     conn.on("close", () => this.poke());
     conn.on("error", () => {});
-    const res = await conn.connect();
+    const res = await conn.connect().catch(e => { conn.close(); throw loginError(e); });
+    if (this.stopped) { conn.close(); return; }
     if (res !== "ACCEPTED") {
       conn.close();
+      if (mode === "reconnect" && res === "NO_RECONNECT_BODY") {
+        if (this.awayFrom != null) this.hooks.notRestored?.(this, this.awayFrom);
+        this.awayFrom = null;
+        this.lastDied = true;
+        this.hooks.reconnectMissing?.(this);
+        return;
+      }
       throw new Error(`login ${res}`);
     }
     this.world = world;
     this.conn = conn;
-    this.body = new Body(conn, world, gd);
+    this.body = new Body(conn, world, gd, this.hooks.turns);
     this.body.resultHints = !!this.cfg.resultHints;
     this.body.interrupt = () => this.urgentSinceActionStart();
     // results name people (and graves) as this character knows them
@@ -885,8 +942,9 @@ export class Agent implements TurnAgent<TurnPlan> {
     // wait for our first PU
     for (let i = 0; i < 50 && !world.self; i++) await sleep(100);
     const me = world.self;
-    if (!me) throw new Error("no self PU after login");
+    if (!me) { conn.close(); throw loginError(new Error("no self PU after login")); }
     await sleep(500); // let lineage/name messages land
+    if (this.stopped || conn.closed) { conn.close(); throw loginError(new Error("connection closed before body was ready")); }
 
     const isEve = me.ancestors.length === 0;
     const age = world.currentAge(me);
@@ -924,7 +982,10 @@ export class Agent implements TurnAgent<TurnPlan> {
     // what it chose to remember: kept across a same-process reconnect, reloaded after a restart (a new life resets it below)
     if (resumed && !(sameAsBefore && this.kept.playerId === me.id)) this.restoreKept(world, me.id);
     // when this life last thought at length: kept across a same-process reconnect, reloaded after a restart, none for a new life
-    if (!resumed) this.thinkCooldown.reset(me.id);
+    if (!resumed) {
+      this.thinkCooldown.reset(me.id);
+      this.lastSayGameS = -Infinity;
+    }
     else if (!sameAsBefore) this.thinkCooldown.restore(me.id);
     // THINK_NUDGE_ON_REPEAT: the run of repeats and the nudge's gap belong to one life (kept across a same-process
     // reconnect)
@@ -945,6 +1006,7 @@ export class Agent implements TurnAgent<TurnPlan> {
         this.lastSearch = null;
         this.goal = null;
         this.goalSetAt = null;
+        this.lastGoalReminderAt = null;
         const r = this.restoreState(world, me.id);
         memory = r.st ? "restored" : "lost";
         // only a save from a graceful stop or from the moment the connection dropped is exact; after a crash the body may
@@ -980,11 +1042,13 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.history = [];
     this.historyN = 0;
     this.stageAge = null;
+    this.lastReflexGameS = null;
     this.lifeTurn0 = null;
     this.pendingTick = null;
     this.lastSearch = null;
     this.goal = null;
     this.goalSetAt = null;
+    this.lastGoalReminderAt = null;
     this.lastThought = this.lastAction = this.lastSaid = null;
     this.recentThoughts = [];
     const nudge = this.nudgeRecord(me.id);
@@ -1009,12 +1073,19 @@ export class Agent implements TurnAgent<TurnPlan> {
   private async endRolledBack(world: World, conn: Connection, playerId: number, lifeId: string) {
     this.endingBody = true;
     try {
+      if (this.hooks.rollbackCleanup) {
+        this.hooks.rollbackCleanup(this, true);
+        const turns = this.hooks.turns;
+        if (turns) await (turns.mutationWindow?.() ?? turns.actWindow());
+        if (this.stopped) return;
+      }
       conn.send("DIE 0 0");
       for (let i = 0; i < 50 && !world.dead && !conn.closed; i++) await sleep(100);
       const ended = world.dead;
       this.ev("system", `${this.id}: the game server gave back the body of ${lifeId}, a life that had already died (a rollback); ${ended ? "it was ended" : "it could not be ended"}`, { rollbackBody: true, playerId, lifeId, ended });
       this.hooks.rollbackBody?.(this, { playerId, lifeId, ended });
     } finally {
+      this.hooks.rollbackCleanup?.(this, false);
       this.endingBody = false;
       this.lastPlayerId = playerId;
       this.lastDied = true;
@@ -1056,7 +1127,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.route = null;
     conn.close();
     this.status = "dead";
-    if (!lost) await sleep(3000);
+    if (!lost && !(this.hooks.loginFailed && this.cfg.turnClock)) await sleep(3000);
   }
 
   private poke() {
@@ -1170,11 +1241,11 @@ export class Agent implements TurnAgent<TurnPlan> {
     for (const e of othersWoundEvents(w, this.gd, this.woundsSeen, PEOPLE_RADIUS, Date.now(), this.refIn(w))) this.noteSalient(e);
   }
 
-  /** the run's round: the turn clock's turns started so far, else decision cycles of wall time (event cooldowns) */
+  /** Game progress for event cooldowns and repeat nudges. */
   private round(): number {
-    // act windows actually run (a held turn moves no game time), else turns, else decision cycles of wall time
     const t = this.hooks.turns;
-    return t?.acts?.() ?? t?.n?.() ?? Math.floor(Date.now() / Math.max(1, this.cfg.decisionCycleMs || 8000));
+    if (t) return t.acts?.() ?? Math.floor(t.now() / this.clock.cycleMs);
+    return Math.floor(Date.now() / Math.max(1, this.cfg.decisionCycleMs || 8000));
   }
 
   /**
@@ -1327,18 +1398,25 @@ export class Agent implements TurnAgent<TurnPlan> {
   /**
    * Reflex: about to starve -> grab the nearest hand-pickable food and eat (puts
    * a carried baby down and picks it back up). Logged as a reflex so analysis can
-   * separate it from LLM decisions. Not more than every 20 s (world clock).
+   * separate it from LLM decisions. The turn clock measures its cooldown in server game seconds.
    */
   private reflexDue(): boolean {
     const world = this.world!;
     const me = world.self!;
-    return world.food <= 2 && world.currentAge(me) >= 3 && world.food < world.foodCapacity && world.now() - this.lastReflexAt > 20000;
+    if (!(world.food <= 2 && world.food < world.foodCapacity && world.currentAge(me) >= 3)) return false;
+    if (!this.hooks.turns) return world.now() - this.lastReflexAt > 20_000;
+    const now = this.gameTimeNow();
+    // A server restored to before the action has not spent that cooldown.
+    return this.lastReflexGameS == null || now < this.lastReflexGameS || now - this.lastReflexGameS >= 20;
   }
 
   /** Runs the reflex; false = no food in reach (then the model decides, e.g. to travel). */
   private async reflex(): Promise<boolean> {
     this.decisionTrimmed = false;
-    this.lastReflexAt = this.world!.now();
+    if (this.hooks.turns) {
+      this.lastReflexGameS = this.gameTimeNow();
+      this.saveState(); // a process restart during a multi-window forage keeps the cooldown
+    } else this.lastReflexAt = this.world!.now();
     const before = this.actionContext();
     const r = await this.body!.forage();
     this.record("forage (reflex: starving)", r);
@@ -1386,16 +1464,46 @@ export class Agent implements TurnAgent<TurnPlan> {
     // a repeat nudge may be shown inside the thinking cooldown, and then the observation leaves out the cooldown's "not
     // now" line (the think it suggests is accepted inside the cooldown: startThinking)
     const nudge = this.nudgeLine() ?? this.repeatNudgeLine();
-    const cooldownNote = !this.repeatShown;
+    // Hide availability notices in the pilot without altering the checks used to schedule nudges or start a call.
+    const cooldownNote = !this.cfg.exclusiveActions && !this.repeatShown;
     let obs = this.observation(world, alerts, cooldownNote);
     const obsBuiltAt = Date.now(); // turn timing for calibration: observation built -> action dispatched
     // what the model is about to see; checked again when its action runs (staleness)
     this.seen = seenSnapshot(world, world.now());
     const child = world.currentAge(me) < BABY_AGE;
-    const hint = nudge ?? this.thinkHintLine();
+    this.goalNudgeShown = false;
+    if (this.hooks.reviewGoal && this.cfg.exclusiveActions && this.thinkOn && !child && this.goal && this.goalSetAt != null) {
+      const goal = this.goal, goalSetAt = this.goalSetAt;
+      const canNudge = !nudge && this.thinkAvailable();
+      const suggest = await this.hooks.reviewGoal({
+        agentId: this.id, playerId: me.id, lifeIndex: this.lifeIndex, round: this.roundField().round ?? this.historyN,
+        committedWindows: this.hooks.turns?.acts?.(),
+        goal, goalSetAt, lastGoalReminderAt: this.lastGoalReminderAt, worldTime: obsWorldT, history: this.history, canNudge,
+        nearbyActivity: () => {
+          const people = this.people(world)!;
+          return {
+            seen: world.seen, heard: world.heard,
+            describeSeen: (event) => seenText(world, this.gd, event, people),
+            speaker: (id) => people.ref(id),
+          };
+        },
+      });
+      this.goalNudgeShown = suggest && canNudge && this.world === world && this.goal === goal && this.goalSetAt === goalSetAt && this.thinkAvailable();
+      if (this.goalNudgeShown) this.lastGoalReminderAt = obsWorldT;
+    }
+    const goalHint = this.hooks.goalReviewHint ?? 'You can choose "think" to review your goals and decide what to work on next.';
+    const hint = nudge ?? (this.goalNudgeShown ? goalHint : this.thinkHintLine());
+    // Log the choice context at prompt time, before the game can change. Never send it to the model.
+    // Exclude babies and turns with thinking disabled. Repeat nudges can override the normal cooldown.
+    const thinkContext = this.cfg.exclusiveActions && this.thinkOn && !child
+      ? this.nudgeShown ? "scheduled" : this.repeatShown ? "repeat" : this.goalNudgeShown ? "goal" : hint ? "hint" : this.thinkAvailable() ? "open" : "blocked"
+      : undefined;
+    const ending = hint && this.cfg.exclusiveActions
+      ? `\n\n${hint} ${NUDGED_REPLY_FORMAT}`
+      : (hint ? `\n\n${hint}` : "") + "\n\n" + decisionQuestion(this.cfg.exclusiveActions);
     const messages: ChatMessage[] = [
-      { role: "system", content: systemPromptFor(this.cfg, this.hooks.personality?.(me.id) ?? null, { child }) },
-      { role: "user", content: obs + (hint ? `\n\n${hint}` : "") + "\n\nWhat do you do next? Reply with JSON only." },
+      { role: "system", content: systemPromptFor(this.cfg, this.hooks.personality?.(me.id) ?? null, { child, assignedFounderSurnames: this.founderNamingMode(world) }) },
+      { role: "user", content: obs + ending },
     ];
     let llmRes: LlmResult | undefined;
     /** the context guard: the provider refused the observation as too long; this is its error, and a shorter one was sent */
@@ -1409,7 +1517,7 @@ export class Agent implements TurnAgent<TurnPlan> {
         // the same deadline, on a shorter observation (fewer history lines and memories); recorded, never a held turn
         trimmedFor = describeLlmError(e0);
         obs = this.observation(world, alerts, cooldownNote, true);
-        messages[1] = { role: "user", content: obs + (hint ? `\n\n${hint}` : "") + "\n\nWhat do you do next? Reply with JSON only." };
+        messages[1] = { role: "user", content: obs + ending };
         llmRes = await this.decide(messages, route, deadline);
       }
     } catch (e) {
@@ -1425,13 +1533,15 @@ export class Agent implements TurnAgent<TurnPlan> {
       this.timedOut = e instanceof LlmDeadlineError || (e instanceof LlmStreamError && e.kind === "stalled") || describeLlmError(e) === "timed out";
       return null;
     }
+    const parsed = this.cfg.exclusiveActions ? parseExclusiveReply(llmRes.text) : parseReply(llmRes.text);
+    // Keep the original answer. Earlier pilot builds rejected a bare option, so mark these for replay.
+    const bare = this.cfg.exclusiveActions && parsed.ok && typeof parsed.value.type === "string" && !("action" in parsed.value);
     this.log.write("llm.jsonl", {
       t: Date.now(), agentId: this.id, playerId: world.selfId, lifeIndex: this.lifeIndex, ...this.roundField(),
-      ...this.thinkingField(), ...this.nudgeField(),
+      ...this.thinkingField(), ...this.nudgeField(), ...(thinkContext ? { thinkContext } : {}), ...(bare ? { bareAction: true } : {}),
       observation: obs, reply: llmRes.text, ...llmLogFields(llmRes, this.log.dir ?? null), finishReason: llmRes.finishReason,
       ...(trimmedFor ? { contextTrimmed: trimmedFor } : {}),
     });
-    const parsed = parseReply(llmRes.text);
     // the ordinary replies' alarm: unreadable or cut off counts as failed (a parser or grammar fault can't run unnoticed)
     const cutOff = llmRes.finishReason === "length" || llmRes.finishReason === "max_tokens";
     this.llm.replyHealth?.record("single", parsed.ok && !cutOff, parsed.ok ? "reply cut off (finish reason length)" : parsed.reason);
@@ -1446,8 +1556,8 @@ export class Agent implements TurnAgent<TurnPlan> {
   }
 
   /** decision lines (replies, errors, held turns) made with LLM_ORDINARY_THINKING=off say so */
-  private thinkingField(): { thinking?: "off" } {
-    return this.cfg.llmOrdinaryThinking === "off" ? { thinking: "off" } : {};
+  private thinkingField(): { thinking?: "off"; exclusiveActions?: true } {
+    return { ...(this.cfg.llmOrdinaryThinking === "off" ? { thinking: "off" as const } : {}), ...(this.cfg.exclusiveActions ? { exclusiveActions: true as const } : {}) };
   }
 
   /**
@@ -1474,6 +1584,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     const me = world.self!;
     let obs = buildObservation(world, this.gd, {
       recipeHints: this.cfg.recipeHints,
+      obsTrims: this.cfg.obsTrims,
       // short: the context guard's retry after the provider refused the prompt as too long: the latest few history lines,
       // memories and thoughts only (OBS_SHORT_*); the world itself is shown in full
       history: short ? this.history.slice(-OBS_SHORT_HISTORY) : this.history,
@@ -1493,7 +1604,7 @@ export class Agent implements TurnAgent<TurnPlan> {
       foodBonusS: foodBonusOf(this.cfg),
       flowerOf: this.hooks.flowerOf,
       speechScrambled: this.hooks.speechScrambled,
-      takenSurnames: me.ancestors.length === 0 && !me.name ? this.takenSurnames() : undefined,
+      takenSurnames: me.ancestors.length === 0 && !me.name && !world.founderSurnames.has(me.id) ? this.takenSurnames() : undefined,
       people: this.acq,
       testTask: this.hooks.testTask?.(me.id) ?? null,
       ...(this.hooks.thinkingNow ? { thinking: this.hooks.thinkingNow } : {}),
@@ -1509,9 +1620,10 @@ export class Agent implements TurnAgent<TurnPlan> {
     return this.cfg.obsTrims ? trimObservation(obs) : obs;
   }
 
-  /** Act on a decision: thought, goal, forget, remember, speech, then the action list ("note" is ignored: the notebook is gone). */
+  /** Apply a decision only after validating the whole choice in the exclusive pilot. */
   private async apply(d: Decision) {
     if (d.kind === "unparseable") {
+      if (this.cfg.exclusiveActions) this.repeatRun = null;
       const cut = d.cut ? " (it was cut off: keep it short)" : "";
       // with thinking turns on, "think" is the thinking turn's label: an unreadable reply gets its own
       this.record(this.thinkOn ? "(unreadable reply)" : "think", `wasted turn: ${d.reason}${cut}. Reply with one JSON object like {"thought":"...","action":{"type":"go","x":3,"y":4}}`);
@@ -1522,26 +1634,57 @@ export class Agent implements TurnAgent<TurnPlan> {
     const reply = d.reply;
     // the context guard shortened this decision's observation: marked on its thought and its action events
     this.decisionTrimmed = !!d.trimmed;
-    this.applyThought(cleanText(reply.thought, 400), d.obsWorldT ?? this.world?.now() ?? Date.now(), true);
-    this.applyGoal(cleanText(reply.goal, 200), d.obsWorldT ?? this.world?.now() ?? Date.now());
+    const at = d.obsWorldT ?? this.world?.now() ?? Date.now();
+    const me = this.world?.self;
+    const canThink = this.thinkOn && !!me && this.world!.currentAge(me) >= BABY_AGE;
+    if (this.cfg.exclusiveActions) {
+      const checked = checkExclusiveAction(reply, this.cfg.craftMacro, canThink, !!this.cfg.testerGoals?.length);
+      if ("error" in checked) {
+        this.repeatRun = null;
+        this.record("(no valid action)", checked.error);
+        this.ev("system", `invalid action: ${checked.error}`, { invalidAction: true });
+        return;
+      }
+      this.applyThought(cleanText(reply.thought, 400), at, true);
+      if (this.cfg.testerGoals?.length) this.logIssue(parseIssue(reply));
+      const a = checked.action;
+      if (a.type === "goal" || a.type === "remember" || a.type === "forget") {
+        // No body step runs. The choice still consumes this turn and breaks any run of failed attempts.
+        this.repeatRun = null;
+        this.lastAction = describeAction(a);
+        if (a.type === "goal") {
+          const goalChanged = this.applyGoal(a.text!, at);
+          const result = goalChanged ? "goal set" : "already your goal";
+          this.record(this.lastAction, result, false);
+          this.ev("action", `${this.lastAction} -> ${result}`, { action: a, goalChanged });
+        } else if (a.type === "remember") this.applyRemember({ texts: [a.text!], unusable: false }, at);
+        else this.applyForget(a.number!);
+        return;
+      }
+      // Includes say (a single spoken step) and think (no other operations on entry).
+      await this.runSteps([a], [], d.obsBuiltAt);
+    } else {
+      await this.applyLegacy(reply, at, d.obsBuiltAt, canThink);
+    }
+    // A thinking turn started (the list's last step): the body stands still until the return round.
+    const job = this.thinkJob;
+    if (job && !job.ended && job.life === this.lifeSeq) await this.thinkOut(job);
+  }
+
+  /** The original format permits all optional fields alongside a game action or list. */
+  private async applyLegacy(reply: Record<string, unknown>, madeAt: number, obsBuiltAt: number, canThink: boolean) {
+    this.applyThought(cleanText(reply.thought, 400), madeAt, true);
+    this.applyGoal(cleanText(reply.goal, 200), madeAt);
     // tester mode: "issue" (the model reporting a problem with the game or its controls)
     if (this.cfg.testerGoals?.length) this.logIssue(parseIssue(reply));
     // "forget" first (so a full list can take a new entry without losing the oldest), then "remember"
-    const madeAt = d.obsWorldT ?? this.world?.now() ?? Date.now();
     // several numbers: the highest first, so each still names the memory as it was listed
     const forgets = parseForget(reply).sort((x, y) => (typeof x === "number" && typeof y === "number" ? y - x : typeof x === "number" ? -1 : typeof y === "number" ? 1 : 0));
-    for (const forget of forgets) {
-      const label = typeof forget === "number" ? `forget ${forget}` : `forget "${forget}"`;
-      const r = this.kept.forget(forget);
-      const result = r.ok ? `you let go of "${r.text}"` : r.error;
-      this.record(label, result, false);
-      this.ev("action", `${label} -> ${result}`, { forget: String(forget), ...(r.ok ? { forgotten: r.text } : {}) });
-    }
+    for (const forget of forgets) this.applyForget(forget);
     this.applyRemember(parseRemember(reply), madeAt);
     const say = cleanText(reply.say, 200);
-    const me = this.world?.self;
     const one = this.cfg.actionList === false;
-    const checked = checkActions(reply, this.cfg.craftMacro, one ? 1 : this.cfg.actionListMax ?? 4, this.thinkOn && !!me && this.world!.currentAge(me) >= BABY_AGE, one);
+    const checked = checkActions(reply, this.cfg.craftMacro, one ? 1 : this.cfg.actionListMax ?? 4, canThink, one);
     // "YOU ARE X" + pick_up_baby: spoken once the baby is in our arms (naming.ts)
     const sayAfter = say && !("error" in checked) ? namingSayAfterStep(say, checked.steps, (this.world?.self?.held.id ?? 0) < 0) : -1;
     this.spokeThisTurn = false;
@@ -1556,10 +1699,15 @@ export class Agent implements TurnAgent<TurnPlan> {
       return;
     }
     const deferred = say && sayAfter >= 0 ? { after: sayAfter, say } : undefined;
-    await this.runSteps(checked.steps, checked.notes, d.obsBuiltAt, deferred);
-    // a thinking turn started (the list's last step): the body stands still until the return round
-    const job = this.thinkJob;
-    if (job && !job.ended && job.life === this.lifeSeq) await this.thinkOut(job);
+    await this.runSteps(checked.steps, checked.notes, obsBuiltAt, deferred);
+  }
+
+  private applyForget(forget: number | string) {
+    const label = typeof forget === "number" ? `forget ${forget}` : `forget "${forget}"`;
+    const r = this.kept.forget(forget);
+    const result = r.ok ? `you let go of "${r.text}"` : r.error;
+    this.record(label, result, false);
+    this.ev("action", `${label} -> ${result}`, { forget: String(forget), ...(r.ok ? { forgotten: r.text } : {}) });
   }
 
   /** a reply's thought: the recent thoughts shown each turn, and a thought event */
@@ -1583,7 +1731,10 @@ export class Agent implements TurnAgent<TurnPlan> {
     // GOAL_KEEP_STAMP: a near-identical rewording keeps the goal's age ("set N turns ago"); the new words are shown
     const reworded = !!this.cfg.goalKeepStamp && this.goal != null && nearDuplicate(goal, this.goal) > 0;
     this.goal = goal;
-    if (!reworded) this.goalSetAt = at;
+    if (!reworded) {
+      this.goalSetAt = at;
+      this.lastGoalReminderAt = null;
+    }
     if (this.yearsOn) this.mem.goal(goal);
     return true;
   }
@@ -1724,6 +1875,7 @@ export class Agent implements TurnAgent<TurnPlan> {
         cleared.goal = this.goal != null;
         this.goal = null;
         this.goalSetAt = null;
+        this.lastGoalReminderAt = null;
         cleared.thoughts = this.recentThoughts.length;
         this.recentThoughts = [];
         this.lastThought = null;
@@ -1802,7 +1954,10 @@ export class Agent implements TurnAgent<TurnPlan> {
 
   private gameTimeNow(): number {
     const t = this.hooks.turns;
-    return t?.gameTime?.() ?? (t?.n?.() ?? 0) * this.cfg.turnGameS;
+    if (!t) return 0;
+    if (t.gameTime) return t.gameTime();
+    if (t.acts && this.cfg.turnGameS > 0) return t.acts() * this.cfg.turnGameS;
+    return t.now() / (1000 * this.clock.timeScale);
   }
 
   /** rounds until this life may think at length again (0 = now) */
@@ -1836,7 +1991,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     if (unsafe) return { note: THINK_TEXT.notNowUnsafe, refusal: THINK_TEXT.refusedUnsafe };
     if (this.babyCryRound != null && this.round() - this.babyCryRound <= 3) return { note: THINK_TEXT.notNowBaby, refusal: THINK_TEXT.refusedBaby };
     const left = ignoreCooldown ? 0 : this.thinkRoundsLeft();
-    if (left > 0) return { note: THINK_TEXT.notNowCooldown(Math.max(1, this.cfg.thinkCooldownTurns - left), left), refusal: THINK_TEXT.refusedCooldown(left) };
+    if (left > 0) return { note: THINK_TEXT.notNowCooldown(Math.max(1, this.cfg.thinkCooldownTurns - left), left), refusal: this.cfg.exclusiveActions ? "you couldn't settle into thought again so soon" : THINK_TEXT.refusedCooldown(left) };
     return null;
   }
 
@@ -1938,7 +2093,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     // a fresh observation: nothing consumed (pending alerts stay for the return), no memory tick
     const observation = this.observation(w, this.pending.map((p) => p.reason), false);
     const messages: ChatMessage[] = [
-      { role: "system", content: systemPromptFor(this.cfg, this.hooks.personality?.(me.id) ?? null) },
+      { role: "system", content: systemPromptFor(this.cfg, this.hooks.personality?.(me.id) ?? null, { thinking: true, assignedFounderSurnames: this.founderNamingMode(w) }) },
       { role: "user", content: `${observation}\n\n${repeat ? `${REPEAT_TEXT.thinkSentence(repeat.desc, repeat.n)}\n\n` : ""}${thinkSuffix(t)}` },
     ];
     const now = Date.now();
@@ -1947,7 +2102,7 @@ export class Agent implements TurnAgent<TurnPlan> {
       observation, obsWorldT: w.now(), route,
       abort: new AbortController(), release: slot.release, callStartedAt: now, deadline: now + this.cfg.thinkDeadlineMs,
       promise: Promise.resolve(), done: false, ended: false, partial: "", partialTokens: 0,
-      ...(this.cfg.thinkNudge || (this.cfg.thinkNudgeOnRepeat ?? 0) > 0 ? { trigger: repeat ? "repeat" as const : this.nudgeShown ? "nudge" as const : "voluntary" as const } : {}),
+      ...(this.goalNudgeShown ? { trigger: "goal" as const } : this.cfg.thinkNudge || (this.cfg.thinkNudgeOnRepeat ?? 0) > 0 ? { trigger: repeat ? "repeat" as const : this.nudgeShown ? "nudge" as const : "voluntary" as const } : {}),
     };
     if (job.trigger === "nudge") this.hooks.thinkGate?.nudge("followed");
     if (job.trigger === "repeat") this.hooks.thinkGate?.nudge("repeatFollowed");
@@ -2040,14 +2195,16 @@ export class Agent implements TurnAgent<TurnPlan> {
       this.record("think", THINK_TEXT.noCome);
       return this.endThinking(job, job.error instanceof LlmDeadlineError ? "deadline" : "error", THINK_TEXT.noCome, { returnWaitMs, error: String(job.error) });
     }
-    const r = readThinkReply(job.result.text, this.cfg.thinkRememberMax);
+    const r = readThinkReply(job.result.text, this.cfg.thinkRememberMax, this.cfg.exclusiveActions);
     if (!r.ok) {
       const text = THINK_TEXT.unreadable(r.reason);
       this.record("think", text);
       return this.endThinking(job, "unreadable", text, { returnWaitMs });
     }
-    // the goal dates from the return, when the agent can start working on it
-    const goalSet = this.applyGoal(r.goal ?? "", this.world?.now() ?? Date.now());
+    // In exclusive mode, date any accepted fields from the return.
+    const returnedAt = this.world?.now() ?? Date.now();
+    const keptAt = this.cfg.exclusiveActions ? returnedAt : job.obsWorldT;
+    const goalSet = this.applyGoal(r.goal ?? "", returnedAt);
     const parts = [THINK_TEXT.kept(Math.min(thinkPromptOptions(this.cfg)!.turns, this.thinkActsOut(job)))];
     if (goalSet) parts.push(`goal set: "${this.goal}"`);
     if (r.remember.length) parts.push(`you chose to remember ${r.remember.length === 1 ? "1 thing" : `${r.remember.length} things`}`);
@@ -2055,8 +2212,8 @@ export class Agent implements TurnAgent<TurnPlan> {
     if (r.notDone.length) parts.push(THINK_TEXT.notDone(r.notDone, this.cfg.actionList === false));
     const text = parts.join("; ");
     this.record("think", text);
-    this.applyRemember({ texts: r.remember, unusable: r.rememberUnusable }, job.obsWorldT);
-    this.applyThought(r.thought ?? "", job.obsWorldT);
+    this.applyRemember({ texts: r.remember, unusable: r.rememberUnusable }, keptAt);
+    this.applyThought(r.thought ?? "", keptAt);
     this.endThinking(job, "kept", text, { returnWaitMs, set: { thought: r.thought, goal: goalSet ? this.goal : null, remember: r.remember }, notDone: r.notDone });
   }
 
@@ -2075,9 +2232,11 @@ export class Agent implements TurnAgent<TurnPlan> {
     const at = job.obsWorldT;
     // the call had already come back: apply its reply as on a normal return, cut short
     if (job.done && job.result) {
-      const r = readThinkReply(job.result.text, this.cfg.thinkRememberMax);
+      const r = readThinkReply(job.result.text, this.cfg.thinkRememberMax, this.cfg.exclusiveActions);
       if (r.ok) {
-        const goalSet = this.applyGoal(r.goal ?? "", this.world?.now() ?? Date.now());
+        const returnedAt = this.world?.now() ?? Date.now();
+        const keptAt = this.cfg.exclusiveActions ? returnedAt : at;
+        const goalSet = this.applyGoal(r.goal ?? "", returnedAt);
         const parts = [THINK_TEXT.cutShort(n, reason)];
         if (goalSet) parts.push(`goal set: "${this.goal}"`);
         if (r.remember.length) parts.push(`you chose to remember ${r.remember.length === 1 ? "1 thing" : `${r.remember.length} things`}`);
@@ -2085,8 +2244,8 @@ export class Agent implements TurnAgent<TurnPlan> {
         if (r.notDone.length) parts.push(THINK_TEXT.notDone(r.notDone, this.cfg.actionList === false));
         const text = parts.join("; ");
         this.record("think", text);
-        this.applyRemember({ texts: r.remember, unusable: r.rememberUnusable }, at);
-        this.applyThought(r.thought ?? "", at);
+        this.applyRemember({ texts: r.remember, unusable: r.rememberUnusable }, keptAt);
+        this.applyThought(r.thought ?? "", keptAt);
         return this.endThinking(job, "interrupted-kept", text, { interruptedBy: reason, replyBack: true, set: { thought: r.thought, goal: goalSet ? this.goal : null, remember: r.remember }, notDone: r.notDone });
       }
     }
@@ -2167,15 +2326,19 @@ export class Agent implements TurnAgent<TurnPlan> {
     );
   }
 
-  /**
-   * Turn clock: the server drops a second SAY within 1 wall second (its flood gap
-   * is wall time in turn mode, docs/turn-clock.md), so space our lines out.
-   */
+  /** Multiple lines by the same person use the server's running game clock. */
   private async speakSpaced(text: string): Promise<string> {
-    if (this.hooks.turns) {
-      const gap = SAY_GAP_MS - (Date.now() - this.lastSayAt);
-      if (gap > 0) await sleep(gap);
-      this.lastSayAt = Date.now();
+    const body = this.body!;
+    const turns = this.hooks.turns;
+    if (turns) {
+      const gameNow = turns.gameTime ?? (() => turns.now() / (1000 * this.clock.timeScale));
+      await body.actionWindow();
+      let gap = this.lastSayGameS + SAY_GAP_S - gameNow();
+      while (gap > 0) {
+        await sleep(Math.max(1, Math.ceil(gap * 1000 * this.clock.timeScale)));
+        await body.actionWindow();
+        gap = this.lastSayGameS + SAY_GAP_S - gameNow();
+      }
     }
     const me = this.world?.self;
     // BABY_CRY_WHEN_NURSED=0: a baby under 3 in the arms of a woman who nurses it (server isFertileAge: 14-40) doesn't
@@ -2191,6 +2354,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     }
     const leaderBefore = me ? this.world!.leaders.get(me.id) : undefined;
     const said = this.speak(text);
+    if (turns && /^said "/.test(said)) this.lastSayGameS = turns.gameTime?.() ?? turns.now() / (1000 * this.clock.timeScale);
     if (!me || !/^said "I FOLLOW\b/.test(said)) return said;
     return said + (await this.followedWhom(me.id, leaderBefore));
   }
@@ -2198,23 +2362,19 @@ export class Agent implements TurnAgent<TurnPlan> {
   /** After "I FOLLOW ...": whom the server's FW message says we now follow (nothing if none came). */
   private async followedWhom(myId: number, before: number | undefined): Promise<string> {
     const w = this.world!;
-    const t0 = Date.now();
-    while (Date.now() - t0 < FOLLOW_WAIT_MS && w.leaders.get(myId) === before) await sleep(50);
+    await this.body!.waitForReply(FOLLOW_WAIT_MS, () => w.leaders.get(myId) !== before, 50);
     const l = w.leaders.get(myId);
     if (l == null || l === before) return "";
     // a stranger: as they look (no #id or name)
     if (!this.acq.knows(w, l)) return `; you now follow ${this.personRef(l)}`;
     const p = w.players.get(l);
-    const name = p?.name ?? w.names.get(l);
     const lin = p ?? w.lineage.get(l);
     const me = w.self;
     const rel = !lin || !me ? "" : lin.ancestors[0] === myId ? (p && w.currentAge(p) < 3 ? ", your baby" : ", your child") : me.ancestors[0] === l ? ", your mother" : "";
     const age = p ? `, age ${Math.floor(w.currentAge(p))}` : "";
-    const own = this.acq.names.get(l);
-    const shown = own?.own ? `${own.name} (as you know ${p?.female ? "her" : p?.female === false ? "him" : "them"})` : name;
-    return `; you now follow #${l}${shown ? ` ${shown}` : ""}${age || rel ? ` (${(age + rel).slice(2)})` : ""}`;
+    return `; you now follow ${this.personRef(l)}${age || rel ? ` (${(age + rel).slice(2)})` : ""}`;
   }
-  private lastSayAt = 0;
+  private lastSayGameS = -Infinity;
   /** this reply's top-level "say" was spoken (a say-only reply records "spoke", not "did nothing") */
   private spokeThisTurn = false;
 
@@ -2225,9 +2385,17 @@ export class Agent implements TurnAgent<TurnPlan> {
     const said = this.body!.say(r.say);
     const w = this.world!, me = w.self!;
     const miss = namingMissNote(r.say, me.held.id < 0, w.posOf(me),
-      [...w.players.values()].filter((p) => p.id !== me.id).map((p) => ({ pos: w.posOf(p), age: w.currentAge(p), named: !!(p.name ?? w.names.get(p.id)) })));
+      [...w.players.values()].filter((p) => p.id !== me.id).map((p) => ({ pos: w.posOf(p), age: w.currentAge(p), named: !!(p.name ?? w.names.get(p.id)), founder: w.founderSurnames.has(p.id) || w.lineage.get(p.id)?.eveId === p.id })));
     const note = [r.note, miss].filter(Boolean).join("; ");
     return note ? `${said}: ${note}` : said;
+  }
+
+  /** A founder restored from an older save may still need to choose her own surname. */
+  private founderNamingMode(w: World): boolean {
+    const me = w.self!;
+    if (w.founderSurnames.has(me.id)) return true;
+    if (!me.name && !me.ancestors.length) return false;
+    return this.cfg.assignedFounderSurnames;
   }
 
   private namingContext(): NamingContext {
@@ -2239,7 +2407,8 @@ export class Agent implements TurnAgent<TurnPlan> {
     return {
       unnamedEve,
       unnamedBaby,
-      takenSurnames: unnamedEve ? this.takenSurnames() : [],
+      assignedSurname: w.founderSurnames.get(me.id),
+      takenSurnames: unnamedEve && !w.founderSurnames.has(me.id) ? this.takenSurnames() : [],
       familyFirstNames: unnamedBaby ? this.familyFirstNames() : new Set(),
     };
   }
@@ -2248,7 +2417,7 @@ export class Agent implements TurnAgent<TurnPlan> {
   private takenSurnames(): string[] {
     const w = this.world!;
     const seen = [...w.names.values(), ...w.deaths.map((d) => d.name)].map(surnameOf);
-    return mergeSurnames(this.hooks.takenSurnames?.() ?? [], seen);
+    return mergeSurnames(this.hooks.takenSurnames?.() ?? [], w.founderSurnames.values(), seen);
   }
 
   /** First names used in this character's family: lineage records plus family members this character has seen. */
@@ -2264,7 +2433,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     for (const p of w.players.values()) if (me.eveId != null && p.eveId === me.eveId) add(p.name ?? w.names.get(p.id));
     for (const d of w.deaths) if (me.eveId != null && d.eveId === me.eveId) add(d.name);
     // out of sight now, but named into our family
-    const mySurname = surnameOf(me.name);
+    const mySurname = w.familySurname(me);
     if (mySurname) for (const n of w.names.values()) if (surnameOf(n) === mySurname) add(n);
     return out;
   }
@@ -2357,6 +2526,7 @@ export class Agent implements TurnAgent<TurnPlan> {
           return typeof who === "string" ? who : await b.useOnPerson(who);
         }
         case "jump":
+          await b.actionWindow();
           return b.jump();
         case "emote":
           return await b.emote(a.name ?? "");
@@ -2375,7 +2545,7 @@ export class Agent implements TurnAgent<TurnPlan> {
             this.lastSearch = null;
             return had ? "search cleared" : "no search to clear";
           }
-          const r = search(this.gd, q);
+          const r = search(this.gd, q, OBS_LEGACY ? "client" : "agent");
           this.lastSearch = r;
           return searchSummary(this.gd, r);
         }
@@ -2395,7 +2565,7 @@ export class Agent implements TurnAgent<TurnPlan> {
           if (first()) return `didn't wait: ${first()!.reason}`;
           let waited: number;
           if (this.hooks.turns) {
-            // turn clock: skip `turns` decide phases (a salient event ends it at the next one)
+            // A held retry can wake the wait on news, but spends no waiting time.
             const gen = this.lifeSeq;
             waited = await this.hooks.turns.turns(turns, () => !!first() || !this.sameConn(gen));
           } else {
@@ -2404,6 +2574,7 @@ export class Agent implements TurnAgent<TurnPlan> {
           }
           const woke = first();
           const s = (n: number) => `${n} turn${n === 1 ? "" : "s"}`;
+          if (!woke && this.hooks.turns && waited < turns) return `waited ${waited} of ${s(turns)} before play was interrupted`;
           if (!urgentOnly) return woke ? `waited ${waited} of ${s(turns)}; woken: ${woke.reason}` : `waited ${s(turns)}`;
           const meanwhile = this.salientCount - before - (woke ? 1 : 0);
           // JUST HAPPENED lists only the latest 12 events: past that it says so
@@ -2493,6 +2664,8 @@ export function describeAction(a: Action): string {
   if (a.type === "wait") return `wait ${a.turns ?? 1} turn${(a.turns ?? 1) === 1 ? "" : "s"}`;
   if (a.type === "craft") return `craft ${a.item ?? "?"}`;
   if (a.type === "search") return `search "${a.what ?? ""}"`;
+  if (a.type === "goal" || a.type === "remember") return `${a.type} "${a.text}"`;
+  if (a.type === "forget") return `forget ${a.number}`;
   // the reply's top-level "say" carried the words (recorded on its own)
   if (a.type === "say") return a.text ? `say "${a.text}"` : "(no other action)";
   if (a.type === "emote" || a.type === "command") return `${a.type} ${a.name ?? "?"}`;

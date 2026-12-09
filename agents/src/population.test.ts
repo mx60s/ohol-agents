@@ -158,6 +158,21 @@ test("speechScrambled: the hearer's words differ from the speaker's echo (langua
   });
 });
 
+test("speech comparisons survive a frozen decision and expire after 120 game seconds", (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
+  withPop({}, { paused: null }, (pop) => {
+    const agent = { id: "a01", status: "alive", world: { selfId: 1 }, emit: () => {} } as never;
+    pop.agents.push(agent);
+    let game = 500;
+    Object.assign(pop, { turns: { gameTimeNow: () => game } });
+    pop.spoke(agent, "HELLO SISTER", 0, 0);
+    t.mock.timers.tick(2 * 60 * 60 * 1000);
+    assert.equal(pop.speechScrambled(1, "HOBA KESTEL"), true);
+    game += 120;
+    assert.equal(pop.speechScrambled(1, "HOBA KESTEL"), null);
+  });
+});
+
 test("merged map keeps a known biome when a newer object-only update for that cell comes from another agent", () => {
   const dir = mkdtempSync(path.join(tmpdir(), "pop-"));
   try {
@@ -258,9 +273,42 @@ test("readBirthReady: parses '<ready> <soonest>'; missing or stale = null", () =
     const f = path.join(dir, "mtsBirthReady.txt");
     writeFileSync(f, "0 1795052853\n");
     assert.deepEqual(readBirthReady(dir), { ready: 0, soonest: 1795052853 });
+    writeFileSync(f, "1 0 1795052853.627125 19\n");
+    assert.deepEqual(readBirthReady(dir), { ready: 1, soonest: 0, sampledGameS: 1795052853.627125, highestPlayerId: 19 });
     const old = (Date.now() - 60_000) / 1000;
     utimesSync(f, old, old);
     assert.equal(readBirthReady(dir), null, "not rewritten for a minute: the server isn't writing it");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a lockstep admission waits for the confirmed game instant and the last birth before trusting the server's ready count", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "birth-boundary-"));
+  try {
+    let report: BirthReady | null = { ready: 1, soonest: 0, sampledGameS: 10, highestPlayerId: 1 };
+    const cfg = { ...config, logDir: dir, runId: "birth", turnClock: true, noNewEves: true };
+    const pop = new Population(cfg, gd, new EventLog(dir, cfg.runId), { birthReady: () => report });
+    const state = pop as unknown as {
+      started: boolean; admissionReport?: BirthReady | null; lastAdmittedPlayer: { id: number; gameS: number };
+      roomReportReady(g: number): Promise<boolean>;
+    };
+    state.started = true;
+    state.lastAdmittedPlayer = { id: 2, gameS: 12.4 };
+    let confirmed = false;
+    const settled = state.roomReportReady(12.4).then(ok => { confirmed = ok; });
+    report = { ready: 1, soonest: 0, sampledGameS: 12.4, highestPlayerId: 1 };
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(confirmed, false);
+    report = { ready: 0, soonest: 100, sampledGameS: 12.4, highestPlayerId: 2 };
+    await settled;
+    assert.equal(confirmed, true);
+    assert.equal(pop.familyRoom(), false, "the last available mother has gone on cooldown");
+    state.admissionReport = undefined;
+    report = null;
+    assert.equal(await state.roomReportReady(14.8), false, "a lost report cannot create a new Eve");
+    const old = new Population(cfg, gd, new EventLog(dir, cfg.runId), { birthReady: () => ({ ready: 1, soonest: 0 }) });
+    assert.equal(await (old as unknown as typeof state).roomReportReady(10), true, "a two-field server still uses its compatible readiness protocol");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

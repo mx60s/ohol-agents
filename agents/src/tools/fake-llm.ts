@@ -15,12 +15,16 @@
 //
 // --vllm: answer like the study's self-hosted vLLM pod as the launch's mode probe (mode-probe.ts) checks it, so a
 // study world can start on it (deploy/study/fly-smoke.env, a host smoke test): no reasoning when the request sends
-// chat_template_kwargs.enable_thinking false (ordinary turns), reasoning plus a thinking reply ("thought", "goal") when
-// thinking is on (thinking turns), plain text without response_format (life summaries, year lines), no `provider`.
+// chat_template_kwargs.enable_thinking false (ordinary turns), reasoning plus a thinking reply when thinking is on,
+// plain text without response_format (life summaries, year lines), no `provider`. The pilot requires a goal on return.
 
 import http from "node:http";
+import { THINK_QUESTION } from "../agent/prompt.ts";
+import { NUDGED_REPLY_FORMAT } from "../agent/thinknudge.ts";
 
 export const FAKE_PROVIDER = "FakeHost";
+
+type FakeReply = { thought: string; say?: string; action?: Record<string, unknown>; goal?: string };
 
 export interface FakeLlmOptions {
   port?: number;
@@ -41,7 +45,7 @@ export interface FakeLlmOptions {
   /** --vllm: thinking only when enable_thinking isn't false, plain text without response_format (see the header) */
   vllm?: boolean;
   /** called with each request body and the reply sent (test drivers) */
-  onCall?: (n: number, body: any, reply: { say?: string; action: Record<string, unknown> }) => void;
+  onCall?: (n: number, body: any, reply: FakeReply) => void;
 }
 
 export function startFakeLlm(o: FakeLlmOptions = {}) {
@@ -92,8 +96,18 @@ export function startFakeLlm(o: FakeLlmOptions = {}) {
         }
         const thinking = !o.vllm || body.chat_template_kwargs?.enable_thinking !== false;
         const plainText = o.vllm && !body.response_format;
-        const reply: { thought: string; say?: string; action: Record<string, unknown>; goal?: string } = { thought: "fake model: keep eating", say, action };
-        if (o.vllm && thinking) reply.goal = "fake model: find food";
+        // Match the ending of the actual call. Ordinary decisions can also have reasoning enabled.
+        const ending = String(body.messages?.at(-1)?.content ?? "").split("\n\n").at(-1)!;
+        const reply: FakeReply = { thought: "fake model: keep eating" };
+        if (ending.startsWith("Choose one action for this turn") || ending.endsWith(NUDGED_REPLY_FORMAT)) {
+          reply.action = say ? { type: "say", text: say } : action.type === "wait" ? { type: "wait", turns: action.seconds } : action;
+        } else if (ending.startsWith(THINK_QUESTION)) {
+          reply.goal = "fake model: find food";
+        } else {
+          reply.say = say;
+          reply.action = action;
+          if (o.vllm && thinking) reply.goal = "fake model: find food";
+        }
         o.onCall?.(calls, body, reply);
         const content = plainText ? "Age 20-21: (fake model) I picked berries and stayed near my family."
           : rnd() < (o.jsonErrorRate ?? 0) ? "I would like to forage now." : JSON.stringify(reply);

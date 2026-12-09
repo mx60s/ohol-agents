@@ -2,10 +2,13 @@
 // starts afresh: a real Agent playing on the fake TCP game server (game/fakeServer.ts) under the turn clock.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createServer, type AddressInfo } from "node:net";
 import { config, type Config } from "../config.ts";
 import { GameData } from "../game/gameData.ts";
 import { FakeOholServer } from "../game/fakeServer.ts";
 import { TurnCoordinator } from "../turnclock.ts";
+import { LoginScheduler } from "../logins.ts";
+import { Connection } from "../protocol/connection.ts";
 import { Agent } from "./agent.ts";
 import { ThinkGate } from "./thinkturn.ts";
 import type { ChatMessage, ChatOptions, Llm } from "./llm.ts";
@@ -21,7 +24,51 @@ async function until(pred: () => boolean, ms: number, what: string) {
   }
 }
 
-async function world(age: number, over: Record<string, unknown>) {
+test("a checked reconnect distinguishes an authenticated missing body from refusal, and stays reconnect-only on an old peer", async () => {
+  for (const reportMissingReconnect of [true, false]) {
+    const srv = new FakeOholServer({ reportMissingReconnect });
+    const port = await srv.start();
+    const opts = { host: "127.0.0.1", port, email: "absent@mts.local", reconnectStatus: true };
+    async function login() {
+      const conn = new Connection(opts);
+      const frames: string[] = [];
+      conn.on("message", m => frames.push(m.type));
+      conn.on("error", () => {});
+      try { return { result: await conn.connect(), frames }; }
+      finally { conn.close(); }
+    }
+    try {
+      const missing = reportMissingReconnect ? "NO_RECONNECT_BODY" : "REJECTED";
+      assert.deepEqual(await login(), { result: missing, frames: ["SN", "ACCEPTED", missing] });
+      srv.refuseLogins(opts.email, 1000);
+      assert.deepEqual(await login(), { result: "REJECTED", frames: ["SN", "REJECTED"] });
+      assert.equal(srv.players.size, 0);
+    } finally {
+      await srv.crash();
+    }
+  }
+});
+
+test("a checked reconnect loses its result when the socket closes after authentication without a body, while plain RLOGIN keeps its auth reply", async () => {
+  const stub = createServer(socket => {
+    socket.write("SN\n0/0\nchallenge\n1\n#");
+    socket.once("data", () => socket.end("ACCEPTED\n#"));
+  });
+  await new Promise<void>(resolve => stub.listen(0, "127.0.0.1", resolve));
+  const opts = { host: "127.0.0.1", port: (stub.address() as AddressInfo).port, email: "missing@mts.local" };
+  const checked = new Connection({ ...opts, reconnectStatus: true });
+  const plain = new Connection({ ...opts, reconnect: true });
+  try {
+    await assert.rejects(checked.connect(), /connection closed during login/);
+    assert.equal(await plain.connect(), "ACCEPTED");
+  } finally {
+    checked.close();
+    plain.close();
+    await new Promise<void>(resolve => stub.close(() => resolve()));
+  }
+});
+
+async function world(age: number, over: Record<string, unknown>, boundaryLogins = false) {
   const srv = new FakeOholServer({ speed: 24, food: 20, foodS: 600, age, maxWaitMs: 0 });
   const port = await srv.start();
   const cfg = {
@@ -30,7 +77,9 @@ async function world(age: number, over: Record<string, unknown>) {
     ...over,
   } as unknown as Config;
   const agents: Agent[] = [];
-  const coord = new TurnCoordinator(srv, () => agents, { turnGameS: 2.4, timeScale: 1, decideTimeoutMs: 3000, babyIdleTurns: 1, pollMs: 5, idleMs: 10 });
+  const scheduler = boundaryLogins ? new LoginScheduler({ ...cfg, agentCount: 1, initialEves: 1 }) : null;
+  const coord = new TurnCoordinator(srv, () => agents, { turnGameS: 2.4, timeScale: 1, decideTimeoutMs: 3000, babyIdleTurns: 1, pollMs: 5, idleMs: 10,
+    ...(scheduler ? { onAdmissionBoundary: (g: number) => scheduler.admissionBoundary(g) } : {}) });
   const calls: string[] = [];
   const events: { kind: string; text: string; data?: any }[] = [];
   const llm = {
@@ -41,8 +90,15 @@ async function world(age: number, over: Record<string, unknown>) {
       return { text: '{"action":{"type":"wait","turns":1}}', promptTokens: 0, completionTokens: 0, costUsd: 0, latencyMs: 1, model: "fake", finishReason: "stop" };
     },
   } as unknown as Llm;
-  const log = { emitEvent: (kind: string, e: any) => void events.push({ kind, text: e.text, data: e.data }), write: () => {}, dir: null } as unknown as EventLog;
-  const a = new Agent("a1", cfg, gd, llm, log, undefined, { turns: coord.link(), thinkGate: new ThinkGate(0) });
+  const log = { emitEvent: (kind: string, e: any) => {
+    events.push({ kind, text: e.text, data: e.data });
+    if (kind === "birth") scheduler?.onBorn("a1", e.data.eve);
+  }, write: () => {}, dir: null } as unknown as EventLog;
+  const a = new Agent("a1", cfg, gd, llm, log, undefined, { turns: coord.link(), thinkGate: new ThinkGate(0),
+    ...(scheduler ? {
+      beforeLogin: (slot: Agent) => scheduler.beforeLogin(slot.id, slot.lifeIndex === 0, slot.reconnecting),
+      loginFailed: (slot: Agent) => scheduler.loginFinished(slot.id),
+    } : {}) });
   agents.push(a);
   coord.start();
   void a.run();
@@ -50,11 +106,28 @@ async function world(age: number, over: Record<string, unknown>) {
     srv, coord, a, A: a as unknown as Record<string, any>, calls, events,
     async close() {
       a.stop();
+      scheduler?.close();
       await coord.stop(100);
       await srv.crash();
     },
   };
 }
+
+test("a birth whose socket drops before its body is confirmed is recovered at the same frozen boundary", async () => {
+  const w = await world(14, {}, true);
+  try {
+    await until(() => w.srv.players.size === 1, 3000, "the first server-side body");
+    assert.equal(w.srv.drop("rl-a1@mts.local"), true);
+    await until(() => w.events.some(e => e.data?.checkingBirth), 8000, "the reconnect-only check");
+    assert.equal(w.coord.acts, 0, "the roster still waits");
+    await until(() => w.events.some(e => e.kind === "birth"), 3000, "the confirmed birth");
+    assert.equal(w.srv.players.size, 1);
+    assert.equal(w.events.filter(e => e.kind === "birth").length, 1);
+    assert.equal(w.a.lifeIndex, 1);
+  } finally {
+    await w.close();
+  }
+});
 
 test("LIFE_STAGES over a dropped connection (same process): a step passed meanwhile is shown once at the next decision", async () => {
   const W = await world(2.9, { lifeStages: true });

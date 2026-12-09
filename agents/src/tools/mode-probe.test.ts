@@ -9,12 +9,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ordinaryProblems, summaryProblems, thinkingProblems } from "./mode-probe.ts";
+import { decisionQuestion } from "../agent/prompt.ts";
+import { YEAR_LINE_REPLY_TOKENS } from "../agent/memory.ts";
 
 const agents = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const study = path.resolve(agents, "..", "deploy", "study");
 const res = (o: Partial<{ text: string; finishReason: string; completionTokens: number; reasoningTokens: number; reasoningText: string }>) =>
   ({ text: "", promptTokens: 0, completionTokens: 30, costUsd: 0, latencyMs: 1, model: "m", finishReason: "stop", reasoningTokens: 0, reasoningText: null, ...o }) as never;
-const cfg = { llmOrdinaryThinking: "off", llmReplyMaxTokens: 400, craftMacro: false, actionListMax: 4, thinkTokens: 1400, thinkAnswerTokens: 500, thinkRememberMax: 2 } as never;
+const cfg = { llmOrdinaryThinking: "off", llmReplyMaxTokens: 400, craftMacro: false, actionListMax: 4, thinkTokens: 1400, thinkAnswerTokens: 500, thinkRememberMax: 2 };
 
 test("mode probe checks: an ordinary reply without thinking, a thinking turn within budget, a plain-text summary", () => {
   assert.deepEqual(ordinaryProblems(res({ text: '{"action":{"type":"forage"}}' }), cfg), []);
@@ -27,6 +29,25 @@ test("mode probe checks: an ordinary reply without thinking, a thinking turn wit
   assert.match(thinkingProblems(res({ text: '{"thought":"ok"}', reasoningText: "x", reasoningTokens: 1500 }), cfg).join(), /more than THINK_TOKENS 1400 \+ 64/);
   assert.deepEqual(summaryProblems(res({ text: "Age 20-21: I made a fire." })), []);
   assert.match(summaryProblems(res({ text: '{"line":"x"}' })).join(), /begins with "\{"/);
+  const year = res({ text: "You ate a berry.", reasoningTokens: 12 });
+  assert.match(summaryProblems(year, true).join(), /reasoning with thinking off/);
+  assert.deepEqual(summaryProblems(year, false), []);
+});
+
+test("exclusive mode probes accept a goal and memory after thinking but reject extra actions", () => {
+  const c = { ...cfg, exclusiveActions: true, turnClock: true, thinkTurn: true };
+  const mixed = res({ text: '{"say":"HI","action":{"type":"forage"}}' });
+  const thoughtAndGoal = res({ text: '{"thought":"ok","goal":"find water"}', reasoningText: "water first" });
+  assert.deepEqual(ordinaryProblems(mixed, cfg), []);
+  assert.deepEqual(thinkingProblems(thoughtAndGoal, cfg), []);
+  assert.deepEqual(ordinaryProblems(res({ text: '{"action":{"type":"goal","text":"find water"}}' }), c), []);
+  assert.deepEqual(ordinaryProblems(res({ text: '{"action":{"type":"think"}}' }), c), []);
+  assert.match(ordinaryProblems(mixed, c).join(), /not valid/);
+  assert.match(ordinaryProblems(res({ text: '{"action":{"type":"forage"}} {}' }), c).join(), /not an action/);
+  assert.deepEqual(thinkingProblems(thoughtAndGoal, c), []);
+  assert.deepEqual(thinkingProblems(res({ text: '{"thought":"ok","goal":"find water","remember":"pond east"}', reasoningText: "ok" }), c), []);
+  assert.match(thinkingProblems(res({ text: '{"goal":"find water","action":{"type":"wait"}}', reasoningText: "ok" }), c).join(), /not a thinking reply/);
+  assert.deepEqual(thinkingProblems(res({ text: '{"thought":"water first"}', reasoningText: "ok" }), c), []);
 });
 
 test("mode-probe.ts end to end against a fake pod, with the world's env files", async () => {
@@ -87,10 +108,13 @@ test("mode-probe.ts end to end against a fake pod, with the world's env files", 
     const tt = Number(/^THINK_TOKENS=(\d+)$/m.exec(shared)![1]), ta = Number(/^THINK_ANSWER_TOKENS=(\d+)$/m.exec(shared)![1]);
     assert.deepEqual([th.chat_template_kwargs, th.thinking_token_budget, th.max_tokens], [{ enable_thinking: true }, tt, tt + ta]);
     assert.match(th.messages[1].content, /You are spending this turn thinking/);
+    const annual = bodies.find(b => !b.response_format && !b.stream)!;
+    assert.deepEqual([annual.chat_template_kwargs, annual.max_tokens, annual.thinking_token_budget], [{ enable_thinking: false }, YEAR_LINE_REPLY_TOKENS, undefined]);
     thinkWhenOff = true;
     const bad = await run();
     assert.equal(bad.status, 1, bad.out);
     assert.match(bad.out, /FAIL .* ordinary decision: thinking is off but reasoning came back/);
+    assert.match(bad.out, /FAIL .* life summary: annual memory returned reasoning with thinking off/);
   } finally {
     srv.close();
     rmSync(dir, { recursive: true, force: true });
@@ -100,7 +124,9 @@ test("mode-probe.ts end to end against a fake pod, with the world's env files", 
 
 test("the host smoke test's fake vLLM pod (fake-llm.ts --vllm) passes the mode probe with the smoke world's files", async () => {
   const { startFakeLlm } = await import("./fake-llm.ts");
-  const fake = startFakeLlm({ vllm: true, jsonErrorRate: 0 });
+  let random = 0.6;
+  const replies: unknown[] = [];
+  const fake = startFakeLlm({ vllm: true, jsonErrorRate: 0, random: () => random, onCall: (_n, _b, reply) => replies.push(reply) });
   const port = await fake.ready;
   const dir = mkdtempSync(path.join(tmpdir(), "smokeprobe-"));
   try {
@@ -118,11 +144,54 @@ test("the host smoke test's fake vLLM pod (fake-llm.ts --vllm) passes the mode p
     });
     assert.equal(out.status, 0, out.out);
     assert.match(out.out, /ordinary decision: .* 0 reasoning tokens[\s\S]*thinking turn: [\s\S]*life summary: [\s\S]*MODE PROBE OK \(1 endpoint\)/);
+    const ord = fake.bodies[0], think = fake.bodies[1];
+    assert.match(ord.messages[0].content, /Choose one action for this turn/);
+    assert.ok(ord.messages[1].content.endsWith(decisionQuestion(true)));
+    assert.match(ord.messages[1].content, /PEOPLE NEAR YOU/);
+    assert.match(ord.messages[1].content, /Nearest food by hand: Wild Gooseberry Bush/);
+    assert.deepEqual(think.messages.map((m: { role: string }) => m.role), ["system", "user"]);
+    assert.match(think.messages[1].content, /"thought":"optional short conclusion","goal":/);
+    assert.doesNotMatch(think.messages[1].content, /"remember":|already chose to think/);
+    assert.match(think.messages[0].content, /This is a thinking turn/);
+    assert.doesNotMatch(think.messages[0].content, /Choose one action for this turn|"type":/);
+    assert.match(think.messages[1].content, /End this turn by writing what you want to work toward in "goal"/);
+    assert.match(think.messages[1].content, /repeat it exactly/);
+    assert.ok(!think.messages[1].content.includes(decisionQuestion(true)));
+    assert.deepEqual(replies[0], { thought: "fake model: keep eating", action: { type: "wait", turns: 3 } });
+    assert.deepEqual(replies[1], { thought: "fake model: keep eating", goal: "fake model: find food" });
+    random = 0.1;
+    await (await fetch(`${base}/chat/completions`, { method: "POST", body: JSON.stringify(ord) })).text();
+    assert.deepEqual(replies.at(-1), { thought: "fake model: keep eating", action: { type: "say", text: "HELLO" } });
     assert.match(readFileSync(path.join(study, "fly-smoke.env"), "utf8"), /^LLM_BASE_URL=http:\/\/127\.0\.0\.1:8791\/v1$/m);
   } finally {
     fake.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("a mixed reply cannot unpause an exclusive world, but one valid choice can", async (t) => {
+  const { Population } = await import("../population.ts");
+  const { EventLog } = await import("../events.ts");
+  const { GameData } = await import("../game/gameData.ts");
+  const { config } = await import("../config.ts");
+  const { startFakeLlm } = await import("./fake-llm.ts");
+  const logDir = mkdtempSync(path.join(tmpdir(), "exclusive-recovery-"));
+  const fake = startFakeLlm({ vllm: true, random: () => 0.3, onCall: (n, _body, reply) => {
+    if (n === 1) reply.say = "HI";
+  } });
+  t.after(() => { fake.close(); rmSync(logDir, { recursive: true, force: true }); });
+  const log = new EventLog(logDir, "exclusive-recovery");
+  const pop = new Population({
+    ...config, ...cfg, logDir, studyArm: null, exclusiveActions: true, actionList: false,
+    llmBaseUrl: `http://127.0.0.1:${await fake.ready}/v1`, llmApiKey: "k", llmReasoningStyle: "vllm",
+  }, new GameData(), log);
+  pop.outage = { since: Date.now(), pausedAt: Date.now(), reason: "test", kind: "replies" };
+  await pop["probeCut"]();
+  assert.ok(fake.bodies[0].messages[1].content.endsWith(decisionQuestion(true)));
+  pop.llm.replyHealth.sample = fake.bodies[0].messages;
+  await pop["probeCut"]();
+  const rows = readFileSync(path.join(log.dir, "outages.jsonl"), "utf8").trim().split("\n");
+  assert.deepEqual(rows.map((l) => JSON.parse(l).ok), [false, true]);
 });
 
 test("the pods' context: recorded per pod, and a pod serving another length than LLM_MAX_MODEL_LEN is refused", async () => {

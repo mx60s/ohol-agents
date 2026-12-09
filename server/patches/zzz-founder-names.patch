@@ -1,0 +1,513 @@
+MTS patch: reserve an existing stock surname at each new founder's birth
+with mtsAssignFounderSurnames=1 (default off). A founder with an assigned
+family chooses her first name by saying I AM <one word>. NM uses '? FAMILY'
+until then. No player can name another founder in either mode.
+
+--- a/server/names.h
++++ b/server/names.h
+@@ -27,3 +27,6 @@
+ const char *getRandomFirstName( char inFemale );
+ 
+ const char *getRandomLastName();
++
++// A repeatable starting point in lastNames.txt for a founder. -1 if empty.
++int getFounderLastNameIndex( int inID );
+--- a/server/names.cpp
++++ b/server/names.cpp
+@@ -402,6 +402,20 @@
+ 
+ 
+ 
++int getFounderLastNameIndex( int inID ) {
++    if( lastNames == NULL || lastNamesLen == 0 ) {
++        return -1;
++        }
++    // Spread successive IDs across the list without consuming game RNG.
++    unsigned int mixed = (unsigned int)inID * 2654435761u;
++    int offset = mixed % lastNamesLen;
++    while( offset > 0 && lastNames[ offset - 1 ] != '\0' ) {
++        offset--;
++        }
++    return offset;
++    }
++
++
+ const char *getLastName( int inIndex, int *outNextIndex ) {
+     *outNextIndex = getNameOffsetForward( lastNames, lastNamesLen, inIndex );
+     
+--- a/server/server.cpp
++++ b/server/server.cpp
+@@ -238,7 +238,6 @@
+ // phrases that trigger baby and family naming
+ static SimpleVector<char*> nameGivingPhrases;
+ static SimpleVector<char*> familyNameGivingPhrases;
+-static SimpleVector<char*> eveNameGivingPhrases;
+ static SimpleVector<char*> cursingPhrases;
+ 
+ static SimpleVector<char*> ghostDestroyPhrases;
+@@ -2786,7 +2785,6 @@
+ 
+     nameGivingPhrases.deallocateStringElements();
+     familyNameGivingPhrases.deallocateStringElements();
+-    eveNameGivingPhrases.deallocateStringElements();
+     cursingPhrases.deallocateStringElements();
+     
+     ghostDestroyPhrases.deallocateStringElements();
+@@ -4213,6 +4211,7 @@
+ 
+ // MTS patch (free-names): a new Eve's lineage id forgets an old family
+ static void mtsForgetLineageFamily( int inLineageEveID );
++static void mtsAssignFounderSurname( LiveObject *inEve );
+ 
+ 
+ // MTS patch: game seconds alive before an unnamed person gets a forced
+@@ -11160,9 +11159,6 @@
+         newObject.isEve = true;
+         newObject.lineageEveID = newObject.id;
+ 
+-        // MTS patch: player ids restart with a new world, so a family
+-        // recorded for an old lineage with this id is not hers
+-        mtsForgetLineageFamily( newObject.id );
+         
+         newObject.lifeStartTimeSeconds -= 14 * ( 1.0 / getAgeRate() );
+         
+@@ -12191,7 +12187,7 @@
+     newObject.parentID = -1;
+     char *parentEmail = NULL;
+ 
+-    if( parent != NULL && isFertileAge( parent ) ) {
++    if( ! newObject.isEve && parent != NULL && isFertileAge( parent ) ) {
+         // do not log babies that new Eve spawns next to as parents
+         newObject.parentID = parent->id;
+         parentEmail = parent->email;
+@@ -12629,6 +12625,15 @@
+                        newObject.id, newObject.email,
+                        newObject.xd, newObject.yd );
+         return newObject.id;
++        }
++
++    if( newObject.isEve && ! newObject.isTutorial ) {
++        // Only a real birth can claim a lineage. The temporary objects built
++        // by player-save restore have already taken the return above.
++        mtsForgetLineageFamily( newObject.id );
++        if( SettingsManager::getIntSetting( "mtsAssignFounderSurnames", 0 ) ) {
++            mtsAssignFounderSurname( &newObject );
++            }
+         }
+ 
+     if( newObject.isTutorial ) {
+@@ -14559,10 +14564,6 @@
+     return isNamingSay( inSaidString, &familyNameGivingPhrases );
+     }
+ 
+-char *isEveNamingSay( char *inSaidString ) {
+-    return isNamingSay( inSaidString, &eveNameGivingPhrases );
+-    }
+-
+ char *isCurseNamingSay( char *inSaidString ) {
+     return isNamingSay( inSaidString, &cursingPhrases );
+     }
+@@ -14788,7 +14789,7 @@
+ 
+ LiveObject *getClosestOtherPlayer( LiveObject *inThisPlayer,
+                                    double inMinAge = 0,
+-                                   char inNameMustBeNULL = false ) {
++                                   char inMustBeNamelessNonEve = false ) {
+     GridPos thisPos = getPlayerPos( inThisPlayer );
+ 
+     // don't consider anyone who is too far away
+@@ -14802,7 +14803,8 @@
+         if( otherPlayer != inThisPlayer &&
+             ! otherPlayer->error &&
+             computeAge( otherPlayer ) >= inMinAge &&
+-            ( ! inNameMustBeNULL || otherPlayer->name == NULL ) ) {
++            ( ! inMustBeNamelessNonEve ||
++              ( otherPlayer->name == NULL && ! otherPlayer->isEve ) ) ) {
+                                         
+             GridPos otherPos = 
+                 getPlayerPos( otherPlayer );
+@@ -17426,7 +17428,8 @@
+ 
+ // NULL if none recorded (or mtsFreeNames=0)
+ static const char *mtsLineageFamily( int inLineageEveID ) {
+-    if( ! SettingsManager::getIntSetting( "mtsFreeNames", 0 ) ) {
++    if( ! SettingsManager::getIntSetting( "mtsFreeNames", 0 ) &&
++        ! SettingsManager::getIntSetting( "mtsAssignFounderSurnames", 0 ) ) {
+         return NULL;
+         }
+     mtsLoadLineageFamilies();
+@@ -17442,6 +17445,98 @@
+     if( mtsLineageFamily( inLineageEveID ) != NULL ) {
+         mtsLineageSet( inLineageEveID, NULL, true );
+         }
++    }
++
++// The wire marker is only a presentation. Internally this founder still has
++// no first name, and the ordinary save and birth paths keep her familyName.
++static char mtsPendingFounder( LiveObject *p ) {
++    return p->isEve && p->name == NULL && p->familyName != NULL;
++    }
++
++static char mtsSingleName( const char *word ) {
++    size_t n = strlen( word );
++    return n > 0 && n <= 16 && strspn( word, "ABCDEFGHIJKLMNOPQRSTUVWXYZ" ) == n;
++    }
++
++static char *mtsUnusedFounderSurname( int inID ) {
++    int start = getFounderLastNameIndex( inID );
++    if( start >= 0 ) {
++        int index = start;
++        do {
++            const char *candidate = getLastName( index, &index );
++            if( mtsSingleName( candidate ) && ! mtsIsNumeral( candidate ) &&
++                ! mtsFamilyNameUsed( candidate ) ) {
++                return stringDuplicate( candidate );
++                }
++            } while( index != start );
++        }
++    // An exhausted or missing stock list must not reuse another family's
++    // name. This alphabetic fallback also obeys the free-name length limit.
++    unsigned int number = (unsigned int)inID;
++    do {
++        char candidate[16] = "KIN";
++        unsigned int value = number++;
++        int end = 3;
++        do {
++            candidate[end++] = 'A' + value % 26;
++            value /= 26;
++            } while( value > 0 );
++        candidate[end] = '\0';
++        if( ! mtsFamilyNameUsed( candidate ) ) {
++            return stringDuplicate( candidate );
++            }
++        } while( true );
++    }
++
++static void mtsAssignFounderSurname( LiveObject *inEve ) {
++    // Scripted spawns can specify a full name. In this mode their founder
++    // also gets the new family's surname and chooses her own first name.
++    delete [] inEve->name;
++    inEve->name = NULL;
++    delete [] inEve->familyName;
++    inEve->familyName = mtsUnusedFounderSurname( inEve->id );
++    mtsRecordFamilyName( inEve->familyName );
++    mtsLineageSet( inEve->lineageEveID, inEve->familyName, true );
++    inEve->forcedName = true; // broadcast the pending NM to existing clients
++    inEve->forcedNameSent = false;
++    }
++
++// Assigned founders use the exact first-name form. Ordinary multiword
++// speech and the legacy "I AM EVE <SURNAME>" cannot choose a family.
++static char *mtsSpokenFounderFirst( char *inSpeech ) {
++    if( strncmp( inSpeech, "I AM ", 5 ) != 0 ) {
++        return NULL;
++        }
++    char *first = inSpeech + 5;
++    return mtsSingleName( first ) ? first : NULL;
++    }
++
++static char mtsSetFounderFirst( LiveObject *inEve, const char *inFirst,
++                                char inAutomatic ) {
++    char *full = autoSprintf( "%s %s", inFirst, inEve->familyName );
++    if( ! inAutomatic && isNameDuplicateForCurses( full ) ) {
++        delete [] full;
++        sendGlobalMessage( (char*)"THAT FIRST NAME IS ALREADY IN USE "
++                           "IN YOUR FAMILY.**CHOOSE ANOTHER FIRST NAME.", inEve );
++        return false;
++        }
++    // false here keeps the reserved surname even on an automatic name clash.
++    inEve->name = getUniqueCursableName( full, &( inEve->nameHasSuffix ),
++                                         false, getFemale( inEve ) );
++    logName( inEve->id, inEve->email, inEve->name, inEve->lineageEveID );
++    return true;
++    }
++
++// Both the initial snapshot and subsequent announcements use the same form.
++static int mtsAppendNameLine( SimpleVector<char> *out, LiveObject *p ) {
++    if( p->error || ( p->name == NULL && ! mtsPendingFounder( p ) ) ) {
++        return 0;
++        }
++    char *line = p->name != NULL ? autoSprintf( "%d %s\n", p->id, p->name ) :
++        autoSprintf( "%d ? %s\n", p->id, p->familyName );
++    out->appendElementString( line );
++    delete [] line;
++    return 1;
+     }
+ 
+ // an Eve named her family: record it, and give it to her living
+@@ -17839,7 +17934,13 @@
+     // fixme
+     if( inPlayer->isEve ) {
+ 
+-        nameEve( inPlayer, getRandomLastName() );
++        if( mtsPendingFounder( inPlayer ) ) {
++            mtsSetFounderFirst( inPlayer, getRandomFirstName( getFemale( inPlayer ) ),
++                                true );
++            }
++        else {
++            nameEve( inPlayer, getRandomLastName() );
++            }
+ 
+         inPlayer->forcedName = true;
+         inPlayer->forcedNameSent = false;
+@@ -18760,74 +18861,9 @@
+ 
+     if( inPlayer->lifeStats.accountExistedDays < minDays ) {
+ 
+-        // find closest naming-capable player
+-
+-        GridPos playerPos = getPlayerPos( inPlayer );
+-
+-        double minDist = DBL_MAX;
+-        LiveObject *closestExpert = NULL;
+-        
+-        for( int i=0; i<players.size(); i++ ) {
+-            LiveObject *p = players.getElement( i );
+-            
+-            if( p->id == inPlayer->id
+-                ||
+-                p->isTutorial
+-                ||
+-                p->curseStatus.curseLevel > 0
+-                ||
+-                p->isGhost ) {
+-                // skip self
+-                // skip tutorial or donkeytown players
+-                // also skip ghosts
+-                continue;
+-                }
+-
+-            if( p->lifeStats.accountExistedDays < minDays ) {
+-                // too new
+-                continue;
+-                }
+-
+-            
+-            GridPos pos = getPlayerPos( p );
+-            
+-            double d = distance( pos, playerPos );
+-                
+-            
+-            if( d < minDist ) {
+-                minDist = d;
+-                closestExpert = p;
+-                }
+-            }
+-        
+-        if( closestExpert == NULL ) {
+-            // not found
+-            // no arrow for them
+-            sendGlobalMessage(
+-                (char*)"YOUR ACCOUNT IS TOO NEW TO PICK AN EVE NAME.**"
+-                       "SADLY, NO ONE IS AROUND TO HELP.",
+-                inPlayer );
+-            }
+-        else {
+-            sendGlobalMessage(
+-                (char*)"YOUR ACCOUNT IS TOO NEW TO PICK AN EVE NAME.**"
+-                       "FOLLOW ARROW TO SOMEONE WHO CAN HELP.",
+-                inPlayer );
+-
+-            GridPos ePos = getPlayerPos( closestExpert );
+-
+-            char *message = autoSprintf( "PS\n"
+-                                         "%d/0 NAMING HELP "
+-                                         "*expert %d *map %d %d\n#",
+-                                         inPlayer->id,
+-                                         closestExpert->id,
+-                                         ePos.x - inPlayer->birthPos.x,
+-                                         ePos.y - inPlayer->birthPos.y );
+-
+-            sendMessageToPlayer( inPlayer, message, strlen( message ) );
+-            delete [] message;
+-            }
+-
++        sendGlobalMessage(
++            (char*)"YOUR ACCOUNT IS TOO NEW TO PICK A FAMILY NAME.**"
++                   "YOU WILL RECEIVE A NAME AUTOMATICALLY.", inPlayer );
+         return true;
+         }
+ 
+@@ -21032,23 +21068,6 @@
+     
+     readPhrases( "babyNamingPhrases", &nameGivingPhrases );
+     readPhrases( "familyNamingPhrases", &familyNameGivingPhrases );
+-
+-    readPhrases( "babyNamingPhrases", &eveNameGivingPhrases );
+-
+-    // add YOU ARE EVE SMITH versions of these
+-    // put them in front
+-    SimpleVector<char*> oldPhrases( eveNameGivingPhrases.size() * 2 );
+-    oldPhrases.push_back_other( &eveNameGivingPhrases );
+-    eveNameGivingPhrases.deleteAll();
+-    int numEvePhrases = oldPhrases.size();
+-    for( int i=0; i<numEvePhrases; i++ ) {
+-        char *phrase = oldPhrases.getElementDirect( i );
+-        
+-        char *newPhrase = autoSprintf( "%s %s", phrase, eveName );
+-        eveNameGivingPhrases.push_back( newPhrase );
+-        }
+-    eveNameGivingPhrases.push_back_other( &oldPhrases );
+-    
+ 
+     readPhrases( "cursingPhrases", &cursingPhrases );
+ 
+@@ -25706,7 +25725,8 @@
+ 
+                         unsigned int sayLimit = getSayLimit( nextPlayer );
+                         
+-                        if( strlen( m.saidText ) > sayLimit ) {
++                        char speechTruncated = strlen( m.saidText ) > sayLimit;
++                        if( speechTruncated ) {
+                             // truncate
+                             m.saidText[ sayLimit ] = '\0';
+                             }
+@@ -26291,24 +26311,26 @@
+                         
+                         
+                         if( nextPlayer->isEve && nextPlayer->name == NULL ) {
+-                            char *name = isFamilyNamingSay( m.saidText );
+-
+-                            if( name != NULL
+-                                &&
+-                                strcmp( name, "" ) != 0
+-                                &&
+-                                ! isEveNamingBlocked( nextPlayer )
+-                                &&
+-                                // MTS patch: no repeated family names
+-                                ! mtsEveNamingRefused( nextPlayer, name ) ) {
+-
+-                                nameEve( nextPlayer, name );
++                            char named = false;
++                            if( mtsPendingFounder( nextPlayer ) ) {
++                                char *first = mtsSpokenFounderFirst( m.saidText );
++                                if( first != NULL && ! speechTruncated ) {
++                                    named = mtsSetFounderFirst( nextPlayer, first, false );
++                                    }
++                                }
++                            else {
++                                char *name = isFamilyNamingSay( m.saidText );
++                                if( name != NULL && name[0] != '\0' &&
++                                    ! isEveNamingBlocked( nextPlayer ) &&
++                                    ! mtsEveNamingRefused( nextPlayer, name ) ) {
++                                    nameEve( nextPlayer, name );
++                                    replaceNameInSaidPhrase( name, &( m.saidText ),
++                                                             nextPlayer, true );
++                                    named = true;
++                                    }
++                                }
++                            if( named ) {
+                                 playerIndicesToSendNamesAbout.push_back( i );
+-                                replaceNameInSaidPhrase( 
+-                                    name,
+-                                    &( m.saidText ),
+-                                    nextPlayer, true );
+-                                
+                                 if( ! isEveWindow() && 
+                                     ! nextPlayer->isTutorial &&
+                                     nextPlayer->curseStatus.curseLevel == 0 ) {
+@@ -26962,7 +26984,7 @@
+                             LiveObject *babyO =
+                                 getLiveObject( - nextPlayer->holdingID );
+                             
+-                            if( babyO != NULL && babyO->name == NULL ) {
++                            if( babyO != NULL && ! babyO->isEve && babyO->name == NULL ) {
+                                 char *name = isBabyNamingSay( m.saidText );
+ 
+                                 if( name != NULL && strcmp( name, "" ) != 0 ) {
+@@ -27028,57 +27050,10 @@
+                                     }
+ 
+                                 if( closestOther != NULL ) {
+-                                    
+-                                    if( closestOther->isEve ) {
+-                                        
+-                                        name = isEveNamingSay( m.saidText );
+-                                        
+-                                        if( name != NULL
+-                                            && 
+-                                            strcmp( name, "" ) != 0
+-                                            &&
+-                                            ! isEveNamingBlocked(
+-                                                nextPlayer )
+-                                            &&
+-                                            // MTS patch: no repeated
+-                                            // family names
+-                                            ! mtsEveNamingRefused(
+-                                                nextPlayer, name ) ) {
+-
+-                                            nameEve( closestOther, name );
+-                                            playerIndicesToSendNamesAbout.
+-                                                push_back( 
+-                                                    getLiveObjectIndex( 
+-                                                        closestOther->id ) );
+-                                    
+-                                            replaceNameInSaidPhrase( 
+-                                                name,
+-                                                &( m.saidText ),
+-                                                closestOther, true );
+-                                            
+-                                            if( ! isEveWindow() && 
+-                                                ! closestOther->isTutorial &&
+-                                                closestOther->
+-                                                curseStatus.curseLevel
+-                                                == 0 ) {
+-                                                    
+-                                                // new family name created
+-                                                restockPostWindowFamilies();
+-                                                }
+-                                            }
+-                                        }
+-                                    else {
+-                                        // non-Eve
+-                                        nameBaby( 
+-                                            nextPlayer, closestOther,
+-                                            name, 
+-                                            &playerIndicesToSendNamesAbout );
+-                                        
+-                                        replaceNameInSaidPhrase( 
+-                                            name,
+-                                            &( m.saidText ),
+-                                            closestOther, false );
+-                                        }
++                                    nameBaby( nextPlayer, closestOther, name,
++                                              &playerIndicesToSendNamesAbout );
++                                    replaceNameInSaidPhrase( name, &( m.saidText ),
++                                                             closestOther, false );
+                                     }
+                                 }
+ 
+@@ -32593,15 +32568,7 @@
+                 LiveObject *nextPlayer = players.getElement( 
+                     playerIndicesToSendNamesAbout.getElementDirect( i ) );
+ 
+-                if( nextPlayer->error ) {
+-                    continue;
+-                    }
+-
+-                char *line = autoSprintf( "%d %s\n", nextPlayer->id,
+-                                          nextPlayer->name );
+-                numAdded++;
+-                namesWorking.appendElementString( line );
+-                delete [] line;
++                numAdded += mtsAppendNameLine( &namesWorking, nextPlayer );
+                 }
+             
+             namesWorking.push_back( '#' );
+@@ -33195,15 +33162,7 @@
+                 
+                     LiveObject *o = players.getElement( i );
+                 
+-                    if( o->error || o->name == NULL) {
+-                        continue;
+-                        }
+-
+-                    char *line = autoSprintf( "%d %s\n", o->id, o->name );
+-                    namesWorking.appendElementString( line );
+-                    delete [] line;
+-                    
+-                    numAdded++;
++                    numAdded += mtsAppendNameLine( &namesWorking, o );
+                     }
+                 
+                 namesWorking.push_back( '#' );

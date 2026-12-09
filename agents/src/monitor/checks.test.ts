@@ -104,6 +104,15 @@ test("helplessness: 10 inactive turns with options trip; a baby or an empty view
   assert.ok(!isRefusal("arrived"));
 });
 
+test("the monitor recognizes nearby people and objects under both sets of headings", () => {
+  for (const head of ["PEOPLE", "PEOPLE NEAR YOU"]) {
+    assert.equal(thingsInView(`== ${head} ==\n- #3 LUNA (woman, 16) at (2, 0)\n`), true);
+    assert.equal(thingsInView(`== ${head} ==\nNobody in sight.\n\n== HEARD RECENTLY ==\n- 1 turn ago, #3 LUNA: "HI"`), false);
+  }
+  assert.equal(thingsInView("== THINGS NEAR YOU ==\n- Wild Onion: (1, 2)"), true);
+  assert.equal(thingsInView("== SEEN RECENTLY ==\n- just now: #3 LUNA left your view"), false);
+});
+
 test("parseLlmLine: a decision line and a year line", () => {
   const obs =
     "== YOU ==\n#10 WILLOW THORNBERRY (woman, 24), generation 2.\nAge 24.9 of at most 60. At (-10, 6).\n\n== PEOPLE ==\nNobody in sight.\n\n== THINGS (within 12, nearest first) ==\n- Flint x3: (-9, 9)\n\n" +

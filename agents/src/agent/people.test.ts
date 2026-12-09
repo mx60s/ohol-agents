@@ -3,7 +3,7 @@
 // persistence; whose body a fresh grave is.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { GameData } from "../game/gameData.ts";
@@ -74,7 +74,7 @@ test("knowledge: self and family are known; strangers are not, until heard named
   // an introduction by an already named speaker teaches their real name
   send({ type: "PS", says: [{ id: 4, isCurse: false, text: "I AM ASH" }] });
   acq.sync(w);
-  assert.deepEqual(acq.names.get(4), { name: "ASH TIDEWICK" });
+  assert.deepEqual(acq.names.get(4), { name: "ASH" });
   // "I AM HUNGRY" is not an introduction (the word isn't their name)
   send({ type: "PS", says: [{ id: 3, isCurse: false, text: "I AM HUNGRY" }] });
   acq.sync(w);
@@ -86,14 +86,14 @@ test("knowledge: self and family are known; strangers are not, until heard named
   assert.ok(!acq.knows(w, 5), "not before the name arrives");
   send({ type: "NM", names: [{ id: 5, first: "MIRA", last: "TIDEWICK" }] });
   acq.sync(w);
-  assert.deepEqual(acq.names.get(5), { name: "MIRA TIDEWICK" });
+  assert.deepEqual(acq.names.get(5), { name: "MIRA" });
   assert.ok(!acq.knows(w, 3), "the namer stays a stranger");
   // a remembered name is the character's own, replaced by the real one when heard
   assert.ok(acq.learn(3, "LILA", true));
   assert.ok(acq.knows(w, 3) && !acq.knowsTruly(w, 3));
   send({ type: "PS", says: [{ id: 3, isCurse: false, text: "MY NAME IS LIRA" }] });
   acq.sync(w);
-  assert.deepEqual(acq.names.get(3), { name: "LIRA TIDEWICK" });
+  assert.deepEqual(acq.names.get(3), { name: "LIRA" });
   assert.equal(acq.learn(3, "LILA", true), false, "an own name never replaces a real one");
 });
 
@@ -112,7 +112,42 @@ test("knowledge: a naming heard scrambled teaches nothing unless the name came t
   send({ type: "PS", says: [{ id: 6, isCurse: false, text: "YOU ARE TESS" }] });
   send({ type: "NM", names: [{ id: 9, first: "TESS", last: "OAK" }] });
   acq.sync(w);
-  assert.deepEqual(acq.names.get(9), { name: "TESS OAK" });
+  assert.deepEqual(acq.names.get(9), { name: "TESS" });
+  const view = new PeopleView(w, gd, acq);
+  assert.equal(view.ref(9), "#9 TESS");
+  assert.match(view.quotedSpeech(w.heard.at(-1)!), /this named #9/);
+  assert.doesNotMatch(obs(w, acq, w.now()), /TESS OAK|KARA|#8\b/);
+  // Mother privately knows the whole registered name, even if she missed the speech.
+  const mother = w.players.get(1)!;
+  send({ type: "PU", updates: [pu(10, 1, 0, 0, false)] });
+  send({ type: "LN", lineages: [{ id: 10, ancestors: [mother.id, 100], eveId: 100 }] });
+  send({ type: "NM", names: [{ id: 10, first: "LUCA", last: "STONE" }] });
+  assert.equal(view.ref(10), "#10 LUCA STONE");
+  send({ type: "PU", updates: [pu(11, 2, 1, 1, false)] });
+  send({ type: "LN", lineages: [{ id: 11, ancestors: [300], eveId: 300 }] });
+  send({ type: "PS", says: [{ id: 6, isCurse: false, text: "UX RAU OMAR" }] });
+  send({ type: "NM", names: [{ id: 11, first: "OMAR", last: "OAK" }] });
+  acq.sync(w);
+  assert.ok(!acq.knows(w, 11), "the name alone cannot identify a baby when the naming words were garbled");
+  assert.equal(w.heard.at(-1)!.named, undefined);
+  send({ type: "LN", lineages: [{ id: 12, ancestors: [300], eveId: 300 }] });
+  send({ type: "PS", says: [{ id: 6, isCurse: false, text: "YOU ARE IRIS" }] });
+  send({ type: "NM", names: [{ id: 12, first: "IRIS", last: "OAK" }] });
+  acq.sync(w);
+  assert.ok(!acq.knows(w, 12), "a global name packet cannot identify an unseen baby");
+  assert.equal(w.heard.at(-1)!.named, undefined);
+});
+
+test("a foreign held baby's partly intelligible naming teaches just the words heard", () => {
+  const { w, acq, send, now } = busyWorld();
+  send({ type: "PS", says: [{ id: 3, isCurse: false, text: "YOU ARE MIRA TABWUG" }] });
+  send({ type: "NM", names: [{ id: 5, first: "MIRA", last: "TIDEWICK" }] });
+  acq.sync(w);
+  assert.deepEqual(acq.names.get(5), { name: "MIRA" });
+  assert.equal(w.heard.at(-1)!.named, 5);
+  const observation = obs(w, acq, now());
+  assert.match(observation, /named #5 MIRA \(baby girl/);
+  assert.doesNotMatch(observation, /TIDEWICK/);
 });
 
 test("labels: strangers by sex, age and flower; 'no name' vs 'you don\'t know their name'; look-alikes told apart without ids", () => {
@@ -121,7 +156,7 @@ test("labels: strangers by sex, age and flower; 'no name' vs 'you don\'t know th
   // #3 and #6 are both "a woman, 30, with a red rose": told apart by what they hold
   assert.equal(pv.label(w.players.get(3)!), "a woman, 30, with a red rose, carrying a baby (you don't know their name yet)");
   assert.equal(pv.label(w.players.get(6)!), "a woman, 30, with a red rose, empty-handed (you don't know their name yet)");
-  assert.equal(pv.label(w.players.get(5)!), "a baby girl, 0.5 (no name)");
+  assert.equal(pv.label(w.players.get(5)!), "a baby girl, 0.5 (no first name)");
   assert.equal(pv.label(w.players.get(2)!, true), "#2 ANNA STONE (woman, 28, blue daisy)", "family as before");
   // same hands: their position tells them apart
   w.players.get(6)!.held = { id: -99, contained: [] };
@@ -135,7 +170,7 @@ test("labels: strangers by sex, age and flower; 'no name' vs 'you don\'t know th
   acq.learn(4, "BRAN", true);
   assert.equal(new PeopleView(w, gd, acq, flowerOf).label(w.players.get(4)!), "#4 BRAN (as you know him), man, 25, with a white lily");
   const o = obs(w, acq, now());
-  assert.match(o, /- a woman, 30, with a red rose \(you don't know their name yet\) \[other family\] at \(4, 4\), 4 away, holding a baby girl, 0\.5 \(no name\)/);
+  assert.match(o, /- a woman, 30, with a red rose \(you don't know their name yet\) \[other family\] at \(4, 4\), 4 away, holding a baby girl, 0\.5 \(no first name\)/);
   assert.match(o, /- #4 BRAN \(as you know him\), man, 25, with a white lily \[other family\]/);
   // without name rules (tools, older tests) everyone is shown as before
   assert.match(obs(w, null, now()), /- #3 LIRA TIDEWICK \(woman, 30, red rose\) \[other family\]/);
@@ -179,9 +214,10 @@ test("no leaks: a busy observation, the salience reasons, notes transcript and a
   // the family is still named, and the strangers are there, described
   assert.match(all, /#2 ANNA STONE/);
   assert.match(all, /You follow a woman, 30, with a red rose/);
-  assert.match(all, /Your followers: a woman, 30, with a red rose/);
+  assert.match(all, /^Your followers: 1 other\.$/m);
   assert.match(all, /a woman, 30, with a red rose, carrying a baby \(you don't know their name yet\) \[other family[^\]]*\]: "HELLO THERE"/);
-  assert.match(all, /\[this named a woman, 30, with a red rose/);
+  assert.match(all, /"YOU ARE KIT"$/m);
+  assert.doesNotMatch(all, /this named/, "a mismatched historical annotation cannot identify its target");
   assert.match(all, /a man, 25, with a white lily \(you don't know their name yet\) \[other family\] died at \(-5, 2\): starved/);
   assert.match(all, /Fresh Grave of a man, 25, with a white lily \[other family\]: \(-5, 2\)/);
   assert.match(all, /tried a Stone on a woman, 30, with a red rose, holding a Stone \(you don't know their name yet\) \[other family\]: nothing happened/);
@@ -329,6 +365,10 @@ test("persistence: what an agent knows survives a restart of the same life, not 
     const c = new Acquaintances(file);
     assert.equal(c.restore(43), false, "another life");
     assert.equal(c.names.size, 0);
+    writeFileSync(file, JSON.stringify({ playerId: 42, names: [[3, { name: "LIRA TIDEWICK" }], [4, { name: "MY FRIEND", own: true }]] }));
+    assert.ok(c.restore(42));
+    assert.deepEqual(c.names.get(3), { name: "LIRA TIDEWICK" }, "resume the name this life had already learned");
+    assert.deepEqual(c.names.get(4), { name: "MY FRIEND", own: true });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -377,14 +417,26 @@ test("agent: a remember note names a stranger (history says so, then the observa
   assert.doesNotMatch(seen[1], /OSKAR|VALE/);
 });
 
-test("an introduction anywhere in a line teaches the speaker's full name; a first name alone is enough", () => {
+test("an introduction teaches the consecutive name words that reached this listener", () => {
   const { w, acq, send } = busyWorld();
   send({ type: "PS", says: [{ id: 4, isCurse: false, text: "HELLO FRIEND, I AM ASH" }] });
   acq.sync(w);
-  assert.deepEqual(acq.names.get(4), { name: "ASH TIDEWICK" });
+  assert.deepEqual(acq.names.get(4), { name: "ASH" });
   send({ type: "PS", says: [{ id: 3, isCurse: false, text: "WAIT, I AM COLD" }] });
   acq.sync(w);
   assert.ok(!acq.knows(w, 3), "not their name");
+  send({ type: "PS", says: [{ id: 4, isCurse: false, text: "MY NAME IS ASH TUBWAX" }] });
+  acq.sync(w);
+  const view = new PeopleView(w, gd, acq);
+  assert.equal(view.ref(4), "#4 ASH", "a garbled surname cannot be filled in from the registry");
+  assert.match(view.label(w.players.get(4)!), /^#4 ASH \(man/);
+  assert.doesNotMatch(obs(w, acq, w.now()), /TIDEWICK/);
+  send({ type: "PS", says: [{ id: 4, isCurse: false, text: "HELLO. I AM ASH TIDEWICK!" }] });
+  acq.sync(w);
+  assert.equal(view.ref(4), "#4 ASH TIDEWICK");
+  send({ type: "PS", says: [{ id: 4, isCurse: false, text: "CALL ME ASH" }] });
+  acq.sync(w);
+  assert.equal(view.ref(4), "#4 ASH TIDEWICK", "a shorter later introduction does not erase what was heard");
 });
 
 test("war and ownership: other families at war or peace on their people line; a change for our family seen; owners as the client's hover says, strangers described", async () => {

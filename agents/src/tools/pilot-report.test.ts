@@ -3,7 +3,7 @@
 // nudge groups and lists what thinking turns wrote.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { bootstrap, diffCI, readRun, report, thinkEffects, windowStats } from "./pilot-report.ts";
@@ -75,6 +75,135 @@ test("pilot report: reads a run, counts thinking turns by trigger, nudges follow
   assert.match(r.text, /remember: water is east/);
   assert.match(r.text, /Sharp Stone/);
   assert.equal((r.json.thinking as { interruptedShare: number }).interruptedShare, 0.5);
+  assert.equal(r.json.exclusiveActions, undefined);
+  assert.equal(r.json.thinkSelections, undefined);
+  assert.deepEqual(r.json.goalProposalLengths, {
+    unit: "UTF-16 code units", includesRepeats: true,
+    ordinary: { count: 12, median: 12, p95: 12, max: 12, over200: 0 },
+    thinking: { count: 0, median: null, p95: null, max: null, over200: 0 },
+  }, "a stored goal without a model reply is not a proposal");
+  assert.match(r.text, /Long thinking turns  count 0, median n\/a, P95 n\/a, max n\/a, over 200 characters 0/);
+});
+
+test("goal lengths come from ordinary and thinking replies before clipping or deduplication", async (t) => {
+  const logDir = synth();
+  t.after(() => rmSync(logDir, { recursive: true, force: true }));
+  const file = path.join(logDir, `${RUN}-2026-12-05T10-00-00-000Z`, "llm.jsonl");
+  const goal = (n: number) => ({ type: "goal", text: "a".repeat(n) });
+  const decision = { observation: "Food: 10/20", exclusiveActions: true };
+  const think = { kind: "think", outcome: "kept" };
+  const big = "b".repeat(201);
+  const rows = [
+    { observation: "Food: 10/20", reply: { goal: "  A\n \tB ", action: { type: "think" } } },
+    { ...decision, reply: { action: { type: "goal", text: "A B" } } },
+    { ...decision, reply: { thought: "still hungry", action: goal(200) } },
+    { ...decision, bareAction: true, reply: goal(220) },
+    { ...decision, reply: goal(240) }, // early builds rejected this but the model still proposed it
+    { ...think, reply: { goal: "abcde", action: { type: "wait" } } }, // a legacy thinking turn kept the goal
+    { ...think, reply: { goal: big }, set: { goal: "shortened" } },
+    { ...think, reply: { thought: "same", goal: big }, set: { goal: null } },
+    { ...think, outcome: "interrupted-kept", reply: { goal: "c".repeat(401), remember: ["the pond"] } },
+    { ...think, reply: { thought: "think", remember: [big] } },
+    { ...think, reply: { goal: "   " } }, { ...think, reply: { goal: false } },
+    { ...think, outcome: "unreadable", reply: { goal: "mixed", action: { type: "wait" } } },
+    { ...think, reply: '{"goal":"duplicate","goal":"other"}' },
+    { ...decision, reply: { action: goal(250), say: "mixed" } },
+    { ...decision, reply: { action: { type: "say", text: big } } },
+    { observation: "Food: 10/20", reply: '{"goal":"incomplete"' },
+    { kind: "yearline", reply: { goal: "summary" } },
+  ];
+  writeFileSync(file, rows.map((r, i) => JSON.stringify({
+    t: Date.UTC(2026, 11, 5, 10) + i, playerId: 1, ...r, reply: typeof r.reply === "string" ? r.reply : JSON.stringify(r.reply),
+  })).join("\n"));
+  const result = report(await readRun(logDir, RUN), { boot: 10, seed: 1 });
+  assert.deepEqual(result.json.goalProposalLengths, {
+    unit: "UTF-16 code units", includesRepeats: true,
+    ordinary: { count: 5, median: 200, p95: 236, max: 240, over200: 2 },
+    thinking: { count: 4, median: 201, p95: 371, max: 401, over200: 3 },
+  });
+  assert.match(result.text, /Ordinary turns  count 5, median 200, P95 236\.0, max 240, over 200 characters 2/);
+  assert.match(result.text, /Long thinking turns  count 4, median 201, P95 371\.0, max 401, over 200 characters 3/);
+});
+
+test("single choices count valid nested goals, separate applied changes and reject mixed replies", async (t) => {
+  const logDir = synth();
+  t.after(() => rmSync(logDir, { recursive: true, force: true }));
+  const dir = path.join(logDir, `${RUN}-2026-12-05T11-00-00-000Z`);
+  mkdirSync(dir);
+  const t0 = Date.UTC(2026, 11, 5, 11);
+  const goal = { type: "goal", text: "find food" };
+  const replies = [
+    { thought: "I need to eat.", action: goal }, { action: goal },
+    { action: { type: "say", text: "HELLO" } }, { action: { type: "remember", text: "a pond" } },
+    { action: { type: "forget", number: 1 } }, { action: { type: "think" } },
+    { action: { type: "use", x: 1, y: 2 }, goal: "mixed" }, { action: goal, say: "mixed" },
+    { action: { ...goal, remember: "mixed" } }, { actions: [goal] }, { action: { type: "goal", text: "" } },
+    '{"action":{"type":"go","x":1,"y":2},"action":{"type":"goal","text":"duplicate"}}',
+  ];
+  const rows = replies.map((r, i) => JSON.stringify({ t: t0 + i, playerId: 1, exclusiveActions: true, observation: "Food: 10/20", reply: typeof r === "string" ? r : JSON.stringify(r) }));
+  rows.push(JSON.stringify({ t: t0 + 30, playerId: 1, exclusiveActions: true, error: "provider refused" }));
+  for (const bareAction of [false, true]) rows.push(JSON.stringify({ t: t0 + 31, playerId: 2, exclusiveActions: true, bareAction, observation: "Food: 10/20", reply: '{"type":"think"}' }));
+  rows.push(JSON.stringify({ t: t0 + 40, playerId: 1, kind: "think", trigger: "repeat", outcome: "kept" }));
+  writeFileSync(path.join(dir, "llm.jsonl"), rows.join("\n"));
+  const events = [true, false].map((goalChanged, i) => JSON.stringify({ t: t0 + i, kind: "action", playerId: 1, data: { action: goal, goalChanged } }));
+  writeFileSync(path.join(dir, "events.jsonl"), events.join("\n"));
+  const d = await readRun(logDir, RUN);
+  const ds = d.decisions.get(`${RUN}:1`)!.filter((x) => x.exclusiveActions);
+  assert.deepEqual(ds.filter((x) => x.goal).map((x) => x.goal), ["find food", "find food"]);
+  assert.ok(ds.slice(6).every((x) => !x.ok && !x.steps && !x.types.length));
+  assert.equal(windowStats(ds, [], t0, t0 + 100, null, new Set()).goalChange, 1 / replies.length);
+  assert.ok(!d.acts.get(`${RUN}:1`)!.some((a) => a.type === "goal"));
+  const r = report(d, { boot: 10, seed: 1 });
+  assert.equal(r.json.failedDecisionRequests, 1);
+  assert.equal((r.json.thinking as { repeat: number }).repeat, 1);
+  assert.deepEqual(r.json.exclusiveActions, {
+    decisions: 14, invalid: 7, choices: { goal: 2, say: 1, remember: 1, forget: 1, think: 2 },
+    goalEvents: { changed: 1, unchanged: 1 },
+  });
+  assert.match(r.text, /1 changed the goal, 1 repeated it/);
+  assert.match(r.text, /unknown  2\/7 \(28\.6%\)/);
+  assert.match(r.text, /unprompted \(open \+ blocked\)  0\/0 \(n\/a\)/);
+});
+
+test("think selections use valid ordinary decisions within each logged context, separately from thinking starts", async (t) => {
+  const logDir = synth();
+  t.after(() => rmSync(logDir, { recursive: true, force: true }));
+  const file = path.join(logDir, `${RUN}-2026-12-05T10-00-00-000Z`, "llm.jsonl");
+  const choice = (thinkContext: string | undefined, type: string) => ({
+    exclusiveActions: true, thinkContext, observation: "Food: 10/20", reply: JSON.stringify({ action: { type } }),
+  });
+  const rows = [
+    choice("open", "think"), choice("open", "wait"), choice("open", "eat"),
+    { ...choice("blocked", "think"), bareAction: true, reply: '{"type":"think"}' },
+    choice("scheduled", "wait"), choice("repeat", "think"), choice("hint", "wait"),
+    choice("goal", "think"), choice("goal", "wait"),
+    { ...choice(undefined, "think"), nudge: false }, choice("unrecognized", "eat"),
+    { ...choice("open", "think"), reply: '{"action":{"type":"think"},"goal":"mixed"}' },
+    { ...choice("blocked", "think"), error: "failed call" },
+    { ...choice("open", "think"), exclusiveActions: false },
+    { kind: "think", outcome: "kept", trigger: "repeat", reply: '{"thought":"eat first"}' },
+    { kind: "think", outcome: "kept", trigger: "goal", reply: '{"thought":"the goal is done"}' },
+  ];
+  writeFileSync(file, rows.map((row, i) => JSON.stringify({
+    t: Date.UTC(2026, 11, 5, 10) + i, playerId: 1, ...row,
+  })).join("\n"));
+  const result = report(await readRun(logDir, RUN), { boot: 10, seed: 1 });
+  assert.deepEqual(result.json.thinkSelections, {
+    open: { validDecisions: 3, thinkSelections: 1, share: 1 / 3 },
+    blocked: { validDecisions: 1, thinkSelections: 1, share: 1 },
+    unprompted: { validDecisions: 4, thinkSelections: 2, share: 0.5 },
+    scheduled: { validDecisions: 1, thinkSelections: 0, share: 0 },
+    repeat: { validDecisions: 1, thinkSelections: 1, share: 1 },
+    goal: { validDecisions: 2, thinkSelections: 1, share: 0.5 },
+    hint: { validDecisions: 1, thinkSelections: 0, share: 0 },
+    unknown: { validDecisions: 2, thinkSelections: 1, share: 0.5 },
+  });
+  const { total, voluntary, nudge, repeat, goal } = result.json.thinking as Record<string, number>;
+  assert.deepEqual({ total, voluntary, nudge, repeat, goal }, { total: 2, voluntary: 0, nudge: 0, repeat: 1, goal: 1 });
+  assert.match(result.text, /goal  1\/2 \(50\.0%\)/);
+  assert.match(result.text, /Thinking turns after a goal review  1/);
+  assert.match(result.text, /open  1\/3 \(33\.3%\)/);
+  assert.match(result.text, /unprompted \(open \+ blocked\)  2\/4 \(50\.0%\)/);
 });
 
 test("windows and intervals: the statistics behave", () => {

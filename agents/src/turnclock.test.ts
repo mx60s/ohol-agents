@@ -90,6 +90,62 @@ test("parseClockNow reads '<gameTime> <paused>'", () => {
   assert.equal(parseClockNow("x 1"), null);
 });
 
+test("a delayed substep waits for an open window even when another agent is still deciding", async () => {
+  const h = harness();
+  const a = h.add("a"), b = h.add("b");
+  function signal() {
+    let resolve!: () => void;
+    const promise = new Promise<void>(done => { resolve = done; });
+    return { promise, resolve };
+  }
+  const releaseStep = signal();
+  const deciding = signal();
+  const releaseDecision = signal();
+  const sent: number[] = [];
+  a.act = async () => {
+    await releaseStep.promise;
+    await a.link.mutationWindow!();
+    assert.equal(h.port.paused, false);
+    sent.push(h.coord.acts);
+  };
+  await h.coord.turn();
+  b.decideTurn = async () => {
+    deciding.resolve();
+    await releaseDecision.promise;
+    return "continue";
+  };
+  const next = h.coord.turn();
+  await deciding.promise;
+  releaseStep.resolve();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(sent, []);
+  releaseDecision.resolve();
+  await next;
+  assert.deepEqual(sent, [2]);
+  const interrupted = a.link.mutationWindow!();
+  const cancelled = assert.rejects(interrupted, /stopped/);
+  await h.coord.stop();
+  await cancelled;
+});
+
+test("dispatch rotates by committed window regardless of which model replied first", async () => {
+  async function dispatch(slow: string, previous: number) {
+    const h = harness();
+    const sent: string[] = [];
+    h.coord.seedCounters({ totalActs: previous });
+    for (const id of ["b", "a"]) {
+      const agent = h.add(id);
+      agent.decideMs = id === slow ? 12 : 1;
+      agent.act = async () => { sent.push(id); };
+    }
+    await h.coord.turn();
+    return sent;
+  }
+  assert.deepEqual(await dispatch("a", 0), ["a", "b"]);
+  assert.deepEqual(await dispatch("b", 0), ["a", "b"]);
+  assert.deepEqual(await dispatch("b", 1), ["b", "a"]);
+});
+
 test("parseClockNow reads the failed player saves the server adds once one failed (zz-save-failures.patch); the coordinator reports them", () => {
   assert.deepEqual(parseClockNow("1796692696.997000 1 3\n"), { gameTime: 1796692696.997, paused: true, saveFailures: 3 });
   assert.deepEqual(parseClockNow("17 0 0"), { gameTime: 17, paused: false });
@@ -287,6 +343,52 @@ test("wait ends early at a decide phase when something salient happened", async 
   assert.ok(a.decided[1] <= 4);
 });
 
+test("held retries spend no wait windows or baby idle turns, at either time scale", async () => {
+  for (const k of [1, 0.33]) {
+    let hold = false;
+    const h = harness({ babyIdleTurns: 2, holdWhen: () => hold, extra: { timeScale: k, holdMs: 1 } });
+    const adult = h.add("adult");
+    const baby = h.add("baby");
+    baby.status.baby = true;
+    let waited: number | null = null;
+    adult.act = async () => {
+      if (waited == null) waited = await adult.link.turns(2, () => false);
+    };
+    await h.coord.turn();
+    hold = true;
+    for (let retry = 0; retry < 4; retry++) await h.coord.turn();
+    assert.equal(h.coord.acts, 1);
+    assert.equal(h.port.gameTime, 1002.4);
+    assert.deepEqual(baby.decided, [1]);
+    assert.equal(waited, null);
+    hold = false;
+    await h.coord.turn();
+    assert.equal(waited, null);
+    await h.coord.turn();
+    assert.equal(waited, 2);
+    assert.deepEqual(baby.decided, [1, 7], "exactly two committed windows between decisions");
+    await h.coord.stop();
+  }
+});
+
+test("salient early wake and stop report only committed windows during holds", async () => {
+  let hold = false;
+  const h = harness({ holdWhen: () => hold, extra: { holdMs: 1 } });
+  h.add("adult");
+  await h.coord.turn();
+  let urgent = false;
+  const early = h.coord.turns(4, () => urgent);
+  const onStop = h.coord.actWindows(4, () => false);
+  await h.coord.turn();
+  hold = true;
+  await h.coord.turn();
+  urgent = true;
+  await h.coord.turn();
+  assert.equal(await early, 1);
+  await h.coord.stop();
+  assert.equal(await onStop, 1);
+});
+
 test("an agent dying mid-decide doesn't hold up the turn", async () => {
   const h = harness({ decideTimeoutMs: 5000 });
   const a = h.add("a");
@@ -394,7 +496,7 @@ test("server clock silent: one warning, no turns", async () => {
   assert.equal(h.warnings.length, 1);
 });
 
-test("the game-paced clock stands (almost) still while paused and runs in act windows", async () => {
+test("the game-paced clock stands still while paused and runs in act windows", async () => {
   const h = harness({ decideTimeoutMs: 1000 });
   const a = h.add("a");
   a.decideMs = 60;
@@ -404,13 +506,25 @@ test("the game-paced clock stands (almost) still while paused and runs in act wi
   const t0 = link.now();
   await sleep(40);
   const t1 = link.now();
-  assert.ok(t1 - t0 < 2, `paused drift ${t1 - t0}`);
-  assert.ok(t1 > t0, "strictly increasing");
+  assert.equal(t1, t0);
   await h.until(() => h.coord.n >= 3);
   await h.coord.stop();
   // two act windows of 2.4 game s at k = 1 -> ~4800 ms on the game-paced clock
   const t2 = link.now();
   assert.ok(t2 - t1 > 4000 && t2 - t1 < 8000, `ran ${t2 - t1}`);
+});
+
+test("a server rollback preserves local timestamp order and the next window advances immediately", async () => {
+  const h = harness({ extra: { timeScale: 0.33 } });
+  h.add("a");
+  await h.coord.turn();
+  const before = h.coord.now();
+  h.port.gameTime = 900;
+  h.port.target = null;
+  await h.coord.turn();
+  assert.equal(h.coord.gameTimeNow(), 902.4, "persistent gameplay timers use the restored server clock");
+  assert.ok(Math.abs(h.coord.now() - before - 792) < 0.01, "the local World clock gained one full scaled window");
+  await h.coord.stop();
 });
 
 test("turn units at TURN_GAME_S 2.4: a year is 25 turns, at any TIME_SCALE", () => {

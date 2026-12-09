@@ -45,6 +45,8 @@
 // so the burst itself would interleave babies (Eve, baby, Eve, ...); with the Eves on cooldown and
 // mtsNoCooldownBypass=1 every burst login is an Eve.
 
+import { unitHash } from "./agent/thinknudge.ts";
+
 export interface LoginPlanConfig {
   agentCount: number;
   initialEves: number;
@@ -60,6 +62,26 @@ export interface LoginPlanConfig {
    * (no join, no respawn) until the founders have had this long, on the game clock (deps.foundersGraceOver).
    */
   founderGraceYears?: number;
+  eveMinGapMs?: number;
+  turnClock?: boolean;
+  genome?: { seed: number };
+  gameAdmissions?: { joinStaggerMs: number; respawnDelayMinMs: number; respawnDelayMaxMs: number; familyRoomMaxHoldMs: number; eveMinGapMs: number };
+}
+
+export type LoginPermit = void | "end-body" | "reconnect" | "stopped";
+
+/** Game milliseconds are the server's absolute, committed game seconds multiplied by 1000. */
+export interface AdmissionState {
+  phase: "burst" | "join";
+  eves: number;
+  burstLogins: number;
+  births: Record<string, number>;
+  /** null = death observed during a window, to be dated at its next confirmed boundary */
+  respawns: Record<string, number | null>;
+  roomSince: Record<string, number>;
+  lastFirst: number | null;
+  lastGrant: number | null;
+  lastEve: number | null;
 }
 
 export interface LoginDeps {
@@ -80,6 +102,12 @@ export interface LoginDeps {
    * (see above). Ages come from the game, so this works at any time scale.
    */
   familyRoom(): boolean;
+  /** No post-founder Eve may fill an empty slot, even once a finite room wait ends. */
+  requireFamilyRoom?(): boolean;
+  /** Confirm the server sampled its family room at this game boundary before granting a new life. */
+  roomReportReady?(gameSeconds: number): Promise<boolean>;
+  /** Persist a changed lockstep reservation or life between ordinary turn checkpoints. */
+  saveAdmission?(): void;
   /**
    * true = the server says a mother is only on birth cooldown (mtsBirthReady.txt):
    * keep waiting past familyRoomMaxHoldMs, since logging in now would make an Eve.
@@ -115,8 +143,8 @@ export class LoginScheduler {
   eves = 0;
   burstLogins = 0;
   readonly maxBurst: number;
-  /** admission log, for tests and the run's events: [agentId, phase, ms epoch] */
-  readonly admissions: { agentId: string; phase: "burst" | "join"; at: number }[] = [];
+  /** This process's first admission of each slot, including committed game ms in lockstep. */
+  readonly admissions: { agentId: string; phase: "burst" | "join"; at: number; gameMs?: number }[] = [];
   private chain: Promise<void> = Promise.resolve();
   private admitted = new Set<string>();
   private born = new Set<string>();
@@ -135,6 +163,16 @@ export class LoginScheduler {
   private endBodySlots = new Set<string>();
   /** constructed for a resumed run: even the first new login waits its stagger and family room */
   private readonly resuming: boolean;
+  private readonly pending = new Map<string, (permit?: LoginPermit) => void>();
+  private readonly births = new Map<string, number>();
+  private readonly respawns = new Map<string, number | null>();
+  private readonly roomSince = new Map<string, number>();
+  private lastFirst: number | null = null;
+  private lastGrant: number | null = null;
+  private lastEve: number | null = null;
+  private boundaryMs: number | null = null;
+  private active: { id: string; finish(): void } | null = null;
+  private cleanup = new Set<string>();
 
   /**
    * resumeSlots: a resumed run (CONTINUOUS restart, see runstate.ts). Those
@@ -158,14 +196,35 @@ export class LoginScheduler {
    * founders' grace, family room, a held world), which the slot's next ordinary login still waits for.
    */
   admitNow(agentId: string) {
+    const pending = this.pending.get(agentId);
+    if (pending) {
+      this.pending.delete(agentId);
+      void this.endBody().then(pending);
+      return;
+    }
     this.endBodySlots.add(agentId);
     for (const w of [...this.wakers]) w();
   }
 
   /** a slot's character was born (first life or later) */
-  onBorn(agentId: string, eve: boolean) {
+  onBorn(agentId: string, eve: boolean, reconnect = false) {
+    if (this.plan.turnClock) {
+      this.resumeSlots.delete(agentId);
+      const first = !this.births.has(agentId);
+      this.births.set(agentId, reconnect ? (this.births.get(agentId) ?? 1) : (this.births.get(agentId) ?? 0) + 1);
+      if (first && !reconnect) {
+        this.lastFirst = this.boundaryMs;
+        if (this.phase === "burst") this.burstLogins++;
+      }
+      if (eve && this.phase === "join") this.lastEve = this.boundaryMs;
+      this.respawns.delete(agentId);
+      this.roomSince.delete(agentId);
+      this.loginFinished(agentId);
+    }
     if (!this.born.has(agentId) && eve) this.eves++;
     this.born.add(agentId);
+    if (this.plan.turnClock && (this.eves >= this.plan.initialEves || this.burstLogins >= this.maxBurst)) this.phase = "join";
+    if (this.plan.turnClock) this.deps.saveAdmission?.();
     const w = this.bornWaiters.get(agentId);
     if (w) {
       this.bornWaiters.delete(agentId);
@@ -175,6 +234,14 @@ export class LoginScheduler {
 
   /** a slot's character died at t (starts its respawn delay) */
   onDied(agentId: string, t: number) {
+    if (this.plan.turnClock) {
+      this.resumeSlots.delete(agentId);
+      if (!this.respawns.has(agentId)) {
+        this.respawns.set(agentId, null);
+        this.deps.saveAdmission?.();
+      }
+      return;
+    }
     if (this.diedAt.get(agentId) !== t) this.delays.delete(agentId);
     this.diedAt.set(agentId, t);
   }
@@ -183,8 +250,16 @@ export class LoginScheduler {
    * Resolves when this slot may log in. firstLife = the slot has never been born. "end-body": log in reconnect-only (RLOGIN)
    * to end a rolled-back body (admitNow); the slot's own rules are untouched for its next login.
    */
-  async beforeLogin(agentId: string, firstLife: boolean, reconnect = false): Promise<"end-body" | void> {
+  async beforeLogin(agentId: string, firstLife: boolean, reconnect = false): Promise<LoginPermit> {
+    if (this.closed) return "stopped";
     if (this.endBodySlots.delete(agentId)) return this.endBody();
+    if (this.plan.turnClock) {
+      if (this.resumeSlots.has(agentId) || reconnect) {
+        await this.whilePaused(true);
+        return this.closed ? "stopped" : "reconnect";
+      }
+      return new Promise((resolve) => this.pending.set(agentId, resolve));
+    }
     if (firstLife && this.resumeSlots.delete(agentId)) {
       this.admitted.add(agentId);
       this.admissions.push({ agentId, phase: this.phase, at: this.deps.now() });
@@ -216,9 +291,134 @@ export class LoginScheduler {
   }
 
   /** a reconnect-only login to end a body: like a reconnect, it waits out a pause but not a held world */
-  private async endBody(): Promise<"end-body"> {
+  private async endBody(): Promise<"end-body" | "stopped"> {
     await this.whilePaused(true);
-    return "end-body";
+    return this.closed ? "stopped" : "end-body";
+  }
+
+  /** The agent has observed a body or the attempt ended. Transport deadlines stay in Connection and Agent.live. */
+  loginFinished(agentId: string) {
+    if (this.active?.id === agentId) this.active.finish();
+  }
+
+  rollbackCleanup(agentId: string, running: boolean) {
+    if (running) {
+      this.cleanup.add(agentId);
+      this.loginFinished(agentId);
+    } else this.cleanup.delete(agentId);
+  }
+
+  eveGapOver(gapMs: number): boolean {
+    return this.lastEve == null || (this.boundaryMs != null && this.boundaryMs >= this.lastEve + gapMs);
+  }
+
+  /** Each delay uses its own draw, independent of request arrival order, arm name, or process restart. */
+  private gameDelay(id: string, respawn: boolean): number {
+    const timing = this.plan.gameAdmissions ?? this.plan;
+    const u = unitHash(`admission|${this.plan.genome?.seed ?? 0}|${id}|${respawn ? "respawn" : "join"}|${this.births.get(id) ?? 0}`);
+    if (respawn) return timing.respawnDelayMinMs + u * Math.max(0, timing.respawnDelayMaxMs - timing.respawnDelayMinMs);
+    const jitter = Math.min(1, Math.max(0, this.plan.joinJitter));
+    return Math.max(0, timing.joinStaggerMs * (1 + jitter * (2 * u - 1)));
+  }
+
+  /**
+   * Called at a confirmed pause, before the next roster is observed. The starting burst shares one instant.
+   * After startup, at most one new life can take a place per distinct game timestamp.
+   * Wait for the admitted slot's birth/reconnect or failed attempt, so another call cannot claim the same opening.
+   * True lets an otherwise empty world advance to a pending gameplay deadline.
+   */
+  async admissionBoundary(gameSeconds: number): Promise<boolean> {
+    if (this.closed || this.active || this.deps.paused() || this.deps.held?.()) return false;
+    if (this.cleanup.size) return true;
+    const now = this.boundaryMs = Math.round(gameSeconds * 1000);
+    for (const [id, due] of this.respawns) {
+      if (due == null) this.respawns.set(id, now + this.gameDelay(id, true));
+    }
+    if (this.phase === "burst") {
+      const slots = [...this.pending.keys()].filter(id => !this.births.has(id) && !this.respawns.has(id)).sort();
+      const wallStart = this.deps.now();
+      let failed = false;
+      for (const id of slots.slice(0, this.maxBurst)) {
+        if (this.phase !== "burst" || this.closed || this.deps.paused() || this.deps.held?.() || this.cleanup.size) break;
+        if (failed && this.deps.now() - wallStart >= BURST_BORN_TIMEOUT_MS) break;
+        await this.grant(id, now);
+        if (!this.births.has(id)) failed = true;
+      }
+    }
+    const first = [...this.pending.keys()].filter(id => !this.births.has(id) && !this.respawns.has(id)).sort()[0];
+    // An old resume without a checkpoint starts staggering remaining slots from its first confirmed boundary.
+    if (this.lastFirst == null && (this.resuming || this.births.size)) this.lastFirst = now;
+    let advanceEmpty = false;
+    let reportReady = false;
+    const due: { id: string; when: number }[] = [];
+    for (const id of this.pending.keys()) {
+      const respawn = this.respawns.has(id) || this.births.has(id);
+      if (!respawn && id !== first) continue;
+      const firstEver = !respawn && this.lastFirst == null;
+      if (!respawn && this.phase === "burst") continue;
+      const when = respawn ? this.respawns.get(id) ?? now
+        : firstEver ? now : this.lastFirst! + this.gameDelay(id, false);
+      if (now < when) { advanceEmpty = true; continue; }
+      if (!firstEver) {
+        if ((this.plan.founderGraceYears ?? 0) > 0 && this.phase !== "burst" && this.deps.foundersGraceOver?.() === false) continue;
+        if (!this.eveGapOver((this.plan.gameAdmissions ?? this.plan).eveMinGapMs ?? 0)) { advanceEmpty = true; continue; }
+        if (!reportReady) {
+          if (this.deps.roomReportReady && !await this.deps.roomReportReady(gameSeconds)) return false;
+          reportReady = true;
+        }
+        if (!this.deps.familyRoom()) {
+          const since = this.roomSince.get(id) ?? now;
+          this.roomSince.set(id, since);
+          const hold = (this.plan.gameAdmissions ?? this.plan).familyRoomMaxHoldMs ?? FAMILY_ROOM_MAX_HOLD_MS;
+          if (this.deps.motherComing?.()) { advanceEmpty = true; continue; }
+          if (!hold || this.deps.requireFamilyRoom?.()) continue;
+          if (now < since + hold) { advanceEmpty = true; continue; }
+        }
+      }
+      due.push({ id, when });
+    }
+    if (this.closed || this.deps.paused() || this.deps.held?.()) return false;
+    if (!due.length || this.active) return advanceEmpty;
+    if (this.lastGrant === now) return true;
+    due.sort((a, b) => a.when - b.when || a.id.localeCompare(b.id));
+    await this.grant(due[0].id, now);
+    return this.pending.size > 0 || this.cleanup.size > 0;
+  }
+
+  private async grant(id: string, now: number) {
+    const allow = this.pending.get(id);
+    if (!allow || this.active) return;
+    this.pending.delete(id);
+    this.lastGrant = now;
+    this.deps.saveAdmission?.();
+    if (!this.admitted.has(id)) {
+      this.admitted.add(id);
+      this.admissions.push({ agentId: id, phase: this.phase, at: this.deps.now(), gameMs: now });
+    }
+    await new Promise<void>((resolve) => {
+      this.active = { id, finish: () => { this.active = null; resolve(); } };
+      allow();
+    });
+  }
+
+  snapshot(): AdmissionState {
+    return {
+      phase: this.phase, eves: this.eves, burstLogins: this.burstLogins,
+      births: Object.fromEntries(this.births), respawns: Object.fromEntries(this.respawns), roomSince: Object.fromEntries(this.roomSince),
+      lastFirst: this.lastFirst, lastGrant: this.lastGrant, lastEve: this.lastEve,
+    };
+  }
+
+  restore(state: AdmissionState) {
+    this.phase = state.phase;
+    this.eves = state.eves;
+    this.burstLogins = state.burstLogins;
+    for (const [id, n] of Object.entries(state.births)) { this.births.set(id, n); this.born.add(id); }
+    for (const [id, due] of Object.entries(state.respawns)) this.respawns.set(id, due);
+    for (const [id, t] of Object.entries(state.roomSince)) this.roomSince.set(id, t);
+    this.lastFirst = state.lastFirst;
+    this.lastGrant = state.lastGrant;
+    this.lastEve = state.lastEve;
   }
 
   /** this death's respawn delay, drawn once (an interrupted wait goes on with the same one) */
@@ -243,6 +443,9 @@ export class LoginScheduler {
   /** stop waiting: every pending login resolves now (the agents see they were stopped) */
   close() {
     this.closed = true;
+    for (const allow of this.pending.values()) allow("stopped");
+    this.pending.clear();
+    this.active?.finish();
     for (const w of [...this.wakers]) w();
     for (const w of [...this.bornWaiters.values()]) w();
     this.bornWaiters.clear();

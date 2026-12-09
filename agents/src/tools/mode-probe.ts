@@ -8,29 +8,30 @@
 // Per pod (LLM_BASE_URL and every LLM_PODS "llm"), on the model the agents use there (the control arm: CONTROL_ADAPTER,
 // else LLM_MODEL; the mixed arm: the launch probe agent "launch-probe:<pod>" with the mixed probe's G1 genome, registered
 // on the pod's mixer and released afterwards, also when a step fails):
-// 1. an ordinary decision (decisionCall). LLM_ORDINARY_THINKING=off: the reply parses as an action (parseReply +
-//    checkActions), no reasoning text came back, the finish reason is "stop", and it used at most half of
+// 1. an ordinary decision (decisionCall). LLM_ORDINARY_THINKING=off: the reply passes the configured action parser
+//    and validator, no reasoning text came back, the finish reason is "stop", and it used at most half of
 //    LLM_REPLY_MAX_TOKENS. "on": the reply parses as an action.
 // 2. THINK_TURN=1: a thinking turn's request (thinkRequestOptions, the thinking suffix): reasoning text came back, its
 //    tokens are at most THINK_TOKENS + 64 (or, when the server doesn't report them, all tokens at most THINK_TOKENS +
 //    THINK_ANSWER_TOKENS), and the reply reads as a thinking reply (readThinkReply).
-// 3. year lines or the note-taker on (MEMORY_SUMMARY): a life-summary call (summaryCallOptions) returns text that does
-//    not begin with "{".
+// 3. a life-summary call returns plain text. The annual writer must also finish with reasoning off.
 // Exit 0 when all pass; else 1, with what was seen. Keys are read from the files named in the env files, never printed.
 
 import { readFileSync } from "node:fs";
 import { Llm, type ChatMessage, type LlmResult } from "../agent/llm.ts";
 import { decisionCall, summaryCallOptions, thinkRequestOptions } from "../agent/agent.ts";
-import { parseReply, checkActions } from "../agent/reply.ts";
-import { systemPromptFor, thinkPromptOptions, thinkSuffix } from "../agent/prompt.ts";
+import { parseReply, checkActions, parseExclusiveReply, checkExclusiveAction } from "../agent/reply.ts";
+import { decisionQuestion, systemPromptFor, thinkPromptOptions, thinkSuffix } from "../agent/prompt.ts";
 import { readThinkReply } from "../agent/thinkturn.ts";
 import { buildObservation } from "../agent/observe.ts";
+import { trimObservation } from "../agent/trims.ts";
+import { Body } from "../game/body.ts";
 import { turnClock } from "../agent/turns.ts";
 import { YEAR_LINE_SYSTEM, isJsonReply, yearLineInput } from "../agent/memory.ts";
 import { GameData } from "../game/gameData.ts";
 import { FakeGame } from "../game/fakeGame.ts";
 import { effective, parseEnvFile } from "./study-config.ts";
-import { SAMPLE_YEAR } from "./adapter-probe.ts";
+import { freeTextProblem, SAMPLE_YEAR } from "./adapter-probe.ts";
 import type { Config } from "../config.ts";
 import { G1, launchProbeId } from "./mixed-probe.ts";
 import { ProbeTally } from "./probe-exit.ts";
@@ -39,12 +40,14 @@ import { ProbeTally } from "./probe-exit.ts";
 export const THINK_MARGIN_TOKENS = 64;
 
 /** the checks on one ordinary decision; [] = fine */
-export function ordinaryProblems(r: LlmResult, c: Pick<Config, "llmOrdinaryThinking" | "llmReplyMaxTokens" | "craftMacro" | "actionListMax"> & { actionList?: boolean }): string[] {
+export function ordinaryProblems(r: LlmResult, c: Pick<Config, "llmOrdinaryThinking" | "llmReplyMaxTokens" | "craftMacro" | "actionListMax"> & Partial<Pick<Config, "actionList" | "exclusiveActions" | "thinkTurn" | "turnClock" | "testerGoals">>): string[] {
   const out: string[] = [];
-  const p = parseReply(r.text);
+  const p = c.exclusiveActions ? parseExclusiveReply(r.text) : parseReply(r.text);
   if (!p.ok) out.push(`the reply is not an action (${p.reason}): ${JSON.stringify(r.text.slice(0, 160))}`);
   else {
-    const c2 = checkActions(p.value as Record<string, unknown>, c.craftMacro, c.actionListMax ?? 4, true, c.actionList === false);
+    const c2 = c.exclusiveActions
+      ? checkExclusiveAction(p.value, c.craftMacro, !!thinkPromptOptions(c), !!c.testerGoals?.length)
+      : checkActions(p.value, c.craftMacro, c.actionListMax ?? 4, true, c.actionList === false);
     if ("error" in c2) out.push(`the reply's action is not valid (${c2.error}): ${JSON.stringify(r.text.slice(0, 160))}`);
   }
   if (c.llmOrdinaryThinking === "off") {
@@ -56,19 +59,23 @@ export function ordinaryProblems(r: LlmResult, c: Pick<Config, "llmOrdinaryThink
 }
 
 /** the checks on one thinking-turn reply; [] = fine */
-export function thinkingProblems(r: LlmResult, c: Pick<Config, "thinkTokens" | "thinkAnswerTokens" | "thinkRememberMax">): string[] {
+export function thinkingProblems(r: LlmResult, c: Pick<Config, "thinkTokens" | "thinkAnswerTokens" | "thinkRememberMax"> & { exclusiveActions?: boolean }): string[] {
   const out: string[] = [];
   if (!(r.reasoningText ?? "").trim()) out.push("no reasoning text came back: the thinking turn did not think");
   const rt = r.reasoningTokens ?? 0;
   if (rt > 0 ? rt > c.thinkTokens + THINK_MARGIN_TOKENS : r.completionTokens > c.thinkTokens + c.thinkAnswerTokens)
     out.push(rt > 0 ? `${rt} reasoning tokens: more than THINK_TOKENS ${c.thinkTokens} + ${THINK_MARGIN_TOKENS}` : `${r.completionTokens} completion tokens: more than THINK_TOKENS + THINK_ANSWER_TOKENS (${c.thinkTokens + c.thinkAnswerTokens})`);
-  const t = readThinkReply(r.text, c.thinkRememberMax);
+  const t = readThinkReply(r.text, c.thinkRememberMax, c.exclusiveActions);
   if (!t.ok) out.push(`the reply is not a thinking reply (${t.reason}): ${JSON.stringify(r.text.slice(0, 160))}`);
   return out;
 }
 
 /** the check on one life-summary reply; [] = fine */
-export function summaryProblems(r: LlmResult): string[] {
+export function summaryProblems(r: LlmResult, annualReasoningOff = false): string[] {
+  if (annualReasoningOff) {
+    const problem = freeTextProblem(r.text, r);
+    return problem ? [problem] : [];
+  }
   if (!r.text.trim()) return ["the life summary came back empty"];
   if (isJsonReply(r.text)) return [`the life summary begins with "{": ${JSON.stringify(r.text.slice(0, 120))}`];
   return [];
@@ -87,10 +94,10 @@ export function probePrompt(cfg: Config): ChatMessage[] {
   g.food = 4;
   g.start();
   const w = g.world;
-  const obs = buildObservation(w, gd, { recipeHints: cfg.recipeHints, history: [], pastLifeNotes: [], goal: null, clock: turnClock(cfg), now: w.now(), foodBonusS: cfg.foodBonusS });
+  const obs = buildObservation(w, gd, { obsTrims: cfg.obsTrims, foodSources: new Body(g.conn, w, gd).foodSources(), youCould: cfg.obsYouCould, recipeHints: cfg.recipeHints, history: [], pastLifeNotes: [], goal: null, clock: turnClock(cfg), now: w.now(), foodBonusS: cfg.foodBonusS });
   return [
     { role: "system", content: systemPromptFor(cfg) },
-    { role: "user", content: `${obs}\n\nWhat do you do next? Reply with JSON only.` },
+    { role: "user", content: `${cfg.obsTrims ? trimObservation(obs) : obs}\n\n${decisionQuestion(cfg.exclusiveActions)}` },
   ];
 }
 
@@ -180,13 +187,17 @@ async function main() {
       };
       await run("ordinary decision", (llm, deadline) => decisionCall({ chat: (m, o = {}) => llm.chat(m, { ...o, deadline }) }, messages, { ...cfg, llmModel: model }, { uncapped: new Set(), strikes: new Map() }), (r) => ordinaryProblems(r, cfg));
       if (t) {
-        const think = [messages[0], { role: "user" as const, content: messages[1].content.replace(/\n\nWhat do you do next\? Reply with JSON only\.$/, `\n\n${thinkSuffix(t)}`) }];
+        const observation = messages[1].content.slice(0, -decisionQuestion(cfg.exclusiveActions).length);
+        const think: ChatMessage[] = [
+          { role: "system", content: systemPromptFor(cfg, null, { thinking: true }) },
+          { role: "user", content: observation + thinkSuffix(t) },
+        ];
         await run("thinking turn", (llm, deadline) => llm.chat(think, { ...thinkRequestOptions(cfg), deadline }), (r) => thinkingProblems(r, cfg));
       }
       if (summaries) {
         const years = !!cfg.memoryYears && !cfg.memorySummary;
         const sum: ChatMessage[] = [{ role: "system", content: YEAR_LINE_SYSTEM }, { role: "user", content: yearLineInput(20, 21, SAMPLE_YEAR) }];
-        await run("life summary", (llm, deadline) => llm.chat(sum, { ...summaryCallOptions(cfg, years), deadline }), summaryProblems);
+        await run("life summary", (llm, deadline) => llm.chat(sum, { ...summaryCallOptions(cfg, years), deadline }), (r) => summaryProblems(r, years && cfg.memoryYearThinking === false));
       }
     } finally {
       await release?.();

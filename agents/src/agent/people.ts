@@ -2,7 +2,7 @@
 //
 // Per agent and per life, a character knows by name: itself; its own family
 // (same Eve); anyone whose naming it heard ("YOU ARE X" or an Eve's "I AM X Y",
-// marked "[this named #N]" by World.markNaming); anyone it heard introduce
+// linked to its target by World.markNamings); anyone it heard introduce
 // themself ("I AM X", "MY NAME IS X"); and anyone it recorded a name for in a
 // "remember" note (its own name for them, not checked, replaced by the real
 // one if it later hears it). A line heard in another family's language only
@@ -14,7 +14,8 @@
 // stand when two would read alike. The stream and the site still show
 // everyone's true names (viewers see everything).
 
-import { GRAVE_NAMES } from "../config.ts";
+import { GRAVE_NAMES, OBS_LEGACY } from "../config.ts";
+import { BABY_NAMING_PHRASES, FAMILY_NAMING_PHRASES } from "./naming.ts";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { withArticle, type GameData } from "../game/gameData.ts";
@@ -43,7 +44,9 @@ export function playerLabel(w: World, _gd: GameData, p: Player, flower?: string 
   const sex = sexWord(p.female, age);
   // no name: say so inside the parentheses; a bare "unnamed" in name position got copied as a name ("I AM UNNAMED THORN")
   const name = p.name ? `${p.name} ` : "";
-  return `#${p.id} ${name}(${p.name ? "" : "no name, "}${sex}, ${ageText(age)}${flower ? `, ${flower}` : ""})`;
+  const family = !OBS_LEGACY && !p.name && w.familySurname(p);
+  const pending = family ? `no first name, ${p.id === w.selfId ? "" : `${family} family, `}` : "no name, ";
+  return `#${p.id} ${name}(${p.name ? "" : pending}${sex}, ${ageText(age)}${flower ? `, ${flower}` : ""})`;
 }
 
 /** a name the character knows; own = its own name for them (from a "remember" note), not the real one */
@@ -58,18 +61,32 @@ export interface KnownNamesFile {
   names: [number, KnownName][];
 }
 
-/**
- * "I AM LIRA", "HELLO, I AM LIRA", "MY NAME IS LIRA": an introduction anywhere in a line. It teaches the
- * speaker's full name only when the word after it is their real first name ("I AM HUNGRY" teaches nothing).
- */
-const INTRO = /(?:^|[^A-Z'])(?:I AM|I'M|IM|MY NAME IS|CALL ME|THIS IS|IT'S|ITS)\s+([A-Z][A-Z'-]*)/gi;
-
-function hasWord(text: string, word: string): boolean {
-  const w = word.replace(/[^A-Z0-9'-]/gi, "");
-  return !!w && new RegExp(`(^|[^A-Z0-9'])${w}([^A-Z0-9']|$)`, "i").test(text);
-}
+/** A first-person introduction can appear anywhere in a line. */
+const INTRO = /(?:^|[^A-Z'])(?:I AM|I'M|IM|MY NAME IS|CALL ME|THIS IS|IT'S|ITS)\s+/gi;
 
 const realName = (w: World, id: number): string | null => w.players.get(id)?.name ?? w.names.get(id) ?? null;
+
+/** The consecutive name words that actually came through at the start of the uttered name. */
+function audibleName(registered: string | null, said: string): string | null {
+  if (!registered) return null;
+  const words = said.toUpperCase().match(/^[A-Z0-9'-]+(?:\s+[A-Z0-9'-]+)*/)?.[0].split(/\s+/) ?? [];
+  const name = registered.toUpperCase().split(/\s+/);
+  let i = 0;
+  while (i < name.length && words[i] === name[i]) i++;
+  return i ? name.slice(0, i).join(" ") : null;
+}
+
+function heardNamingName(w: World, h: Heard): string | null {
+  if (h.notice || h.read || h.named == null || h.speakerId == null) return null;
+  const words = (h.spoken ?? h.text).toUpperCase();
+  const phrases = h.speakerId === h.named ? FAMILY_NAMING_PHRASES : BABY_NAMING_PHRASES;
+  for (const phrase of phrases) {
+    if (!words.startsWith(phrase + " ")) continue;
+    const name = audibleName(realName(w, h.named), words.slice(phrase.length + 1));
+    if (name) return name;
+  }
+  return null;
+}
 
 /** Who one character knows by name (see the top of this file). Saved to `file` on every change when given. */
 export class Acquaintances {
@@ -95,7 +112,10 @@ export class Acquaintances {
     try {
       const d = JSON.parse(readFileSync(this.file, "utf8")) as KnownNamesFile;
       if (d?.playerId !== playerId || !Array.isArray(d.names)) return false;
-      for (const [id, k] of d.names) if (Number.isFinite(id) && typeof k?.name === "string" && k.name) this.names.set(id, k.own ? { name: k.name, own: true } : { name: k.name });
+      for (const [id, k] of d.names) {
+        if (!Number.isFinite(id) || typeof k?.name !== "string" || !k.name) continue;
+        this.names.set(id, k.own ? { name: k.name, own: true } : { name: k.name });
+      }
       return true;
     } catch {
       return false;
@@ -121,7 +141,7 @@ export class Acquaintances {
   /** Learn a name. A real name replaces the character's own name for someone; its own never replaces a real one. */
   learn(id: number, name: string, own = false): boolean {
     const cur = this.names.get(id);
-    if (own && cur && !cur.own) return false;
+    if (cur && !cur.own && (own || cur.name.startsWith(name + " "))) return false;
     if (cur && cur.name === name && !!cur.own === own) return false;
     this.names.set(id, own ? { name, own: true } : { name });
     this.save();
@@ -171,14 +191,15 @@ export class Acquaintances {
     // the words as they reached us (another family's language scrambles them): a name counts only if it came through
     const words = h.spoken ?? h.text;
     if (h.named != null) {
-      const n = realName(w, h.named);
-      if (n && hasWord(words, n.split(" ")[0])) this.learn(h.named, n);
+      const named = heardNamingName(w, h);
+      if (named) this.learn(h.named, named);
     }
     if (h.speakerId !== w.selfId) {
-      const n = realName(w, h.speakerId);
-      const first = n?.split(" ")[0].toUpperCase();
-      // offering a first name teaches the full name (the family name is visible to anyone who knows the first)
-      if (n && [...words.matchAll(INTRO)].some((m) => m[1].toUpperCase() === first)) this.learn(h.speakerId, n);
+      const registered = realName(w, h.speakerId);
+      for (const intro of words.matchAll(INTRO)) {
+        const name = audibleName(registered, words.slice(intro.index! + intro[0].length));
+        if (name) this.learn(h.speakerId, name);
+      }
     }
   }
 }
@@ -200,7 +221,7 @@ export class PeopleView {
   /** how graves name the dead (config.ts GRAVE_NAMES): "shown" = always by name, "as-heard" = by the rules above */
   graveNames: "shown" | "as-heard" = GRAVE_NAMES;
 
-  constructor(readonly w: World, readonly gd: GameData, readonly acq: Acquaintances | null = null, readonly flowerOf?: (id: number) => string | null) {
+  constructor(readonly w: World, readonly gd: GameData, readonly acq: Acquaintances | null = null, readonly flowerOf?: (id: number) => string | null, readonly hideOtherFamily = false) {
     if (!acq) return;
     const groups = new Map<string, Player[]>();
     for (const p of w.players.values()) {
@@ -235,6 +256,11 @@ export class PeopleView {
 
   private nameOf(p: { id: number; name?: string | null }): string | null {
     return p.name ?? this.w.names.get(p.id) ?? null;
+  }
+
+  /** Living and remembered relatives know their family name. For others, use only what this life learned. */
+  visibleName(id: number, registered: string | null, lineage?: { ancestors: number[]; eveId: number | null }): string | null {
+    return !this.acq || this.acq.isFamily(this.w, id, lineage) ? registered : this.acq.names.get(id)?.name ?? null;
   }
 
   /** "a woman, 30, with a red rose" */
@@ -273,15 +299,18 @@ export class PeopleView {
    */
   label(p: Player, withFlower = false, posShown = false): string {
     const name = this.nameOf(p);
-    const q = name !== p.name ? { ...p, name } : p;
-    if (!this.acq || this.acq.knowsTruly(this.w, p.id)) return playerLabel(this.w, this.gd, q, withFlower ? this.flower(p.id) : null);
+    if (!this.acq || this.acq.knowsTruly(this.w, p.id)) {
+      const shown = this.visibleName(p.id, name, p);
+      return playerLabel(this.w, this.gd, shown === p.name ? p : { ...p, name: shown }, withFlower ? this.flower(p.id) : null);
+    }
     const own = this.acq.names.get(p.id);
     if (own) {
       const age = this.w.currentAge(p);
       const f = this.flower(p.id);
       return `#${p.id} ${own.name} (as you know ${pronoun(p.female)}), ${sexWord(p.female, age)}, ${ageText(age)}${f ? `, with ${withArticle(f)}` : ""}`;
     }
-    return `${this.describe(p, posShown)} (${name ? "you don't know their name yet" : "no name"})`;
+    if (!name && this.w.founderSurnames.has(p.id)) return `${this.describe(p, posShown)} (has yet to choose her first name)`;
+    return `${this.describe(p, posShown)} (${name ? "you don't know their name yet" : !OBS_LEGACY && this.w.familySurname(p) ? "no first name" : "no name"})`;
   }
 
   /**
@@ -291,7 +320,7 @@ export class PeopleView {
   ref(id: number, fallback = "someone"): string {
     const p = this.w.players.get(id);
     if (!this.acq || this.acq.knowsTruly(this.w, id)) {
-      const n = this.nameOf(p ?? { id });
+      const n = this.visibleName(id, this.nameOf(p ?? { id }), p);
       return `#${id}${n ? ` ${n}` : ""}`;
     }
     const own = this.acq.names.get(id);
@@ -305,12 +334,13 @@ export class PeopleView {
    * `rel` as the observation words relations ("your mother", "other family"), or null.
    */
   deadLabel(d: DeadPerson, rel: string | null): string {
+    if (this.hideOtherFamily && rel === "other family") rel = null;
     const before = rel?.startsWith("your ") ? `${rel} ` : "";
     const after = rel && !before ? ` [${rel}]` : "";
     const sex = sexWord(d.female, Math.max(0, d.age));
     const age = d.age >= 0 ? `, ${ageText(d.age)}` : "";
     if (!this.acq || this.acq.knowsTruly(this.w, d.id, d)) {
-      const name = d.name ?? this.w.names.get(d.id) ?? null;
+      const name = this.visibleName(d.id, d.name ?? this.w.names.get(d.id) ?? null, d);
       return `${before}${name ?? `someone with no name (${sex}${age})`}${after}`;
     }
     const own = this.acq.names.get(d.id);
@@ -319,9 +349,13 @@ export class PeopleView {
     return `${withArticle(sex)}${age}${f ? `, with ${withArticle(f)}` : ""}${after}`;
   }
 
-  /** "[this named #7]" in a heard line: the id only for someone this character knows */
-  tags(text: string): string {
-    return text.replace(/\[this named #(\d+)\]/g, (m, n: string) => (this.known(Number(n)) ? m : `[this named ${this.ref(Number(n))}]`));
+  /** Quote exactly the words the server delivered. Show a verified naming result separately. */
+  quotedSpeech(h: Heard): string {
+    const words = `"${h.spoken ?? h.text}"`;
+    if (h.named == null || (this.acq && !heardNamingName(this.w, h))) return words;
+    const target = h.named === this.w.selfId ? "you" : this.known(h.named) ? `#${h.named}` : this.ref(h.named);
+    if (OBS_LEGACY) return `"${h.spoken ?? h.text} [this named ${target}]"`;
+    return `${words} [game: this named ${target}]`;
   }
 
   /** visible people this character doesn't know truly (strangers, and those it named itself) */

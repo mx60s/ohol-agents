@@ -39,6 +39,7 @@ if (!fs.existsSync("map.db")) {
   for (const f of ["map.db", "mapTime.db", "biome.db", "lookTime.db", "playerStats.db", "eve.db", "statue.db"]) fs.writeFileSync(f, `${w} ${f}\n`.repeat(200));
   fs.writeFileSync("biomeRandSeed.txt", `${Math.floor(Math.random() * 1e9)} 7`);
   fs.writeFileSync("lastEveLocation.txt", "10,10");
+  fs.writeFileSync("mtsGameplayRandomEpoch.txt", w);
 }
 fs.writeFileSync("playerSaves.txt", `living players of ${fs.readFileSync("map.db", "utf8").split(" ")[0]}\n`);
 net.createServer((s) => s.end()).listen(Number(process.env.PORT_OVERRIDE), "127.0.0.1");
@@ -191,7 +192,7 @@ echo '{"reason":"stale"}' > "$REQ"
 boot 3
 [ "$(world_id)" != "$w3" ] || fail "old world after an interrupted regeneration"
 tar -tzf "$ARCH/20991231T000000Z/world.tar.gz" > "$WORK/list3" || fail "no archive for the interrupted regeneration"
-for f in map.db mapTime.db biome.db playerSaves.txt biomeRandSeed.txt; do grep -q "^\./$f$" "$WORK/list3" || fail "archive lacks $f"; done
+for f in map.db mapTime.db biome.db playerSaves.txt biomeRandSeed.txt mtsGameplayRandomEpoch.txt; do grep -q "^\./$f$" "$WORK/list3" || fail "archive lacks $f"; done
 last_start | grep -q 'crash test' || fail "agents didn't get the flag: $(last_start)"
 [ ! -e "$PENDING" ] && [ ! -e "$REQ" ] || fail "leftover regen-pending / request"
 ok "finished at boot: fresh world $(world_id), both halves archived, new-run flag taken"

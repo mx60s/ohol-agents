@@ -1,20 +1,19 @@
 # Pilot: does a thinking turn change what an agent does afterwards?
 
-In replays of old game turns, agents chose a thinking turn on only 3-6% of the turns where the hint offered one, and it is
-not known whether thinking changes what they do next. The pilot tests both in a real game, on its own Fly app ("On Fly" below; the laptop path further down is for short
-local tries only: a laptop that sleeps drops the world's network and invalidates the run): the study's
-control world (plain base Qwen3-32B, ordinary turns without thinking, thinking turns with the hint) plus the thinking
-nudge for every life (`THINK_NUDGE=1`, `THINK_NUDGE_SHARE=1.0`; docs/turn-clock.md "The thinking nudge"; owner's
-decision 2026-12-07; the earlier pilot run nudged half the lives to compare them). There is no un-nudged group.
+Earlier replays showed a thinking hint whenever thinking was possible. Agents chose it on 3–6% of those
+decisions. The current pilot measures how often plain Qwen3-32B chooses to think with the action in the menu
+and no routine hint. It records whether agents choose to think after the once-per-game-year reminder or after repeated attempts.
+Every eligible life can receive reminders. All lives in the pilot share this configuration.
+For a long run use the dedicated Fly app below. A laptop that sleeps during play loses the connection.
 
 The settings are `deploy/study/pilot.env`, an overlay on `shared.env` + `control.env` (docs/study-config.md "A third
-file: EXTRA_ENV_FILE"). It changes only: the nudge (on, every 50 rounds, every life), the play settings below ("Play
+file: EXTRA_ENV_FILE"). It changes only: the nudge (on, every 25 rounds, every life), the play settings below ("Play
 settings"), alerts to the outbox only
 (`MONITOR_EMAIL=file`, `ALLOW_FILE_ONLY_ALERTS=1`), no off-site backup (`BACKUP=off`, `ALLOW_NO_BACKUP=1`), run id
 `pilot-nudge` with label "Pilot · thinking nudge · Qwen3-32B", the pod, ports 8015 (game) and 8799 (API, viewer), and
 folders under `~/ohol-pilot/`. Everything else is the study's control arm.
 
-## Play settings (owner's decision, 2026-12-07)
+## Play settings
 
 On top of the study's control arm, `pilot.env` sets these for the pilot only (`shared.env` keeps the study's values; the
 pilot overlay test in `agents/src/tools/study-config.test.ts` checks every one):
@@ -23,21 +22,49 @@ pilot overlay test in `agents/src/tools/study-config.test.ts` checks every one):
 | --- | --- | --- | --- |
 | `AGENT_COUNT` | 24 | 36 | slots: at most 24 characters alive at once |
 | `TIME_SCALE` | 0.33 | 1 | the act window lasts 2.4 x 0.33 = 0.8 wall seconds instead of 2.4 |
-| `ACTION_LIST` | 0 | 1 | one action per turn (docs/study-config.md "One action per turn") |
+| `ACTION_LIST` | 0 | 1 | disable lists of actions |
+| `EXCLUSIVE_ACTIONS` | 1 | 0 | choose one ordinary action, which may be speech, a goal or a memory edit |
+| `THINK_HINT` | 0 | 1 | suppress the ordinary reminder about thinking |
+| `THINK_REMEMBER_MAX` | 0 | 2 | saving a memory takes a separate ordinary turn in the pilot |
+| `OHOL_SETTING_mtsAssignFounderSurnames` | 1 | 0 | each new founder starts with a distinct surname and chooses her first name by saying “I AM” followed by one name |
+| `OHOL_SETTING_mtsFollowLanguageFraction` | 0.95 | 0 | to choose a leader from another family, the pair must be able to understand 95% of the game's frequency-weighted speech sounds. Babies can inherit a leader |
+| `THINK_NUDGE_EVERY_TURNS` | 25 | 50 | one scheduled reminder per game year for each eligible life |
+| `GOAL_AGE_REMINDER` | 0 | 0 | available for replaying the separate ten-turn goal-age trial |
 | `OBS_ACTIONS` | 20 | 30 | actions shown under YOUR LAST ACTIONS |
-| `THINK_NUDGE_ON_REPEAT` | 5 (wording a) | 0 | after the same thing done 5 times in a row with nothing changed (from age 3), the hint line suggests thinking |
+| `THINK_NUDGE_ON_REPEAT` | 5 (wording b) | 0 | after five repeats without progress, offer `think` as one possible choice |
 | `LIFE_STAGES` | 1, notes cleared | 0 | a line at each life stage; at 3 the goal, earlier thoughts and notes are cleared |
 | `REMEMBER_DEDUP` | 1 | 0 | a note much like an old one replaces it |
-| `GOAL_WORDING`, `REMEMBER_WORDING` | owner, examples | today | the owner's wordings of the two reply fields |
-| `OBS_TRIMS` | 1 | 0 | shorter wordings of repeated fixed text |
+| `GOAL_WORDING`, `REMEMBER_WORDING` | owner, examples | today | wording for the goal and memory choices |
+| `OBS_TRIMS` | 1 | 0 | shorter observations, up to three nearest food sources, no stock totals or routine time-to-empty estimate |
 | `OBS_YOU_COULD` | 0 | 1 | no YOU COULD section |
 | `SUMMARY_AT_ACT` | 1 | 0 | year lines start in the act window |
 | `RESULT_HINTS`, `PROMPT_FACTS` | 1 | 0 | what the game allows around carried babies; how things pass between people |
 | `BABY_CRY_WHEN_NURSED` | 0 | 1 | a nursed baby's bare hunger cry is not uttered |
 | `WAIT_WAKE` | urgent | all | a wait ends early only for urgent things and speech meant for the agent |
 
-Unchanged: ordinary turns without thinking, thinking turns with the hint, `OBS_LAYOUT=current`
-(the v2 layout failed the recency check), six founders on the study's tiles.
+Ordinary turns and annual memories run with model reasoning disabled. The annual writer gets the year’s transcript and up to 200 output tokens to write one line of up to 240 characters. The pilot uses `OBS_LAYOUT=current` and the study’s six founder tiles.
+
+**One choice per turn (2026-12-08).** A normal turn allows one action and an optional short thought.
+Choosing `think` starts a second call with no prefilled answer. The agent stands still for six rounds unless interrupted.
+The completed reply must include a goal and may include a short thought. Repeating the current goal exactly keeps its original date.
+A goal can describe a broader intention, a specific result and several steps or conditions in plain text.
+Saving a memory takes its own ordinary `remember` action. An extra field invalidates the whole thinking reply.
+See [the reply format](study-config.md#one-action-per-turn-exclusive_actions-and-action_list).
+
+**What to measure.** Start with `thinkSelections.open` in the pilot report. It counts choices of `think` among
+valid decisions where the action was available and no prompt line encouraged it. `blocked` counts the same
+choices when a check such as the cooldown would prevent the action at decision time. `unprompted` combines
+those two groups. The report lists scheduled nudges, repetition nudges and generic hints separately.
+Babies and older logs without this context are unclassified. A request can be refused or interrupted.
+Check the separate thinking outcomes to see what ran and what was kept.
+
+The pilot report also measures the length of goal proposals on ordinary and thinking turns, including repeats.
+There is no separate character limit on the active goal. A saved memory is still limited to 200 characters.
+The agent can keep 25, and it sees the last two automatic yearly summaries separately, each up to 240 characters.
+
+For a same-build comparison of reply formats, start a fresh world with `EXCLUSIVE_ACTIONS=0` and
+`ACTION_LIST=0`. An earlier pilot also used `THINK_HINT=1`, `THINK_REMEMBER_MAX=2` and an earlier
+observation format. Use its recorded prompts or the corresponding revision for exact historical comparisons.
 
 **24 agents.** Nothing in the code assumed 36: the slots, the login burst (at most 13 logins, for 6 founders), the
 founders and their tiles, the early birth cap and the game server's 60 player places all take any count. With fewer
@@ -49,13 +76,13 @@ turns, and the times the server reports (food, walks, age) are scaled by the ser
 and the observation read exactly as at 1 (`loops.test.ts` checks the prompt). `server/run.sh` writes the same value to
 the game server's `timeScale`, and study-diff refuses a difference. The bounds on a held world (`TURN_STUCK_HOLD_S`,
 `TURN_STUCK_REHOLD_S`, `TURN_AWAY_HOLD_S`, `TURN_STUCK_RETRY_S`, the outage pause, the held-share alert) are wall-clock
-times and a held world moves no game time, so they behave as before. What does change in game terms: the login timers
-(join stagger, respawn delays, the wait for family room) are wall time, so they cover more game time per wall second
-than before, and a life the world goes on without misses more turns between its retries (every 30 wall seconds). A
-step's own wait for the server's answer is shortened in proportion (`game/body.ts`), but a walk or a slow answer may
-still spill into the next act window. The game server's player saves no longer depend on it: with the turn clock they
-are written at the end of every round (docs/turn-clock.md, the loss table), so a `kill -9` loses at most the round in
-progress at any `TIME_SCALE`.
+times and a held world moves no game time, so they behave as before. The first-time child slots request entry roughly every
+90 game seconds (about 38 turns with the existing ±30% variation). Respawns have a separate
+30–90 game-second delay. Both also wait for family room. A life that hits its operational
+failure limit retries on a wall-clock schedule. A walk or interaction can span several action
+windows. A paused world spends none of an interaction’s game-time allowance. The server saves players at
+each settled round and after a birth at that boundary. A crash in an open round can lose that round’s
+player changes. See the crash checks in `docs/turn-clock.md`.
 
 **A new run.** These settings differ from the earlier pilot run's, so the resume check refuses to continue it: start on
 an empty folder. On Fly, move the old data aside before the first start (`fly ssh console -a artificial-selection-pilot
@@ -177,7 +204,7 @@ ls ~/ohol-pilot/data/logs/research/monitor-outbox/            # alerts (a pilot 
 `stats.thinkTurns` counts thinking turns and their outcomes, and `nudgesShown`, `nudgesFollowed`, `nudgesSkipped`. A game
 year is 25 rounds; rounds took 4-10 s at 36 agents with a 2.4 s act window in earlier measurements; with 24 agents and a
 0.8 s window they should be shorter (not yet measured), so a year takes a few minutes and a 60-year life a few hours. A
-life aged 3 or more falls due for a nudge every 50 rounds (2 game years), when thinking is available. A day of play
+life aged 3 or more falls due for a nudge every 25 rounds (one game year), when thinking is available. A day of play
 gives a few generations and, with up to 24 lives alive at a time, a few thousand nudges.
 
 ## Pause, resume, stop
@@ -230,6 +257,8 @@ resamples, `--seed 1`.) It prints:
   (the starving reflex separately).
 - **Technology**: the run's first technology items (inventions.jsonl) cumulative by hour, distinct things held after an
   action cumulative by hour, and the life records' count of uses that changed something.
+- **Exclusive actions** show how often each option was selected, how many replies were invalid and how many
+  applied goal actions changed the stored goal. An identical goal retains its original date.
 - **Thinking turns**: voluntary and after a nudge, per life-year at ages 3 or more (and for each group), outcomes, share
   of nudges followed, skipped nudges, interrupted share, thinking tokens.
 - **Effect (a)**, within each life: the 10 decisions before against the 10 after each completed thinking turn (outcome
@@ -239,7 +268,7 @@ resamples, `--seed 1`.) It prints:
   within 15 decisions).
 - **Effect (b)**, nudged against un-nudged lives over whole lives (with every life nudged it prints "no comparison"): reaching 14 (babies that reached 3 with a known
   outcome), age at death, uses that changed something, children, failed-action share, thinking turns per life-year.
-- **Effect (c)**: every goal, remember note and thought a thinking turn produced, with the life id, its age, the trigger
+- **Effect (c)** lists each thinking conclusion (older runs may also have goals and notes), with the life id, its age, the trigger
   and the outcome (in `--notes`, or printed).
 
 Intervals are 95% percentile bootstraps over lives. The report ends by saying what a pilot of this size can and cannot

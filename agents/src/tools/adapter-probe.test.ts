@@ -85,6 +85,10 @@ test("free text: a reply that opens with { fails (after any thinking block); emp
   assert.match(freeTextProblem("")!, /no text/);
   assert.match(freeTextProblem("<think>x</think>  ")!, /no text/);
   assert.match(freeTextProblem(null)!, /no text/);
+  assert.match(freeTextProblem("<think>planning</think>\nYou ate.", { finishReason: "stop" })!, /reasoning/);
+  assert.match(freeTextProblem("You ate.", { finishReason: "stop", reasoningText: "planning" })!, /reasoning/);
+  assert.match(freeTextProblem("You ate.", { finishReason: "length" })!, /cut short/);
+  assert.equal(freeTextProblem("<think> </think>\nYou ate.", { finishReason: "stop" }), null);
 });
 
 test("the run's identity check before resuming: every pod must still serve the pinned build", async () => {

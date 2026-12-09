@@ -1,0 +1,195 @@
+MTS patch: gate voluntary cross-family leadership declarations on learned
+speech. mtsFollowLanguageFraction is the minimum fraction (0..1) of
+frequency-weighted sound clusters that pass through for these two people;
+0/absent keeps stock behavior. Uses the same union of speaker and listener
+knowledge as ordinary speech, including stock language exemptions. The
+speaker gets a private notice when refused and their words are still heard.
+Birth, succession, self-unfollow and order propagation keep their stock rules.
+Apply after language-learning.patch.
+
+--- a/server/language.h
++++ b/server/language.h
+@@ -44,6 +44,14 @@
+ double mtsLanguageKnownFraction( int inEveIDA, int inEveIDB,
+                                  int inPlayerID );
+ 
++// Fraction of sound-cluster weight the speaker and listener can jointly
++// understand. Reads their maps (including a child's pending inheritance)
++// without teaching them or consuming the language RNG.
++double mtsSharedLanguageFraction( int inEveIDA, int inEveIDB,
++                                  int inPlayerIDA, int inPlayerIDB,
++                                  double inAgeA, double inAgeB,
++                                  int inParentIDA, int inParentIDB );
++
+ // all learning maps to/from a file in the run dir
+ char mtsSaveLanguageLearning( const char *inFileName );
+ 
+--- a/server/language.cpp
++++ b/server/language.cpp
+@@ -1291,26 +1291,60 @@
+     }
+ 
+ 
++// clusterMap passes a sound through when either player knows it.
++static double mtsKnownClusterWeight( LanguageLearningMap *inMapA,
++                                     LanguageLearningMap *inMapB ) {
++    if( inMapA == NULL && inMapB == NULL ) {
++        return 0;
++        }
++    double known = 0, total = 0;
++    for( int s=0; s<NUM_CLUSTER_SETS; s++ ) {
++        for( int c=0; c<allClusterSizes[s]; c++ ) {
++            total += allClustersFreq[s][c];
++            if( ( inMapA != NULL && inMapA->allMappings[s][c] ) ||
++                ( inMapB != NULL && inMapB->allMappings[s][c] ) ) {
++                known += allClustersFreq[s][c];
++                }
++            }
++        }
++    return total > 0 ? known / total : 0;
++    }
++
++
+ double mtsLanguageKnownFraction( int inEveIDA, int inEveIDB,
+                                  int inPlayerID ) {
+     if( inEveIDA == inEveIDB ) {
+         return 1;
+         }
++    return mtsKnownClusterWeight(
++        mtsLearningMapFor( inEveIDA, inEveIDB, inPlayerID, false ), NULL );
++    }
++
++
++static LanguageLearningMap *mtsReadSpeechMap( int inEveIDA, int inEveIDB,
++                                              int inPlayerID, double inAge,
++                                              int inParentID ) {
+     LanguageLearningMap *map =
+         mtsLearningMapFor( inEveIDA, inEveIDB, inPlayerID, false );
+-    if( map == NULL ) {
+-        return 0;
+-        }
+-    double known = 0, total = 0;
+-    for( int s=0; s<NUM_CLUSTER_SETS; s++ ) {
+-        for( int c=0; c<allClusterSizes[s]; c++ ) {
+-            total += allClustersFreq[s][c];
+-            if( map->allMappings[s][c] ) {
+-                known += allClustersFreq[s][c];
+-                }
+-            }
+-        }
+-    return total > 0 ? known / total : 0;
++    // On first speech the stock young player's map copies their living
++    // parent's existing map. Read it without creating a new one.
++    if( map == NULL && inAge <= maxLanguageLearningAge && inParentID >= 0 ) {
++        map = mtsLearningMapFor( inEveIDA, inEveIDB, inParentID, false );
++        }
++    return map;
++    }
++
++
++double mtsSharedLanguageFraction( int inEveIDA, int inEveIDB,
++                                  int inPlayerIDA, int inPlayerIDB,
++                                  double inAgeA, double inAgeB,
++                                  int inParentIDA, int inParentIDB ) {
++    if( inEveIDA == inEveIDB ) {
++        return 1;
++        }
++    return mtsKnownClusterWeight(
++        mtsReadSpeechMap( inEveIDA, inEveIDB, inPlayerIDA, inAgeA, inParentIDA ),
++        mtsReadSpeechMap( inEveIDA, inEveIDB, inPlayerIDB, inAgeB, inParentIDB ) );
+     }
+ 
+ 
+--- a/server/server.cpp
++++ b/server/server.cpp
+@@ -20175,38 +20175,53 @@
+ 
+ 
+ 
++// The stock speech exemptions apply to orders and voluntary following, too.
++static char mtsSpeaksFreely( LiveObject *inSpeaker, LiveObject *inListener ) {
++    return inSpeaker == NULL ||
++        inListener->vogMode || inListener->forceSpawn ||
++        inSpeaker->vogMode || inSpeaker->forceSpawn ||
++        players.size() < minActivePlayersForLanguages ||
++        isPolylingual( inListener->displayID ) ||
++        isPolylingual( inSpeaker->displayID );
++    }
++
++
++// The words themselves still go through the normal speech path.
++static char mtsCanDeclareFollow( LiveObject *inFollower, LiveObject *inLeader ) {
++    double required = SettingsManager::getFloatSetting(
++        "mtsFollowLanguageFraction", 0.0f );
++    if( ! ( required > 0 ) ||
++        inFollower->lineageEveID == inLeader->lineageEveID ||
++        mtsSpeaksFreely( inFollower, inLeader ) ) {
++        return true;
++        }
++    if( required > 1 ) {
++        required = 1;
++        }
++    double known = mtsSharedLanguageFraction(
++        inFollower->lineageEveID, inLeader->lineageEveID,
++        inFollower->id, inLeader->id, computeAge( inFollower ),
++        computeAge( inLeader ), inFollower->parentID, inLeader->parentID );
++    if( known >= required ) {
++        return true;
++        }
++    char notice[] = "YOU NEED TO UNDERSTAND EACH OTHER BETTER BEFORE "
++        "YOU CAN FOLLOW THIS PERSON.";
++    sendGlobalMessage( notice, inFollower );
++    return false;
++    }
++
++
+ // speaker can be NULL sometimes
+ static char *translatePhraseFromSpeaker( char *inPhrase,
+                                          LiveObject *speakerObj,
+                                          LiveObject *listenerObj ) {
+     char *trimmedPhrase = inPhrase;
+     LiveObject *nextPlayer = listenerObj;
+-    
+-    
+-    // skip language filtering in some cases
+-    // VOG can talk to anyone
+-    // so can force spawns
+-    // also, skip in on very low pop servers
+-    // (just let everyone talk together)
+-    // also in case where speach is server-forced
+-    // sound representations (like [GASP])
+-    // but NOT for reading written words
+-    if( speakerObj == NULL ||
+-        nextPlayer->vogMode || 
+-        nextPlayer->forceSpawn || 
+-        ( speakerObj != NULL &&
+-          speakerObj->vogMode ) ||
+-        ( speakerObj != NULL &&
+-          speakerObj->forceSpawn ) ||
+-        players.size() < 
+-        minActivePlayersForLanguages ||
+-        strlen( trimmedPhrase ) == 0 ||
+-        trimmedPhrase[0] == '[' ||
+-        isPolylingual( nextPlayer->displayID ) ||
+-        ( speakerObj != NULL &&
+-          isPolylingual( 
+-              speakerObj->displayID ) ) ) {
+-        
++
++    // Empty text and server-forced sounds like [GASP] are always clear.
++    if( mtsSpeaksFreely( speakerObj, nextPlayer ) ||
++        strlen( trimmedPhrase ) == 0 || trimmedPhrase[0] == '[' ) {
+         return stringDuplicate( trimmedPhrase );
+         }
+     else {
+@@ -26563,7 +26578,9 @@
+                                      // very far away
+                                      distance( getPlayerPos( nextPlayer ),
+                                                getPlayerPos( otherToFollow ) ) 
+-                                     <= followDistance ) {
++                                     <= followDistance &&
++                                     mtsCanDeclareFollow( nextPlayer,
++                                                          otherToFollow ) ) {
+                                 
+                                 nextPlayer->followingID = otherToFollow->id;
+                                 nextPlayer->followingUpdate = true;

@@ -46,7 +46,7 @@ export const SUMMARY_REPLY_TOKENS = 800;
 
 export const YEAR_LINE_SYSTEM =
   `You write one line of a player's life record in a survival game. From the transcript of one year of their life, write ONE line in second person ("you"), at most ${YEAR_LINE_CHARS} characters: what they did and made, where, who they were with, and notable events (births, deaths, injuries). You may say at a high level what they were trying to do ("goal:" lines: "you tried to...", "you wanted to...") and whether it worked, failed or was left unfinished. Otherwise only what the transcript shows happened: no advice, guesses, how-to or plans for later. Say what people said as said, not as fact. Reply with the line only.`;
-/** visible reply room for one year line (160 chars at ~3 chars per token, with slack) */
+/** Visible reply room for a 240-character year line. This is the total output limit when year-line thinking is off. */
 export const YEAR_LINE_REPLY_TOKENS = 200;
 /** attempts at one year's line before that year is dropped */
 export const YEAR_LINE_TRIES = 3;
@@ -219,7 +219,7 @@ export interface YearMemoryOptions {
   /** turn clock: count turns as time on the game-paced clock (cycleMs per turn) instead of decisions */
   lockstep: boolean;
   cycleMs: number;
-  /** the note-taker's model call (the agent's own Llm and model, under the reasoning cap) */
+  /** the agent's own model writes a plain-text year line or rolling notes */
   call: (messages: ChatMessage[]) => Promise<LlmResult>;
   /** each finished attempt, for the log */
   onDone?: (r: { ok: true; input: string; result: LlmResult; memory: string[] } | { ok: false; input: string; error: string }) => void;

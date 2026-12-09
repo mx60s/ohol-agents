@@ -70,6 +70,17 @@ test("the action catalogue is the prompt's own list and matches the parser", () 
   assert.deepEqual(actionCatalogue(cfg()).find((a) => a.type === "pick_up_baby")!.fields, ["person"]);
 });
 
+test("pilot spec describes the exclusive reply, thinking and all four non-physical actions", () => {
+  const c = cfg({ exclusiveActions: true, actionList: false, actionListMax: 1, turnClock: true, thinkTurn: true, goalWording: "owner", rememberWording: "examples" });
+  const s = buildAgentSpec(c, null);
+  assert.match(s.userSuffix, /^Choose one action/);
+  assert.deepEqual(s.replyFields.map((f) => f.name), ["thought", "action"]);
+  for (const type of ["say", "goal", "remember", "forget", "think"]) {
+    const a = s.actions.find((a) => a.type === type)!;
+    assert.ok(s.validActionTypes.includes(type) && s.systemPrompt.includes(`${a.template}  ${a.meaning}`), type);
+  }
+});
+
 test("response shape: settings, interventions, limits, say limits", () => {
   const c = cfg({ timeScale: 2, decisionCycleMs: 4700, craftMacro: true, recipeHints: false, actionListMax: 3 });
   const s = buildAgentSpec(c, null, { env: {}, runId: "r1" });
@@ -164,7 +175,8 @@ test("mirrored constants match observe.ts, salience.ts, agent.ts and prompt.ts",
   assert.match(src("agent/salience.ts"), new RegExp(`const HEAR_RADIUS = ${L.wakeSpeechRadius};`));
   const a = src("agent/agent.ts");
   // the observation, then (THINK_HINT=1 only) the hint line, then the suffix
-  assert.ok(a.includes(`content: obs + (hint ? \`\\n\\n\${hint}\` : "") + "\\n\\n${USER_SUFFIX}"`), "user suffix");
+  assert.ok(a.includes("decisionQuestion(this.cfg.exclusiveActions)"), "the game uses the same user suffix");
+  assert.equal(USER_SUFFIX, "What do you do next? Reply with JSON only.");
   assert.match(a, new RegExp(`world\\.food <= ${L.reflexFood} &&`));
 });
 

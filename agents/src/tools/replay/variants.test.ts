@@ -6,9 +6,16 @@ import { GameData } from "../../game/gameData.ts";
 import { FakeGame } from "../../game/fakeGame.ts";
 import { buildObservation } from "../../agent/observe.ts";
 import { trimObservation } from "../../agent/trims.ts";
-import { dropSection, joinUser, keepActions, recordedToV2, splitUser, withGoal, withHint, withLifeStage, withResultHints, withoutNursedCries, StampMemory, QUESTION } from "./variants.ts";
+import { dropSection, hasNearbyCarriedChild, joinUser, keepActions, recordedToV2, splitUser, withGoal, withHint, withLifeStage, withResultHints, withoutNursedCries, StampMemory, QUESTION } from "./variants.ts";
 
 const gd = new GameData();
+
+test("near-held replay sampling reads current and old people lists, excluding past events", () => {
+  const child = "- #7 ROSE (baby girl, 1) at (1, 0)";
+  assert.equal(hasNearbyCarriedChild(`== PEOPLE ==\n${child}, 1 away, carried by #14 LILY`), true);
+  assert.equal(hasNearbyCarriedChild(`== PEOPLE NEAR YOU ==\n${child}, carried by #14 LILY`), true);
+  assert.equal(hasNearbyCarriedChild(`== PEOPLE NEAR YOU ==\n${child}\n\n== SEEN RECENTLY ==\n- 2 turns ago: #7 was carried by #14`), false);
+});
 
 function scene(age: number) {
   const g = new FakeGame(gd, 1, 5, () => 0);

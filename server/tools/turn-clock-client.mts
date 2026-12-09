@@ -1,13 +1,8 @@
-// Client half of server/tools/turn-clock-test.sh (run it from there).
-// Logs in one fake agent to a TURN_CLOCK=1 server and checks, while the
-// clock is paused: login works, SAY is heard (twice, 1.5 s apart), a walk
-// does not progress, the client stays connected through a long pause; and
-// that the walk finishes only once the clock runs again, without a jump.
-//
-// Usage: tsx server/tools/turn-clock-client.mts <host> <port> <runDir> [pauseSeconds]
-// Prints one JSON line of results; exit code 1 if a check failed.
+// Native protocol checks for a TURN_CLOCK world, launched by turn-clock-test.sh.
+import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { Connection } from "../../agents/src/protocol/connection.ts";
 import { parseMessage } from "../../agents/src/protocol/messages.ts";
 
@@ -15,132 +10,163 @@ const [host = "127.0.0.1", port = "8005", runDir = ".", pauseArg = "30"] = proce
 const pauseS = Number(pauseArg);
 const nowFile = path.join(runDir, "mtsClockNow.txt");
 const targetFile = path.join(runDir, "mtsClockTarget.txt");
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-function readNow(): { g: number; paused: boolean } {
-  const [g, p] = fs.readFileSync(nowFile, "utf8").trim().split(/\s+/);
-  return { g: Number(g), paused: p === "1" };
+function now() {
+  const [g, paused] = fs.readFileSync(nowFile, "utf8").trim().split(/\s+/).map(Number);
+  return { g, paused: paused === 1 };
 }
-function setTarget(t: number) {
-  fs.writeFileSync(targetFile + ".tmp", t.toFixed(3));
-  fs.renameSync(targetFile + ".tmp", targetFile);
-}
-/** waits until the server reports it is paused at (or past) the target */
-async function waitHeldAt(target: number, timeoutMs: number): Promise<boolean> {
-  const end = Date.now() + timeoutMs;
-  while (Date.now() < end) {
-    const n = readNow();
-    if (n.paused && n.g >= target - 0.001) return true;
+async function until(test: () => boolean, label: string, timeoutMs = 6000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!test()) {
+    if (Date.now() > deadline) throw new Error(label);
     await sleep(20);
   }
-  return false;
+}
+async function advance(seconds: number) {
+  const target = Number((now().g + seconds).toFixed(3));
+  fs.writeFileSync(targetFile + ".tmp", target.toFixed(3));
+  fs.renameSync(targetFile + ".tmp", targetFile);
+  await until(() => {
+    const tick = now();
+    return tick.paused && tick.g >= target - 0.001;
+  }, "server did not hold at its new target", seconds * 1000 + 5000);
 }
 
-const res: Record<string, unknown> = {};
-const fail: string[] = [];
-const check = (ok: boolean, what: string) => { if (!ok) fail.push(what); };
-
-let selfId: number | null = null;
-let firstPU = true;
-let pos: [number, number] | null = null;
-const arrivals: { at: number; x: number | null; y: number | null; seq: number }[] = [];
-const heard: { at: number; text: string }[] = [];
-let myMove: { at: number; totalSec: number; path: [number, number][] } | null = null;
-let closedAt = 0;
-let moveSeq = -1; // seq of the MOVE we sent; done_moving echoes it
-
-const conn = new Connection({ host, port: Number(port), email: `turnclock${Date.now()}@test.local` });
-conn.on("close", () => { closedAt = Date.now(); });
-conn.on("message", (raw) => {
-  const m = parseMessage(raw);
-  if (m.type === "PU") {
-    if (firstPU && m.updates.length && selfId == null) selfId = m.updates[m.updates.length - 1].id;
-    firstPU = false;
-    for (const u of m.updates) {
-      if (u.id !== selfId) continue;
-      if (pos == null && u.x != null && u.y != null) pos = [u.x, u.y];
-      if (moveSeq > 0 && u.doneMovingSeq === moveSeq) arrivals.push({ at: Date.now(), x: u.x, y: u.y, seq: u.doneMovingSeq });
+const email = `turnclock${Date.now()}@test.local`;
+const clients: Connection[] = [];
+async function login(reconnect = false) {
+  const conn = new Connection({ host, port: Number(port), email, reconnectStatus: reconnect });
+  clients.push(conn);
+  const life = {
+    conn, id: 0, x: 0, y: 0, said: [] as string[], pongs: new Set<string>(), owners: 0,
+    walks: [] as { totalSec: number; path: [number, number][] }[],
+    arrivals: new Map<number, { x: number | null; y: number | null }>(),
+  };
+  conn.on("error", e => console.error(e.message));
+  conn.on("message", raw => {
+    const m = parseMessage(raw);
+    if (m.type === "PU") {
+      if (!life.id && m.updates.length) life.id = m.updates.at(-1)!.id;
+      for (const u of m.updates) {
+        if (u.id !== life.id || u.x === null || u.y === null) continue;
+        life.x = u.x;
+        life.y = u.y;
+        if (u.forced) conn.send(`FORCE ${u.x} ${u.y}`);
+        if (u.doneMovingSeq != null) life.arrivals.set(u.doneMovingSeq, { x: u.x, y: u.y });
+      }
+    } else if (m.type === "PS") {
+      for (const s of m.says) if (s.id === life.id) life.said.push(s.text);
+    } else if (m.type === "PM") {
+      for (const walk of m.moves) if (walk.id === life.id) life.walks.push(walk);
+    } else if (m.type === "PONG") {
+      life.pongs.add(m.id);
+    } else if (m.type === "OW") {
+      life.owners++;
     }
-  } else if (m.type === "PS") {
-    for (const s of m.says) if (s.id === selfId) heard.push({ at: Date.now(), text: s.text });
-  } else if (m.type === "PM") {
-    for (const mv of m.moves) if (mv.id === selfId) myMove = { at: Date.now(), totalSec: mv.totalSec, path: mv.path };
-  }
-});
+  });
+  assert.equal(await conn.connect(), "ACCEPTED");
+  await until(() => life.id > 0, "no self update after login");
+  return life;
+}
+
+let pingId = 0;
+async function ping(life: Awaited<ReturnType<typeof login>>) {
+  const id = String(++pingId);
+  life.conn.send(`PING 0 0 ${id}`);
+  await until(() => life.pongs.has(id), "PING could not pass held gameplay input");
+}
 
 try {
-  check(readNow().paused, "clock not paused before login");
-  res.login = await conn.connect();
-  await sleep(2000);
-  check(selfId != null && pos != null, "no self PU after login");
-  res.self = { id: selfId, pos };
-  const g0 = readNow().g;
+  const { g, paused } = now();
+  assert.ok(paused);
+  const absent = email.replace("@", "-missing@");
+  const legacyProbe = new Connection({ host, port: Number(port), email: absent, reconnect: true });
+  clients.push(legacyProbe);
+  let oldRefusal = false;
+  legacyProbe.on("message", raw => { if (raw.type === "REJECTED") oldRefusal = true; });
+  await legacyProbe.connect();
+  await until(() => oldRefusal, "stock reconnect-only response after authentication");
+  legacyProbe.close();
+  const statusProbe = new Connection({ host, port: Number(port), email: absent, reconnectStatus: true });
+  clients.push(statusProbe);
+  assert.equal(await statusProbe.connect(), "NO_RECONNECT_BODY", "the server confirmed this account has no saved body");
+  statusProbe.close();
+  assert.equal(now().g, g, "checking a missing body advanced no game time");
+  const life = await login();
+  const readinessFile = path.join(runDir, "mtsBirthReady.txt");
+  await until(() => {
+    const [, , stamp, issued] = fs.readFileSync(readinessFile, "utf8").trim().split(/\s+/).map(Number);
+    return Math.abs(stamp - g) < 0.001 && issued >= life.id;
+  }, "new player's ID not published at the frozen boundary");
+  const save = fs.readFileSync(path.join(runDir, "playerSaves.txt"), "utf8").split("\n");
+  assert.ok(save.some(line => line.startsWith(`P ${email} ${life.id} `)), "new body was published before its save");
+  assert.ok(Math.abs(Number(save[0].split(" ")[3]) - g) < 0.001, "birth was saved at a different game time");
+  assert.deepEqual(now(), { g, paused: true });
+  life.conn.send("SAY 0 0 FIRST");
+  life.conn.send("SAY 0 0 EARLY");
+  life.conn.send(`OWNER ${life.x} ${life.y}`);
+  await ping(life);
+  await until(() => life.owners > 0, "read-only OWNER was blocked behind speech");
+  await sleep(Math.max(1200, pauseS * 1000));
+  assert.deepEqual(now(), { g, paused: true });
+  assert.deepEqual(life.said, []);
+  assert.equal(life.conn.closed, false);
 
-  // speech while paused, twice (flood gap is 1 wall s in turn mode)
-  conn.send("SAY 0 0 HELLO PAUSED");
-  await sleep(1500);
-  conn.send("SAY 0 0 SECOND LINE");
-  await sleep(1000);
-  res.heardWhilePaused = heard.map((h) => h.text);
-  check(heard.length === 2, `heard ${heard.length}/2 lines while paused`);
+  await advance(0.2);
+  await ping(life);
+  assert.deepEqual(life.said, ["FIRST"], "first-ever speech should execute in order immediately");
+  await sleep(1200);
+  life.conn.send("SAY 0 0 TOO SOON");
+  await advance(0.2);
+  await ping(life);
+  assert.deepEqual(life.said, ["FIRST"], "wall time must not unlock the speech throttle");
+  await advance(1.1);
+  life.conn.send("SAY 0 0 LATER");
+  await advance(0.2);
+  await ping(life);
+  assert.deepEqual(life.said, ["FIRST", "LATER"], "a game second should unlock the speech throttle");
 
-  // walk while paused: try a few directions until the server accepts one
-  const dirs: [number, number][] = [[1, 0], [-1, 0], [0, 1], [0, -1]];
-  let seq = 2;
+  const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+  let seq = 1;
   for (const [dx, dy] of dirs) {
+    ++seq;
     const steps = Array.from({ length: 8 }, (_, i) => `${dx * (i + 1)} ${dy * (i + 1)}`).join(" ");
-    moveSeq = seq;
-    conn.send(`MOVE ${pos![0]} ${pos![1]} @${seq} ${steps}`);
-    await sleep(800);
-    if (myMove) break;
-    seq++;
+    life.conn.send(`MOVE ${life.x} ${life.y} @${seq} ${steps}`);
+    await ping(life);
+    assert.equal(life.walks.length, 0, "MOVE started in the frozen world");
+    await advance(0.1);
+    await ping(life);
+    if (life.walks.length) break;
   }
-  check(myMove != null, "no PM for our walk");
-  if (!myMove) throw new Error("walk not accepted");
-  const mv = myMove as { at: number; totalSec: number; path: [number, number][] };
-  res.walk = { tiles: mv.path.length, totalSec: mv.totalSec };
+  assert.ok(life.walks.length > 0, "no walk was accepted");
+  const walk = life.walks[0];
+  assert.ok(walk.totalSec > 0.1);
+  await sleep(Math.max(1200, walk.totalSec * 1000));
+  assert.equal(life.arrivals.has(seq), false, "wall time advanced a walk");
+  await advance(walk.totalSec + 0.2);
+  await ping(life);
+  const dest = walk.path.at(-1)!;
+  assert.deepEqual(life.arrivals.get(seq), { x: dest[0], y: dest[1] });
 
-  // long pause: connected, not arriving, clock unchanged
-  await sleep(pauseS * 1000);
-  const n1 = readNow();
-  res.pauseSeconds = pauseS;
-  res.clockMovedDuringPause = n1.g - g0;
-  check(n1.paused && n1.g === g0, "clock moved during pause");
-  check(closedAt === 0, "disconnected during pause");
-  check(arrivals.length === 0, "walk finished while paused");
-
-  // run half the walk, then pause again
-  const half = mv.totalSec / 2;
-  const tRun1 = Date.now();
-  setTarget(n1.g + half);
-  check(await waitHeldAt(n1.g + half, 5000 + half * 1000), "clock did not stop after half walk");
-  const n2 = readNow();
-  res.halfRunWallS = (Date.now() - tRun1) / 1000;
-  await sleep(3000);
-  check(arrivals.length === 0, "walk finished after only half its time");
-
-  // run the rest: arrival should come ~half a walk after resuming
-  const tRun2 = Date.now();
-  const t3 = n2.g + mv.totalSec + 1;
-  setTarget(t3);
-  const end = Date.now() + (mv.totalSec + 5) * 1000;
-  while (arrivals.length === 0 && Date.now() < end) await sleep(20);
-  check(arrivals.length > 0, "walk never finished after resume");
-  if (arrivals.length) {
-    const a = arrivals[0];
-    const dest = mv.path[mv.path.length - 1];
-    res.arrivalAfterResumeS = (a.at - tRun2) / 1000;
-    res.expectedAfterResumeS = mv.totalSec - half;
-    res.arrivedAt = [a.x, a.y];
-    check(a.x === dest[0] && a.y === dest[1], "arrived somewhere else");
-    check(Math.abs((a.at - tRun2) / 1000 - (mv.totalSec - half)) < 0.6, "arrival time off after resume");
+  life.conn.send("SAY 0 0 STALE");
+  await ping(life);
+  life.conn.close();
+  const resumed = await login(true);
+  assert.equal(resumed.id, life.id);
+  await advance(1.2);
+  await ping(resumed);
+  assert.equal(resumed.said.includes("STALE"), false, "disconnected gameplay input leaked into a new connection");
+  resumed.conn.close();
+  for (const attempt of [1, 2]) {
+    const missing = new Connection({ host, port: Number(port), email: absent, reconnectStatus: true });
+    clients.push(missing);
+    assert.equal(await missing.connect(), "NO_RECONNECT_BODY");
+    missing.close();
+    // A failed reconnect must release its socket, including when the OS reuses its descriptor.
+    const next = await login(true);
+    assert.equal(next.id, life.id, `live body found on reconnect ${attempt}`);
+    next.conn.close();
   }
-  await waitHeldAt(t3, 5000);
-  check(closedAt === 0, "disconnected at the end");
-} catch (e) {
-  fail.push(String(e));
+  console.log(JSON.stringify({ login: life.id, said: life.said, pauseS, birthSavedWhilePaused: true, walkTiles: walk.path.length, reconnected: resumed.id }));
+} finally {
+  for (const conn of clients) conn.close();
 }
-res.fail = fail;
-console.log(JSON.stringify(res));
-conn.close();
-process.exit(fail.length ? 1 : 0);

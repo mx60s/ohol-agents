@@ -9,6 +9,7 @@ import net from "node:net";
 import { EventEmitter } from "node:events";
 import { inflateSync } from "node:zlib";
 import { createHmac } from "node:crypto";
+import { parseMessage } from "./messages.ts";
 
 export interface RawMessage {
   type: string;
@@ -28,9 +29,11 @@ export interface ConnectOptions {
   accountKey?: string;
   /** RLOGIN = reconnect to an existing life only */
   reconnect?: boolean;
+  /** RLOGIN_STATUS = reconnect-only, with an explicit no-body result on supporting servers. */
+  reconnectStatus?: boolean;
 }
 
-export type LoginResult = "ACCEPTED" | "REJECTED" | "NO_LIFE_TOKENS" | "SERVER_FULL" | "SHUTDOWN";
+export type LoginResult = "ACCEPTED" | "REJECTED" | "NO_RECONNECT_BODY" | "NO_LIFE_TOKENS" | "SERVER_FULL" | "SHUTDOWN";
 
 const hmac = (key: string, data: string) => createHmac("sha1", key).update(data).digest("hex");
 
@@ -52,6 +55,7 @@ export class Connection extends EventEmitter {
       this.sock = sock;
       sock.setNoDelay(true);
       let settled = false;
+      let authenticated = false;
       const done = (err: Error | null, res?: LoginResult) => {
         if (settled) return;
         settled = true;
@@ -68,12 +72,23 @@ export class Connection extends EventEmitter {
           const tag = this.opts.clientTag ?? "client_mts_agent";
           const pw = hmac(this.opts.password ?? "", challenge);
           const key = hmac((this.opts.accountKey ?? "NOKEY").toUpperCase().replace(/-/g, ""), challenge);
-          const cmd = this.opts.reconnect ? "RLOGIN" : "LOGIN";
+          const cmd = this.opts.reconnectStatus ? "RLOGIN_STATUS" : this.opts.reconnect ? "RLOGIN" : "LOGIN";
           this.send(`${cmd} ${tag} ${this.opts.email} ${pw} ${key} 0`);
         } else if (m.type === "ACCEPTED") {
-          this.startKeepAlive();
-          done(null, "ACCEPTED");
-        } else if (m.type === "REJECTED" || m.type === "SERVER_FULL" || m.type === "SHUTDOWN" || m.type === "NO_LIFE_TOKENS") {
+          authenticated = true;
+          if (!this.opts.reconnectStatus) {
+            this.startKeepAlive();
+            done(null, "ACCEPTED");
+          }
+        } else if (this.opts.reconnectStatus && authenticated && m.type === "PU") {
+          // The server acknowledges authentication before it looks up the body. The last player in the first
+          // update is this client, also delivered to the World's ordinary message listener.
+          const batch = parseMessage(m);
+          if (batch.type === "PU" && batch.updates.at(-1)?.x != null) {
+            this.startKeepAlive();
+            done(null, "ACCEPTED");
+          }
+        } else if (m.type === "REJECTED" || m.type === "NO_RECONNECT_BODY" || m.type === "SERVER_FULL" || m.type === "SHUTDOWN" || m.type === "NO_LIFE_TOKENS") {
           done(null, m.type as LoginResult);
         }
       };

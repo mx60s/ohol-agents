@@ -29,6 +29,8 @@ test("the shared settings are the study's: ordinary turns without thinking (no c
   const c = e.config;
   assert.deepEqual([c.llmReasoningStyle, c.llmReasoningCap, c.llmReasoningMaxTokens, c.llmDecisionMaxTokens, c.llmMaxTokens], ["vllm", true, 600, 4000, 4000]);
   assert.deepEqual([c.llmThinkCut, c.llmOrdinaryThinking, c.llmReplyMaxTokens], ["hard", "off", 400]);
+  assert.deepEqual([c.memoryYears, c.memoryYearThinking], [true, false]);
+  assert.equal((effective([]) as any).config.memoryYearThinking, true, "the unset annual-memory mode preserves older runs");
   assert.equal(c.controlAdapter, null, "the mixed world records no control adapter");
   assert.equal((effective([files.shared, files.control]) as any).config.controlAdapter, null, "the control runs plain base");
   assert.equal(c.promptThinkingLimit, false);
@@ -401,10 +403,10 @@ test("thinking turns: on in both arms with the same settings; a THINK_* in one a
   const dir = mkdtempSync(path.join(tmpdir(), "study-"));
   try {
     const bad = path.join(dir, "control.env");
-    writeFileSync(bad, readFileSync(files.control, "utf8") + "\nTHINK_TOKENS=900\nTHINK_TURNS=4\nLLM_ORDINARY_THINKING=on\nTHINK_HINT=0\n");
+    writeFileSync(bad, readFileSync(files.control, "utf8") + "\nTHINK_TOKENS=900\nTHINK_TURNS=4\nLLM_ORDINARY_THINKING=on\nTHINK_HINT=0\nMEMORY_YEAR_THINKING=1\n");
     const d = diffArms(files.shared, files.mixed, bad);
     const paths = d.unexpected.map((x) => x.path);
-    for (const p of ["config.thinkTokens", "config.thinkTurns", "config.llmOrdinaryThinking", "config.thinkHint"]) assert.ok(paths.includes(p), p);
+    for (const p of ["config.thinkTokens", "config.thinkTurns", "config.llmOrdinaryThinking", "config.thinkHint", "config.memoryYearThinking"]) assert.ok(paths.includes(p), p);
     // off with the sentence cut still in shared.env: refused, not silently ignored
     const cut = path.join(dir, "mixed.env");
     writeFileSync(cut, readFileSync(files.mixed, "utf8") + "\nLLM_THINK_CUT=sentence\n");
@@ -594,7 +596,8 @@ test("the pilot overlay (EXTRA_ENV_FILE=pilot.env): on both arms the check passe
   assert.deepEqual(d.unexpected, []);
   assert.deepEqual(d.inconsistent, []);
   const c = (effective([files.shared, files.control, pilot]) as any).config;
-  assert.deepEqual([c.thinkTurn, c.thinkHint, c.thinkNudge, c.thinkNudgeShare, c.thinkNudgeEveryTurns, c.llmOrdinaryThinking], [true, true, true, 1, 50, "off"]);
+  assert.deepEqual([c.thinkTurn, c.thinkHint, c.thinkNudge, c.thinkNudgeShare, c.thinkNudgeEveryTurns, c.llmOrdinaryThinking], [true, false, true, 1, 25, "off"]);
+  assert.deepEqual([c.memoryYears, c.memoryYearThinking], [true, false]);
   assert.equal(c.thinkHintText, (effective([files.shared, files.control]) as any).config.thinkHintText, "the study's hint words");
   assert.match(c.runId, /^pilot-/);
   assert.deepEqual([c.backup.mode, c.backup.allowNoBackup, c.allowFileOnlyAlerts], ["off", true, true]);
@@ -603,12 +606,22 @@ test("the pilot overlay (EXTRA_ENV_FILE=pilot.env): on both arms the check passe
   const e = effective([files.shared, files.control, pilot]) as any;
   assert.deepEqual(
     { agentCount: c.agentCount, initialEves: c.initialEves, timeScale: c.timeScale, serverTimeScale: e.server.timeScale, actionList: c.actionList, actionListMax: c.actionListMax, obsActions: c.obsActions, thinkNudgeOnRepeat: c.thinkNudgeOnRepeat, thinkNudgeRepeatWording: c.thinkNudgeRepeatWording, lifeStages: c.lifeStages, lifeStagesClearNotes: c.lifeStagesClearNotes, rememberDedup: c.rememberDedup, goalWording: c.goalWording, rememberWording: c.rememberWording, obsTrims: c.obsTrims, obsYouCould: c.obsYouCould, summaryAtAct: c.summaryAtAct, resultHints: c.resultHints, promptFacts: c.promptFacts, babyCryWhenNursed: c.babyCryWhenNursed, waitWake: c.waitWake, obsLayout: c.obsLayout },
-    { agentCount: 24, initialEves: 6, timeScale: 0.33, serverTimeScale: "0.33", actionList: false, actionListMax: 1, obsActions: 20, thinkNudgeOnRepeat: 5, thinkNudgeRepeatWording: "a", lifeStages: true, lifeStagesClearNotes: true, rememberDedup: true, goalWording: "owner", rememberWording: "examples", obsTrims: true, obsYouCould: false, summaryAtAct: true, resultHints: true, promptFacts: true, babyCryWhenNursed: false, waitWake: "urgent", obsLayout: "current" },
+    { agentCount: 24, initialEves: 6, timeScale: 0.33, serverTimeScale: "0.33", actionList: false, actionListMax: 1, obsActions: 20, thinkNudgeOnRepeat: 5, thinkNudgeRepeatWording: "b", lifeStages: true, lifeStagesClearNotes: true, rememberDedup: true, goalWording: "owner", rememberWording: "examples", obsTrims: true, obsYouCould: false, summaryAtAct: true, resultHints: true, promptFacts: true, babyCryWhenNursed: false, waitWake: "urgent", obsLayout: "current" },
   );
+  assert.equal(c.exclusiveActions, true);
+  assert.equal(c.thinkRememberMax, 0);
+  assert.equal(c.thinkNudgeText, 'You could choose "think" to reflect on your goals and what you have learned.');
   assert.equal(e.server.mtsEveScatterStartCount, "6", "the six founders as in the study");
+  assert.equal(c.goalAgeReminder, false, "the 25-turn schedule replaces the separate goal-age timer");
+  assert.equal(c.followLanguageFraction, 0.95);
+  assert.equal(e.server.mtsFollowLanguageFraction, "0.95");
+  assert.equal(e.server.mtsAssignFounderSurnames, "1", "the pilot assigns surnames at birth");
+  assert.notEqual((effective([files.shared, files.control]) as any).server.mtsAssignFounderSurnames, "1");
   // the study's own files: nudge off, backup on, and every pilot play switch at the study's value
   const s = (effective([files.shared, files.control]) as any).config;
   assert.deepEqual([s.thinkNudge, s.backup.mode, s.backup.repo], [false, "hf", "FILL_AT_STAGING/ohol-study-logs"]);
+  assert.equal(s.exclusiveActions, false);
+  assert.equal(s.thinkRememberMax, 2);
   assert.deepEqual([s.agentCount, s.timeScale, s.actionList, s.actionListMax, s.obsActions, s.lifeStages, s.obsLayout], [36, 1, true, 4, 30, false, "current"]);
 });
 

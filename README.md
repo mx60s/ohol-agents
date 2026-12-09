@@ -99,7 +99,8 @@ Pace, setup and the LLM client:
   - Below about 6, one starvation breaks the line.
   - The default is still 4, for cheap testing.
 - Starting setup and rejoins (see "Run setup"):
-  - `INITIAL_EVES` (2), `JOIN_STAGGER_S` (90), `JOIN_JITTER` (0.3).
+  - `INITIAL_EVES` (2), `JOIN_JITTER` (0.3), and a 90-second default stagger.
+  - Lockstep uses `JOIN_STAGGER_GAME_S`, `RESPAWN_DELAY_MIN_GAME_S` and `RESPAWN_DELAY_MAX_GAME_S`. The settings ending in `_S` below supply wall-clock delays for free-running play.
   - `RESPAWN_DELAY_MIN_S` / `RESPAWN_DELAY_MAX_S` (30/90).
   - `LOGIN_STAGGER_MS` is read as the join stagger when `JOIN_STAGGER_S` is unset.
 - `LLM_OUTAGE_PAUSE_S` (60, 0 = never): if the provider fails (401/402/403, 5xx, timeouts) for longer than this, the run pauses. Agents disconnect, no one logs in, and affected lives are flagged. The run resumes by itself when a probe call succeeds. See "LLM outages".
@@ -180,6 +181,11 @@ This is how the stock server decides Eve versus baby. Line numbers are for `OneL
   - Where an Eve is placed doesn't affect Eve versus baby: `scatter-eves.patch` (`mtsEveScatter=1`) overrides the stock moving grid and `forceEveLocation` (see `server/patches/`).
 
 So quick logins alternate: an Eve, her baby (her cooldown is 0), another Eve (the only mother is now on cooldown and babies/adults = 1), that Eve's baby, and so on. **2N-1 quick logins give N Eves**, N-1 of them with a newborn. A local end-to-end run against the real server produced exactly this: Eve, baby, Eve, then joins born to both Eves.
+
+In the study, the founders appear at the same paused instant. Later child requests and replacement
+delays use the game clock. A 90-game-second stagger is about 38 completed 2.4-second turns,
+with the configured jitter and maternal eligibility determining the actual arrival. The server
+also enforces the study's founder grace and mother cooldowns. See `docs/turn-clock.md`.
 
 What the agents service does (`logins.ts`):
 
@@ -347,7 +353,7 @@ Alternatively, two long-running containers (not serverless): `server/Dockerfile`
 Keep this list current. Anything here is a possible experimental variable.
 
 Game settings (declared conditions, approved by the user):
-- **Naming rules** (user request). No family surname is ever used twice: an Eve's naming with a surname any lineage has had (living or extinct, all runs) is not sent by the agent (`agents/src/agent/naming.ts`; the model is told which names are taken), and the server refuses it too (`free-names.patch`, `mtsFamilyNames.txt` in the run dir). A first name already used in a family is numbered: a mother's "YOU ARE AURORA" becomes "YOU ARE AURORA II" (up to X), and the baby is AURORA II DAWN, family DAWN.
+- **Naming rules.** In the pilot, `OHOL_SETTING_mtsAssignFounderSurnames=1` gives each new founding Eve a distinct surname. She chooses her own first name once by saying `I AM` followed by one word. With the setting off, a founder chooses both names, and the server refuses any previously used family surname. Only the founder can name herself in either mode. Children inherit their mother's surname. A repeated first name within a family receives a Roman numeral through X.
 - **New-player food bonus ON.** Set by `server/settings/mtsNewPlayerFoodBonus.ini=1` and `server/patches/new-player-food-bonus.patch`.
   - **What it is in stock OHOL.** New players get +`newPlayerFoodDecrementSecondsBonus` (18 s) on every food pip's drain time, halving with each `newPlayerFoodBonusHalfLifeSeconds` (10 h) of lifetime play. Drain becomes `4 + 40*heat + 18` s per pip (`computeFoodDecrementTimeSeconds`, `server.cpp:4070`). The bonus is set at `:11769-11787`.
   - **Why nobody had it.** The stock server applies the bonus only when the stats server answers (`isUsingStatsServer() && !lifeStats.error`, `:11772`). `playerStats.cpp:72` needs both `useStatsServer` and `remoteReport`, and both are off on our server.
@@ -357,7 +363,7 @@ Game settings (declared conditions, approved by the user):
 
 Run protocol (the same in every condition; recorded in the `run started` event):
 - **Fixed decision cadence** (`DECISION_CYCLE_MS`): every model decides at the same pace, whatever its latency.
-- **Starting setup and login timing** (`INITIAL_EVES`, `JOIN_STAGGER_S`, the family-room wait, the 30-90 s respawn delay): this only controls when a player logs in, not the game rules. See "Run setup".
+- **Starting setup and login timing.** `INITIAL_EVES`, the join stagger, the respawn delay and family room govern when a slot requests entry. See "Run setup".
 - **Outage pause:** lives alive during an LLM outage are flagged `validForStudy: false`.
 
 Equivalent to what a human gets from the official client (always on):

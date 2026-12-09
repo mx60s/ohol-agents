@@ -62,7 +62,7 @@ export function selfOf(obs: string): { name: string | null; family: string | nul
 /** something to act on in view: a THINGS list entry, food, or a person */
 export function thingsInView(obs: string): boolean {
   const things = /== THINGS[^\n]*==\n- /.test(obs);
-  const people = /== PEOPLE ==\n(?!Nobody)/.test(obs);
+  const people = /^== PEOPLE(?: NEAR YOU)? ==\n- /m.test(obs);
   return things || people;
 }
 

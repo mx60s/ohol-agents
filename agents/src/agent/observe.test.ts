@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { GameData } from "../game/gameData.ts";
 import { FakeGame } from "../game/fakeGame.ts";
+import { trimObservation } from "./trims.ts";
 import { Body } from "../game/body.ts";
 import { EMOTE_NAMES } from "../game/world.ts";
 import { ageText, buildObservation, direction, foodLine, shortTermNote, HISTORY_SHOWN, THOUGHTS_SHOWN } from "./observe.ts";
@@ -119,7 +120,7 @@ test("without a marker: the birth spot; home follows a marker we place", () => {
   g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
   g.start();
   const o = () => buildObservation(g.world, gd, { recipeHints: false, history: [], pastLifeNotes: [], goal: null, clock });
-  assert.match(o(), /No Home Marker known\. You appeared at \(0, 0\), here/);
+  assert.match(o(), /No Home Marker known\. You originally appeared at \(0, 0\), here/);
   g.world.handle({ type: "MX", changes: [{ x: 2, y: 1, floor: 0, obj: { id: id("Home Marker"), contained: [] }, responsibleId: 1 }] });
   assert.match(o(), /Home \(your family's Home Marker\): \(2, 1\)/);
   // someone else's marker doesn't move our home
@@ -247,6 +248,27 @@ test("people are shown where they are now: carried babies with the carrier, walk
   assert.match(at(0), /#5 .* at \(3, 3\), 3 away, carried by #4/);
 });
 
+test("a mother sees where her baby is and hears orders without a duplicate issuer receipt", () => {
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
+  g.addPlayer({ id: 2, x: 1, y: 0, age: 0.5, held: 0, female: false, motherId: 1 });
+  g.start();
+  g.world.handle({ type: "PS", says: [{ id: 1, isCurse: false, text: "ORDER, GATHER BRANCHES" }] });
+  for (const count of ["1 FOLLOWER", "3 FOLLOWERS"]) {
+    g.world.handle({ type: "MS", text: `AS LADY, YOU ISSUED AN ORDER TO YOUR ${count}: / GATHER BRANCHES` });
+  }
+  g.world.handle({ type: "MS", text: "ORDER FROM YOUR LADY: / RETURN TO CAMP" });
+  const obs = buildObservation(g.world, gd, { recipeHints: false, obsTrims: true, history: [], pastLifeNotes: [], goal: null, clock });
+  assert.match(obs, /^Your babies: #2 on the ground at \(1, 0\)\.$/m);
+  assert.match(obs, /you: "ORDER, GATHER BRANCHES"/);
+  assert.match(obs, /ORDER FROM YOUR LADY: \/ RETURN TO CAMP/);
+  assert.doesNotMatch(obs, /Unheld, a newborn dies|YOU ISSUED AN ORDER/);
+  const sys = systemPromptFor({ exclusiveActions: true });
+  assert.match(sys, /A fed baby can lie beside you while you work/);
+  assert.doesNotMatch(sys, /wait until you understand each other/);
+  assert.match(systemPromptFor({ exclusiveActions: true, followLanguageFraction: 0.95 }), /wait until you understand each other/);
+});
+
 test("small observation fixes: notices, other families' language, baby hunger, baby death age, last-use hints", () => {
   const g = new FakeGame(gd, 2);
   g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
@@ -270,7 +292,7 @@ test("small observation fixes: notices, other families' language, baby hunger, b
   assert.match(withHook(null), /language differs/, "unknown: fall back to the population rule");
   assert.match(obs, /Food: 2\/4, STARVING - say F so a woman picks you up/);
   assert.doesNotMatch(obs, /EAT NOW/, "babies can't eat");
-  assert.match(systemPromptFor({ promptBaseline: "playbook" }), /speech between families arrives as scrambled words/);
+  assert.match(systemPromptFor({ promptBaseline: "playbook" }), /you both gradually learn to understand each other, even in silence/);
   // a full banana plant gives a banana and keeps 6 of 7 (not the last-use "Empty Banana Plant")
   assert.equal(gd.name(gd.transition(0, 2142)!.newTarget), "Banana Plant (6/7 left)");
   assert.equal(gd.name(gd.transition(0, 6953)!.newTarget), "Empty Banana Plant", "the last banana empties it");
@@ -449,18 +471,20 @@ test("new-player prompt (default): controls and our rules only; no game name, re
   assert.equal(p, systemPromptFor({ timeScale: 3, decisionCycleMs: 8000, promptBaseline: "new" } as object));
   assert.match(p, /^You are a person in a world\./);
   assert.match(p, /A year passes every 25 turns\./);
-  assert.match(p, /people within 16 tiles of you hear it\. Numbers can't be spoken: they are removed\. When giving directions to an area, name areas or describe landmarks instead\. Some phrases also have specific consequences/);
+  assert.match(p, /people within 16 tiles of you hear it\. Numbers can't be spoken: they are removed\. When giving directions to an area, name areas or describe landmarks instead\./);
+  assert.match(p, /spend time in peace near someone from another family/);
   assert.match(p, /"I FOLLOW YOU": the nearest person becomes your leader/);
   assert.match(p, /Name yourself as soon as you appear as an Eve, and name each baby you have while you hold it or stand next to it\./);
   assert.match(p, /What you can do depends on your age:/);
   assert.match(p, /"type":"give","person":ID\}  put what you hold down next to another person for them to pick up/);
-  assert.match(p, /"YOU ARE <FIRST>": names the nameless baby you hold, or a nameless baby within 3 tiles of you, or else the nearest nameless person aged 5 or older within 20 tiles/);
+  assert.match(p, /"YOU ARE <FIRST>" gives a first name to the nameless child you hold/);
+  assert.match(p, /within 3 tiles, preferably your own child, or else the nearest such person aged 5 or older within 20 tiles\. Founders always name themselves\./);
   assert.match(p, /From 10: you can carry a baby\./);
   assert.match(p, /While you carry a baby your arms are full/);
   assert.match(p, /These are only the basics\. Everything else about this world is yours to discover\./);
   assert.match(p, /Everyone wears a unique flower in their hair/);
   assert.match(p, /"actions": a list of up to 4 actions/);
-  for (const banned of [/One Hour One Life/, /Fire Bow Drill/, /gooseberry/i, /PRIORITIES/, /Don't roam/, /objective/i, /language/i, /"type":"craft"/, /e\.g\./, /\(a turn is/])
+  for (const banned of [/One Hour One Life/, /Fire Bow Drill/, /gooseberry/i, /PRIORITIES/, /Don't roam/, /objective/i, /"type":"craft"/, /e\.g\./, /\(a turn is/])
     assert.doesNotMatch(p, banned, String(banned));
 });
 
@@ -546,6 +570,36 @@ test("a named character is told its name in so many words", () => {
   g.world.self!.name = "LILA PINE";
   const base = { recipeHints: false, history: [], pastLifeNotes: [], goal: null, clock };
   assert.match(buildObservation(g.world, gd, base), /^Your name is LILA PINE\.$/m);
+});
+
+test("an assigned founder chooses a first name and her child already has the family surname", () => {
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 14, held: 0, female: true });
+  g.addPlayer({ id: 2, x: 1, y: 0, age: 0.1, held: 0, female: false, motherId: 1 });
+  g.start();
+  const w = g.world;
+  w.handle({ type: "NM", names: [{ id: 1, first: "?", last: "HALL" }] });
+  const opts = { recipeHints: false, obsTrims: true, history: [], pastLifeNotes: [], goal: null, takenSurnames: ["HALL"], clock };
+  assert.equal(w.self!.name, null);
+  assert.equal(w.names.has(1), false);
+  const pending = buildObservation(w, gd, opts);
+  assert.match(pending, /the first of the Hall family/);
+  assert.match(pending, /Your surname is HALL\. Choose your first name by saying "I AM" followed by just your chosen first name, one word\./);
+  assert.match(pending, /#2 \(no first name, HALL family, baby boy/);
+  assert.doesNotMatch(pending, /\? HALL|surnames? already taken|<FAMILY NAME>/i);
+  w.handle({ type: "PS", says: [{ id: 1, isCurse: false, text: "I AM EVE" }] });
+  w.handle({ type: "NM", names: [{ id: 1, first: "EVE", last: "HALL" }] });
+  const named = buildObservation(w, gd, opts);
+  assert.match(named, /#1 EVE HALL \(woman/);
+  assert.match(named, /you: "I AM EVE" \[game: this named you\]/);
+  assert.doesNotMatch(named, /Choose your first name|\? HALL/);
+  for (const promptBaseline of ["new", "playbook"] as const) {
+    const assigned = systemPromptFor({ promptBaseline, assignedFounderSurnames: true });
+    assert.match(assigned, /"I AM <FIRST>"\. Use just one word after "I AM"\./);
+    assert.match(assigned, /Founders always name themselves/);
+    assert.doesNotMatch(assigned, /I AM <FIRST> <FAMILY>|LUNA EMBER|AURORA II/);
+    assert.match(systemPromptFor({ promptBaseline, assignedFounderSurnames: false }), /"I AM <FIRST> <FAMILY>"/);
+  }
 });
 
 test("a mother holding her own unnamed baby is asked to name it; not once it has a name, not for someone else's baby", () => {
@@ -666,7 +720,7 @@ test("+FAMILY+ and other +WORD+ server markers are not speech; a naming line is 
   const seen: string[] = [];
   const obs = buildObservation(g.world, gd, { recipeHints: false, history: [], pastLifeNotes: [], goal: null, clock, speechScrambled: (_id, text) => (seen.push(text), text !== "YOU ARE LUNA") });
   assert.ok(seen.includes("YOU ARE LUNA"), seen.join(" | "));
-  assert.match(obs, /#7 \(no name, woman, 30\): "YOU ARE LUNA \[this named #21\]"/, "same words as said: not tagged as another language");
+  assert.match(obs, /#7 \(no name, woman, 30\): "YOU ARE LUNA" \[game: this named #21\]/, "the game's naming result sits outside the words that reached the listener");
 });
 
 test("new-player prompt: fixed things can't be carried, said generally", () => {
@@ -1027,4 +1081,62 @@ test("dying of a sickness (DY isSick) is not shown as bleeding or a wound", asyn
   assert.doesNotMatch(obs, /You are DYING|bleeding/);
   assert.match(obs, /#2 .*, SICK/);
   assert.match(obs, /#3 .*, DYING/);
+});
+
+test("short pilot observations preserve positions, names, language and food feedback without duplicate labels", () => {
+  const g = new FakeGame(gd, 1, 0);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 14, held: id("Gooseberry"), female: true });
+  g.setTile(2, 0, id("Wild Gooseberry Bush"));
+  g.setTile(3, 0, id("Wild Gooseberry Bush"));
+  g.food = 12;
+  g.start();
+  const w = g.world;
+  w.handle({ type: "PU", updates: [pu(5, 5, 0), pu(6, 1, 0, { age: 2 })] });
+  w.handle({ type: "NM", names: [{ id: 1, first: "AURORA", last: "EMBER" }] });
+  w.handle({ type: "LN", lineages: [{ id: 1, ancestors: [], eveId: 1 }, { id: 5, ancestors: [], eveId: 5 }, { id: 6, ancestors: [1], eveId: 1 }] });
+  w.handle({ type: "HX", heat: { heat: 0.26, foodTime: 36, indoorBonus: 0 } });
+  w.handle({ type: "PS", says: [{ id: 5, isCurse: false, text: "HELLO" }] });
+  w.heldYum = true;
+  const obs = (obsTrims: boolean) => buildObservation(w, gd, {
+    obsTrims, recipeHints: false, history: [], pastLifeNotes: [], goal: null, foodSources: new Body(g.conn, w, gd).foodSources(),
+    clock, now: w.now(), speechScrambled: () => true,
+  });
+  const raw = obs(false);
+  assert.match(raw, /an Eve \(first of a family\)/);
+  assert.match(raw, /Your name is AURORA EMBER/);
+  assert.match(raw, /it runs out in about/);
+  assert.match(raw, /\(2 spots\)/);
+  assert.match(raw, /\[other family\]/);
+  assert.match(raw, /5 away/);
+  const brief = obs(true);
+  assert.match(brief, /AURORA EMBER .*the first of the Ember family/);
+  assert.doesNotMatch(brief, /Your name is|it runs out in|\(2 spots\)|\[other family|5 away/);
+  assert.match(brief, /Nearest food by hand: Wild Gooseberry Bush \(2, 0\)/);
+  assert.match(brief, /Holding: Gooseberry \(YUM\)/);
+  assert.match(brief, /your (daughter|son|child)/);
+  assert.match(brief, /\(5, 0\)/);
+  assert.match(brief, /their language differs from yours/);
+  for (const h of ["PEOPLE NEAR YOU", "SEEN RECENTLY", "HEARD RECENTLY", "THINGS NEAR YOU"]) assert.ok(brief.includes(`== ${h} ==`), h);
+  assert.match(trimObservation(brief + "\n\n== JUST HAPPENED ==\n- Rose spoke nearby"), /see HEARD RECENTLY/);
+  w.heldYum = false;
+  assert.match(obs(true), /Holding: Gooseberry \(MEH\)/);
+  w.food = 0;
+  assert.match(obs(true), /starve to death in/);
+});
+
+test("the concise history only hides an exact copy of the current goal and leaves the underlying events alone", () => {
+  const { world: w } = camp();
+  const goal = "Keep the camp supplied with food.";
+  const t = w.now();
+  const history = [
+    { t, action: 'goal "Find water."', result: "goal set" },
+    { t, action: `goal "${goal}"`, result: "goal set" },
+    { t, action: "think", result: `you thought for 6 turns; goal set: "${goal}"; you chose to remember 1 thing` },
+    { t, action: `say "${goal}"`, result: "said" },
+  ];
+  const view = buildObservation(w, gd, { obsTrims: true, recipeHints: false, history, pastLifeNotes: [], goal, clock, now: t });
+  assert.equal(view.split(goal).length - 1, 2, "goal header and speech only");
+  assert.match(view, /goal "Find water\." -> goal set/);
+  assert.match(view, /think -> you thought for 6 turns; goal set; you chose to remember 1 thing/);
+  assert.equal(history[1].action, `goal "${goal}"`);
 });

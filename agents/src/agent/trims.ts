@@ -1,6 +1,5 @@
-// OBS_TRIMS=1 (off by default): shorter wordings of fixed text that the observation repeats on many lines, keeping
-// every fact readable somewhere (docs/round-time-notes.md, section (d), measured on the pilot). Applied to the finished
-// observation text, so the recorded history stays as it was.
+// OBS_TRIMS=1 (off by default): observe.ts selects the concise pilot facts, labels and history.
+// These final wording changes affect only what the agent reads. Recorded history stays intact.
 //
 // - say "X" -> said "X"            -> say "X" -> said        (the echo is the same words in capitals; a cut-off or
 //                                                              changed line keeps its full result)
@@ -32,9 +31,10 @@ export function trimLine(line: string): string {
 export function trimObservation(text: string): string {
   const out: string[] = [];
   let section = "";
+  let heard = "HEARD";
   let spoke = 0;
   const flushSpoke = () => {
-    if (spoke) out.push(`- ${spoke} ${spoke === 1 ? "person" : "people"} spoke nearby (see HEARD)`);
+    if (spoke) out.push(`- ${spoke} ${spoke === 1 ? "person" : "people"} spoke nearby (see ${heard})`);
     spoke = 0;
   };
   for (const raw of text.split("\n")) {
@@ -42,6 +42,7 @@ export function trimObservation(text: string): string {
     if (h) {
       if (section === "JUST HAPPENED") flushSpoke();
       section = h[1];
+      if (section === "HEARD RECENTLY") heard = section;
       out.push(raw);
       continue;
     }

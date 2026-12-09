@@ -56,6 +56,10 @@ test("reviewSpeech: only an unnamed Eve's family naming and a mother naming her 
   assert.deepEqual(reviewSpeech("I AM AURORA DUSK", ctx), { ok: true, say: "I AM AURORA DUSK" });
   assert.deepEqual(reviewSpeech("WE ARE THE DAWN", ctx), { ok: true, say: "WE ARE THE DAWN" });
   assert.equal(reviewSpeech("I AM AURORA DAWN", { ...ctx, unnamedEve: false }).ok, true, "already named: the server ignores it");
+  const assigned = { ...ctx, assignedSurname: "HALL" };
+  assert.deepEqual(reviewSpeech("I AM DAWN", assigned), { ok: true, say: "I AM DAWN" }, "a surname used elsewhere remains a valid first name");
+  assert.deepEqual(reviewSpeech("I AM LUNA AMBER V", assigned), { ok: true, say: "I AM LUNA AMBER V", note: "your surname is HALL; to choose your first name, say I AM followed by one word of up to 16 letters" });
+  assert.deepEqual(reviewSpeech("HELLO", assigned), { ok: true, say: "HELLO" });
   const mom = { unnamedEve: false, unnamedBaby: { female: false }, takenSurnames: [], familyFirstNames: new Set(["ODIN"]) };
   assert.deepEqual(reviewSpeech("YOU ARE ODIN", mom), { ok: true, say: "YOU ARE ODIN II", note: "named him ODIN II; ODIN was taken in your family" });
   assert.deepEqual(reviewSpeech("YOU ARE ODIN", { ...mom, unnamedBaby: null }), { ok: true, say: "YOU ARE ODIN" }, "no baby in her arms");
@@ -79,6 +83,8 @@ test("namingMissNote: a baby-naming line that can reach nobody says so; holding 
   assert.equal(namingMissNote("YOU ARE DAISY", true, [0, 0], far), null, "holding the baby: the server names it");
   assert.equal(namingMissNote("YOU ARE DAISY", false, [0, 0], [{ pos: [2, 0], age: 0.1, named: false }]), null, "baby within 3");
   assert.equal(namingMissNote("YOU ARE DAISY", false, [0, 0], [{ pos: [15, 0], age: 9, named: false }]), null, "nameless child within 20");
+  assert.equal(namingMissNote("YOU ARE DAISY", false, [0, 0], [{ pos: [2, 0], age: 4, named: false }]), null, "a nearby four-year-old is eligible");
+  assert.match(namingMissNote("YOU ARE DAISY", false, [0, 0], [{ pos: [1, 0], age: 18, named: false, founder: true }]) ?? "", /founders choose their own/);
   assert.match(namingMissNote("YOU ARE DAISY", false, [0, 0], [{ pos: [2, 0], age: 0.1, named: true }]) ?? "", /^nobody/, "already named");
   assert.equal(namingMissNote("BRING THE STONE", false, [0, 0], far), null);
 });

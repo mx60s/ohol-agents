@@ -3,6 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { LoginScheduler, BURST_BORN_TIMEOUT_MS, type LoginPlanConfig } from "./logins.ts";
+import { TurnCoordinator, type TurnAgent } from "./turnclock.ts";
 
 /** Virtual time: sleep() timers fire only when the test advances the clock. */
 class Clock {
@@ -357,4 +358,154 @@ test("founders' grace holds respawns too", async () => {
   over = true;
   await clock.advance(10_000);
   assert.equal(back, true);
+});
+
+test("lockstep admission runs once per committed boundary, with the same births under slow decisions and held retries", async () => {
+  async function run(latency: number, retries: number) {
+    let game = 100, held = false, tries = 0, finished = false;
+    const actors: TurnAgent[] = [];
+    let firstRoster: string[] | null = null;
+    const cfg = plan({ turnClock: true, agentCount: 3, initialEves: 2, joinJitter: 0, joinStaggerMs: 9_000 });
+    const sched = new LoginScheduler(cfg, { held: () => held });
+    const births: [string, number][] = [];
+    const coords = new TurnCoordinator({
+      read: () => ({ gameTime: game, paused: true }),
+      writeTarget: t => { game = t; },
+    }, () => actors, {
+      turnGameS: 2.4, timeScale: 1, decideTimeoutMs: 200, babyIdleTurns: 1, idleMs: 1, pollMs: 1, holdMs: 1,
+      paused: () => finished,
+      onHold: () => { held = true; },
+      onActEnd: () => { held = false; if (births.length === 3) finished = true; },
+      onAdmissionBoundary: g => sched.admissionBoundary(g),
+    });
+    // Requests arrive in reverse order. The first decision after each birth must see the new actor.
+    const requests = ["a03", "a02", "a01"].map(async id => {
+      const permit = await sched.beforeLogin(id, true);
+      assert.equal(permit, undefined);
+      await new Promise(r => setTimeout(r, latency));
+      actors.push({
+        id, turnStatus: () => ({ ready: true, life: 1, baby: false, news: true }),
+        decideTurn: async () => {
+          firstRoster ??= actors.map(a => a.id);
+          await new Promise(r => setTimeout(r, latency));
+          if (game === 102.4 && id === "a01" && tries++ < retries) return null;
+          return { kind: "reply" };
+        },
+        actTurn: async () => {},
+      });
+      births.push([id, game]);
+      sched.onBorn(id, id !== "a03");
+    });
+    coords.start();
+    try {
+      await Promise.all(requests);
+      assert.deepEqual(firstRoster, ["a01", "a02"]);
+      return births;
+    } finally {
+      sched.close();
+      await coords.stop();
+    }
+  }
+  const fast = await run(1, 0);
+  assert.deepEqual(fast, [["a01", 100], ["a02", 100], ["a03", 109.6]]);
+  assert.deepEqual(await run(9, 3), fast);
+});
+
+test("two respawns contend for one place, a paused or held world spends no delay, and a restart preserves the due time", async () => {
+  let paused = false, held = false, room = true;
+  const cfg = plan({ turnClock: true, initialEves: 0, joinStaggerMs: 0, joinJitter: 0,
+    respawnDelayMinMs: 4500, respawnDelayMaxMs: 4500, familyRoomMaxHoldMs: 0 });
+  const deps = { paused: () => paused, held: () => held, familyRoom: () => room };
+  const s = new LoginScheduler(cfg, deps);
+  s.onBorn("a01", false);
+  s.onBorn("a02", false);
+  s.onDied("a01", 900_000);
+  s.onDied("a02", 1000);
+  await s.admissionBoundary(100);
+  const saved = s.snapshot();
+  assert.deepEqual(saved.respawns, { a01: 104500, a02: 104500 });
+  s.close();
+  const resumed = new LoginScheduler(cfg, deps);
+  resumed.restore(saved);
+  const born: string[] = [];
+  const requests = ["a02", "a01"].map(async id => {
+    if (await resumed.beforeLogin(id, false) === "stopped") return;
+    born.push(id);
+    room = false;
+    resumed.onBorn(id, false);
+  });
+  held = true;
+  await resumed.admissionBoundary(100);
+  held = false;
+  paused = true;
+  await resumed.admissionBoundary(100);
+  paused = false;
+  await resumed.admissionBoundary(104.4);
+  assert.deepEqual(born, []);
+  await resumed.admissionBoundary(104.8);
+  await resumed.admissionBoundary(104.8);
+  await resumed.admissionBoundary(107.2);
+  assert.deepEqual(born, ["a01"]);
+  room = true;
+  await resumed.admissionBoundary(109.6);
+  await Promise.all(requests);
+  assert.deepEqual(born, ["a01", "a02"]);
+});
+
+test("a failed or stopped login releases its boundary; resumed and orphan bodies use reconnect-only permits", async () => {
+  const sched = new LoginScheduler(plan({ turnClock: true, respawnDelayMinMs: 2_000_000, respawnDelayMaxMs: 2_000_000 }), {}, ["a01"]);
+  assert.equal(await sched.beforeLogin("a01", true), "reconnect");
+  const pending = sched.beforeLogin("a02", true);
+  sched.admitNow("a02");
+  assert.equal(await pending, "end-body");
+  sched.onDied("a02", 1);
+  const stopped = sched.beforeLogin("a02", false);
+  const first = sched.beforeLogin("a03", true).then(() => sched.loginFinished("a03"));
+  await sched.admissionBoundary(100);
+  await sched.admissionBoundary(1000);
+  sched.close();
+  await first;
+  assert.equal(await stopped, "stopped");
+});
+
+test("an empty world advances to a respawn deadline and stays paused when no family has space now or later", async () => {
+  let game = 100, room = true, done = false, births = 0;
+  const alive: TurnAgent[] = [];
+  const cfg = plan({ turnClock: true, agentCount: 1, initialEves: 1, respawnDelayMinMs: 4_000, respawnDelayMaxMs: 4_000, familyRoomMaxHoldMs: 0 });
+  const scheduler = new LoginScheduler(cfg, { familyRoom: () => room });
+  const admitted: number[] = [];
+  const coords = new TurnCoordinator({
+    read: () => ({ gameTime: game, paused: true }), writeTarget: t => { game = t; },
+  }, () => alive, {
+    turnGameS: 2.4, timeScale: 1, decideTimeoutMs: 100, babyIdleTurns: 1, idleMs: 1, pollMs: 1,
+    onAdmissionBoundary: g => scheduler.admissionBoundary(g),
+    onActEnd: () => {
+      if (!alive.length) return;
+      alive.pop();
+      scheduler.onDied("a01", Date.now());
+      if (births === 2) { room = false; done = true; }
+      void request(false);
+    },
+  });
+  async function request(first: boolean) {
+    if (await scheduler.beforeLogin("a01", first) === "stopped") return;
+    births++;
+    admitted.push(game);
+    alive.push({ id: "a01", turnStatus: () => ({ ready: true, life: births, baby: false, news: true }),
+      decideTurn: async () => ({ kind: "reply" }), actTurn: async () => {} });
+    scheduler.onBorn("a01", first);
+  }
+  void request(true);
+  coords.start();
+  try {
+    for (let i = 0; i < 200 && !(done && coords.phase === "idle"); i++) await new Promise(r => setTimeout(r, 3));
+    assert.deepEqual(admitted, [100, 107.2]);
+    assert.equal(coords.phase, "idle");
+    assert.equal(game, 114.4);
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(game, 114.4, "an extinct family does not spin the empty game clock");
+  } finally {
+    scheduler.close();
+    await coords.stop();
+  }
 });

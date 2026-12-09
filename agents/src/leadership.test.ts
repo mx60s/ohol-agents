@@ -11,14 +11,16 @@ const reports = (...rs: [number, number | null, number][]) => ({
   leaderSeen: new Map(rs.map((r) => [r[0], r[2]] as [number, number])),
 });
 
-test("World keeps when each FW arrived, also for 'follows no one'", () => {
-  let t = 1000;
-  const w = new World(new GameData(), {}, () => t);
+test("updates from two views in one frozen instant retain their arrival order", () => {
+  const data = new GameData();
+  const w = new World(data, {}, () => 1000), other = new World(data, {}, () => 1000);
   w.handle({ type: "FW", follows: [{ followerId: 2, leaderId: 1, colorIndex: 0 }] });
-  t = 2000;
+  other.handle({ type: "FW", follows: [{ followerId: 2, leaderId: -1, colorIndex: 0 }] });
   w.handle({ type: "FW", follows: [{ followerId: 3, leaderId: -1, colorIndex: 0 }] });
   assert.deepEqual([...w.leaders], [[2, 1]]);
-  assert.deepEqual([...w.leaderSeen], [[2, 1000], [3, 2000]]);
+  assert.ok(w.leaderSeen.get(2)! < other.leaderSeen.get(2)! && other.leaderSeen.get(2)! < w.leaderSeen.get(3)!);
+  assert.deepEqual(mergeLeadership([w, other], all), []);
+  assert.deepEqual(mergeLeadership([other, w], all), []);
 });
 
 test("mergeLeadership: the most recently received report about a follower wins, including 'follows no one'", () => {

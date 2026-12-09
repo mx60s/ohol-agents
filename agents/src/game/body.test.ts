@@ -615,6 +615,37 @@ test("emotes and commands: EMOT 0 0 i by name, confirmed by the server's PE; MOT
   assert.equal(g.sent.at(-1), "PROP 0 0");
 });
 
+test("a fresh synchronous self update acknowledges a click at frozen time; an older matching emote does not", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 10_000 });
+  const g = new FakeGame(gd, 1, 0, () => 1000);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
+  const handle = g.world.handle.bind(g.world);
+  let echoSelf = () => {};
+  g.world.handle = (m) => {
+    if (m.type === "PU") echoSelf = () => handle(m);
+    handle(m);
+  };
+  g.start();
+  const body = new Body({ send: (cmd) => { if (cmd.startsWith("USE")) echoSelf(); } }, g.world, gd);
+  g.world.lastEmote.set(1, { emot: 36, t: 1000 });
+  let clickDone = false;
+  const click = body.use(1, 0).then((result) => { clickDone = true; return result; });
+  const emote = body.emote("wave");
+  // Let writes, polls and settles run against a wall clock advanced explicitly; game time stays at 1000.
+  const advance = async (ms: number) => {
+    for (let elapsed = 0; elapsed < ms; elapsed += 50) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      t.mock.timers.tick(50);
+    }
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  };
+  await advance(500);
+  assert.equal(clickDone, true, "the synchronous PU was seen without waiting out the 2.5 s timeout");
+  assert.match(await click, /nothing happened/);
+  await advance(1500);
+  assert.match(await emote, /nothing happened/);
+});
+
 test("drop into a container that already holds something adds it (USE, the client's plain click), not DROP's swap mode", async () => {
   const BASKET = gd.idByName("Basket")!, STONE = gd.idByName("Stone")!, BERRY = gd.idByName("Gooseberry")!;
   const g = new FakeGame(gd);
@@ -667,4 +698,26 @@ test("an urgent event stops a single-leg walk mid-way: a new MOVE from the tile 
   const m = /^MOVE (\d+) 0 @\d+ 1 0$/.exec(g.moves[1]);
   assert.ok(m, `the stop: one step from the tile reached (${g.moves[1]})`);
   assert.equal(Number(m![1]) + 1, x);
+});
+
+
+test("a reply to a command at the window edge can arrive after a long frozen decision", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const g = setup(0, [1, 0]);
+  g.start();
+  let game = 300;
+  const body = new Body({ send: () => {} }, g.world, gd, {
+    gameTime: () => game, now: () => game * 1000,
+    actWindow: async () => {}, turns: async () => 0,
+  });
+  let done = false;
+  const emote = body.emote("wave").then(result => { done = true; return result; });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  t.mock.timers.tick(60_000);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(done, false, "a minute of model time did not expire the action");
+  game += 0.1;
+  g.world.lastEmote.set(1, { emot: 36, t: 0 });
+  t.mock.timers.tick(100);
+  assert.match(await emote, /people near you see it/);
 });

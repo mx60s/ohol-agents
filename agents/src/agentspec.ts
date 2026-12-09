@@ -12,14 +12,14 @@ import type http from "node:http";
 import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { config, MAX_KINDS, MAX_PEOPLE, PEOPLE_RADIUS, VIEW_RADIUS, type Config } from "./config.ts";
-import { actionList, systemPromptFor } from "./agent/prompt.ts";
-import { parseReply, parseForget, parseRemember, checkActions, validActionTypes, type Action } from "./agent/reply.ts";
+import { config, MAX_KINDS, MAX_PEOPLE, OBS_LEGACY, PEOPLE_RADIUS, VIEW_RADIUS, type Config } from "./config.ts";
+import { actionList, decisionQuestion, systemPromptFor, thinkPromptOptions } from "./agent/prompt.ts";
+import { parseExclusiveReply, checkExclusiveAction, parseReply, parseForget, parseRemember, checkActions, validActionTypes, type Action } from "./agent/reply.ts";
 import { turnClock, turnsFor } from "./agent/turns.ts";
 import { MAX_ACT_DIST, sayLimit } from "./game/body.ts";
 import { SEARCH_SHOWN } from "./game/search.ts";
 import { SEEN_SHOWN, SEEN_TURNS } from "./agent/observe.ts";
-import { MEMORY_LINE_CHARS, MEMORY_MAX_LINES, NOTE_HEADINGS, REMEMBER_EXTRA_LINES } from "./agent/memory.ts";
+import { YEAR_LINE_CHARS, MEMORY_LINE_CHARS, MEMORY_MAX_LINES, NOTE_HEADINGS, REMEMBER_EXTRA_LINES } from "./agent/memory.ts";
 import { REMEMBER_CHARS } from "./agent/reply.ts";
 import { KEPT_MAX } from "./agent/kept.ts";
 import { cleanText, stripControl } from "./safety.ts";
@@ -34,7 +34,7 @@ import type {
 } from "./api-types.ts";
 
 /** The text appended to every observation in the user message (agent.ts turn()). */
-export const USER_SUFFIX = "What do you do next? Reply with JSON only.";
+export const USER_SUFFIX = decisionQuestion();
 
 /** Mirrors of unexported constants (checked against the source by agentspec.test.ts). */
 export const OBSERVATION_LIMITS = {
@@ -78,7 +78,11 @@ export const OBSERVATION_LIMITS = {
 } as const;
 
 /** The reply object's fields, as agent.ts reads them (caps from cleanText calls there); keptMax = MEMORY_MAX_ENTRIES. */
-export function replyFields(keptMax: number): { name: string; meaning: string }[] {
+export function replyFields(keptMax: number, exclusive = false): { name: string; meaning: string }[] {
+  if (exclusive) return [
+    { name: "thought", meaning: "an optional short sentence shown in recent thoughts (up to 400 characters)" },
+    { name: "action", meaning: "choose one action, including speaking, setting a goal, saving one memory or forgetting one" },
+  ];
   return [
     { name: "thought", meaning: "one short sentence; shown back to it next turn as its previous thought (max 400 chars)" },
     { name: "goal", meaning: "optional: what the agent is working on now; kept and shown every turn with its age until it changes (max 200 chars)" },
@@ -100,7 +104,7 @@ export const ACTION_NOTES: Record<string, string> = {
   pick_up_baby: `or "x","y": the person on that tile or nearest to it within 1`,
   feed: `or "x","y": the person on that tile or nearest to it within 1`,
   give: `or "x","y": the person on that tile or nearest to it within 1`,
-  search: `like the game client's hint search ("/fire"): matches whole words in object names, picks the cheapest recipe and lists it first step first (up to ${SEARCH_SHOWN} steps) in a SEARCH section shown every turn until the next search; takes no game time`,
+  search: `The hint search matches whole words in object names and lists the recipe first step first (up to ${SEARCH_SHOWN} steps). The SEARCH section stays visible until the next search. A lookup takes no game time.${OBS_LEGACY ? "" : " When the client omits a repeated filling step, the agent can see a single instruction verified against the game rules."}`,
 };
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -121,8 +125,14 @@ export function serverSetting(name: string, env: NodeJS.ProcessEnv = process.env
 const on = (s: ServerSetting): boolean | null => (s.value == null ? null : s.value === "1");
 
 /** Every action in the system prompt, parsed from actionList() (the same text the model reads). */
-export function actionCatalogue(cfg: Pick<Config, "craftMacro" | "actionListMax">): AgentSpecAction[] {
-  const lines = actionList({ craft: cfg.craftMacro !== false, actionListMax: cfg.actionListMax }).split("\n");
+type SpecActions = Pick<Config, "craftMacro" | "actionListMax"> & Partial<Config>;
+export function actionCatalogue(cfg: SpecActions): AgentSpecAction[] {
+  const lines = actionList({
+    craft: cfg.craftMacro !== false, actionListMax: cfg.actionListMax, exclusiveActions: cfg.exclusiveActions,
+    goalWording: cfg.goalWording === "owner" ? "owner" : undefined,
+    rememberWording: cfg.rememberWording === "examples" ? "examples" : undefined,
+    think: thinkPromptOptions(cfg) ?? undefined,
+  }).split("\n");
   const out: AgentSpecAction[] = [];
   for (const line of lines) {
     const m = /^- (\{.*?\})\s{2}(.*)$/.exec(line);
@@ -186,6 +196,8 @@ export function specSettings(cfg: Config, env: NodeJS.ProcessEnv = process.env):
     foodBonus: serverSetting("mtsNewPlayerFoodBonus", env),
     foodBonusSecondsPerPip: serverSetting("newPlayerFoodDecrementSecondsBonus", env),
     freeNames: serverSetting("mtsFreeNames", env),
+    assignedFounderSurnames: serverSetting("mtsAssignFounderSurnames", env),
+    followLanguageFraction: serverSetting("mtsFollowLanguageFraction", env),
     playerSaves: serverSetting("mtsPlayerSaves", env),
     earlyMaxBabies: serverSetting("mtsEarlyMaxBabies", env),
     earlyMaxGenerations: serverSetting("mtsEarlyMaxGenerations", env),
@@ -207,7 +219,7 @@ export function interventions(cfg: Config, s: AgentSpecSettings): AgentSpecInter
     // human-UI equivalent: what the official client gives a human, as text
     { id: "pathing", name: "Click-to-walk pathfinding", category: "human-ui", on: true, detail: "walking and auto-approach before using something; paths keep a jump (4 tiles) from known dangerous animals" },
     { id: "screen-as-text", name: "The screen as text", category: "human-ui", on: true, detail: `own body, wounds and sickness; people within ${L.peopleRadius} tiles; things within ${L.viewRadius}; hunger and heat as numbers` },
-    { id: "food-rate", name: "Food drain rate", category: "human-ui", on: true, detail: "how fast food drains and when it runs out, in turns (a human watches the bar)" },
+    { id: "food-rate", name: "Food drain rate", category: "human-ui", on: true, detail: cfg.obsTrims ? "drain rate in turns, with an urgent warning at zero food" : "how fast food drains and when it runs out, in turns (a human watches the bar)" },
     { id: "home", name: "Home Marker arrow", category: "human-ui", on: true, detail: "position and direction of the family's Home Marker, as the client tracks it" },
     { id: "water-fire", name: "Nearest water and fire", category: "human-ui", on: true, detail: `within ${L.resourceRadius} tiles, with direction` },
     { id: "timers", name: "Timers on short-lived things", category: "human-ui", on: true, detail: "fire, coals, tinder, hot iron, ripe crops and held items that change on their own within 5 minutes: what they become and in how many turns (a human sees the fire shrink)" },
@@ -226,19 +238,19 @@ export function interventions(cfg: Config, s: AgentSpecSettings): AgentSpecInter
     { id: "craft", name: "craft <item> macro (temporary)", category: "beyond-human", on: cfg.craftMacro, detail: "plans the recipe chain from what is in view and does the steps itself; may be removed before the main study" },
     { id: "forage", name: "Forage action", category: "beyond-human", on: true, detail: "one action walks to hand-pickable food, picks it and eats it; code picks the food" },
     { id: "reflex", name: "Starvation reflex", category: "beyond-human", on: true, detail: `at food <= ${L.reflexFood} (age 3+), code forages without asking the model` },
-    { id: "food-summary", name: "Food summary", category: "beyond-human", on: true, detail: `hand-pickable food left within ${L.resourceRadius} tiles, with the nearest spots` },
+    { id: "food-summary", name: "Food summary", category: "beyond-human", on: true, detail: cfg.obsTrims ? `up to three nearest hand-pickable food sources within ${L.resourceRadius} tiles` : `hand-pickable food left within ${L.resourceRadius} tiles, with the nearest spots` },
     { id: "babies-line", name: "Where my babies are", category: "beyond-human", on: true, detail: "a mother is told where each of her babies under 3 is" },
     { id: "birth-spot", name: "Birth spot as home", category: "beyond-human", on: true, detail: "without a Home Marker, the coordinates of the birth spot" },
-    { id: "failed-nearby", name: "Failed actions nearby", category: "beyond-human", on: true, detail: `agents see when someone near them (within ${L.viewRadius} tiles, age 3+) tried something that did nothing: a use, drop, swap, take-out or feeding the game refused; facts only, no reasons, repeats counted on one line under WHAT YOU SAW NEARBY. No client learns of such a try, since nothing in the world changed` },
+    { id: "failed-nearby", name: "Failed actions nearby", category: "beyond-human", on: true, detail: `agents see when someone near them (within ${L.viewRadius} tiles, age 3+) tried something that did nothing: a use, drop, swap, take-out or feeding the game refused; facts only, no reasons, repeats counted on one line under ${cfg.obsTrims ? "SEEN RECENTLY" : "WHAT YOU SAW NEARBY"}. No client learns of such a try, since nothing in the world changed` },
     { id: "events", name: "Event-driven turns", category: "beyond-human", on: true, detail: "hunger thresholds, births, deaths, being picked up, a hungry baby's \"F\" and nearby speech end a wait early and are listed under JUST HAPPENED" },
     { id: "wasted-turns", name: "Wasted-turn feedback", category: "beyond-human", on: true, detail: "a malformed reply or invalid action is explained next turn" },
     cfg.llmOrdinaryThinking === "off"
       ? { id: "reasoning-cap", name: "Ordinary turns without reasoning", category: "beyond-human", on: true, detail: `each ordinary turn answers directly (no reasoning, up to ${cfg.llmReplyMaxTokens} tokens)` }
       : { id: "reasoning-cap", name: "Mild reasoning cap", category: "beyond-human", on: cfg.llmReasoningCap, detail: `about ${cfg.llmReasoningMaxTokens} reasoning tokens within ${cfg.llmDecisionMaxTokens} in total` },
-    ...(s.thinkTurns ? [{ id: "think-turn", name: "Thinking turns", category: "beyond-human" as const, on: true, detail: `an agent may spend a turn thinking at length: it stands still for ${cfg.thinkTurns} turns with up to about ${cfg.thinkTokens} reasoning tokens; anything urgent ends it` }] : []),
+    ...(s.thinkTurns ? [{ id: "think-turn", name: "Thinking turns", category: "beyond-human" as const, on: true, detail: `an agent may spend a turn thinking at length: it stands still for ${cfg.thinkTurns} turns with up to about ${cfg.thinkTokens} reasoning tokens; anything urgent ends it${cfg.exclusiveActions ? (cfg.thinkRememberMax > 0 ? ". It may return a conclusion, set a goal or save a memory, in any combination." : ". It must set or reaffirm a goal and may include a short conclusion. Saving a memory takes a separate turn.") : ""}` }] : []),
     { id: "kept-memory", name: "Agent-kept memory", category: "beyond-human", on: true, detail: `up to ${keptMaxOf(cfg)} entries the agent chooses, verbatim: each "remember" (max ${L.rememberChars} chars) is listed every turn under THINGS YOU CHOSE TO REMEMBER, numbered, oldest first, with its age in turns; "forget" lets one go by number or text; a new entry on a full list drops the oldest and the agent is told; no rewriting, filtering or summarising. Saved per life across restarts` },
     { id: "memory-summary", name: "Yearly notes", category: "beyond-human", on: cfg.memorySummary, detail: `off by default (MEMORY_SUMMARY=1 turns it on): every ${cfg.memorySummaryTurns} turns a separate note-taker call (the agents' own model) rewrites this life's notes in the background from a transcript of the year (actions and results, what was seen nearby, notices, what people said as claims; not the agent's thoughts): at most ${L.memoryLines} lines of facts under headings, no plans, shown every turn; things the agent asked to remember are included, with up to ${REMEMBER_EXTRA_LINES} more lines; notes cut off by the length limit are discarded` },
-    { id: "year-lines", name: "Year lines", category: "beyond-human", on: !!cfg.memoryYears && !cfg.memorySummary, detail: `off by default (MEMORY_SUMMARY=years turns it on): every ${cfg.memorySummaryTurns} turns (a game year) a separate call to the agents' own model writes one line (max ${MEMORY_LINE_CHARS} chars, second person) of facts from that year's transcript alone (actions and results, what was seen nearby, notices, what people said as claims; not the agent's thoughts, not earlier lines): what you did and made, where, with whom, births, deaths, injuries; no advice or plans. YOUR PAST YEARS shows the last ${cfg.memoryYearLines ?? 2} (MEMORY_YEAR_LINES) of this life; saved per life across restarts` },
+    { id: "year-lines", name: "Year lines", category: "beyond-human", on: !!cfg.memoryYears && !cfg.memorySummary, detail: `off by default (MEMORY_SUMMARY=years turns it on): every ${cfg.memorySummaryTurns} turns (a game year) a separate call to the agents' own model writes one line (max ${YEAR_LINE_CHARS} chars, second person) of facts from that year's transcript alone (actions and results, what was seen nearby, notices, what people said as claims; not the agent's thoughts, not earlier lines): what you did and made, where, with whom, births, deaths, injuries; no advice or plans. YOUR PAST YEARS shows the last ${cfg.memoryYearLines ?? 2} (MEMORY_YEAR_LINES) of this life; saved per life across restarts` },
     { id: "memory", name: "Notes from past lives", category: "beyond-human", on: cfg.memoryMode === "persistent", detail: "MEMORY_MODE=persistent carries what a slot chose to remember (and its yearly notes, if on) into its next life; off = each life starts fresh" },
     // declared changes to the game
     { id: "food-bonus", name: "New-player food bonus", category: "game-setting", on: on(s.foodBonus), detail: `+${s.foodBonusSecondsPerPip.value ?? "?"} s on every food pip, every life (stock OHOL gives it to newcomers)` },
@@ -248,7 +260,9 @@ export function interventions(cfg: Config, s: AgentSpecSettings): AgentSpecInter
     { id: "birth-cooldown", name: "Birth cooldowns kept", category: "game-setting", on: on(s.noCooldownBypass), detail: "a mother still resting after a birth never gets another baby (stock skips the rest when every mother is resting); a free seat waits for a mother who will be ready instead of starting as a new Eve" },
     { id: "language-learning", name: "Languages learned by living together", category: "game-setting", on: s.langLearnSeconds.value == null ? null : Number(s.langLearnSeconds.value) > 0, detail: `adults of different families within speech range learn each other's language while at peace (most of it in about ${s.langLearnSeconds.value ?? "?"} game seconds together); in stock OHOL a language is learned only by hearing it spoken` },
     { id: "flowers", name: "Per-person flowers", category: "game-setting", on: true, detail: "everyone wears a flower, unique among living family members" },
-    { id: "free-names", name: "Free names", category: "game-setting", on: on(s.freeNames), detail: "names are used as spoken, not snapped to the server's name lists; no family name is ever used twice, and a repeated first name in a family gets a numeral (AURORA II)" },
+    { id: "free-names", name: "Free names", category: "game-setting", on: on(s.freeNames), detail: "players choose first names in speech. The game reserves family surnames and numbers repeated first names within a family" },
+    { id: "assigned-founder-surnames", name: "Assigned founder surnames", category: "game-setting", on: s.assignedFounderSurnames.value === "1", detail: "each new founder starts with a distinct surname and can choose her first name by saying I AM followed by one word" },
+    { id: "follow-language", name: "Language required to choose a leader", category: "game-setting", on: Number(s.followLanguageFraction.value) > 0, detail: "a voluntary cross-family follow requires enough shared language knowledge. A child can inherit a leader through its mother" },
     { id: "player-saves", name: "Player saves", category: "game-setting", on: on(s.playerSaves), detail: "living characters survive a server restart" },
   ];
   return list;
@@ -350,7 +364,7 @@ function cleanReply(v: Record<string, unknown>, steps: Action[]): AgentSpecExamp
  * only when no other is found nearby. Results come from events.jsonl. Reads
  * only the files' tails.
  */
-export function findExampleTurn(runDir: string, cfg: Pick<Config, "craftMacro" | "actionListMax">, caps = EXAMPLE_CAPS): AgentSpecExample | null {
+export function findExampleTurn(runDir: string, cfg: SpecActions, caps = EXAMPLE_CAPS): AgentSpecExample | null {
   let llm = readTailLines(path.join(runDir, "llm.jsonl"), caps.tailBytes);
   let events = readTailLines(path.join(runDir, "events.jsonl"), caps.tailBytes);
   if (llm.length < 2) {
@@ -378,10 +392,14 @@ export function findExampleTurn(runDir: string, cfg: Pick<Config, "craftMacro" |
     if (next == null || typeof r.observation !== "string" || typeof r.reply !== "string" || r.error) continue;
     const age = ageOf(r.observation);
     if (age == null || age < caps.adultAge) continue;
-    const parsed = parseReply(r.reply);
+    const parsed = cfg.exclusiveActions ? parseExclusiveReply(r.reply) : parseReply(r.reply);
     if (!parsed.ok) continue;
-    const checked = checkActions(parsed.value, cfg.craftMacro, cfg.actionListMax);
-    if ("error" in checked || !checked.steps.length) continue;
+    const checked = cfg.exclusiveActions
+      ? checkExclusiveAction(parsed.value, cfg.craftMacro, !!thinkPromptOptions(cfg), !!cfg.testerGoals?.length)
+      : checkActions(parsed.value, cfg.craftMacro, cfg.actionListMax, !!thinkPromptOptions(cfg), cfg.actionList === false);
+    if ("error" in checked) continue;
+    const steps = "action" in checked ? [checked.action] : checked.steps;
+    if (!steps.length) continue;
     evs ??= events.map((l) => parseLine<NonNullable<typeof evs>[number]>(l)).filter((e): e is NonNullable<typeof evs>[number] => !!e && typeof e.t === "number");
     const mine = evs.filter((e) => e.agentId === r.agentId && e.playerId === r.playerId && e.t >= r.t && e.t <= next);
     const results = mine
@@ -392,7 +410,7 @@ export function findExampleTurn(runDir: string, cfg: Pick<Config, "craftMacro" |
         return at < 0 ? { action: "", result: cleanText(e.text, caps.result) } : { action: cleanText(e.text.slice(0, at), 120), result: cleanText(e.text.slice(at + 4), caps.result) };
       });
     // a wait leaves no action event; anything else should have one
-    if (!results.length && checked.steps.some((a) => a.type !== "wait")) continue;
+    if (!results.length && steps.some((a) => a.type !== "wait")) continue;
     const said = mine.find((e) => e.kind === "say");
     const reasoning = cleanBlock(r.reasoning, caps.reasoning);
     const ex: AgentSpecExample = {
@@ -405,12 +423,12 @@ export function findExampleTurn(runDir: string, cfg: Pick<Config, "craftMacro" |
       observation: cleanBlock(r.observation, caps.observation),
       reasoning: reasoning || null,
       replyText: cleanBlock(r.reply, caps.replyText),
-      reply: cleanReply(parsed.value, checked.steps),
+      reply: cleanReply(parsed.value, steps),
       results,
       said: said ? cleanText(said.text, 200) : null,
     };
     // prefer a turn that did something; a pure wait is the fallback
-    if (checked.steps.some((a) => a.type !== "wait")) return ex;
+    if (steps.some((a) => a.type !== "wait")) return ex;
     fallback ??= ex;
     if (++waits > 40) break;
   }
@@ -428,6 +446,7 @@ export function heardTurns(cfg: Config): number {
 
 export function buildAgentSpec(cfg: Config, runDir: string | null, opts: { env?: NodeJS.ProcessEnv; now?: number; runId?: string | null } = {}): AgentSpecResponse {
   const settings = specSettings(cfg, opts.env);
+  const actions = actionCatalogue(cfg);
   let example: AgentSpecExample | null = null;
   if (runDir) {
     try {
@@ -440,11 +459,11 @@ export function buildAgentSpec(cfg: Config, runDir: string | null, opts: { env?:
     now: opts.now ?? Date.now(),
     runId: opts.runId ?? null,
     systemPrompt: systemPromptFor(cfg),
-    userSuffix: USER_SUFFIX,
-    replyFields: replyFields(keptMaxOf(cfg)),
+    userSuffix: decisionQuestion(cfg.exclusiveActions),
+    replyFields: replyFields(keptMaxOf(cfg), cfg.exclusiveActions),
     noteHeadings: [...NOTE_HEADINGS],
-    actions: actionCatalogue(cfg),
-    validActionTypes: validActionTypes(cfg.craftMacro),
+    actions,
+    validActionTypes: cfg.exclusiveActions ? actions.map((a) => a.type) : validActionTypes(cfg.craftMacro, !!thinkPromptOptions(cfg)),
     settings,
     limits: { ...OBSERVATION_LIMITS, keptMax: keptMaxOf(cfg), heardTurns: heardTurns(cfg) },
     sayLimits: sayLimits(),

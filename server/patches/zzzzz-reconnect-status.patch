@@ -1,0 +1,81 @@
+Distinguish an authenticated reconnect with no saved body from a temporary login refusal.
+
+--- a/server/server.cpp
++++ b/server/server.cpp
+@@ -715,6 +715,7 @@
+ 
+         char *clientTag;
+         
++        // 0: ordinary login, 2: RLOGIN, 3: RLOGIN_STATUS (reports an absent body)
+         char reconnectOnly;
+ 
+     } FreshConnection;
+@@ -9997,7 +9998,7 @@
+ 
+ 
+ // inAllowOrForceReconnect is 0 for forbidden reconnect, 1 to allow, 
+-// 2 to require
++// 2 to require, 3 to require with a distinct reply for an absent body
+ // returns ID of new player,
+ // or -1 if this player reconnected to an existing ID
+ int processLoggedInPlayer( int inAllowOrForceReconnect,
+@@ -10151,7 +10152,7 @@
+         }
+     
+ 
+-    if( inAllowOrForceReconnect == 2 ) {
++    if( inAllowOrForceReconnect >= 2 ) {
+         // wanted a reconnect, but got here and found no life for this player
+         
+         AppLog::infoF( 
+@@ -10162,8 +10163,9 @@
+         refundLifeToken( inEmail );
+         
+ 
+-        // send a REJECTED message here
+-        const char *message = "REJECTED\n#";
++        // Only authenticated RLOGIN_STATUS clients request this distinction.
++        const char *message = inAllowOrForceReconnect == 3 ?
++            "NO_RECONNECT_BODY\n#" : "REJECTED\n#";
+         inSock->send( (unsigned char*)message,
+                       strlen( message ), 
+                       false, false );
+@@ -10176,6 +10178,9 @@
+         // this case.
+ 
+         delete [] inEmail;
++        // The socket was registered at accept. Release that registration
++        // before deleting it so following clients can reach the listener.
++        sockPoll.removeSocket( inSock );
+         delete inSock;
+         delete inSockBuffer;
+ 
+@@ -22658,7 +22663,7 @@
+                         // on a server that supports that
+                         
+                         processLoggedInPlayer( 
+-                            nextConnection->reconnectOnly ? 2 : true,
++                            nextConnection->reconnectOnly ? nextConnection->reconnectOnly : 1,
+                             nextConnection->sock,
+                             nextConnection->sockBuffer,
+                             nextConnection->email,
+@@ -22759,7 +22764,8 @@
+                     if( strstr( message, "LOGIN" ) != NULL ) {
+                         
+                         if( strstr( message, "RLOGIN" ) != NULL ) {
+-                            nextConnection->reconnectOnly = true;
++                            nextConnection->reconnectOnly =
++                                strncmp( message, "RLOGIN_STATUS ", 14 ) == 0 ? 3 : 2;
+                             }
+                         
+                         SimpleVector<char *> *tokens =
+@@ -22974,8 +22980,7 @@
+                                         // on a server that supports that
+                                         
+                                         processLoggedInPlayer(
+-                                            nextConnection->reconnectOnly ? 
+-                                            2 : true,
++                                            nextConnection->reconnectOnly ? nextConnection->reconnectOnly : 1,
+                                             nextConnection->sock,
+                                             nextConnection->sockBuffer,
+                                             nextConnection->email,

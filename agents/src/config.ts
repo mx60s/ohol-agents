@@ -26,6 +26,17 @@ for (const f of process.env.OHOL_NO_DOTENV === "1" ? [] : [path.join(root, ".env
 
 const env = process.env;
 const num = (k: string, d: number) => (env[k] ? Number(env[k]) : d);
+/** Lockstep admission uses server game milliseconds. Free-running timings keep their wall-clock settings. */
+const gameAdmissions = {
+  joinStaggerMs: num("JOIN_STAGGER_GAME_S", 90) * 1000,
+  respawnDelayMinMs: num("RESPAWN_DELAY_MIN_GAME_S", 30) * 1000,
+  respawnDelayMaxMs: num("RESPAWN_DELAY_MAX_GAME_S", 90) * 1000,
+  familyRoomMaxHoldMs: num("FAMILY_ROOM_MAX_HOLD_GAME_S", 600) * 1000,
+  eveMinGapMs: num("EVE_MIN_GAP_GAME_S", 300) * 1000,
+};
+if (env.TURN_CLOCK === "1" && (Object.values(gameAdmissions).some(n => !Number.isFinite(n) || n < 0) || gameAdmissions.respawnDelayMaxMs < gameAdmissions.respawnDelayMinMs)) {
+  throw new Error("Lockstep admission durations must be finite, nonnegative game seconds and the minimum respawn delay must not exceed its maximum.");
+}
 /** CONTINUOUS=1: always-on; generation/lives/runtime limits are ignored */
 const continuous = env.CONTINUOUS === "1";
 const decisionCycleMs = num("DECISION_CYCLE_MS", num("DECISION_INTERVAL_MS", 8000));
@@ -152,17 +163,22 @@ export const DEATH_STAGGER_S = (() => {
   }
   return 60;
 })();
-/** the game server keeps living players across restarts (mtsPlayerSaves: OHOL_SETTING_mtsPlayerSaves, else server/settings) */
-export const PLAYER_SAVES_ON = (() => {
-  const e = env.OHOL_SETTING_mtsPlayerSaves;
-  if (e != null && e !== "") return e.trim() === "1";
+/** Mirror the local server's switch, including an explicit environment override. */
+function serverSettingText(setting: string): string {
+  const e = env[`OHOL_SETTING_${setting}`];
+  if (e != null && e !== "") return e.trim();
   try {
-    const f = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../server/settings/mtsPlayerSaves.ini");
-    return existsSync(f) && readFileSync(f, "utf8").trim() === "1";
+    const f = path.resolve(path.dirname(fileURLToPath(import.meta.url)), `../../server/settings/${setting}.ini`);
+    return existsSync(f) ? readFileSync(f, "utf8").trim() : "0";
   } catch {
-    return false;
+    return "0";
   }
-})();
+}
+function serverSwitch(setting: string): boolean {
+  return serverSettingText(setting) === "1";
+}
+/** The game server keeps living players across restarts. */
+export const PLAYER_SAVES_ON = serverSwitch("mtsPlayerSaves");
 /** the radius of things the recipe hints (YOU COULD) look at (HINT_RADIUS; default VIEW_RADIUS) */
 export const HINT_RADIUS = OBS_LEGACY ? 12 : int("HINT_RADIUS", VIEW_RADIUS);
 /**
@@ -192,6 +208,8 @@ export const config = {
    */
   // MEMORY_SUMMARY=years, or (no env change needed for a hot update) the file LOG_DIR/research/memory-years exists at start
   memoryYears: env.MEMORY_SUMMARY === "years" || existsSync(path.join(env.LOG_DIR ?? path.join(root, "agents/logs"), "research", "memory-years")),
+  /** 0 = write annual memory lines without reasoning. Unset or 1 uses the original reasoning settings. */
+  memoryYearThinking: env.MEMORY_YEAR_THINKING !== "0",
   memoryYearLines: Math.max(1, Math.floor(num("MEMORY_YEAR_LINES", 2))),
   /** entries an agent can keep in THINGS YOU CHOSE TO REMEMBER (the reply's "remember"; agent/kept.ts) */
   memoryMaxEntries: Math.max(1, Math.floor(num("MEMORY_MAX_ENTRIES", 25))),
@@ -341,6 +359,7 @@ export const config = {
   // --- starting setup and rejoins (see logins.ts and README "Run setup")
   /** Eves to start the run with: logins go in one at a time until this many have appeared as Eves */
   initialEves: num("INITIAL_EVES", 2),
+  gameAdmissions,
   /** after the Eves, the other first logins join one every JOIN_STAGGER_S (+- JOIN_JITTER of it), born as babies */
   joinStaggerMs: env.JOIN_STAGGER_S ? Number(env.JOIN_STAGGER_S) * 1000 : num("LOGIN_STAGGER_MS", 90_000),
   /** relative jitter on the join stagger, 0..1 (0.3 = +-30%) */
@@ -477,6 +496,8 @@ export const config = {
    * defaults on only with "playbook".
    */
   promptBaseline: (env.PROMPT_BASELINE === "playbook" ? "playbook" : "new") as "new" | "playbook",
+  assignedFounderSurnames: serverSwitch("mtsAssignFounderSurnames"),
+  followLanguageFraction: Number(serverSettingText("mtsFollowLanguageFraction")),
   /**
    * 1 = mild reasoning cap on agent decisions: keep some reasoning, but at most
    * LLM_REASONING_MAX_TOKENS of it (0 = ask for effort "low" instead), within
@@ -498,14 +519,14 @@ export const config = {
    * (requests as before). "sentence" / "paragraph": the model finishes the sentence / paragraph it is in, then
    * answers; thinking never goes past the limit + LLM_THINK_CUT_ALLOWANCE_TOKENS, and the reply after it gets
    * LLM_THINK_CUT_ANSWER_TOKENS (no retry with more), so a reply is at most their sum. Any other value stops the
-   * start, and so do settings that don't fit together (thinkCutProblems). Memory summaries keep the hard cut.
+   * start, and so do settings that don't fit together (thinkCutProblems). Summaries that reason use the hard cut.
    */
   llmThinkCut: thinkCutMode,
   /**
    * LLM_ORDINARY_THINKING: "on" (default, unset = as before: the decision call thinks as the cut and budget settings say)
    * or "off": every ordinary decision call sends chat_template_kwargs {enable_thinking: false} (vLLM, Qwen3's template)
-   * and max_tokens LLM_REPLY_MAX_TOKENS, with no thinking budget, no cut and no cut-alarm sampling; thinking turns
-   * (THINK_TURN=1) keep thinking with their own budget, and the life summaries are unchanged. "off" needs
+   * and max_tokens LLM_REPLY_MAX_TOKENS, with no thinking budget, no cut and no cut-alarm sampling. Thinking turns
+   * (THINK_TURN=1) use their own budget. MEMORY_YEAR_THINKING controls annual memory lines independently. "off" needs
    * LLM_REASONING_STYLE=vllm, LLM_THINK_CUT=hard (or unset) and PROMPT_THINKING_LIMIT=0 (ordinaryThinkingProblems).
    */
   llmOrdinaryThinking: (env.LLM_ORDINARY_THINKING ?? "").trim() || "on",
@@ -548,6 +569,8 @@ export const config = {
    * done, and the result line says so plainly (reply.ts ONE_ACTION_TEXT). 1 (default) = as before.
    */
   actionList: env.ACTION_LIST !== "0",
+  /** Ordinary turns make one choice. A completed think can also set a goal and save a memory. */
+  exclusiveActions: env.EXCLUSIVE_ACTIONS === "1",
   /**
    * A dangerous animal (agent/salience.ts dangerEvents: wolf, bear, boar, snake, mosquito swarm, ...) within
    * DANGER_ALERT_TILES (default 5; 0 = off) is an urgent event: it cuts a walk short and ends the rest of an action
@@ -597,8 +620,8 @@ export const config = {
    * at 3 the goal is cleared and earlier thoughts are no longer shown; LIFE_STAGES_CLEAR_NOTES=1 also clears the notes
    * written before it (age 5 gets its line and clears nothing). WAIT_WAKE=urgent: a wait ends early only for urgent
    * events and speech addressed to the agent (its name, its mother, child or carrier); other events are shown when it ends (default all).
-   * OBS_YOU_COULD=0: no YOU COULD section. OBS_TRIMS=1: shorter wordings of repeated fixed text that keep every fact
-   * (agent/trims.ts). SUMMARY_AT_ACT=1: year lines start at the next act window instead of inside the decide phase.
+   * OBS_YOU_COULD=0: no YOU COULD section. OBS_TRIMS=1: concise pilot observations with nearest food sources and fewer repeated facts
+   * (agent/observe.ts, agent/trims.ts). SUMMARY_AT_ACT=1: year lines start at the next act window instead of inside the decide phase.
    * OBS_LAYOUT=v2: stable sections first, "turn N" stamps for history older than 3 turns, one NOW line, the action
    * window trimmed in tens (agent/layout.ts). OBS_ACTIONS: actions shown in YOUR LAST ACTIONS (30, 20 or 15).
    */
@@ -627,6 +650,7 @@ export const config = {
    * id. 0 = off: prompts and records exactly as without the feature.
    */
   thinkNudge: env.THINK_NUDGE === "1",
+  goalAgeReminder: env.GOAL_AGE_REMINDER === "1",
   thinkNudgeEveryTurns: env.THINK_NUDGE_EVERY_TURNS ? Math.floor(Number(env.THINK_NUDGE_EVERY_TURNS)) : 50,
   thinkNudgeText: (env.THINK_NUDGE_TEXT ?? "").trim() || THINK_NUDGE_TEXT,
   thinkNudgeShare: env.THINK_NUDGE_SHARE ? Number(env.THINK_NUDGE_SHARE) : 1,
@@ -706,6 +730,8 @@ export type Config = typeof config;
 // the loop-breaking switches must have known values
 {
   const problems = loopSwitchProblems({ ...config, actionListRaw: env.ACTION_LIST });
+  if (env.EXCLUSIVE_ACTIONS && !["0", "1"].includes(env.EXCLUSIVE_ACTIONS)) problems.push("EXCLUSIVE_ACTIONS must be 0 or 1");
+  if (config.exclusiveActions && config.actionList) problems.push("EXCLUSIVE_ACTIONS=1 requires ACTION_LIST=0");
   if (problems.length) throw new Error(`observation settings: ${problems.join("; ")}`);
 }
 

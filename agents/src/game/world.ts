@@ -7,6 +7,7 @@ import { withArticle, type Condition, type GameData } from "./gameData.ts";
 import { cleanText } from "../safety.ts";
 import { config, OBS_LEGACY, VIEW_RADIUS, PEOPLE_RADIUS } from "../config.ts";
 import { turnClock } from "../agent/turns.ts";
+import { BABY_NAMING_PHRASES, FAMILY_NAMING_PHRASES, firstNameKey, surnameOf } from "../agent/naming.ts";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
@@ -14,6 +15,9 @@ import path from "node:path";
 const NAME_MAX = 60;
 /** heard speech, as stored (the server limits speech length by age anyway) */
 const SPEECH_MAX = 200;
+// Views live in the same process. Reports delivered at the same frozen game instant
+// still have an arrival order when the public map or leadership graph merges them.
+let sightingSequence = 0;
 
 export interface Cell {
   biome: number;
@@ -63,6 +67,7 @@ export interface Player {
   dying: boolean;
   /** dying of a sickness (DY isSick), not bleeding from a wound */
   dyingSick?: boolean;
+  /** Arrival order of the latest PU/PM across World views; used only to choose the newest sighting. */
   lastSeen: number;
   ancestors: number[]; // mother first
   eveId: number | null;
@@ -78,9 +83,9 @@ export interface Heard {
   text: string;
   /** a server notice (MS), not speech */
   notice?: boolean;
-  /** this line named that player (see markNaming) */
+  /** this line named that player (see markNamings) */
   named?: number;
-  /** the words as spoken, when `text` has a tag added (markNaming) */
+  /** Original server speech in records made by clients that appended naming marks to the text. */
   spoken?: string;
   /** read aloud from a written thing (a ":TEXT" line), not said; `text` is without the ":" */
   read?: boolean;
@@ -387,6 +392,8 @@ export class World {
   /** people who died within our view (we got their death update) */
   deaths: SeenDeath[] = [];
   selfId: number | null = null;
+  /** A new self PU can arrive while game time is frozen, even before send() returns. */
+  selfUpdates = 0;
   food = 0;
   foodCapacity = 0;
   heat = 0.5;
@@ -673,7 +680,7 @@ export class World {
           p.moving = true;
           p.moveEndsAt = now + mv.etaSec * 1000; // etaSec: wall seconds (TIME_SCALE applied by the server)
           p.move = { from: mv.start, path: mv.path, totalMs: Math.max(mv.totalSec, mv.etaSec) * 1000 };
-          p.lastSeen = now;
+          p.lastSeen = ++sightingSequence;
         }
         break;
       case "PO":
@@ -747,24 +754,36 @@ export class World {
         this.heat = m.heat.heat;
         this.foodTime = m.heat.foodTime; // wall seconds per food pip (TIME_SCALE applied by the server)
         break;
-      case "NM":
+      case "NM": {
+        const names: { id: number; full: string }[] = [];
         for (const n of m.names) {
-          const name = cleanText([n.first, n.last].filter(Boolean).join(" "), NAME_MAX) || null;
+          if (n.first === "?") {
+            // A founder's assigned surname is known before she has chosen a first name.
+            const family = cleanText(n.last ?? "", NAME_MAX);
+            if (family) this.founderSurnames.set(n.id, family);
+          } else {
+            names.push({ id: n.id, full: cleanText([n.first, n.last].filter(Boolean).join(" "), NAME_MAX) });
+          }
+        }
+        const newNames = names.filter((n) => n.full && !(this.players.get(n.id)?.name ?? this.names.get(n.id)));
+        const speakers = this.markNamings(newNames, now);
+        for (const n of names) {
+          const name = n.full || null;
           const p = this.players.get(n.id);
-          const wasNamed = !!(p?.name ?? this.names.get(n.id));
-          const by = name && !wasNamed ? this.markNaming(n.id, name, now) : undefined;
+          const by = speakers.get(n.id);
           if (p) p.name = name;
-          if (name && !wasNamed && p && by !== undefined) this.seeNaming(p, name, by);
+          if (name && p && by != null) this.seeNaming(p, by);
           if (name) this.names.set(n.id, name);
           else this.names.delete(n.id);
         }
         break;
+      }
       case "FW":
         // who follows whom (server leadership; the client draws badges from this). -1 = follows no one
         for (const f of m.follows) {
           if (f.leaderId > 0) this.leaders.set(f.followerId, f.leaderId);
           else this.leaders.delete(f.followerId);
-          this.leaderSeen.set(f.followerId, now);
+          this.leaderSeen.set(f.followerId, ++sightingSequence);
         }
         break;
       case "LN":
@@ -875,6 +894,8 @@ export class World {
         this.ev.onPosse?.(m.killerId, m.targetId);
         break;
       case "MS":
+        // The issuer already hears their own order. Recipients get a distinct ORDER FROM message.
+        if (/^AS [^,]+, YOU ISSUED AN ORDER TO YOUR \d+ FOLLOWERS?:/i.test(m.text)) break;
         // shown to the player as an on-screen notice by the client
         // "**" is the client's line break ("ORDER FROM YOUR LADY:**PICK UP BABY")
         this.pushHeard({ t: now, speakerId: null, x: 0, y: 0, text: cleanText(m.text.replace(/:?\s*\*\*\s*/g, ": "), SPEECH_MAX), notice: true });
@@ -1064,30 +1085,66 @@ export class World {
 
   /** names and lineage persist even when players go out of range */
   names = new Map<number, string>();
+  /** Explicitly assigned family surnames from NM; an entry alone never means a person has a first name. */
+  founderSurnames = new Map<number, string>();
+
+  /** A family surname the client has received for this person or their lineage. */
+  familySurname(p: Pick<Player, "id" | "name" | "ancestors" | "eveId">): string | null {
+    const founder = p.eveId ?? p.ancestors.at(-1) ?? p.id;
+    return surnameOf(p.name) ?? this.founderSurnames.get(founder) ?? surnameOf(this.names.get(founder)) ?? surnameOf(this.names.get(p.ancestors[0]));
+  }
   /** follower id -> leader id, from FW messages */
   leaders = new Map<number, number>();
-  /** follower id -> when (World.now) the latest FW about them arrived, also for "follows no one" (merged views prefer the newest) */
+  /** follower id -> arrival order of the latest FW, also for "follows no one" */
   leaderSeen = new Map<number, number>();
   lineage = new Map<number, { ancestors: number[]; eveId: number }>();
 
-  /**
-   * Someone just got their first name: the naming line heard moments ago
-   * ("YOU ARE AURORA BREEZE", the server writes the full name into it) gets
-   * "[this named #7]", the text version of seeing the name appear over that
-   * person in the client. Without it a bystander can't tell who was named.
-   */
-  private markNaming(id: number, name: string, now: number): number | null {
-    const first = name.split(" ")[0];
+  /** NM confirms the name but has no speaker. Tag a line only when its speaker, words and target agree uniquely. */
+  private markNamings(newNames: readonly { id: number; full: string }[], now: number): Map<number, number> {
+    const speakers = new Map<number, number>();
+    if (!newNames.length) return speakers;
+    const matches = new Map<number, Heard | null>();
     for (let i = this.heard.length - 1; i >= 0; i--) {
       const h = this.heard[i];
-      if (now - h.t > 15_000) break;
-      if (h.notice || h.read || h.named || !NAMING_LINE.test(h.text) || !new RegExp(`\\b${first.replace(/[^A-Z0-9]/gi, "")}\\b`, "i").test(h.text)) continue;
-      h.named = id;
-      h.spoken ??= h.text;
-      h.text = `${h.text} [this named ${id === this.selfId ? "you" : `#${id}`}]`;
-      return h.speakerId;
+      if (now - h.t > 2_000) break;
+      const speakerId = h.speakerId;
+      if (h.notice || h.read || h.named != null || speakerId == null) continue;
+      const said = (h.spoken ?? h.text).toUpperCase();
+      const held = this.players.get(speakerId)?.held.id;
+      const candidates = newNames.filter((n) => {
+        const self = speakerId === n.id;
+        const lineage = this.lineage.get(n.id);
+        if (this.founderSurnames.has(n.id)) return self && said === `I AM ${firstNameKey(n.full)}`;
+        // Only founders can name themselves; a different speaker can only name a non-founder.
+        if (lineage && self !== (lineage.eveId === n.id)) return false;
+        if (!self && held != null && held < 0 && held !== -n.id) return false;
+        const phrases = self ? FAMILY_NAMING_PHRASES : BABY_NAMING_PHRASES;
+        // Depending on the server path a line can carry the given name or the full name.
+        const given = firstNameKey(n.full);
+        return phrases.some((p) => {
+          if (said === `${p} ${n.full}` || said === `${p} ${given}`) return true;
+          // A held baby is an unambiguous target even if only its given name survived translation.
+          return !self && held === -n.id && said.startsWith(`${p} ${given} `) &&
+            said.slice(p.length + 1).split(" ").length === n.full.split(" ").length;
+        });
+      });
+      for (const n of candidates) {
+        // An ambiguous line or two eligible lines for one recipient establish no speaker.
+        matches.set(n.id, candidates.length === 1 && !matches.has(n.id) ? h : null);
+      }
     }
-    return null;
+    for (const [id, h] of matches) {
+      if (h?.speakerId == null) continue;
+      // The naming report is global. An ambiguous speaker still counts as a
+      // competing explanation, even when we cannot see the reported target.
+      if (h.speakerId !== id && h.speakerId !== this.selfId && id !== this.selfId) {
+        const target = this.players.get(id);
+        if (!target || !this.inSight(this.posOf(target, now), PEOPLE_RADIUS)) continue;
+      }
+      h.named = id;
+      speakers.set(id, h.speakerId);
+    }
+    return speakers;
   }
 
   private pushHeard(h: Heard) {
@@ -1132,7 +1189,7 @@ export class World {
         id: u.id, displayId: u.displayId, x: u.x, y: u.y, moving: false, moveEndsAt: 0,
         age: u.age, ageAt: now, ageRate: u.ageRate, moveSpeed: u.moveSpeed, held: u.held, clothing: u.clothing, heat: u.heat,
         name: this.names.get(u.id) ?? null, female: this.gd.isFemaleDisplay(u.displayId), dying: false,
-        lastSeen: now, ancestors: lin?.ancestors ?? [], eveId: lin?.eveId ?? null,
+        lastSeen: 0, ancestors: lin?.ancestors ?? [], eveId: lin?.eveId ?? null,
       };
       this.players.set(u.id, p);
     }
@@ -1161,7 +1218,7 @@ export class World {
     p.held = u.held;
     p.clothing = u.clothing;
     p.heat = u.heat;
-    p.lastSeen = now;
+    p.lastSeen = ++sightingSequence;
     if (u.doneMovingSeq > 0 || u.forced) {
       p.x = u.x;
       p.y = u.y;
@@ -1173,6 +1230,7 @@ export class World {
       p.moving = false;
     }
     if (u.id === this.selfId) {
+      this.selfUpdates++;
       this.heldYum = u.heldYum;
       if (!this.birthPos) this.birthPos = [u.x, u.y];
       if (u.doneMovingSeq > 0) this.doneMovingSeq = u.doneMovingSeq;
@@ -1295,13 +1353,13 @@ export class World {
     this.pushSeen("wounded", by ? `${by} attacked {0}: ${name}` : `{0} was wounded: ${name}`, [p.id === this.selfId ? { id: p.id } : this.snap(p)]);
   }
 
-  private seeNaming(p: Player, name: string, by: number | null) {
+  private seeNaming(p: Player, by: number | null) {
     // no naming line heard (names of people already named, sent as we arrive): nothing seen; ours: in YOUR LAST ACTIONS
     if (by == null || by === this.selfId) return;
     const speaker = by != null ? this.players.get(by) : undefined;
     if (!this.inSight(this.posOf(p), PEOPLE_RADIUS) && !(speaker && this.inSight(this.posOf(speaker), PEOPLE_RADIUS))) return;
     const target = p.id === this.selfId ? { id: p.id } : this.snap(p);
-    if (by === p.id) this.pushSeen("named", `{0} named themself ${name}`, [target]);
+    if (by === p.id) this.pushSeen("named", "{0} named themself", [target]);
     else this.pushSeen("named", `{0} named {1}`, [this.who(by), target]);
   }
 
@@ -1466,9 +1524,6 @@ export function deathCause(gd: GameData, reason: string): string | null {
   return r.replace(/_/g, " ");
 }
 
-
-/** naming phrases (server settings babyNamingPhrases / familyNamingPhrases) at the start of a line */
-const NAMING_LINE = /^(YOU ARE|YOU'RE|YOURE|YOUR NAME IS|I NAME YOU|I CALL YOU|I AM|I'M|IM|CALL ME)\b/i;
 
 /** private-line tags (server.cpp PS "... *leader <id> *map x y"): what the line points at */
 const NOTICE_TAGS: Record<string, string> = {

@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { GameData } from "./gameData.ts";
-import { matchObjects, search, searchSection, searchSummary, stepLine, walkBack, SEARCH_SHOWN } from "./search.ts";
+import { firstStepFirst, matchObjects, search, searchSection, searchSummary, stepLine, walkBack, SEARCH_SHOWN } from "./search.ts";
 
 const gd = new GameData();
 const id = (n: string) => gd.idByName(n)!;
@@ -97,4 +97,76 @@ test("the SEARCH section: at most 40 step lines, then how many more", () => {
   assert.equal(s.lines.length, SEARCH_SHOWN + 1);
   assert.equal(s.lines.at(-1), `... and ${steps.length - SEARCH_SHOWN} more steps`);
   assert.deepEqual(s.lines.slice(0, SEARCH_SHOWN), steps.slice(0, SEARCH_SHOWN));
+});
+
+test("six real berry additions follow the fired bowl and precede the carrot recipe", () => {
+  const full = id("Bowl of Gooseberries"), bowl = id("Clay Bowl"), berry = id("Gooseberry");
+  const recipe = firstStepFirst(gd, walkBack(gd, [id("Bowl of Gooseberries and Carrot")], "agent"));
+  const fills = recipe.filter((c) => c.fill);
+  assert.equal(fills.length, 6);
+  const fired = recipe.find((c) => c.t.newTarget === bowl && c.t.target !== bowl);
+  assert.ok(fired && recipe.indexOf(fired) < recipe.indexOf(fills[0]));
+  let target = bowl;
+  for (const [i, { t }] of fills.entries()) {
+    assert.equal(t, gd.transition(berry, target), `addition ${i + 1}`);
+    assert.equal(t.newActor, 0);
+    target = t.newTarget;
+    if (i < 5) {
+      assert.equal(gd.get(target)?.parent, full);
+      assert.equal(gd.get(target)?.useIndex, i);
+      assert.deepEqual(matchObjects(gd, gd.name(target)), []);
+    }
+  }
+  assert.equal(target, full);
+  assert.ok(recipe.findIndex(({ t }) => t.actor === full || t.target === full) > recipe.indexOf(fills[5]));
+  assert.deepEqual(matchObjects(gd, "Bowl of Gooseberries"), [full]);
+  const direct = search(gd, "Bowl of Gooseberries");
+  assert.equal(direct.kind, "steps");
+  assert.match(direct.steps.at(-1)!, /Gooseberry.*Clay Bowl.*5 more.*Bowl of Gooseberries/);
+  const client = search(gd, "Bowl of Gooseberries", "client");
+  assert.equal(client.kind, "steps");
+  assert.deepEqual(client.steps, []);
+  assert.equal(searchSection(client), null);
+});
+
+test("the capped display keeps one fill count and the final combination for each recipe", () => {
+  for (const [query, item, count] of [
+    ["Bowl of Gooseberries and Carrot", "Gooseberry", 6],
+    ["Bowl of Cabbage Seeds", "Cabbage Seed", 5],
+  ] as const) {
+    const r = search(gd, query);
+    assert.equal(r.kind, "steps");
+    assert.ok(r.steps.length > SEARCH_SHOWN);
+    const lines = searchSection(r)!.lines;
+    assert.equal(lines.filter((l) => r.steps.includes(l)).length, SEARCH_SHOWN);
+    assert.ok(lines.length > SEARCH_SHOWN);
+    const fills = lines.filter((l) => l.includes(item) && l.includes("Clay Bowl"));
+    assert.equal(fills.length, 1);
+    assert.equal(walkBack(gd, r.goals, "agent").filter((c) => c.fill).length, count);
+    assert.match(fills[0], new RegExp(`1/${count}\\b`));
+    assert.match(fills[0], new RegExp(`\\b${count - 1} more\\b`));
+    assert.ok(lines.includes(r.steps.at(-1)!));
+    assert.ok(lines.indexOf(fills[0]) <= lines.indexOf(r.steps.at(-1)!));
+    assert.doesNotMatch(lines.join("\n"), /\d+\/\d+ left/);
+  }
+});
+
+test("a pile of clay starts with two pieces and takes four more", () => {
+  const r = search(gd, "Pile of Clay");
+  assert.equal(r.kind, "steps");
+  assert.match(r.steps.at(-1)!, /Clay on another Clay.*4 more/i);
+});
+
+test("ordinary recipes still win when available", () => {
+  for (const q of ["Bowl of Popcorn", "Bowl of Dough"])
+    assert.deepEqual(search(gd, q), search(gd, q, "client"));
+});
+
+test("a missing middle transition invalidates the entire repeated fill", (ctx) => {
+  const lookup = gd.transition.bind(gd);
+  const berry = id("Gooseberry");
+  const first = lookup(berry, id("Clay Bowl"))!.newTarget;
+  const second = lookup(berry, first)!.newTarget;
+  ctx.mock.method(gd, "transition", (a: number, b: number) => a === berry && b === second ? undefined : lookup(a, b));
+  assert.deepEqual(search(gd, "Bowl of Gooseberries"), search(gd, "Bowl of Gooseberries", "client"));
 });

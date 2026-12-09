@@ -169,7 +169,7 @@ if [ "${CUT_ARM:-}" = control ] && [ -n "${ADAPTER_NAME:-}" ]; then
       --key-file "${CUT_KEY_FILE:-}" --name "$ADAPTER_NAME" --source "${ADAPTER_SOURCE:-}" \
       --expect-b-sha256 "${ADAPTER_EXPECT_B_SHA256:-}" --expect-scale "${ADAPTER_EXPECT_SCALE:-}" --allow-candidate "${ADAPTER_ALLOW_CANDIDATE:-0}" \
       --manifest "${ADAPTER_MANIFEST-$HOME/ohol-traits/adapters/manifest.json}" ${ADAPTER_LOG_DIR:+--log-dir "$ADAPTER_LOG_DIR"} \
-      --new-run "${ADAPTER_NEW_RUN:-0}" --think-budget "${ADAPTER_THINK_BUDGET:-600}" 2>&1)" || rc=$?
+      --new-run "${ADAPTER_NEW_RUN:-0}" --year-thinking "${ADAPTER_YEAR_THINKING:-1}" --think-budget "${ADAPTER_THINK_BUDGET:-600}" 2>&1)" || rc=$?
   if [ "$rc" != 0 ]; then
     printf '%s\n' "$out" | sed 's/^/[adapter-probe] /' >&2
     echo "CONTROL_ADAPTER=$ADAPTER_NAME (${ADAPTER_SOURCE:-}), but the pods don't serve it as pinned (adapter-probe above): refusing to start the control $(probe_tag "$rc")" >&2

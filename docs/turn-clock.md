@@ -49,7 +49,7 @@ server/run.sh). When off, the server behaves exactly as today.
   service alerts when it grows (`Population.checkPlayerSaves`, at most once every 30 min while it keeps growing).
 - The server re-reads the target when the file's mtime changes (stat at most every
   20 ms in its main loop). While paused, the main loop must keep serving the network
-  (logins, speech, USE/DROP messages) and must not busy-spin or sleep through target
+  (logins, read-only queries and buffering gameplay messages) and must not busy-spin or sleep through target
   changes: cap any socket wait at ~20 ms while paused.
 - Game time is continuous across server restarts (it is persisted like
   timeScaleEpoch.txt), so player saves, ages and decay stay consistent.
@@ -58,7 +58,8 @@ server/run.sh). When off, the server behaves exactly as today.
 
 Everything the server computes from its game clock: ages, hunger, heat, decay and regrowth
 timers, walking (a walk only progresses while the clock runs), birth cooldowns, animal
-movement. Network handling, logins and the server's own bookkeeping keep working.
+movement and the speech cooldown. The study harness admits new characters at confirmed
+turn boundaries. The server can still accept connections, answer queries and receive packets while paused.
 
 ## Agents service (TURN_CLOCK=1)
 
@@ -72,17 +73,35 @@ A `TurnCoordinator` in the Population replaces each agent's independent loop tim
   their action lists. The phase ends when the server reports the clock is paused at the
   target. Actions that need more game time (long walks) keep going in later act
   windows; that agent skips decide phases until its list finishes.
-- `wait N` = skip N decide phases (no model call). Babies keep their idle rule, in turns:
-  a baby with nothing salient decides at most every BABY_IDLE_TURNS turns.
+- A requested wait and a baby's idle interval count action windows that actually open. A
+  model retry at the same game time spends none of either interval.
 - The craft macro budget, decay timers and every "in N turns" text use TURN_GAME_S.
-- Logins and births happen whenever they happen, except during a pause or a held turn (see Failures); a newborn joins
-  at the next decide phase.
-- No agents connected / no one alive: the coordinator keeps the clock paused (nothing
-  happens in an empty world) except that the regeneration-on-extinction grace period is
-  measured in wall time as today.
+- The starting founders log in one at a time at the same frozen instant. For later admissions,
+  the scheduler checks the saved game-time deadline, the founders' grace and family room before
+  taking that turn's roster. It waits for a login to settle before models read the world.
+  Existing bodies can reconnect during a hold.
+- An empty world can advance to a pending game-time admission. With no viable way to admit
+  another character the clock rests. The pilot ends at extinction. The always-on service's
+  optional regeneration grace uses wall time.
 - If the coordinator stops (agents service restart, hot update), the clock stays paused
   at its last target; nothing in the world moves until it comes back.
 - Off (`TURN_CLOCK` unset): today's behaviour, unchanged.
+
+A two-founder local check ran the native server and the pilot agent harness for 78
+rounds. Each model returned the same wait action. With 5 ms and 650 ms model delays
+the runs took 73 and 98 wall seconds, respectively. The first two children appeared
+at 91.2 and 182.4 game seconds in both runs (38 and 76 completed rounds). The test
+disabled jitter and shortened the founders' grace to exercise two births in 78 rounds.
+The pilot keeps its existing jitter and three-year grace.
+
+### When an annual memory appears
+
+About once per game year, the agent service sends that character’s recent transcript for a
+short summary. With the pilot’s `SUMMARY_AT_ACT=1` it starts the request when an action
+window opens. Each decision prompt uses the latest finished summaries when it is built.
+A summary arriving after that moment first appears in a later prompt. This background
+delivery can change which turn first sees the summary when inference speeds differ.
+An explicit `remember` action and a voluntary `think` turn use their own rules.
 
 ## Stream
 
@@ -110,6 +129,14 @@ time-scale.patch); local check: `server/tools/turn-clock-test.sh` (use a fresh r
   saves shift by about 0 s. World regeneration keeps the file, like timeScaleEpoch.txt.
 - A target below the current game time never moves the clock back. Deleting the target
   file pauses the clock where it is.
+- **Fresh study worlds** start at the same whole game second, `STUDY_GAME_START_S=1796688000`.
+  That keeps native timers with one-second precision in the same phase in both worlds.
+  Existing worlds continue from their saved clock. Log timestamps still show real dates.
+- **Gameplay randomness** in a fresh turn-clock world uses the actual terrain seed. Separate
+  streams cover family and food choices, map activity and probabilistic transitions. The saved
+  restart count in `mtsGameplayRandomEpoch.txt` selects new streams on each server launch.
+  Restarting a world can therefore give it different subsequent draws from an uninterrupted
+  run. The native generators keep their usual distributions.
 - **Walking.** The server computes positions from game time, so a walk freezes mid-path
   while paused and continues on resume with no jump (tested: 8 tiles, 2.13 s walk, half
   run, 30 s + 3 s paused, arrived 1.09 s after resume, expected 1.07). But `PM` total/eta
@@ -118,9 +145,14 @@ time-scale.patch); local check: `server/tools/turn-clock-test.sh` (use a fresh r
   across pauses. Use `PU` done_moving for arrival. While paused mid-walk the server still
   has the player on the in-between tile, so an action that needs the destination
   must wait for done_moving.
-- **SAY, USE, DROP, login** are handled immediately while paused. The SAY flood gap
-  (stock: 1 game s) is **1 wall second** in turn mode. A second SAY within 1 s is silently
-  dropped, paused or not.
+- **Gameplay commands.** Each movement, interaction and line of speech waits for an open
+  action window. If a packet arrives after the window closes, the server keeps it in order
+  for the next window. A disconnected character's queued input is discarded. Keepalives
+  and read-only queries can still pass. A character may speak immediately after birth,
+  then once per game second. A pause contributes zero to that cooldown.
+- **Family languages.** In lockstep the initial translation between two families comes
+  from the terrain seed and their founder IDs, so a different wall-clock start gives the
+  same initial translation for that pair. Old servers did not record their cipher seed.
 - Housekeeping runs on the wall clock in turn mode. That covers the login timeout and
   closing a dead player's socket (10 wall s after death, even while paused). The server
   has no idle timeout on logged-in clients, and a client sat through a 30 s pause without
@@ -141,13 +173,12 @@ time-scale.patch); local check: `server/tools/turn-clock-test.sh` (use a fresh r
 `TURN_SLOW_AFTER` (3), with `LLM_OUTAGE_PAUSE_S` (60 in the study) for when a hold with no bound becomes a recorded pause,
 and the held-share alert's `TURN_HELD_ALERT_SHARE` (0.5) and `TURN_HELD_ALERT_WINDOW_S` (600).
 
-- **Turn loop.** With someone in the world and the run playing: read `mtsClockNow.txt`
-  (none yet: wait, one system event); if it says running, wait until it pauses; decide;
+- **Turn loop.** While the run is playing, read `mtsClockNow.txt` and wait for a confirmed pause. Settle due admissions and collect decisions,
   then write `target = g + TURN_GAME_S` from a fresh read (never from the last target, so
   a server restart mid-window is fine) and poll every 50 ms until
   `paused == 1 && g >= target - 0.001`. Act timeout: 4x the window + 5 s, then a system
   event, and no new turn until the server reports paused (a restarted server boots paused; the next target again comes
-  from the server's `g`, so the clock never runs ahead). Nobody in the world, outage pause, daily cap, halt: no turns, no writes.
+  from the server's `g`, so the clock never runs ahead). An operator pause, outage or spending halt holds the clock.
 - **Eligible** to decide: alive, connected, not still running an earlier action list (a
   walk, a `wait`), not still waiting for a call, without a kept decision (see Failures). Babies (< 3): only
   with a salient event since their last decision, else every `BABY_IDLE_TURNS`. An agent
@@ -155,12 +186,15 @@ and the held-share alert's `TURN_HELD_ALERT_SHARE` (0.5) and `TURN_HELD_ALERT_WI
   life never blocks a new one.
 - **Act.** Every step of an action list waits for an open act window; lists that need
   more game time (long walks, craft) continue in later windows and the agent skips
-  decide phases meanwhile. `wait N` = the agent skips the next N decide phases (a salient
-  event ends it at the next decide phase, as the prompt says). Speech is spaced 1.1 wall s
-  apart (the server's SAY flood gap). The starving reflex is that turn's plan.
+  decide phases meanwhile. `wait N` ends after N more act windows open. Held attempts
+  spend no waiting time. A salient event can wake the agent at an earlier decision boundary.
+  The starvation reflex uses a 20-game-second cooldown, saved with the life across restarts.
+  Older life saves have no recorded reflex cooldown. The harness rotates the first slot
+  dispatched each window in stable slot order. Saved window counts preserve the rotation
+  after a restart. A slow model reply gets the same dispatch position as a quick reply.
 - **Game-paced clock.** Each agent's `World` runs on `TurnCoordinator.now()`: anchored to
   the server's reported game time (x k x 1000 ms), extrapolated while a window runs, and
-  standing still while paused (it creeps at 0.1% so timestamps stay ordered). So `PM`
+  standing still while paused. Message receipt order distinguishes updates at the same game instant. So `PM`
   etas, ages, decay timers, walk deadlines, the craft budget and "N turns ago" all count
   game time, and a turn is exactly `TURN_GAME_S * k` s of it. Arrival still uses
   done_moving.
@@ -245,8 +279,8 @@ and the held-share alert's `TURN_HELD_ALERT_SHARE` (0.5) and `TURN_HELD_ALERT_WI
   is `not-restored`. A life lost within a year of its start age can still be mistaken (its new body's birth instant is
   within the slack).
   `presumedEndAt` / `possiblyAlive` for lost lives still assume a wall-time lifespan (they
-  err towards "maybe alive"). The login scheduler's respawn delays and join stagger are
-  wall time (fine: logins happen whenever they happen).
+  err towards "maybe alive"). They are estimates for missing records. Confirmed live bodies
+  age on the server's game clock. New admissions and respawns use saved game-time deadlines.
 - **End-to-end check (2026-11-17, laptop):** patched server + 4 agents + fake LLM
   (`fake-llm.ts --mixed`, 1.5 s latency): ~15 turns/min, decide phase 1.5 s, act 2.43 s; game
   clock never moved inside a decide phase (1694 samples); heard speech showed up in the
@@ -305,10 +339,12 @@ missing decision does depends on its **cause**, never on how many agents are mis
   "maximum context length") is sent once more, at once and within the same deadline, on a shorter observation (the last
   8 history lines, 5 memories, the last thought; no past-life notes or search), and recorded (`contextTrimmed` in
   llm.jsonl). Only if that is refused too does the life hold the world, as its own cause.
-- **Births and joins during a hold.** A held world holds new lives' logins (births, joins) as a pause does
-  (`LoginDeps.held`); reconnects and a restored slot's first login go on (the world may be waiting for them). A birth
-  whose login had already started still lands: the mother's decision kept through the hold is then dropped and she is
-  asked again with the birth under JUST HAPPENED (`TurnStatus.stale`, `TurnAgent.discard`).
+- **Births and joins.** On a confirmed game boundary the scheduler checks the maternal
+  eligibility sample in `mtsBirthReady.txt` and waits for each permitted birth to settle.
+  A held decision never authorizes a fresh birth. Reconnecting an existing body or
+  reconciling a restored one can proceed while the world waits. The server reports the
+  sample's game time and the highest player ID issued so the scheduler can recognize a
+  sample taken before the preceding mother gave birth.
 - **Freeze mid-window.** An agent going away while a window runs (also in the moment before its agent notices the closed
   socket), and a stop, set the target to the current game time.
 - **Stalled server clock.** A clock that doesn't reach the target within the act timeout (4x the window + 5 s), or keeps
@@ -317,15 +353,20 @@ missing decision does depends on its **cause**, never on how many agents are mis
 - **Pauses** (provider outage, cut, replies, serving, owner): with the turn clock the coordinator just stops; connections
   stay open (the server has no idle timeout; the client sends `KA` every 15 s anyway) and logins are held. A decide phase
   that ends after a pause began opens no window; its decisions are kept.
-- **Lost connection.** The agent logs back in at once (250 ms, doubling to 5 s while the server refuses; measured: back
+- **Lost connection.** The study client asks to reconnect to its existing body.
+  A patched server explicitly answers `NO_RECONNECT_BODY` when an authenticated
+  reconnect cannot find it. A temporary login refusal keeps the agent waiting for its
+  existing body under the usual away limit. The agent logs back in at once (250 ms, doubling to 5 s while the server refuses; measured: back
   in its body about 750 ms after the drop at the soonest), keeps its memory, and the world holds meanwhile. The action
   list running at the drop ends there: one history line says which step was cut short and which steps did not run, and
   the list never continues on the new connection (every step, wait, walk and craft step checks the connection it started
   on: `Agent.sameConn`, `Body.interruptReason`).
 - **Agents-service restart.** Each agent saves its short-term state (`research/agent-state/<run>-<agent>.json`: history,
   goal, thoughts, pending events, the steps left) after each act phase, before each action list and at a graceful stop;
-  a resumed life restores it (times shifted into the new process's game-paced clock) and is told about steps that were
-  cut. A graceful stop saves only once the server reports the clock paused (and 150 ms more for its last messages), so a
+  a resumed life restores it and is told about steps that were cut. History, goal and reminder dates,
+  thoughts and kept notes retain their ages in game seconds across a change of `TIME_SCALE`. New saves
+  record the scale. Older files use their session's archived `settings.json` when available and otherwise
+  assume the current scale. A graceful stop saves only once the server reports the clock paused (and 150 ms more for its last messages), so a
   food tick between the freeze and the save is no longer read as a rollback. A body saved mid-walk is compared along that
   walk: anywhere on its saved path (its start, then each tile the server gave for it; one tile of slack) is the same
   walk, not a change; a point elsewhere in the walk's bounding box is a change.
@@ -371,7 +412,7 @@ tool below (`gameSAfterFault`, 10 runs per case at 24 game s per wall s, and onc
 | agents-service graceful stop / restart | the rest of the window in progress (<= 2.4 s) with nobody acting; resumed lives lost their short-term memory | ~0.02 s / k (the target is set to the current game time); memory restored; the world holds until every restored life is back in its body (bounded: `TURN_AWAY_HOLD_S`) |
 | agents-service crash (SIGKILL, OOM) | <= 2.4 s; memory lost | <= 2.4 s (the window in progress; one missed turn per life only if a window was open); memory restored from the last save |
 | game-server crash or restart | the clock stops with the process | same; the world holds until every agent is back; players come back from player-saves; a rolled-back dead life's body is ended |
-| game-server `kill -9`: what the restore loses | players back to the last periodic save (every 30 wall s: about 12 rounds at k = 1, 37 at k = 0.33) | killed between rounds: nothing (the save of that pause), except a birth or login in that decide phase after the save (lost; below); killed in an act window: that round only (measured on the real server: at most 1 round, <= 2.4 game s, at k = 1 and 0.33; see below) |
+| game-server `kill -9`: what the restore loses | players back to the last periodic save (every 30 wall s: about 12 rounds at k = 1, 37 at k = 0.33) | killed between rounds: the last saved boundary and any subsequently checkpointed birth; killed in an act window: that round only (measured on the real server: at most 1 round, <= 2.4 game s, at k = 1 and 0.33; see below) |
 | host suspend / network loss | <= the window in progress | <= 4.8 s (the window in progress, which the server's clock catches up to on waking, and one more whose decisions were in), then held |
 | backup or monitor dying | nothing (no dependency) | nothing: the world runs on (tested) |
 | one agent's connection dropping | the others played on: windows ran without it for the ~8 s of its reconnect | ~0.02 s / k (frozen at once), held until it is back (about 750 ms at the soonest; bounded: `TURN_AWAY_HOLD_S`) |
@@ -395,15 +436,12 @@ phase (or save their own state, which they do at the same pause) before the serv
 save (`mtsPlayerSavesIntervalSeconds`, 30 wall s) stays as the fallback, and the only save without the turn clock. After
 `kill -9`, players roll back to the last save while the map does not: an item picked up since is lost, one dropped since
 exists twice, a baby born since is gone, and a character that died since is back (ended at once, above). Killed between
-rounds (the agents deciding), nothing is lost and no body comes back changed; killed in an act window, the round in
-progress is lost, and a life whose body moved, ate or lost a food pip in it comes back changed and is flagged
-`restored-changed` (the map was not rolled back with it). One exception between rounds: logins and births go on during
-the decide phase, after that round's save was written, so a body that came into the world then is not in the save and a
-`kill -9` at that moment loses it. Its slot logs in again at once as a reconnect (its character was alive and out of
-reach, so none of the login scheduler's delays apply), and the restarted server, holding no body for that email, gives
-it a new one. The new body is taken for the same life (`reconnected`) only if it has the same player id (the restarted
-server counts ids on from the save's, so the first new body can get the lost one's id) and the same birth time; otherwise the lost life is recorded `not-restored` and a new
-life begins. This is left as it is: the window is one decide phase, and the next round-end save covers the body. Each save writes every living player to a temp file, fsyncs
+rounds, the settled round is already on disk. With the study's admission settings, the
+server also saves a newly issued body at the frozen boundary before publishing its updated
+eligibility report. A crash before that save completes can lose the latest birth. Previously
+the exposure could last through an entire model decision. Killed during an act window,
+the round in progress can be lost. A restored body that moved, ate or lost a food pip in
+that window is flagged `restored-changed`. Each save writes every living player to a temp file, fsyncs
 and renames it: about 1 ms at 3-11 players in the main loop (the server logs the 1st and 50th save's time and every
 500th), about 3 ms for a 60-player file on the laptop's disk; it runs while the clock is paused, so it moves no game
 time and can delay the next window by at most that long.

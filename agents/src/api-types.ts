@@ -930,6 +930,8 @@ export interface AgentSpecSettings {
   foodBonus: ServerSetting;
   foodBonusSecondsPerPip: ServerSetting;
   freeNames: ServerSetting;
+  assignedFounderSurnames: ServerSetting;
+  followLanguageFraction: ServerSetting;
   playerSaves: ServerSetting;
   /** early birth cap: at most earlyMaxBabies per woman in generations 1..earlyMaxGenerations (0 = off) */
   earlyMaxBabies: ServerSetting;

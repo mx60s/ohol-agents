@@ -3,6 +3,7 @@
 // Every method resolves to a short plain-text result the LLM gets back.
 
 import type { Connection } from "../protocol/connection.ts";
+import type { TurnLink } from "../turnclock.ts";
 import type { ObjStack } from "../protocol/types.ts";
 import type { TriedNothing, World } from "./world.ts";
 import { withArticle, type GameData } from "./gameData.ts";
@@ -76,7 +77,25 @@ export class Body {
   /** set by the agent: the thing on a tile as the character sees it (a fresh grave says whose it is); default its name */
   tileName: ((x: number, y: number) => string) | null = null;
 
-  constructor(private conn: Pick<Connection, "send">, private world: World, private gd: GameData) {}
+  constructor(private conn: Pick<Connection, "send">, private world: World, private gd: GameData, private turns?: TurnLink) {}
+
+  /** A high-level action can span several act windows. Check again before each gameplay write. */
+  async actionWindow(): Promise<void> {
+    if (this.turns?.mutationWindow) await this.turns.mutationWindow();
+    if (this.lost || this.world.dead) throw new Error("the body is no longer connected to the world");
+  }
+
+  /** A command sent at the window's edge may be processed in the next window. */
+  async waitForReply(timeoutMs: number, arrived: () => boolean, pollMs = 100): Promise<boolean> {
+    const gameTime = this.turns?.gameTime;
+    const now = gameTime ? () => gameTime() * 1000 : Date.now;
+    const until = now() + timeoutMs;
+    while (!arrived()) {
+      if (this.lost || this.world.dead || this.turns?.stopped?.() || now() >= until) return false;
+      await sleep(pollMs);
+    }
+    return true;
+  }
 
   interruptReason(): string | null {
     // the connection this body acts through dropped: whatever waits on it (a craft step, a walk leg) ends now; the world is
@@ -297,6 +316,7 @@ export class Body {
    * of the old path, server.cpp "a new move interrupting a non-stationary object").
    */
   private async move(start: Pos, path: Pos[]): Promise<boolean | string> {
+    await this.actionWindow();
     this.syncForce();
     this.moveSeq = Math.max(this.moveSeq + 1, 2);
     let seq = this.moveSeq;
@@ -321,6 +341,8 @@ export class Body {
       if (stopped || path.length < 2) continue;
       const why = this.interruptReason();
       if (!why) continue;
+      await this.actionWindow();
+      if (this.world.doneMovingSeq >= seq) return true;
       // tiles covered so far, from the walking speed; stop on the next one
       const k = Math.min(path.length - 1, Math.floor((this.world.now() - t0) / Math.max(1, this.world.walkMs(1))));
       if (k >= path.length - 1) continue; // about to arrive anyway
@@ -350,28 +372,20 @@ export class Body {
   }
 
   /** Send an action and wait for the server to update us or the tile. */
-  private async act(cmd: string, x: number, y: number): Promise<{ before: string; after: string; heldBefore: string; heldAfter: string; t0: number }> {
+  private async act(cmd: string, x: number, y: number): Promise<{ before: string; after: string; heldBefore: string; heldAfter: string; cellChanged: boolean }> {
+    await this.actionWindow();
     this.syncForce();
     const before = this.tile(x, y);
     const heldBefore = this.heldName();
-    const t0 = this.world.now();
-    const wall0 = Date.now();
+    const selfUpdates = this.world.selfUpdates;
+    const cellBefore = this.world.cell(x, y);
     this.send(cmd);
-    // wait for a self PU or a tile change, up to 2.5s (wall: the server answers even while its clock is paused)
-    let lastSeen = this.world.self?.lastSeen ?? 0;
-    const cellT = this.world.cell(x, y)?.t ?? 0;
-    // TIME_SCALE below 1 (a shorter act window): poll and settle in proportion, so a step costs less wall time; at 1
-    // and above exactly as before (100 ms poll, 150 ms settle)
     const f = Math.min(1, this.world.timeScale > 0 ? this.world.timeScale : 1);
-    while (Date.now() - wall0 < 2500 && !this.lost) {
-      await sleep(Math.max(25, Math.round(100 * f)));
-      const s = this.world.self;
-      if ((s && s.lastSeen > lastSeen && s.lastSeen >= t0) || (this.world.cell(x, y)?.t ?? 0) > cellT) {
-        await sleep(Math.max(40, Math.round(150 * f))); // let the rest of the frame land
-        break;
-      }
+    const changed = () => this.world.selfUpdates !== selfUpdates || this.world.cell(x, y) !== cellBefore;
+    if (await this.waitForReply(2500, changed, Math.max(25, Math.round(100 * f)))) {
+      await sleep(Math.max(40, Math.round(150 * f))); // allow the rest of the network frame to arrive
     }
-    return { before, after: this.tile(x, y), heldBefore, heldAfter: this.heldName(), t0 };
+    return { before, after: this.tile(x, y), heldBefore, heldAfter: this.heldName(), cellChanged: this.world.cell(x, y) !== cellBefore };
   }
 
   /** what we hold, as the character sees it; omniscient: true names (the public view and event data) */
@@ -485,16 +499,16 @@ export class Body {
       return `${out} (${withArticle(this.gd.name(held).replace(/ \(\d+\/\d+ left\)$/, ""))} does nothing on ${withArticle(this.gd.name(target))}${this.worksOn(target, held)})`;
     if (/nothing happened$/.test(out) && held === 0 && o && o.permanent && !(o.numSlots > 0) && !this.gd.transition(0, target))
       return `${out} (bare hands do nothing on ${withArticle(this.gd.name(target))}; it's fixed in place and can't be carried${this.worksOn(target, 0)})`;
-    return /nothing happened$/.test(out) ? out + this.tileNow(x, y, r.t0) : out;
+    return /nothing happened$/.test(out) ? out + this.tileNow(x, y, r.cellChanged) : out;
   }
 
   /** For an unexplained "nothing happened": what the tile has now, and who changed it just before (under the turn
    * clock everyone acts in the same window, so two people going for one tile is common: the second action was
    * planned on the old picture and quietly does nothing). */
-  private tileNow(x: number, y: number, since: number): string {
+  private tileNow(x: number, y: number, changed: boolean): string {
     const c = this.world.cell(x, y);
     // "now" only when the cell changed while the action ran
-    const n = c && c.t > since ? " now" : "";
+    const n = changed ? " now" : "";
     const now = c && c.obj.id > 0 ? `the tile at (${x},${y})${n} has ${this.tile(x, y)}` : `the tile at (${x},${y}) is${n} empty`;
     const me = this.world.self?.id;
     if (c?.by && c.by !== me && this.world.now() - c.t < TILE_JUST_CHANGED_MS) {
@@ -597,7 +611,7 @@ export class Body {
     const nowHeld = this.world.self?.held.id ?? 0;
     if (heldId > 0 && there > 0 && nowHeld > 0 && nowHeld !== heldId && this.world.objAt(x, y).id === heldId)
       return `swapped at (${x},${y}): you put down the ${this.gd.name(heldId)} and picked up the ${this.gd.name(nowHeld)} that was lying there (dropping onto an item swaps them; drop without x,y finds an empty tile)`;
-    return /nothing happened$/.test(out) ? out + this.tileNow(x, y, r.t0) : out;
+    return /nothing happened$/.test(out) ? out + this.tileNow(x, y, r.cellChanged) : out;
   }
 
   /** Nearest empty tile that doesn't block walking, within r (by steps), or null. */
@@ -643,7 +657,7 @@ export class Body {
     if (heldId === 0) return `${out} (your hands are empty; a swap trades what you hold for the item on the tile)`;
     if (there === 0) return `${out} (the tile at (${x},${y}) is empty; nothing there to swap with)`;
     if (o?.permanent) return `${out} (the ${this.gd.name(there)} is fixed in place and can't be carried)`;
-    return out + this.tileNow(x, y, r.t0);
+    return out + this.tileNow(x, y, r.cellChanged);
   }
 
   /** Take an item out of a container on a tile: the top one, or the thing named `item` (REMV x y i). */
@@ -676,7 +690,7 @@ export class Body {
     if (there === 0) return `${out} (the tile at (${x},${y}) is empty)`;
     if (o && !(o.numSlots > 0)) return `${out} (the ${this.gd.name(there)} is not a container${fixed})`;
     if (o && !stack.contained.length) return `${out} (the ${this.gd.name(there)} has nothing in it${fixed})`;
-    return out + this.tileNow(x, y, r.t0);
+    return out + this.tileNow(x, y, r.cellChanged);
   }
 
   /** Eat held food, or put on held clothing. */
@@ -1037,7 +1051,7 @@ export class Body {
     let text = said;
     let where = "";
     if (/\+map/.test(o.name)) {
-      const mark = ` *map ${s.x} ${s.y} ${Math.floor(Date.now() / 1000)}`;
+      const mark = ` *map ${s.x} ${s.y} ${Math.floor(this.turns?.gameTime?.() ?? Date.now() / 1000)}`;
       if (text.length + mark.length > WRITING_MAX) text = text.slice(0, Math.max(0, WRITING_MAX - mark.length));
       where = ` with this spot (${s.x}, ${s.y}) marked`;
     }
@@ -1059,17 +1073,17 @@ export class Body {
   async emote(word: string): Promise<string> {
     const i = EMOTES[word];
     if (i == null) return `unknown emote "${word}"`;
+    await this.actionWindow();
     const me = this.world.self;
     if (!me) return "no body";
-    const since = this.world.now();
+    const before = this.world.lastEmote.get(me.id);
     this.world.noteEmoteSent(i);
     this.send(`EMOT 0 0 ${i}`);
-    const wall0 = Date.now();
-    while (Date.now() - wall0 < 1500) {
-      await sleep(100);
+    const shown = await this.waitForReply(1500, () => {
       const e = this.world.lastEmote.get(me.id);
-      if (e && e.emot === i && e.t >= since) return `you made the "${word}" emote; people near you see it`;
-    }
+      return !!e && e !== before && e.emot === i;
+    });
+    if (shown) return `you made the "${word}" emote; people near you see it`;
     // server.cpp EMOT: ignored while emotes are frozen or after too many in a short window (cooldown)
     return `emote "${word}": nothing happened (too many emotes in a short time are ignored for a while)`;
   }
@@ -1081,16 +1095,15 @@ export class Body {
   async command(name: string): Promise<string> {
     const verb = COMMANDS[name];
     if (!verb) return `unknown command "${name}"`;
+    await this.actionWindow();
     const before = new Set(this.world.heard);
     this.send(`${verb} 0 0`);
-    const wall0 = Date.now();
     const answers = COMMAND_ANSWERS[name];
-    while (Date.now() - wall0 < 2500) {
-      await sleep(100);
-      // only the notice that answers this command (another notice arriving meanwhile is not its answer)
-      // (a top leader is answered "I AM THE <TITLE> OF MY FOLLOWERS", sent as our own line)
-      const fresh = this.world.heard.filter((h) => (h.notice || h.speakerId === this.world.selfId) && !before.has(h) && answers.test(h.text));
-      if (fresh.length) return `/${name}: ${fresh.map((h) => h.text).join(" ")}`;
+    // A top leader gets their own line, "I AM THE <TITLE> OF MY FOLLOWERS".
+    const replies = () => this.world.heard.filter((h) =>
+      (h.notice || h.speakerId === this.world.selfId) && !before.has(h) && answers.test(h.text));
+    if (await this.waitForReply(2500, () => replies().length > 0)) {
+      return `/${name}: ${replies().map((h) => h.text).join(" ")}`;
     }
     return name === "ORDER" ? `/${name}: no order to repeat` : `/${name}: no answer`;
   }

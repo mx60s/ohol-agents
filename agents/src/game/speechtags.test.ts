@@ -24,18 +24,50 @@ test("a heard naming line is marked with who it named once the name arrives", ()
   const g = new FakeGame(new GameData());
   g.addPlayer({ id: 1, x: 0, y: 0, age: 10, held: 0, female: false });
   g.addPlayer({ id: 2, x: 1, y: 0, age: 22, held: -3, female: true });
-  g.addPlayer({ id: 3, x: 1, y: 0, age: 0.1, held: 0, female: true });
+  g.addPlayer({ id: 3, x: 1, y: 0, age: 0.1, held: 0, female: true, motherId: 2 });
   g.start();
   g.world.handle({ type: "PS", says: [{ id: 2, isCurse: false, text: "YOU ARE AURORA BREEZE" }] });
   g.world.handle({ type: "PS", says: [{ id: 2, isCurse: false, text: "AURORA IS HUNGRY" }] });
   g.world.handle({ type: "NM", names: [{ id: 3, first: "AURORA", last: "BREEZE" }] });
   const texts = g.world.heard.map((h) => h.text);
-  assert.ok(texts.includes("YOU ARE AURORA BREEZE [this named #3]"), texts.join(" | "));
+  assert.ok(texts.includes("YOU ARE AURORA BREEZE"), texts.join(" | "));
   assert.ok(texts.includes("AURORA IS HUNGRY"), "a later line that only mentions the name is left alone");
-  assert.equal(texts.filter((t) => t.includes("[this named")).length, 1, "only one line is marked");
+  assert.deepEqual(g.world.heard.filter((h) => h.named != null).map((h) => [h.text, h.named]), [["YOU ARE AURORA BREEZE", 3]]);
   // a renamed (already named) player doesn't mark anything
   g.world.handle({ type: "NM", names: [{ id: 3, first: "AURORA", last: "BREEZE" }] });
-  assert.equal(g.world.heard.filter((h) => h.text.includes("[this named")).length, 1);
+  assert.equal(g.world.heard.filter((h) => h.named != null).length, 1);
+});
+
+test("someone else's identical self-introduction or a translated line cannot name the founder", () => {
+  const g = new FakeGame(new GameData());
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 14, held: 0, female: true });
+  g.addPlayer({ id: 2, x: 1, y: 0, age: 14, held: 0, female: true });
+  g.start();
+  const w = g.world;
+  w.handle({ type: "NM", names: [{ id: 1, first: "?", last: "HALL" }, { id: 2, first: "?", last: "BIRCH" }] });
+  w.handle({ type: "PS", says: [
+    { id: 1, isCurse: false, text: "I AM LUNA" },
+    { id: 2, isCurse: false, text: "SKOO EM ASH" },
+    { id: 1, isCurse: false, text: "YOU ARE LUNA" },
+  ] });
+  w.handle({ type: "NM", names: [{ id: 2, first: "LUNA", last: "BIRCH" }] });
+  assert.ok(w.heard.every((h) => h.named == null));
+  w.handle({ type: "NM", names: [{ id: 1, first: "LUNA", last: "HALL" }] });
+  assert.deepEqual(w.heard.map((h) => h.named), [1, undefined, undefined]);
+  assert.equal(w.self!.name, "LUNA HALL");
+});
+
+test("a naming report leaves the speaker unmarked when the words fit two speakers or two targets", () => {
+  const g = new FakeGame(new GameData());
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
+  g.addPlayer({ id: 2, x: 1, y: 0, age: 20, held: 0, female: true });
+  g.start();
+  const w = g.world;
+  w.handle({ type: "PS", says: [{ id: 1, isCurse: false, text: "YOU ARE ADA" }, { id: 2, isCurse: false, text: "YOU ARE ADA" }] });
+  w.handle({ type: "NM", names: [{ id: 3, first: "ADA", last: "HALL" }] });
+  w.handle({ type: "PS", says: [{ id: 1, isCurse: false, text: "YOU ARE KAI" }] });
+  w.handle({ type: "NM", names: [{ id: 4, first: "KAI", last: "HALL" }, { id: 5, first: "KAI", last: "BIRCH" }] });
+  assert.ok(w.heard.every((h) => h.named == null));
 });
 
 test("a map's mark survives parsing: place and age (server: ' *map x y age_seconds' on the reader's own line)", () => {

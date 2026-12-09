@@ -76,6 +76,52 @@ test("prompt: THINK_TURN=0 leaves the system prompt byte-identical; on, one line
   assert.doesNotMatch(thinkSuffix({ ...t, rememberMax: 0 }), /remember/);
 });
 
+test("the pilot invites detailed goals but reserves memory and action choices for ordinary turns", () => {
+  const common = { ...thinkCfg, actionList: false, actionListMax: 1, goalWording: "owner", rememberWording: "examples" };
+  const legacy = systemPromptFor(common);
+  const pilot = { ...common, exclusiveActions: true, thinkRememberMax: 0 };
+  const prompt = systemPromptFor(pilot);
+  assert.match(prompt, /Choose one action for this turn/);
+  assert.match(prompt, /You may include one short thought/);
+  assert.ok(prompt.includes('{"type":"give","x":X,"y":Y}'));
+  const thinking = systemPromptFor(pilot, null, { thinking: true });
+  for (const text of [prompt, thinking]) {
+    assert.match(text, /one goal or several goals for the foreseeable future/);
+    assert.match(text, /why they matter to you and what success would look like/);
+    assert.match(text, /spend time in peace near someone from another family/);
+    assert.match(text, /co-owner of your nearest owned gate/);
+    assert.match(text, /detailed plan with several steps/);
+    assert.match(text, /priorities or alternatives/);
+  }
+  assert.match(prompt, /useful to you years from now/);
+  assert.ok(prompt.includes("A stranger whose name you don't know may already have one."));
+  assert.doesNotMatch(prompt, /Name yourself as soon as|you are fed only while|1 letter per year/);
+  assert.doesNotMatch(prompt, /"goal":"optional|"remember":"optional|"say":"optional|"actions":|It is good to end/);
+  assert.ok(prompt.includes("spend this turn thinking. This is a good thing to do when you need a new goal or are facing a complicated situation."));
+  assert.ok(prompt.includes("End your thinking turn by setting a goal."));
+  assert.doesNotMatch(prompt, /You won't run out of food while thinking|At most once every|takes a separate turn/);
+  for (const t of ["say", "goal", "remember", "forget", "think"]) assert.ok(prompt.includes(`- {"type":"${t}"`));
+  assert.ok(!systemPromptFor(pilot, null, { child: true }).includes('{"type":"think"}'));
+  assert.match(thinking, /This is a thinking turn/);
+  assert.match(thinking, /On later turns.*look up recipes/);
+  assert.doesNotMatch(thinking, /Choose one action|"action":|"type":|spend this turn thinking|save one memory/);
+  assert.equal(systemPromptFor(pilot), prompt);
+  assert.equal(systemPromptFor(common, null, { thinking: true }), legacy);
+  const suffix = thinkSuffix(thinkPromptOptions(pilot)!);
+  assert.deepEqual(Object.keys(JSON.parse(suffix.split("\n").at(-1)!)), ["thought", "goal"]);
+  assert.match(suffix, /End this turn by writing what you want to work toward in "goal"/);
+  assert.match(suffix, /repeat it exactly/);
+  assert.match(suffix, /Include "goal". You may also include a short "thought"/);
+  assert.doesNotMatch(suffix, /"action"|"remember"|already chose|stands still/);
+  const withNotes = { ...pilot, thinkRememberMax: 1 };
+  assert.match(thinkSuffix(thinkPromptOptions(withNotes)!), /"remember":"one memory"/);
+  assert.match(systemPromptFor(withNotes), /setting a new goal and\/or saving a memory/);
+  assert.match(thinkSuffix(thinkPromptOptions({ ...pilot, thinkRememberMax: 2 })!), /"remember":\["up to 2 memories"\]/);
+  assert.equal(systemPromptFor(pilot), prompt);
+  assert.equal(systemPromptFor(common), legacy);
+  assert.match(legacy, /"goal":"optional/);
+});
+
 test("the thinking reply: goal, thought, remember capped, actions noticed; settings that don't fit", () => {
   const r = readThinkReply('{"thought":"slow down","goal":"fire","remember":["a","b","c"],"action":{"type":"go","x":1,"y":1}}', 2);
   assert.ok(r.ok);
@@ -693,12 +739,22 @@ test("a resumed run must have been started with the same thinking, reply and dan
   const was = { llmOrdinaryThinking: "on", thinkTurns: 3, thinkHintText: "", controlAdapter: null };
   writeFileSync(path.join(dir, "r1-a-1", "settings.json"), JSON.stringify({ effective: { config: was } }));
   assert.deepEqual(resumedSettingsProblems(dir, was, false).problems, []);
+  assert.ok(RESUME_FIELDS.includes("exclusiveActions"));
+  assert.deepEqual(resumedSettingsProblems(dir, { ...was, exclusiveActions: false }, false).problems, []);
+  assert.match(resumedSettingsProblems(dir, { ...was, exclusiveActions: true }, false).problems[0], /exclusiveActions false/);
+  assert.ok(RESUME_FIELDS.includes("memoryYearThinking"));
+  assert.deepEqual(resumedSettingsProblems(dir, { ...was, memoryYearThinking: true }, false).problems, []);
+  assert.match(resumedSettingsProblems(dir, { ...was, memoryYearThinking: false }, false).problems[0], /memoryYearThinking true; the settings now say false/);
   const now = { ...was, llmOrdinaryThinking: "off", thinkTurns: 6 };
   const p = resumedSettingsProblems(dir, now, false).problems;
   assert.equal(p.length, 1);
   assert.match(p[0], /started with other settings: llmOrdinaryThinking "on" -> "off", thinkTurns 3 -> 6; .*NEW_RUN=1/);
   assert.deepEqual(resumedSettingsProblems(dir, now, true).problems, [], "a new run compares nothing");
   assert.match(resumedSettingsProblems(dir, { ...was, thinkHint: true }, false).problems[0], /started with thinkHint null; the settings now say true/, "not recorded = different");
+  const directYears = { ...was, memoryYearThinking: false };
+  writeFileSync(path.join(dir, "r1-a-1", "settings.json"), JSON.stringify({ effective: { config: directYears } }));
+  assert.deepEqual(resumedSettingsProblems(dir, directYears, false).problems, []);
+  assert.match(resumedSettingsProblems(dir, { ...was, memoryYearThinking: true }, false).problems[0], /memoryYearThinking false; the settings now say true/);
   for (const k of ["llmOrdinaryThinking", "llmThinkCut", "thinkTurns", "thinkTokens", "thinkHint", "thinkHintText", "llmReplyMaxTokens", "dangerAlertTiles", "dangerAlertCooldownRounds", "controlAdapter"]) assert.ok(RESUME_FIELDS.includes(k), k);
 });
 

@@ -35,6 +35,8 @@ export interface FakeServerPlayer {
 }
 
 export interface FakeServerOptions {
+  /** false emulates an older server which also answers REJECTED for an absent reconnect body. */
+  reportMissingReconnect?: boolean;
   port?: number;
   /** game s per wall s while the clock runs */
   speed?: number;
@@ -298,15 +300,16 @@ export class FakeOholServer implements ClockPort {
         if (!msg) continue;
         if (!me) {
           const [cmd, , email] = msg.split(/\s+/);
-          if (cmd !== "LOGIN" && cmd !== "RLOGIN") continue;
+          if (cmd !== "LOGIN" && cmd !== "RLOGIN" && cmd !== "RLOGIN_STATUS") continue;
           // a login turned away: the server answers REJECTED and closes (as the stock server does)
           if ((this.refused.get(email) ?? 0) > Date.now()) {
             sock.end("REJECTED\n#");
             return;
           }
-          // RLOGIN: reconnect only; no living body for the email = REJECTED, nothing created (as the stock server does)
-          if (cmd === "RLOGIN" && ![...this.players.values()].some((x) => x.alive && x.email === email)) {
-            sock.end("REJECTED\n#");
+          // The native server authenticates first. A reconnect with no body then gets the terminal result.
+          if (cmd !== "LOGIN" && ![...this.players.values()].some((x) => x.alive && x.email === email)) {
+            const result = cmd === "RLOGIN_STATUS" && this.o.reportMissingReconnect !== false ? "NO_RECONNECT_BODY" : "REJECTED";
+            sock.end(`ACCEPTED\n#${result}\n#`);
             return;
           }
           me = this.login(email, sock);

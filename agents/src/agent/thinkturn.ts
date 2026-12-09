@@ -1,11 +1,11 @@
 // Thinking turns (THINK_TURN=1, turn clock only; docs/turn-clock.md "Thinking turns").
 //
 // One of the agent's actions is to spend its turn thinking ("think"). Its body then stands still for THINK_TURNS
-// rounds while the world goes on, and one long model call runs in the background (the life's own model, the same
-// system prompt, a fresh observation, a thinking budget of THINK_TOKENS). It comes back at the decide phase
+// rounds while the world goes on, and one long model call runs in the background (the life's own model, a fresh
+// observation, a thinking budget of THINK_TOKENS). It comes back at the decide phase
 // THINK_TURNS rounds after the round it started in, also when the call finished early, so every thinker loses the
 // same number of rounds; an unfinished call is waited for there until THINK_DEADLINE_S after it began, then dropped.
-// The reply carries only goal / remember / a short thought, applied as on an ordinary turn; no action is run.
+// With EXCLUSIVE_ACTIONS and THINK_REMEMBER_MAX=0 the reply must set or reaffirm a goal. A thought is optional.
 // An urgent salient event (salience.ts) ends it at once: the call is aborted (no other call is made) and what it had
 // thought so far is shown on the next turn, as the last complete sentences of the streamed reasoning (thoughtExcerpt),
 // or the reply, if it had already come back, is applied and said to be cut short (agent.ts interruptThinking).
@@ -18,7 +18,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { cleanText } from "../safety.ts";
-import { parseForget, parseReply, parseRemember } from "./reply.ts";
+import { cleanGoal, parseExclusiveReply, parseForget, parseReply, parseRemember } from "./reply.ts";
 
 /** How a thinking turn ended (llm.jsonl kind "think" outcome). */
 /** interrupted-kept: an interrupt that kept something (the thought so far, or a reply that had already come back) */
@@ -190,22 +190,41 @@ export function thinkCooldownPath(logDir: string, runId: string, agentId: string
   return path.join(logDir, "research", "think-cooldown", safe(runId), `${safe(agentId)}.json`);
 }
 
+/** The one-action pilot uses the end of a thinking turn to set or reaffirm a goal. */
+export function requiresThinkingGoal(exclusiveActions: boolean | undefined, rememberMax: number): boolean {
+  return !!exclusiveActions && rememberMax <= 0;
+}
+
 /** A thinking reply, read: a thought, a goal, what to remember (at most `rememberMax`), and what it held that isn't done. */
 export type ThinkReply =
   | { ok: true; thought: string | null; goal: string | null; remember: string[]; rememberDropped: number; rememberUnusable: boolean; notDone: ("say" | "forget" | "actions")[] }
   | { ok: false; reason: string };
 
-export function readThinkReply(text: string, rememberMax: number): ThinkReply {
-  const p = parseReply(text);
+export function readThinkReply(text: string, rememberMax: number, exclusiveActions = false): ThinkReply {
+  const p = exclusiveActions ? parseExclusiveReply(text) : parseReply(text);
   if (!p.ok) return { ok: false, reason: p.reason };
-  const v = p.value as Record<string, unknown>;
+  const v = p.value;
+  const limit = Math.max(0, rememberMax);
+  if (exclusiveActions) {
+    // Validate the whole reply before applying anything, including on an interruption.
+    const fields = limit > 0 ? ["thought", "goal", "remember"] : ["thought", "goal"];
+    for (const [key, value] of Object.entries(v)) {
+      if (!fields.includes(key)) return { ok: false, reason: `a thinking turn accepts only ${fields.join(", ")}` };
+      if (key === "remember" && Array.isArray(value) && value.every((s) => typeof s === "string")) continue;
+      if (typeof value !== "string") return { ok: false, reason: `"${key}" needs text` };
+    }
+  }
+  const thought = cleanText(v.thought, 400) || null;
+  const goal = (exclusiveActions ? cleanGoal(v.goal) : cleanText(v.goal, 200)) || null;
+  if (requiresThinkingGoal(exclusiveActions, limit) && !goal) return { ok: false, reason: 'a thinking turn requires a nonempty "goal"' };
   const rem = parseRemember(v);
+  if (exclusiveActions && !thought && !goal && !rem.texts.length) return { ok: false, reason: "your thinking reply was empty" };
   return {
     ok: true,
-    thought: cleanText(v.thought, 400) || null,
-    goal: cleanText(v.goal, 200) || null,
-    remember: rem.texts.slice(0, rememberMax),
-    rememberDropped: Math.max(0, rem.texts.length - rememberMax),
+    thought,
+    goal,
+    remember: rem.texts.slice(0, limit),
+    rememberDropped: Math.max(0, rem.texts.length - limit),
     rememberUnusable: rem.unusable,
     notDone: [
       ...(typeof v.say === "string" && v.say.trim() ? ["say" as const] : []),

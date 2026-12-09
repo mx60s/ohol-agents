@@ -125,6 +125,8 @@ export function freeFirstName(first: string, numeral: string | null, used: Reado
 export interface NamingContext {
   /** this character is an Eve with no name yet (her "I AM ..." founds her family) */
   unnamedEve: boolean;
+  /** Set only when the server has reserved a surname for this founder. */
+  assignedSurname?: string;
   /** the unnamed baby in this character's arms ("YOU ARE ..." names it), else null */
   unnamedBaby: { female: boolean | null } | null;
   /** family surnames used before, most recent first (upper case) */
@@ -148,7 +150,11 @@ export function takenList(taken: readonly string[]): string {
 /** Apply the naming rules to one line of speech. */
 export function reviewSpeech(text: string, ctx: NamingContext): SpeechReview {
   const said = normalizeSpeech(text);
-  if (ctx.unnamedEve) {
+  if (ctx.unnamedEve && ctx.assignedSurname) {
+    if (said.startsWith("I AM ") && !/^I AM [A-Z]{1,16}$/.test(said)) {
+      return { ok: true, say: text, note: `your surname is ${ctx.assignedSurname}; to choose your first name, say I AM followed by one word of up to 16 letters` };
+    }
+  } else if (ctx.unnamedEve) {
     const rest = namingRest(said, FAMILY_NAMING_PHRASES);
     const name = rest != null ? eveNameFrom(rest) : null;
     if (name && ctx.takenSurnames.includes(name.family)) {
@@ -186,13 +192,15 @@ export function mergeSurnames(...lists: Iterable<string | null | undefined>[]): 
 
 
 /**
- * A baby-naming line said with empty arms names the nearest nameless baby within 3 tiles, else the nearest
- * nameless person aged 5 or older within 20 (server.cpp). When nobody fits, the speaker hears that nobody
+ * With empty arms, a naming line can reach a nameless non-founder within 3 tiles, else one
+ * aged 5 or older within 20 (server.cpp). When nobody fits, the speaker hears that nobody
  * was named (otherwise a line said far from the baby looks like it worked). `others`: the people we can see.
  */
-export function namingMissNote(said: string, holdingBaby: boolean, me: [number, number], others: readonly { pos: [number, number]; age: number; named: boolean }[]): string | null {
+export function namingMissNote(said: string, holdingBaby: boolean, me: [number, number], others: readonly { pos: [number, number]; age: number; named: boolean; founder?: boolean }[]): string | null {
   if (holdingBaby || namingRest(normalizeSpeech(said), BABY_NAMING_PHRASES) == null) return null;
   const d = (q: [number, number]) => Math.hypot(q[0] - me[0], q[1] - me[1]);
-  const hit = others.some((o) => !o.named && ((o.age < 3 && d(o.pos) <= 3) || (o.age >= 5 && d(o.pos) <= 20)));
-  return hit ? null : "nobody was named: no nameless baby was within 3 tiles of you and no nameless person aged 5 or older within 20";
+  const hit = others.some((o) => !o.named && !o.founder && (d(o.pos) <= 3.5 || (o.age >= 5 && d(o.pos) <= 20)));
+  if (hit) return null;
+  if (others.some((o) => o.founder && !o.named && d(o.pos) <= 20)) return "nobody was named: founders choose their own first names";
+  return "nobody was named: no one eligible was in reach";
 }

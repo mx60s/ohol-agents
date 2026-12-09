@@ -21,6 +21,9 @@ import { createHash } from "node:crypto";
 /** The nudge line's default words (THINK_NUDGE_TEXT). */
 export const THINK_NUDGE_TEXT = `It may be time to reflect on your goals and what you have learned. Call "think" this round.`;
 
+/** A pilot reminder replaces the usual decision question but still asks for the action in the expected format. */
+export const NUDGED_REPLY_FORMAT = "Reply with your chosen action in one JSON object.";
+
 /** the age from which a life can think at length, and so be nudged */
 export const NUDGE_MIN_AGE = 3;
 

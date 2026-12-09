@@ -7,7 +7,7 @@
 //   npx tsx src/tools/adapter-probe.ts --base https://<POD>-8000.proxy.runpod.net/v1 --key-file ~/.config/ohol/serving_api_key
 //        --name concise --source concise/<entry> --expect-b-sha256 <64 hex> --expect-scale <x>
 //        [--manifest ~/ohol-traits/adapters/manifest.json] [--allow-candidate 1] [--log-dir <LOG_DIR> [--new-run 1]]
-//        [--pods '<LLM_PODS json>'] [--model base] [--think-budget 600] [--timeout-s 180]
+//        [--pods '<LLM_PODS json>'] [--model base] [--year-thinking 0|1] [--think-budget 600] [--timeout-s 180]
 // deploy/study/launch-checks.sh runs it for STUDY_ARM=control with CONTROL_ADAPTER set (the CONTROL_ADAPTER* settings of
 // shared.env). Refused, with the reason, when:
 // 0. the local manifest (--manifest), if the file exists, disagrees with the pins (its entry's B_sha256 and
@@ -19,8 +19,7 @@
 //    the text must differ while two base runs agree, or the log-probs must move by more than 0.05 on average and by
 //    more than 3x the difference between the two base runs (FP8 batches are not bit-stable);
 // 3. any of 5 year-line calls through the adapter (the harness's own year-line system prompt and a short transcript,
-//    thinking on, no JSON constraint, temperature 0.8) returns a reply that begins with "{" or has no text: an adapter
-//    that writes JSON right after its thought would break every json-false call;
+//    plain text, temperature 0.8) returns an empty or JSON reply, or a reasoning or truncated reply with thinking off;
 // 4. --log-dir: the run that a start would resume (LOG_DIR/research/current-run.json, not halted, unless --new-run 1)
 //    recorded another control adapter (or none) in its settings.json.
 // Exit 0 when nothing is refused; 75 when every failure was a pod that could not be reached, was not ready or timed out
@@ -30,7 +29,8 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { servedAdapter, type ServedModel } from "../agent/served-adapter.ts";
-import { YEAR_LINE_SYSTEM, isJsonReply, yearLineInput } from "../agent/memory.ts";
+import { YEAR_LINE_REPLY_TOKENS, YEAR_LINE_SYSTEM, isJsonReply, yearLineInput } from "../agent/memory.ts";
+import { reasoningOf, type LlmResult } from "../agent/llm.ts";
 import { ProbeTally } from "./probe-exit.ts";
 
 export { parseServedDir, servedAdapter } from "../agent/served-adapter.ts";
@@ -58,11 +58,15 @@ export function manifestProblems(manifest: { adapters?: Record<string, any> }, s
   return { status, problems };
 }
 
-/** a free-text reply (json false) through the adapter: it must have text, and must not open with "{" */
-export function freeTextProblem(content: string | null | undefined): string | null {
+/** Validate what an annual writer actually returned, including provider-reported reasoning. */
+export function freeTextProblem(content: string | null | undefined, nonThinkingReply?: Pick<LlmResult, "reasoningText" | "reasoningTokens" | "finishReason">): string | null {
   const t = String(content ?? "");
   if (!t.replace(/<think>[\s\S]*?<\/think>/gi, "").trim()) return "a year-line call returned no text after the thought";
   if (isJsonReply(t)) return `a year-line reply begins with "{" (${JSON.stringify(t.trimStart().slice(0, 60))}): the adapter answers JSON where the harness asks for text`;
+  if (nonThinkingReply) {
+    if (nonThinkingReply.reasoningText?.trim() || (nonThinkingReply.reasoningTokens ?? 0) > 0 || /<think>/i.test(t.replace(/<think>\s*<\/think>/gi, ""))) return "annual memory returned reasoning with thinking off";
+    if (nonThinkingReply.finishReason === "length" || nonThinkingReply.finishReason === "max_tokens") return `annual memory was cut short (finish reason ${nonThinkingReply.finishReason})`;
+  }
   return null;
 }
 
@@ -111,6 +115,13 @@ export function resumedSettingsProblems(logDir: string, want: Record<string, unk
       problems.push(`${d}/settings.json is unreadable (${(e as Error).message})`);
       continue;
     }
+    // A build predating the exclusive pilot always allowed side fields. It can resume only in that mode.
+    if (!("exclusiveActions" in got)) got.exclusiveActions = false;
+    if (!("goalAgeReminder" in got)) got.goalAgeReminder = false;
+    if (!("assignedFounderSurnames" in got)) got.assignedFounderSurnames = false;
+    if (!("followLanguageFraction" in got)) got.followLanguageFraction = 0;
+    // Older runs used the model's configured reasoning settings for annual memory lines.
+    if (!("memoryYearThinking" in got)) got.memoryYearThinking = true;
     const diff = Object.keys(want).filter((k) => comparable(k, got[k]) !== comparable(k, want[k]));
     if (diff.length === 1) problems.push(`run ${rec.runId} (${d}/settings.json) was started with ${diff[0]} ${comparable(diff[0], got[diff[0]])}; the settings now say ${comparable(diff[0], want[diff[0]])}`);
     else if (diff.length) problems.push(`run ${rec.runId} (${d}/settings.json) was started with other settings: ${diff.map((k) => `${k} ${comparable(k, got[k])} -> ${comparable(k, want[k])}`).join(", ")}; resuming it would change the run mid-way (start a new run with NEW_RUN=1, or restore its settings)`);
@@ -190,6 +201,7 @@ async function main() {
   const pin: Pin = { bSha256: (arg("expect-b-sha256", "") ?? "").toLowerCase(), scale: Number(arg("expect-scale", "NaN")) };
   const model = arg("model", "base")!;
   const timeoutMs = Number(arg("timeout-s", "180")) * 1000;
+  const yearThinking = arg("year-thinking", "1") !== "0";
   const thinkBudget = Number(arg("think-budget", "600"));
   const allowCandidate = arg("allow-candidate", "0") === "1";
   if (!bases.length || !name || !source || !/^[0-9a-f]{64}$/.test(pin.bSha256) || !(pin.scale > 0)) {
@@ -246,13 +258,21 @@ async function main() {
       const b1 = await complete(base, model), b2 = await complete(base, model), a = await complete(base, name);
       const e = adapterEffect(b1, b2, a);
       if (!e.ok) fail(`${base}: ${e.detail}`);
-      // 5 year-line calls as the harness makes them (json false, thinking on, temperature 0.8)
-      const replies = await Promise.all(Array.from({ length: 5 }, () =>
+      const yearParams = yearThinking
+        ? { max_tokens: thinkBudget + 400, chat_template_kwargs: { enable_thinking: true }, thinking_token_budget: thinkBudget }
+        : { max_tokens: YEAR_LINE_REPLY_TOKENS, chat_template_kwargs: { enable_thinking: false } };
+      const problemsByCall = await Promise.all(Array.from({ length: 5 }, () =>
         get(`${base}/chat/completions`, {
-          model: name, messages: yearLine, max_tokens: thinkBudget + 400, temperature: 0.8,
-          chat_template_kwargs: { enable_thinking: true }, thinking_token_budget: thinkBudget,
-        }).then((j) => String(j.choices?.[0]?.message?.content ?? ""))));
-      const ft = replies.map(freeTextProblem).filter((x): x is string => !!x);
+          model: name, messages: yearLine, temperature: 0.8, ...yearParams,
+        }).then((j) => {
+          const choice = j.choices?.[0];
+          return freeTextProblem(choice?.message?.content, yearThinking ? undefined : {
+            reasoningText: reasoningOf(choice?.message),
+            reasoningTokens: j.usage?.completion_tokens_details?.reasoning_tokens,
+            finishReason: choice?.finish_reason,
+          });
+        })));
+      const ft = problemsByCall.filter((x): x is string => !!x);
       for (const p of new Set(ft)) fail(`${base}: ${p} (${ft.filter((x) => x === p).length} of 5)`);
       if (e.ok && !ft.length) console.log(`${base}: ${name} served from ${models.find((x) => x.id === name)?.root}; ${e.detail}; 5 year lines are text`);
     } catch (e) {

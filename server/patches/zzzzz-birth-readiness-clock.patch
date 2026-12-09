@@ -1,0 +1,89 @@
+Publish maternal eligibility at settled lockstep boundaries and save births there.
+
+--- a/server/server.cpp
++++ b/server/server.cpp
+@@ -20854,18 +20854,42 @@
+ // maxLivingChildrenPerMother and the early-birth cap, not cursed, in a
+ // place where she may have babies), and the soonest game time (seconds,
+ // 0 = none) a cooldown of an otherwise ready woman ends. Checked every
+-// 0.5 wall s, written (temp + rename) on change and at least every 3 s.
+-static void mtsStepBirthReady() {
++// 0.5 wall s in free-running mode. In turn mode the two additional fields are
++// the sampled, settled game time and the highest player ID issued so far.
++// Publish at boot, after every settled window, and after a birth at that
++// same boundary. A wall heartbeat only proves the server is responding.
++static void mtsStepBirthReady( char inRoundEnded = false ) {
+     static double lastCheck = -1;
+     static double lastWrite = -1;
+     static int lastReady = -1;
+     static double lastSoonest = -1;
++    static double lastBoundary = -1;
++    static int lastIssued = -1;
+ 
+     if( ! SettingsManager::getIntSetting( "mtsNoCooldownBypass", 0 ) ) {
+         return;
+         }
++    const char turn = MTSGameTime::turnClock();
++    const double game = MTSGameTime::getCurrentTime();
++    const int issued = nextID - 1;
++    if( turn && ( ! MTSGameTime::paused() ||
++                  ( lastBoundary >= 0 && lastBoundary != game &&
++                    ! inRoundEnded ) ) ) {
++        // Getting to the target in the middle of a server step is too early.
++        // takeRoundEnd will call back after the final step has been applied.
++        return;
++        }
++    if( turn && ! inRoundEnded && lastIssued >= 0 &&
++        issued != lastIssued ) {
++        // A new body arrived after the last round-end save while paused.
++        // Include it before publishing its ID to the admission scheduler.
++        mtsPlayerSavesRoundEnd();
++        }
++
++    char refresh = turn && ( inRoundEnded || lastBoundary < 0 ||
++                             issued != lastIssued );
+     double wall = MTSGameTime::bookkeepingTime();
+-    if( lastCheck >= 0 && wall - lastCheck < 0.5 ) {
++    if( ! refresh && lastCheck >= 0 && wall - lastCheck < 0.5 ) {
+         return;
+         }
+     lastCheck = wall;
+@@ -20907,7 +20931,7 @@
+         ready++;
+         }
+ 
+-    if( ready == lastReady && soonest == lastSoonest &&
++    if( ! refresh && ready == lastReady && soonest == lastSoonest &&
+         wall - lastWrite < 3 ) {
+         return;
+         }
+@@ -20915,9 +20939,18 @@
+     if( f == NULL ) {
+         return;
+         }
+-    fprintf( f, "%d %.0f\n", ready, soonest );
+-    fclose( f );
+-    rename( "mtsBirthReady.txt.tmp", "mtsBirthReady.txt" );
++    if( turn ) {
++        fprintf( f, "%d %.0f %.6f %d\n", ready, soonest, game, issued );
++        }
++    else {
++        fprintf( f, "%d %.0f\n", ready, soonest );
++        }
++    if( fclose( f ) != 0 ||
++        rename( "mtsBirthReady.txt.tmp", "mtsBirthReady.txt" ) != 0 ) {
++        return;
++        }
++    lastBoundary = game;
++    lastIssued = issued;
+     lastReady = ready;
+     lastSoonest = soonest;
+     lastWrite = wall;
+@@ -21469,6 +21502,7 @@
+         // (player-saves.patch; mtsPlayerSavesAtRoundEnd)
+         if( MTSGameTime::takeRoundEnd() ) {
+             mtsPlayerSavesRoundEnd();
++            mtsStepBirthReady( true );
+             }
+ 
+         // MTS patch: turn clock (mtsTurnClock) target poll + report (with

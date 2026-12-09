@@ -1,0 +1,484 @@
+--- a/server/names.cpp
++++ b/server/names.cpp
+@@ -21,6 +21,10 @@
+ 
+ static JenkinsRandomSource namesRandSource;
+ 
++void mtsSeedNameChoices( unsigned int inSeed ) {
++    namesRandSource.reseed( inSeed );
++    }
++
+ 
+ 
+ 
+--- a/server/cravings.cpp
++++ b/server/cravings.cpp
+@@ -40,6 +40,10 @@
+ 
+ 
+ static JenkinsRandomSource randSource;
++
++void mtsSeedCravings( unsigned int inSeed ) {
++    randSource.reseed( inSeed );
++    }
+ 
+ 
+ static Craving getRandomFood( int inPlayerGenerationNumber, 
+--- a/server/periodicPlacements.cpp
++++ b/server/periodicPlacements.cpp
+@@ -19,6 +19,10 @@
+ 
+ 
+ static JenkinsRandomSource randSource;
++
++void mtsSeedPlacementIntervals( unsigned int inSeed ) {
++    randSource.reseed( inSeed );
++    }
+ 
+ 
+ 
+--- a/gameSource/objectBank.cpp
++++ b/gameSource/objectBank.cpp
+@@ -236,6 +236,10 @@
+ 
+ 
+ static JenkinsRandomSource randSource;
++
++void mtsSeedPeopleAndGraves( unsigned int inSeed ) {
++    randSource.reseed( inSeed );
++    }
+ 
+ 
+ static ClothingSet emptyClothing = { NULL, NULL, NULL, NULL, NULL, NULL };
+--- a/gameSource/categoryBank.cpp
++++ b/gameSource/categoryBank.cpp
+@@ -14,6 +14,10 @@
+ 
+ 
+ static JenkinsRandomSource randSource;
++
++void mtsSeedCategoryChoices( unsigned int inSeed ) {
++    randSource.reseed( inSeed );
++    }
+ 
+ 
+ static int mapSize;
+--- a/gameSource/transitionBank.cpp
++++ b/gameSource/transitionBank.cpp
+@@ -2062,6 +2062,10 @@
+ #include "minorGems/util/random/CustomRandomSource.h"
+ static CustomRandomSource randSource;
+ 
++void mtsSeedTransitionChances( unsigned int inSeed ) {
++    randSource.reseed( inSeed );
++    }
++
+ 
+ TransRecord *getPTrans( int inActor, int inTarget, 
+                         char inLastUseActor,
+--- a/server/language.cpp
++++ b/server/language.cpp
+@@ -109,6 +109,19 @@
+     
+ 
+ static CustomRandomSource randSource( 12483 );
++// Pair-specific cipher creation reseeds the stock generator. Keep the
++// study's ongoing learning draws independent of new family registrations.
++static CustomRandomSource mtsLearningSource( 12483 );
++static char mtsUseLearningSource = false;
++
++void mtsSeedLanguageLearning( unsigned int inSeed ) {
++    mtsLearningSource.reseed( inSeed );
++    mtsUseLearningSource = true;
++    }
++
++static CustomRandomSource &mtsLearningRandom() {
++    return mtsUseLearningSource ? mtsLearningSource : randSource;
++    }
+ 
+ static char mtsHasLanguageSeed = false;
+ static uint32_t mtsLanguageSeedA, mtsLanguageSeedB;
+@@ -374,7 +387,7 @@
+             inDestClusters[ inSetIndex ][ inClusterIndex ];
+         
+         if( inCanLearnB &&
+-            randSource.getRandomDouble() > 1.0 - languageLearningRate ) {
++            mtsLearningRandom().getRandomDouble() > 1.0 - languageLearningRate ) {
+             // weighted coin flipped heads
+             
+             // B learns this for the future
+@@ -1051,7 +1064,7 @@
+             // our chance of landing on a given cluster based on its
+             // fraction of the remaining weight
+             int freqToSkip = 
+-                randSource.getRandomBoundedInt( 0,
++                mtsLearningRandom().getRandomBoundedInt( 0,
+                                                 freqTotalLeftToLearn );
+             // jump into the remaining clusters by freqToSkip amount
+             
+--- a/server/map.h
++++ b/server/map.h
+@@ -42,6 +42,9 @@
+ 
+ // loads seed from file, or generates a new one and saves it to file
+ void reseedMap( char inForceFresh );
++
++// Select gameplay streams after terrain loading/creation in lockstep mode.
++void mtsStartGameplayRandom( unsigned int inA, unsigned int inB );
+ 
+ 
+ // can only be called before initMap or after freeMap
+--- a/server/map.cpp
++++ b/server/map.cpp
+@@ -403,6 +403,10 @@
+ static int randSeed = 124567;
+ //static JenkinsRandomSource randSource( randSeed );
+ static CustomRandomSource randSource( randSeed );
++
++void mtsSeedMapDynamics( unsigned int inSeed ) {
++    randSource.reseed( inSeed );
++    }
+ 
+ 
+ 
+@@ -3279,6 +3283,7 @@
+                 
+     if( MTSGameTime::turnClock() ) {
+         mtsSetLanguageWorldSeed( biomeRandSeedA, biomeRandSeedB );
++        mtsStartGameplayRandom( biomeRandSeedA, biomeRandSeedB );
+         }
+ 
+     setupMapChangeLogFile();
+--- a/server/server.cpp
++++ b/server/server.cpp
+@@ -5,6 +5,10 @@
+ #include <math.h>
+ #include <assert.h>
+ #include <float.h>
++#include <stdint.h>
++#include <limits.h>
++#include <errno.h>
++#include <unistd.h>
+ 
+ 
+ #include "minorGems/util/stringUtils.h"
+@@ -87,6 +91,97 @@
+ 
+ 
+ static JenkinsRandomSource randSource;
++// The stock generator also serves the native secret-word puzzle. A separate
++// source for study decisions leaves that and all transport/auth code alone.
++static JenkinsRandomSource mtsEventSource( 0 );
++static char mtsStreamsReady = false;
++static uint32_t mtsTerrainA, mtsTerrainB;
++
++static JenkinsRandomSource &mtsEventRandom() {
++    return mtsStreamsReady ? mtsEventSource : randSource;
++    }
++
++// These banks keep their native generators and probability distributions.
++void mtsSeedNameChoices( unsigned int );
++void mtsSeedCravings( unsigned int );
++void mtsSeedPlacementIntervals( unsigned int );
++void mtsSeedPeopleAndGraves( unsigned int );
++void mtsSeedCategoryChoices( unsigned int );
++void mtsSeedTransitionChances( unsigned int );
++void mtsSeedMapDynamics( unsigned int );
++void mtsSeedLanguageLearning( unsigned int );
++
++static uint32_t mtsStreamSeed( uint32_t inDomain, uint64_t inEpoch ) {
++    const uint32_t words[] = { mtsTerrainA, mtsTerrainB, (uint32_t)inEpoch,
++                               (uint32_t)( inEpoch >> 32 ), inDomain };
++    uint32_t hash = 2166136261U;
++    for( int i = 0; i < 5; i++ ) {
++        for( int shift = 0; shift < 32; shift += 8 ) {
++            hash ^= ( words[i] >> shift ) & 255U;
++            hash *= 16777619U;
++            }
++        }
++    return hash;
++    }
++
++
++// Called before bank initialization when an explicit map seed is available,
++// and again when the map has loaded or generated its actual seed. Each world
++// server has exclusive use of its run directory. Commit the restart number
++// before handing out any draws; recreating the same world uses a fresh dir.
++void mtsStartGameplayRandom( unsigned int inA, unsigned int inB ) {
++    if( ! MTSGameTime::turnClock() ||
++        ( mtsStreamsReady && inA == mtsTerrainA && inB == mtsTerrainB ) ) {
++        return;
++        }
++    const char *file = "mtsGameplayRandomEpoch.txt";
++    const char *temp = "mtsGameplayRandomEpoch.txt.tmp";
++    unsigned long long epoch = 0;
++    FILE *f = fopen( file, "r" );
++    if( f != NULL ) {
++        unsigned int a, b;
++        char trailing;
++        int n = fscanf( f, "MTSGAMESEED 1 %u %u %llu %c", &a, &b, &epoch,
++                        &trailing );
++        fclose( f );
++        if( n != 3 || epoch == ULLONG_MAX ) {
++            fprintf( stderr, "Invalid gameplay random epoch file %s\n", file );
++            exit( 1 );
++            }
++        epoch = ( a == inA && b == inB ) ? epoch + 1 : 0;
++        }
++    else if( errno != ENOENT ) {
++        perror( file );
++        exit( 1 );
++        }
++    f = fopen( temp, "w" );
++    char ok = f != NULL;
++    if( ok ) {
++        ok = fprintf( f, "MTSGAMESEED 1 %u %u %llu\n",
++                      inA, inB, epoch ) > 0 &&
++            fflush( f ) == 0 && fsync( fileno( f ) ) == 0;
++        if( fclose( f ) != 0 ) {
++            ok = false;
++            }
++        }
++    if( !ok || rename( temp, file ) != 0 ) {
++        perror( file );
++        exit( 1 );
++        }
++
++    mtsTerrainA = inA;
++    mtsTerrainB = inB;
++    mtsEventSource.reseed( mtsStreamSeed( 1, epoch ) );
++    mtsSeedNameChoices( mtsStreamSeed( 2, epoch ) );
++    mtsSeedCravings( mtsStreamSeed( 3, epoch ) );
++    mtsSeedPlacementIntervals( mtsStreamSeed( 4, epoch ) );
++    mtsSeedPeopleAndGraves( mtsStreamSeed( 5, epoch ) );
++    mtsSeedCategoryChoices( mtsStreamSeed( 6, epoch ) );
++    mtsSeedTransitionChances( mtsStreamSeed( 7, epoch ) );
++    mtsSeedMapDynamics( mtsStreamSeed( 8, epoch ) );
++    mtsSeedLanguageLearning( mtsStreamSeed( 9, epoch ) );
++    mtsStreamsReady = true;
++    }
+ 
+ 
+ #include "../gameSource/GridPos.h"
+@@ -2174,7 +2269,7 @@
+     
+ 
+     // uniform
+-    double u = randSource.getRandomDouble();
++    double u = mtsEventRandom().getRandomDouble();
+     
+     // feed into inverted CDF to sample a value from the distribution
+     double v = pow( 1 - pow( 1-u, (1/b) ), 1/a );
+@@ -4260,7 +4355,7 @@
+             ! inPlayer->isGhost &&
+             SettingsManager::getIntSetting( "allowGhosts", 0 ) &&
+             SettingsManager::getDoubleSetting( "ghostChance", 0.0 ) >=
+-            randSource.getRandomDouble() ) {
++            mtsEventRandom().getRandomDouble() ) {
+             
+             // player reached old age, and ghosts allowed, keep them around
+             // as a surviving ghost for now
+@@ -6582,10 +6677,10 @@
+         int xDir = 1;
+         int yDir = 1;
+         
+-        if( randSource.getRandomBoolean() ) {
++        if( mtsEventRandom().getRandomBoolean() ) {
+             xDir = -1;
+             }
+-        if( randSource.getRandomBoolean() ) {
++        if( mtsEventRandom().getRandomBoolean() ) {
+             yDir = -1;
+             }
+         
+@@ -6604,7 +6699,7 @@
+                 foundY = inSourceY + yD;
+                 }
+ 
+-            if( randSource.getRandomBoolean() ) {
++            if( mtsEventRandom().getRandomBoolean() ) {
+                 xD += xDir;
+                 }
+             else {
+@@ -9868,8 +9963,8 @@
+             SettingsManager::getIntSetting( "mtsForceEveSpread", 0 );
+         if( spread > 0 ) {
+             for( int t=0; t<50; t++ ) {
+-                int dx = randSource.getRandomBoundedInt( -spread, spread );
+-                int dy = randSource.getRandomBoundedInt( -spread, spread );
++                int dx = mtsEventRandom().getRandomBoundedInt( -spread, spread );
++                int dy = mtsEventRandom().getRandomBoundedInt( -spread, spread );
+                 if( dx * dx + dy * dy > spread * spread ) {
+                     continue;
+                     }
+@@ -9884,7 +9979,7 @@
+         }
+     else {
+         anchor = living.getElementDirect(
+-            randSource.getRandomBoundedInt( 0, living.size() - 1 ) );
++            mtsEventRandom().getRandomBoundedInt( 0, living.size() - 1 ) );
+ 
+         char found = false;
+         // fallback: the candidate farthest from everyone alive,
+@@ -9899,12 +9994,12 @@
+             how = ( pass == 0 ) ? "all rules" : "recent spawns ignored";
+             
+             for( int t=0; t<200; t++ ) {
+-                double d = randSource.getRandomBoundedDouble( minD, maxD );
++                double d = mtsEventRandom().getRandomBoundedDouble( minD, maxD );
+                 int cx, cy;
+                 
+                 if( inBandMode ) {
+                     cy = inBandY + 
+-                        randSource.getRandomBoundedInt( -bandOff, bandOff );
++                        mtsEventRandom().getRandomBoundedInt( -bandOff, bandOff );
+                     double dy = (double)cy - anchor.y;
+                     double h;
+                     if( d > fabs( dy ) ) {
+@@ -9912,16 +10007,16 @@
+                         }
+                     else {
+                         // band farther than d: x near the anchor's
+-                        h = randSource.getRandomBoundedDouble( 0, d );
++                        h = mtsEventRandom().getRandomBoundedDouble( 0, d );
+                         }
+-                    if( randSource.getRandomBoolean() ) {
++                    if( mtsEventRandom().getRandomBoolean() ) {
+                         h = -h;
+                         }
+                     cx = anchor.x + lrint( h );
+                     }
+                 else {
+                     double a = 
+-                        randSource.getRandomBoundedDouble( 0, 2 * M_PI );
++                        mtsEventRandom().getRandomBoundedDouble( 0, 2 * M_PI );
+                     cx = anchor.x + lrint( d * cos( a ) );
+                     cy = anchor.y + lrint( d * sin( a ) );
+                     }
+@@ -11243,7 +11338,7 @@
+         
+         // first, shuffle races
+         for( int r=0; r<numRaces; r++ ) {
+-            int other = randSource.getRandomBoundedInt( 0, numRaces - 1 );
++            int other = mtsEventRandom().getRandomBoundedInt( 0, numRaces - 1 );
+             int temp = races[r];
+             races[r] = races[other];
+             races[other] = temp;
+@@ -11430,7 +11525,7 @@
+         if( newObject.isEve ) {
+             // spawned next to random existing player
+             int parentIndex = 
+-                randSource.getRandomBoundedInt( 0,
++                mtsEventRandom().getRandomBoundedInt( 0,
+                                                 parentChoices.size() - 1 );
+             
+             parent = parentChoices.getElementDirect( parentIndex );
+@@ -11493,7 +11588,7 @@
+                 }
+ 
+             double choice = 
+-                randSource.getRandomBoundedDouble( 0, totalWeight );
++                mtsEventRandom().getRandomBoundedDouble( 0, totalWeight );
+             
+             
+             totalWeight = 0;
+@@ -11613,14 +11708,14 @@
+                 // everyone has a small chance of having a neighboring-race
+                 // baby, even if not forced by parent's small race size
+                 if( forceDifferentRace ||
+-                    randSource.getRandomDouble() > 
++                    mtsEventRandom().getRandomDouble() > 
+                     childSameRaceLikelihood ) {
+                     
+                     // different race than parent
+                     
+                     int offset = 1;
+                     
+-                    if( randSource.getRandomBoolean() ) {
++                    if( mtsEventRandom().getRandomBoolean() ) {
+                         offset = -1;
+                         }
+                     int childRaceIndex = parentRaceIndex + offset;
+@@ -11695,8 +11790,8 @@
+         if( inTutorialNumber > 1 ) {
+             // everything beyond tutorial 1 is placed randomly dispersed
+             // in a big square
+-            int randX = randSource.getRandomBoundedInt( 0, tutorialOffsetX );
+-            int randY = randSource.getRandomBoundedInt( 0, tutorialOffsetX );
++            int randX = mtsEventRandom().getRandomBoundedInt( 0, tutorialOffsetX );
++            int randY = mtsEventRandom().getRandomBoundedInt( 0, tutorialOffsetX );
+             
+             startX += randX;
+             startY += randY;
+@@ -11886,8 +11981,8 @@
+                 SettingsManager::getIntSetting( "mtsForceEveSpread", 0 );
+             if( spread > 0 ) {
+                 for( int t=0; t<50; t++ ) {
+-                    int dx = randSource.getRandomBoundedInt( -spread, spread );
+-                    int dy = randSource.getRandomBoundedInt( -spread, spread );
++                    int dx = mtsEventRandom().getRandomBoundedInt( -spread, spread );
++                    int dy = mtsEventRandom().getRandomBoundedInt( -spread, spread );
+                     if( dx * dx + dy * dy > spread * spread ) {
+                         continue;
+                         }
+@@ -15029,7 +15124,7 @@
+                 continue;
+                 }
+             for( int k=0; k<steps; k++ ) {
+-                if( chance < 1 && randSource.getRandomDouble() > chance ) {
++                if( chance < 1 && mtsEventRandom().getRandomDouble() > chance ) {
+                     continue;
+                     }
+                 mtsLearnLanguage( a->lineageEveID, b->lineageEveID, a->id,
+@@ -21023,6 +21118,16 @@
+     // MTS patch: read timeScale and start the game clock (before this,
+     // e.g. during static init, Time:: calls return the real clock)
+     MTSGameTime::start();
++    if( MTSGameTime::turnClock() ) {
++        FILE *terrain = fopen( "biomeRandSeed.txt", "r" );
++        if( terrain != NULL ) {
++            unsigned int a, b;
++            if( fscanf( terrain, "%u %u", &a, &b ) == 2 ) {
++                mtsStartGameplayRandom( a, b );
++                }
++            fclose( terrain );
++            }
++        }
+ 
+     if( checkReadOnly() ) {
+         printf( "File system read-only.  Server exiting.\n" );
+@@ -21334,7 +21439,9 @@
+     
+     initIPBanList();
+     
+-    initPeriodicPlacements();
++    if( ! MTSGameTime::turnClock() ) {
++        initPeriodicPlacements();
++        }
+ 
+     
+     if( forceRebuilding ) {
+@@ -21445,6 +21552,9 @@
+     if( initMap() != true ) {
+         // cannot continue after map init fails
+         return 1;
++        }
++    if( MTSGameTime::turnClock() ) {
++        initPeriodicPlacements();
+         }
+     
+ 
+@@ -21917,11 +22027,11 @@
+                     GridPos avePos = getAveragePopulationPos( &population );
+                     
+                     int xRad = 
+-                        randSource.getRandomBoundedInt( 
++                        mtsEventRandom().getRandomBoundedInt( 
+                             -placement->populationRadius,
+                             placement->populationRadius );
+                     int yRad = 
+-                        randSource.getRandomBoundedInt( 
++                        mtsEventRandom().getRandomBoundedInt( 
+                             -placement->populationRadius,
+                             placement->populationRadius );
+                     

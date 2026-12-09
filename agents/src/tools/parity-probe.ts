@@ -99,7 +99,8 @@ const read = heardSince(n0).find((h) => h.read && h.speakerId === world.selfId);
 check("reading: picking up the note reads it aloud, as reading", !!read && read.text === "BERRIES BY THE POND", JSON.stringify(read ?? heardSince(n0)));
 check("reading: the reading names the thing read", !!read?.readFrom, read?.readFrom ?? "none");
 const obs1 = buildObservation(world, gd, { recipeHints: false, history: [], pastLifeNotes: [], goal: null });
-check("reading: HEARD shows 'you read aloud', never our own speech", /you read aloud from the .*: "BERRIES BY THE POND"/.test(obs1) && !/you: ":/.test(obs1), obs1.split("== HEARD ==")[1]?.split("\n\n")[0] ?? "");
+const heard = obs1.split(/^== HEARD(?: RECENTLY)? ==\n/m)[1]?.split("\n\n")[0] ?? "";
+check("reading: HEARD shows 'you read aloud', never our own speech", /you read aloud from the .*: "BERRIES BY THE POND"/.test(heard) && !/you: ":/.test(heard), heard);
 console.log(await body.drop());
 
 // --- a map: written where we stand, read with its mark

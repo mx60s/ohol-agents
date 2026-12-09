@@ -220,10 +220,13 @@ export interface TurnAgent<P = unknown> {
 export interface TurnLink {
   /** resolves when an act window is open (at once if one is) */
   actWindow(): Promise<void>;
+  /** Last client-side check before a gameplay command. Rejects on shutdown. */
+  mutationWindow?(): Promise<void>;
+  stopped?(): boolean;
   /**
-   * `wait N`: resolves when the act window N turns from now opens, so the agent
-   * skips N decide phases; or at the start of an earlier decide phase where
-   * wake() is true. Resolves with the turns waited.
+   * `wait N`: resolves when N more act windows have opened, or at a decide
+   * boundary where wake() is true. Returns the number of additional windows
+   * actually opened. Retrying a held decision spends no game turn.
    */
   turns(n: number, wake: () => boolean): Promise<number>;
   /** the game-paced clock for World (stands still while the server is paused) */
@@ -235,8 +238,7 @@ export interface TurnLink {
   /** turns whose act window was withheld so far (holdWhen) */
   heldTurns?(): number;
   /**
-   * As turns(), counted in act windows: resolves when the act window n windows after the current one opens (held
-   * turns don't count), or at the start of an earlier decide phase where wake() is true.
+   * Same committed-window wait, used by thinking turns.
    */
   actWindows?(n: number, wake: () => boolean): Promise<number>;
   /** the server's game time (s; continuous across restarts), for counts of rounds that must survive a restart */
@@ -301,20 +303,18 @@ export interface TurnClockOptions {
   warn?: (text: string) => void;
   /** after each act window closes (turn n, game time reached): e.g. the positions log */
   onActEnd?: (n: number, gameTime: number | null) => void;
+  /** At a confirmed server pause before observations. True permits an empty window for a future scheduled admission. */
+  onAdmissionBoundary?: (gameTime: number) => Promise<boolean>;
   /** wall clock (tests) */
   wall?: () => number;
 }
 
 /** "window over" = paused and gameTime >= target - this (the server prints 6 decimals of an epoch-sized number) */
 const TARGET_EPS = 0.001;
-/** while the server is paused the game-paced clock still creeps at this rate, so timestamps stay strictly ordered */
-const PAUSED_CREEP = 0.001;
 
 interface Waiter {
   until: number;
   from: number;
-  /** count act windows (actWindows) instead of turns */
-  byActs?: boolean;
   wake: () => boolean;
   resolve: (n: number) => void;
 }
@@ -344,6 +344,11 @@ export class TurnCoordinator {
   held = 0;
   /** act windows opened */
   acts = 0;
+  private priorActs = 0;
+
+  get totalActs(): number {
+    return this.priorActs + this.acts;
+  }
   /** this turn's wait for returning thinkers' calls before the decide phase (ms; 0 = none) */
   returnWaitMs = 0;
   /** wall ms spent in held turns (no act window) since this run started: per cause (a held turn counts for each cause in it) and in all */
@@ -388,14 +393,13 @@ export class TurnCoordinator {
   /** why its last call came back with nothing */
   private failedWhy = new Map<TurnAgent, "failed" | "adapter" | "refused" | "slow">();
   private callToken = 0;
-  /** agent -> life and turn of its last decision */
-  private lastDecision = new Map<TurnAgent, { life: number; turn: number }>();
+  /** agent -> life and number of opened act windows when its last decision was requested */
+  private lastDecision = new Map<TurnAgent, { life: number; acts: number }>();
   private warned = new Set<string>();
   private readonly wall: () => number;
   private readonly k: number;
-  // game-paced clock: origin + gameTime * k * 1000 + creep
+  // World uses scaled ms to match the server's reported age rates and movement ETAs.
   private origin: number;
-  private readonly wall0: number;
   private lastNow = -Infinity;
 
   constructor(
@@ -405,7 +409,7 @@ export class TurnCoordinator {
   ) {
     this.wall = o.wall ?? Date.now;
     this.k = o.timeScale > 0 ? o.timeScale : 1;
-    this.wall0 = this.origin = this.wall();
+    this.origin = this.wall();
   }
 
   start() {
@@ -423,7 +427,7 @@ export class TurnCoordinator {
     this.stopped = true;
     this.actOpen = false;
     for (const r of this.openWaiters.splice(0)) r();
-    for (const w of this.turnWaiters.splice(0)) w.resolve(this.n - w.from);
+    for (const w of this.turnWaiters.splice(0)) w.resolve(this.acts - w.from);
     await this.loop;
     // the server stops the clock within its ~20 ms stat: wait until it reports paused, so what is saved after the stop
     // (each agent's body) is the body as the world froze it (a food tick in that gap was flagged as a rollback)
@@ -466,6 +470,8 @@ export class TurnCoordinator {
   link(): TurnLink {
     return {
       actWindow: () => this.actWindow(),
+      mutationWindow: () => this.mutationWindow(),
+      stopped: () => this.stopped,
       turns: (n, wake) => this.turns(n, wake),
       now: () => this.now(),
       n: () => this.n,
@@ -485,14 +491,26 @@ export class TurnCoordinator {
     return new Promise((r) => this.openWaiters.push(r));
   }
 
+  private async mutationWindow(): Promise<void> {
+    while (!this.stopped) {
+      if (this.actOpen && !this.windowFrozen && this.target != null && this.gameTime() < this.target) {
+        // The server can have reached its target since the coordinator last polled.
+        // An old paused report below a newly written target is normal at act start.
+        const reading = this.port.read();
+        if (reading && !(reading.paused && reading.gameTime >= this.target - TARGET_EPS)) return;
+      }
+      await new Promise<void>((resolve) => this.openWaiters.push(resolve));
+    }
+    throw new Error("turn clock stopped before the action could run");
+  }
+
   turns(n: number, wake: () => boolean): Promise<number> {
-    if (this.stopped || n <= 0) return Promise.resolve(0);
-    return new Promise((resolve) => this.turnWaiters.push({ until: this.n + n, from: this.n, wake, resolve }));
+    return this.actWindows(n, wake);
   }
 
   actWindows(n: number, wake: () => boolean): Promise<number> {
     if (this.stopped || n <= 0) return Promise.resolve(0);
-    return new Promise((resolve) => this.turnWaiters.push({ until: this.acts + n, from: this.acts, byActs: true, wake, resolve }));
+    return new Promise((resolve) => this.turnWaiters.push({ until: this.acts + n, from: this.acts, wake, resolve }));
   }
 
   /** the server's game time now (s; continuous across restarts), reading its report first if there is none yet; null = no report */
@@ -515,9 +533,9 @@ export class TurnCoordinator {
     return this.target != null ? Math.min(this.target, Math.max(r.gameTime, t)) : t;
   }
 
-  /** The game-paced clock (ms): advances like wall time while the game clock runs, (almost) stands still while it is paused. */
+  /** The game-paced clock (ms): a frozen server reports the same time for every event in that instant. */
   now(): number {
-    const v = this.origin + this.gameTime() * this.k * 1000 + (this.wall() - this.wall0) * PAUSED_CREEP;
+    const v = this.origin + this.gameTime() * this.k * 1000;
     if (v > this.lastNow) this.lastNow = v;
     return this.lastNow;
   }
@@ -545,8 +563,9 @@ export class TurnCoordinator {
   frozenTurns = 0;
 
   /** a restarted process continues the run's held-time counters (research/turn-state.json) */
-  seedCounters(c: { heldMs?: number; heldMsBy?: Record<string, number>; missedTurns?: number; lifeHolds?: Record<string, { used?: boolean; totalMs?: number; slow?: boolean }> } | null | undefined) {
+  seedCounters(c: { totalActs?: number; heldMs?: number; heldMsBy?: Record<string, number>; missedTurns?: number; lifeHolds?: Record<string, { used?: boolean; totalMs?: number; slow?: boolean }> } | null | undefined) {
     if (!c) return;
+    if (c.totalActs != null && Number.isSafeInteger(c.totalActs) && c.totalActs >= 0) this.priorActs = c.totalActs;
     // each life's hold allowance (its long hold spent, its held time; its timeouts its own) continues across a restart
     for (const [k, v] of Object.entries(c.lifeHolds ?? {})) if (v && typeof v === "object") this.seededHolds.set(k, { used: v.used === true, totalMs: Number(v.totalMs) || 0, slow: v.slow === true });
     if (Number.isFinite(c.heldMs)) this.heldMs += c.heldMs!;
@@ -557,10 +576,12 @@ export class TurnCoordinator {
   private read(): ClockReading | null {
     const r = this.port.read();
     if (!r) return null;
-    if (!this.last) {
-      // first report: keep now() continuous
+    if (!this.last || r.gameTime < this.last.gameTime - TARGET_EPS) {
+      // A restored server can report an earlier game time. Keep this process's
+      // World timestamps continuous, then advance from the restored report.
       const v = this.now();
-      this.origin = v - r.gameTime * this.k * 1000 - (this.wall() - this.wall0) * PAUSED_CREEP;
+      this.origin = v - r.gameTime * this.k * 1000;
+      if (r.paused) this.running = false;
     }
     this.last = r;
     this.lastReadAt = this.wall();
@@ -594,8 +615,7 @@ export class TurnCoordinator {
 
   private async run() {
     while (!this.stopped) {
-      const ready = this.agents().filter((a) => a.turnStatus().ready);
-      if (!ready.length || this.o.paused?.()) {
+      if (this.o.paused?.() || (!this.o.onAdmissionBoundary && !this.agents().some(a => a.turnStatus().ready))) {
         this.setPhase("idle");
         this.decided = this.deciding = 0;
         await sleep(this.o.idleMs ?? 250);
@@ -615,6 +635,19 @@ export class TurnCoordinator {
         if (this.stopped) break;
       }
       this.warned.delete("noclock");
+      let advanceEmpty = false;
+      // Held attempts reuse decisions already collected at this same game instant. Reconnects use RLOGIN independently.
+      if (this.o.onAdmissionBoundary && ![...this.kept].some(([a, p]) => { const s = a.turnStatus(); return s.ready && s.life === p.life; }) &&
+          !this.agents().some(a => { const s = a.turnStatus(); return s.away && !this.releasedNow(a, s); })) {
+        advanceEmpty = await this.o.onAdmissionBoundary(this.last!.gameTime);
+      }
+      if (this.stopped) break;
+      if (this.o.paused?.() || (!advanceEmpty && !this.agents().some(a => a.turnStatus().ready))) {
+        this.setPhase("idle");
+        this.decided = this.deciding = 0;
+        await sleep(this.o.idleMs ?? 250);
+        continue;
+      }
       await this.turn();
     }
     this.setPhase("idle");
@@ -779,7 +812,7 @@ export class TurnCoordinator {
     for (const w of [...this.turnWaiters]) {
       if (!w.wake()) continue;
       this.turnWaiters.splice(this.turnWaiters.indexOf(w), 1);
-      w.resolve(w.byActs ? this.acts - w.from : this.n - 1 - w.from);
+      w.resolve(this.acts - w.from);
       woke = true;
     }
     // let the woken action lists finish, so their agents can decide this turn
@@ -891,7 +924,7 @@ export class TurnCoordinator {
     if (this.failed.get(a) === s.life) return true;
     if (s.baby && !s.news) {
       const last = this.lastDecision.get(a);
-      if (last && last.life === s.life && this.n - last.turn < this.o.babyIdleTurns) return false;
+      if (last && last.life === s.life && this.acts - last.acts < this.o.babyIdleTurns) return false;
     }
     return true;
   }
@@ -963,7 +996,7 @@ export class TurnCoordinator {
       const acts = this.acts;
       this.failed.delete(a);
       this.thinking.set(a, { life, acts, token });
-      this.lastDecision.set(a, { life, turn: this.n });
+      this.lastDecision.set(a, { life, acts });
       const callAt = this.wall();
       const done = (plan: unknown) => {
         if (this.thinking.get(a)?.token === token) this.thinking.delete(a);
@@ -1085,11 +1118,16 @@ export class TurnCoordinator {
     this.actOpen = true;
     for (const r of this.openWaiters.splice(0)) r();
     for (const w of [...this.turnWaiters]) {
-      if ((w.byActs ? this.acts : this.n) < w.until) continue;
+      if (this.acts < w.until) continue;
       this.turnWaiters.splice(this.turnWaiters.indexOf(w), 1);
-      w.resolve((w.byActs ? this.acts : this.n) - w.from);
+      w.resolve(this.acts - w.from);
     }
-    for (const [a, plan] of plans) {
+    // Rotate first choice among the actors each window. Promise completion order
+    // depends on inference latency and must not determine who gets sent first.
+    const actors = [...plans.keys()].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    for (let i = 0; i < actors.length; i++) {
+      const a = actors[(this.totalActs - 1 + i) % actors.length];
+      const plan = plans.get(a);
       const life = a.turnStatus().life;
       this.busy.set(a, life);
       let p: Promise<void>;

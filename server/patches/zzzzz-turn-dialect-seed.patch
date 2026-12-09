@@ -1,0 +1,104 @@
+--- a/server/language.h
++++ b/server/language.h
+@@ -1,6 +1,9 @@
+ 
+ 
+ void initLanguage();
++
++// Called with the actual terrain seed once the turn-clock world is loaded.
++void mtsSetLanguageWorldSeed( unsigned int inA, unsigned int inB );
+ 
+ 
+ void freeLanguage();
+--- a/server/map.cpp
++++ b/server/map.cpp
+@@ -22,6 +22,7 @@
+ 
+ #include "minorGems/system/Time.h"
+ #include "mtsGameTime.h" // MTS patch: game clock runs timeScale x slower
++#include "language.h"
+ 
+ #include "minorGems/formats/encodingUtils.h"
+ 
+@@ -3276,6 +3277,10 @@
+         }
+ 
+                 
++    if( MTSGameTime::turnClock() ) {
++        mtsSetLanguageWorldSeed( biomeRandSeedA, biomeRandSeedB );
++        }
++
+     setupMapChangeLogFile();
+ 
+     if( !set && mapChangeLogFile != NULL ) {
+--- a/server/language.cpp
++++ b/server/language.cpp
+@@ -1,6 +1,7 @@
+ #include "language.h"
+ 
+ #include <stdlib.h>
++#include <stdint.h>
+ 
+ 
+ #include "minorGems/util/SimpleVector.h"
+@@ -108,6 +109,31 @@
+     
+ 
+ static CustomRandomSource randSource( 12483 );
++
++static char mtsHasLanguageSeed = false;
++static uint32_t mtsLanguageSeedA, mtsLanguageSeedB;
++
++void mtsSetLanguageWorldSeed( unsigned int inA, unsigned int inB ) {
++    mtsLanguageSeedA = inA;
++    mtsLanguageSeedB = inB;
++    mtsHasLanguageSeed = true;
++    }
++
++
++// FNV-1a over two seed words and ordered founder IDs, byte order fixed here.
++static int mtsDialectSeed( int inA, int inB ) {
++    const uint32_t words[] = { mtsLanguageSeedA, mtsLanguageSeedB,
++                               (uint32_t)( inA < inB ? inA : inB ),
++                               (uint32_t)( inA < inB ? inB : inA ) };
++    uint32_t hash = 2166136261U;
++    for( int i = 0; i < 4; i++ ) {
++        for( int shift = 0; shift < 32; shift += 8 ) {
++            hash ^= ( words[i] >> shift ) & 255U;
++            hash *= 16777619U;
++            }
++        }
++    return (int)( hash & 0x7fffffffU );
++    }
+ 
+ 
+ 
+@@ -858,7 +884,17 @@
+     r->eveID = inPlayerID;
+     r->langCount = 1;
+     
+-    langRecords.push_back( r );
++    // A restore iterates surviving players, so their founders can arrive out
++    // of order. Mapping lookup expects the higher ID to own each pair.
++    int insertAt = langRecords.size();
++    if( mtsHasLanguageSeed ) {
++        while( insertAt > 0 &&
++               langRecords.getElementDirect( insertAt - 1 )->eveID >
++                   inPlayerID ) {
++            insertAt--;
++            }
++        }
++    langRecords.push_middle( r, insertAt );
+     }
+ 
+ 
+@@ -958,7 +994,8 @@
+             int otherEveID = 
+                 langRecords.getElementDirect( numMappingsThisHas )->eveID;
+                          
+-            int seed = r->eveID + otherEveID + time( NULL );
++            int seed = mtsHasLanguageSeed ? mtsDialectSeed( r->eveID, otherEveID ) :
++                r->eveID + otherEveID + time( NULL );
+ 
+             initMapping( map,
+                          r->eveID,

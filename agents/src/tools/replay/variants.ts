@@ -195,6 +195,12 @@ export function withGoal(user: string, goal: string, thinkTurns = 6): string {
   return joinUser(b, hint);
 }
 
+/** Sample a nearby carried child only from the current people list, never from history or speech. */
+export function hasNearbyCarriedChild(user: string): boolean {
+  const people = user.split(/^== PEOPLE(?: NEAR YOU)? ==\n/m)[1]?.split("\n\n")[0] ?? "";
+  return /carried by #\d+/.test(people);
+}
+
 /** people in view: id -> { female, age, carriedBy } from PEOPLE lines ("- #14 LILY II MAPLE (woman, 18, ...) ...") and YOU */
 export function peopleOf(body: string): Map<number, { female: boolean | null; age: number | null; carriedBy: number | null }> {
   const out = new Map<number, { female: boolean | null; age: number | null; carriedBy: number | null }>();

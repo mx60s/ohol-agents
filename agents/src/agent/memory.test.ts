@@ -4,9 +4,9 @@ import assert from "node:assert/strict";
 import { GameData } from "../game/gameData.ts";
 import { FakeGame } from "../game/fakeGame.ts";
 import { Body } from "../game/body.ts";
-import { Agent } from "./agent.ts";
+import { Agent, summaryCallOptions } from "./agent.ts";
 import type { Config } from "../config.ts";
-import type { Llm, LlmResult, ChatMessage, ChatOptions } from "./llm.ts";
+import { Llm, type LlmResult, type ChatMessage, type ChatOptions } from "./llm.ts";
 import type { EventLog } from "../events.ts";
 import { buildObservation } from "./observe.ts";
 import { buildSystemPrompt } from "./prompt.ts";
@@ -270,7 +270,7 @@ test("summaryMaxTokens: the reasoning budget plus room for 10 lines and headings
 
 test("agent: the summary is fired every N decisions in the background; a slow one never delays a decision", async () => {
   const d = deferred<LlmResult>();
-  const { a, A, seen, logged, summaryCalls } = agent({}, () => d.promise, () => SAY);
+  const { a, A, seen, logged, summaryCalls } = agent({ memoryYearThinking: false }, () => d.promise, () => SAY);
   for (let i = 0; i < 7; i++) {
     const t0 = Date.now();
     await A.turn();
@@ -648,7 +648,7 @@ test("agent with MEMORY_SUMMARY=years: a line per year in the background, YOUR P
   assert.equal(config.memoryYearLines, process.env.MEMORY_YEAR_LINES ? Math.max(1, Math.floor(Number(process.env.MEMORY_YEAR_LINES))) : 2);
   let n = 0;
   const { a, A, seen, logged, summaryCalls } = agent(
-    { memorySummary: false, memoryYears: true, memoryYearLines: 2, memorySummaryTurns: 1 },
+    { memorySummary: false, memoryYears: true, memoryYearLines: 2, memorySummaryTurns: 1, memoryYearThinking: false, llmReasoningStyle: "openrouter" },
     async () => res(`you waited, year ${++n}`, 0.001),
     () => '{"thought":"wait it out","remember":"pond west","action":{"type":"wait","turns":1}}',
   );
@@ -657,8 +657,11 @@ test("agent with MEMORY_SUMMARY=years: a line per year in the background, YOUR P
     await new Promise((r) => setTimeout(r, 5));
   }
   assert.ok(summaryCalls.length >= 3, String(summaryCalls.length));
-  { const { deadline: _d, attemptTimeoutMs, accounting, ...o } = summaryCalls[0] as any; assert.equal(attemptTimeoutMs, 120_000, "a summary keeps its own 120 s"); assert.equal(accounting, "summary", "its own health, outside the shared provider health"); assert.deepEqual(o, { maxTokens: 800, extra: { reasoning: { max_tokens: 300 } }, json: false }, "same model and cap; max(decision, reasoning + one line)"); }
-  assert.equal(summaryMaxTokens(800, 1200, YEAR_LINE_REPLY_TOKENS), 1400);
+  const { deadline, attemptTimeoutMs, accounting, ...options } = summaryCalls[0]!;
+  assert.ok(deadline);
+  assert.equal(attemptTimeoutMs, 120_000);
+  assert.equal(accounting, "summary");
+  assert.deepEqual(options, { maxTokens: YEAR_LINE_REPLY_TOKENS, reasoning: { enabled: false }, json: false, noFallback: true });
   assert.ok(a.yearLines.length >= 3);
   assert.deepEqual(a.memory, [], "no headed notes");
   const last = seen.at(-1)!;
@@ -676,6 +679,45 @@ test("agent with MEMORY_SUMMARY=years: a line per year in the background, YOUR P
   assert.ok(yl && yl.costUsd === 0.001 && /The player's age during this year: 20\./.test(yl.input), "logged with its cost");
   assert.doesNotMatch(yl.input, /wait it out/, "the agent's own thoughts are not input");
   assert.ok(!logged.some((r) => r.kind === "summary"));
+});
+
+test("non-thinking year lines disable reasoning with uncapped decisions and preserve the switch on a 400", async (t) => {
+  const { config } = await import("../config.ts");
+  const bodies: Record<string, unknown>[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: unknown, init?: RequestInit) => {
+    bodies.push(JSON.parse(String(init?.body)));
+    return new Response(JSON.stringify({ error: { message: "unsupported switch" } }), { status: 400 });
+  });
+  for (const llmReasoningStyle of ["vllm", "openrouter"] as const) {
+    const cfg = { ...config, llmReasoningStyle, llmReasoningCap: false, llmReasoningEffort: "high", memoryYearThinking: false };
+    const llm = new Llm(cfg);
+    const before = bodies.length;
+    await assert.rejects(
+      llm.chat([{ role: "system", content: YEAR_LINE_SYSTEM }], { ...summaryCallOptions(cfg, true), accounting: "summary" }),
+      /unsupported switch/,
+    );
+    assert.equal(bodies.length, before + 1, `${llmReasoningStyle}: one request`);
+    const body = bodies[before];
+    assert.equal(body.max_tokens, 200);
+    assert.equal(body.response_format, undefined);
+    assert.equal(body.thinking_token_budget, undefined);
+    assert.deepEqual(body.chat_template_kwargs, llmReasoningStyle === "vllm" ? { enable_thinking: false } : undefined);
+    assert.deepEqual(body.reasoning, llmReasoningStyle === "openrouter" ? { enabled: false } : undefined);
+  }
+});
+
+test("year lines with the legacy setting or without a setting keep the decision cap on each provider", () => {
+  for (const llmReasoningStyle of ["vllm", "openrouter"] as const) {
+    const cfg = { llmModel: "year-line-test", llmReasoningCap: true, llmReasoningMaxTokens: 1200, llmDecisionMaxTokens: 800, llmReasoningStyle };
+    const extra = llmReasoningStyle === "vllm"
+      ? { chat_template_kwargs: { enable_thinking: true }, thinking_token_budget: 1200 }
+      : { reasoning: { max_tokens: 1200 } };
+    for (const memoryYearThinking of [true, undefined]) {
+      const opts = { ...cfg, memoryYearThinking };
+      assert.deepEqual(summaryCallOptions(opts, true), { maxTokens: 1200 + YEAR_LINE_REPLY_TOKENS, extra, json: false });
+      assert.deepEqual(summaryCallOptions({ ...opts, llmReasoningCap: false }, true), { json: false });
+    }
+  }
 });
 
 test("agent by default (MEMORY_SUMMARY unset): no year-line calls, no YOUR PAST YEARS, the count note without years", async () => {

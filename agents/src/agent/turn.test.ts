@@ -2,6 +2,9 @@
 // what reaches the model's next observation, action lists, stale targets.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { GameData } from "../game/gameData.ts";
 import { FakeGame } from "../game/fakeGame.ts";
 import { Body } from "../game/body.ts";
@@ -56,6 +59,97 @@ function camp() {
   return g;
 }
 
+test("the starvation reflex uses server game seconds across retries, time-scale changes and process restarts", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "ohol-reflex-"));
+  try {
+    let gameTime = 1000, attempts = 1, wall = 1_000_000;
+    const setup = (k: number) => {
+      const now = () => wall + (gameTime - 1000) * k * 1000;
+      const g = new FakeGame(gd, 1, 0, now);
+      g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
+      g.food = 2;
+      g.start();
+      const turns = { now, gameTime: () => gameTime, n: () => attempts, acts: () => Math.floor((gameTime - 1000) / 2.4),
+        actWindow: async () => {}, turns: async (n: number) => n };
+      return { g, ...agentFor(g, [], { logDir: dir, turnClock: true, turnGameS: 2.4, timeScale: k }, { turns }) };
+    };
+    const first = setup(1);
+    const plan = await first.a.decideTurn();
+    assert.equal(plan?.kind, "reflex");
+    await first.a.actTurn(plan!);
+    // Frozen for a wall day, retried many times; the same body then reconnects at a different time scale.
+    wall += 86_400_000;
+    attempts += 123;
+    assert.equal(first.A.reflexDue(), false);
+    const next = setup(0.33);
+    assert.ok(next.A.restoreState(next.g.world, 1).st);
+    for (const [elapsed, due] of [[0, false], [8 * 2.4, false], [20, true], [9 * 2.4, true]] as const) {
+      gameTime = 1000 + elapsed;
+      assert.equal(first.A.reflexDue(), due);
+      assert.equal(next.A.reflexDue(), due);
+    }
+    gameTime = 999;
+    assert.equal(next.A.reflexDue(), true, "a server rolled back past this reflex has not run it");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("goals, reminders, history, thoughts and kept notes keep their turn ages across a scale change, including legacy saves", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "ohol-scale-resume-"));
+  try {
+    const savedNow = Date.now(), newNow = savedNow + 86_400_000;
+    for (const legacy of [false, true]) {
+      const runId = legacy ? "old-pilot" : "new-pilot";
+      const rig = (timeScale: number, now: number, game: number) => {
+        const g = new FakeGame(gd, 1, 0, () => now);
+        g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
+        g.start();
+        const turns = { now: () => now, gameTime: () => game, actWindow: async () => {}, turns: async (n: number) => n };
+        return { g, ...agentFor(g, [], { runId, logDir: dir, turnClock: true, turnGameS: 2.4, timeScale }, { turns }) };
+      };
+      const first = rig(1, savedNow, 1000);
+      const at = savedNow - 12_000; // five completed windows before the save
+      first.A.goal = "find the pond";
+      first.A.goalSetAt = at;
+      first.A.lastGoalReminderAt = savedNow - 2400;
+      first.A.history = [{ t: at, action: "go", result: "arrived" }];
+      first.A.recentThoughts = [{ t: at, text: "try east" }];
+      first.A.lifeTurn0 = savedNow - 600_000;
+      first.a.kept.reset(1);
+      first.a.kept.remember("the pond is east", at);
+      first.a.saveState();
+      if (legacy) {
+        // Old files have no scale. A matching settings.json exists for each process that played this run.
+        for (const [start, k] of [[savedNow - 10_000, 1], [newNow - 10_000, 0.33]]) {
+          const session = path.join(dir, `${runId}-${new Date(start).toISOString().replace(/[:.]/g, "-")}`);
+          mkdirSync(session, { recursive: true });
+          writeFileSync(path.join(session, "settings.json"), JSON.stringify({ effective: { config: { timeScale: k } } }));
+        }
+        const state = JSON.parse(readFileSync(first.A.stateFile, "utf8"));
+        delete state.timeScale;
+        writeFileSync(first.A.stateFile, JSON.stringify(state));
+        const file = first.a.kept.file!;
+        const notes = JSON.parse(readFileSync(file, "utf8"));
+        delete notes.frame.timeScale;
+        writeFileSync(file, JSON.stringify(notes));
+      }
+      const next = rig(0.33, newNow, 1012); // five more windows passed in the game, one wall day passed outside it
+      const restored = next.A.restoreState(next.g.world, 1).st;
+      next.A.restoreKept(next.g.world, 1);
+      const tenTurnsAgo = newNow - 10 * 792;
+      assert.equal(next.A.goalSetAt, tenTurnsAgo);
+      assert.equal(next.A.history[0].t, tenTurnsAgo);
+      assert.equal(next.A.recentThoughts[0].t, tenTurnsAgo);
+      assert.deepEqual(next.a.kept.entries, [{ t: tenTurnsAgo, text: "the pond is east" }]);
+      assert.equal(next.A.lastGoalReminderAt, newNow - 6 * 792);
+      assert.equal(restored.lifeTurn0, newNow - 255 * 792);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("provider errors never reach the model: logged only, nothing in the next observation", async () => {
   const g = camp();
   const { A, seen, logged } = agentFor(g, [new Error('LLM HTTP 402: {"error":{"message":"Insufficient credits"}}'), '{"action":{"type":"wait"}}']);
@@ -68,6 +162,14 @@ test("provider errors never reach the model: logged only, nothing in the next ob
 });
 
 const results = (A: Record<string, any>) => A.history.map((h: { action: string; result: string }) => `${h.action} -> ${h.result}`);
+
+test("a turn-clock wait cut short at shutdown reports the actual wait and skips remaining steps", async () => {
+  const turns = { now: Date.now, actWindow: async () => {}, turns: async () => 1 };
+  const { A } = agentFor(camp(), [], {}, { turns });
+  await A.runSteps([{ type: "wait", turns: 4 }, { type: "go", x: 1, y: 0 }]);
+  assert.match(A.history[0].result, /waited 1 of 4 turns before play was interrupted/);
+  assert.match(A.history[1].result, /skipped because step 1/);
+});
 
 test("actions list: steps run back to back in order, each result reported", async () => {
   const g = camp();
@@ -296,6 +398,17 @@ function family(motherName: string | null, daughterName: string | null) {
 }
 
 const says = (g: FakeGame) => g.sent.filter((c) => c.startsWith("SAY ")).map((c) => c.slice("SAY 0 0 ".length));
+
+test("a pending founder can use a taken surname as her first name and no legacy list reaches the prompt", async () => {
+  const g = family(null, null);
+  g.world.handle({ type: "NM", names: [{ id: 1, first: "?", last: "HALL" }] });
+  const { A, seen } = agentFor(g, ['{"say":"I AM LUNA","action":{"type":"wait"}}'], {}, { takenSurnames: () => ["LUNA"] });
+  A.sleepInterruptible = async () => {};
+  await A.turn();
+  assert.deepEqual(says(g), ["I AM LUNA"]);
+  assert.match(seen[0], /Your surname is HALL\. Choose your first name/);
+  assert.doesNotMatch(seen[0], /<FAMILY NAME>|Family names already taken/);
+});
 
 test("naming: an unnamed Eve can't found a family with a surname any family has used; she is told which are taken", async () => {
   const g = family(null, null);

@@ -3,7 +3,7 @@
 // learns what went wrong. We never guess what a malformed action meant:
 // only spelling variants and a fixed list of aliases are accepted.
 
-import { cleanText } from "../safety.ts";
+import { cleanText, parseJsonObjectStrict } from "../safety.ts";
 
 export interface Action {
   type: string;
@@ -11,6 +11,8 @@ export interface Action {
   y?: number;
   person?: number;
   text?: string;
+  /** forget: one memory's number in the observation */
+  number?: number;
   slot?: number;
   seconds?: number;
   turns?: number;
@@ -98,6 +100,11 @@ function knownType(n: string, think: boolean): boolean {
 
 /** max length of a "remember" entry (kept verbatim, see kept.ts) */
 export const REMEMBER_CHARS = 200;
+
+/** One-action pilot goals use the model's reply budget. Keep the full text after normalizing it. */
+export function cleanGoal(value: unknown): string {
+  return cleanText(value, Infinity);
+}
 
 /** keys of a "remember" object that hold the memory itself ({"text": "...", "importance": "high"} keeps only the text) */
 const REMEMBER_TEXT_KEYS = ["text", "memory", "remember", "note", "content", "fact"];
@@ -200,6 +207,29 @@ export function parseReply(text: string): { ok: true; value: Record<string, unkn
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+
+/** A single complete reply. Never recover one choice from a list, a draft, or a truncated second choice. */
+export function parseExclusiveReply(text: string): ReturnType<typeof parseReply> {
+  // Some providers leave a leading reasoning block in the answer. Do not strip tags inside JSON strings.
+  const body = (text ?? "").trim().replace(/^<(think|thinking|reasoning)>[\s\S]*?<\/\1>\s*/i, "");
+  const value = parseJsonObjectStrict(body);
+  if (!value) return { ok: false, reason: "expected one complete JSON object" };
+  // JSON.parse silently keeps the last of duplicate keys, including two actions or two types.
+  // Scan only already-valid JSON. Quoted strings consume their escapes and any braces inside.
+  const stack: Set<string>[] = [];
+  for (const m of body.matchAll(/"(?:[^"\\]|\\.)*"(\s*:)?|[{}]/g)) {
+    const token = m[0];
+    if (token === "{") stack.push(new Set());
+    else if (token === "}") stack.pop();
+    else if (m[1]) {
+      const key = JSON.parse(token.slice(0, -m[1].length)) as string;
+      const keys = stack.at(-1)!;
+      if (keys.has(key)) return { ok: false, reason: "use each JSON field only once" };
+      keys.add(key);
+    }
+  }
+  return { ok: true, value };
+}
 
 /** Drop reasoning: <think>...</think> (also <thinking>, <reasoning>), a dangling "...</think>" prefix, an unclosed trailing <think>. */
 export function stripReasoning(s: string): string {
@@ -491,6 +521,56 @@ export function checkAction(reply: Record<string, unknown>, craft: boolean, thin
   if (raw == null && hasSay(reply)) return { action: { type: "say" } as Action };
   if (raw == null) return { error: `your reply had no "action", so you did nothing. ${FORMAT}` };
   return checkOne(raw, craft, hasSay(reply), think);
+}
+
+// Only fields from the advertised action may appear. In particular a nested say, goal,
+// actions list or second memory must not be silently discarded by sanitizeAction.
+const EXCLUSIVE_ARGS: Record<string, readonly string[]> = {
+  say: ["text"], goal: ["text"], remember: ["text"], forget: ["number"],
+  use: ["x", "y", "item"], drop: ["x", "y", "worn"], swap: ["x", "y"], take_out: ["x", "y", "worn", "item"],
+  eat: [], forage: ["x", "y"], craft: ["item"], undress: ["slot"], go: ["x", "y"],
+  pick_up_baby: ["person", "x", "y"], feed: ["person", "x", "y"], give: ["person", "x", "y"],
+  jump: [], emote: ["name"], command: ["name"], wait: ["turns"], think: [], search: ["what"],
+};
+
+/** Validate the whole decision before accepting even its thought. No first-of-many fallback. */
+export function checkExclusiveAction(reply: Record<string, unknown>, craft: boolean, think = false, tester = false): ReturnType<typeof checkAction> {
+  // Qwen occasionally copies the chosen option verbatim, e.g. {"type":"think"}.
+  // Pass every field through the same allowlist so shorthand never admits a second action.
+  if (typeof reply.type === "string" && !("action" in reply)) {
+    const { thought, ...action } = reply;
+    reply = "thought" in reply ? { thought, action } : { action };
+  }
+  const a = reply.action;
+  if (!isObj(a) || typeof a.type !== "string" || Object.keys(reply).some((k) => k !== "action" && k !== "thought" && !(tester && k === "issue"))) {
+    return { error: `choose one action. Speech, setting a goal, remembering and forgetting each take a turn. ${FORMAT}` };
+  }
+  if (("thought" in reply && typeof reply.thought !== "string") || ("issue" in reply && typeof reply.issue !== "string")) {
+    return { error: `optional fields must be text. ${FORMAT}` };
+  }
+  const type = a.type;
+  if (!Object.hasOwn(EXCLUSIVE_ARGS, type)) return { error: `choose one listed action type. ${FORMAT}` };
+  if ((type === "give" || type === "feed" || type === "pick_up_baby") && isObj(a.person)) {
+    return { error: `use a numeric person ID or put coordinates next to "type", like {"type":"${type}","x":X,"y":Y}. Omit "person" when using coordinates` };
+  }
+  if (Object.entries(a).some(([k, v]) => k !== "type" && (!EXCLUSIVE_ARGS[type].includes(k) || (typeof v !== "string" && typeof v !== "number")))) {
+    return { error: `include only the listed fields for "${type}" with one value each` };
+  }
+  if (type === "goal" || type === "say" || type === "remember") {
+    const text = type === "goal" ? cleanGoal(a.text) : cleanText(a.text, type === "remember" ? REMEMBER_CHARS : 200);
+    return text ? { action: { type, text } } : { error: `"${type}" needs one nonempty "text" string` };
+  }
+  if (type === "forget") {
+    if (typeof a.number !== "number" || !Number.isSafeInteger(a.number) || a.number < 1) return { error: `"forget" needs one positive memory number, e.g. {"type":"forget","number":1}` };
+    return { action: { type, number: a.number } };
+  }
+  // A malformed optional target must not silently become "nearest" or take priority over a second one.
+  if ("x" in a || "y" in a) {
+    if (num(a.x) === undefined || num(a.y) === undefined) return { error: `"${type}" needs both "x" and "y" for a tile` };
+    if ("worn" in a || "person" in a) return { error: `choose only one target for "${type}"` };
+  }
+  if ("item" in a && !cleanText(a.item, 60)) return { error: `"item" needs a name` };
+  return checkAction(reply, craft, think);
 }
 
 /** the reply also has top-level "say" words (then {"type":"say"} without text just means "speaking is my turn") */

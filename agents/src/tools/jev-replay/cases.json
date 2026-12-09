@@ -1,0 +1,636 @@
+[
+  {
+    "id": "R121-P04",
+    "actor": "Luna Sage",
+    "player": 4,
+    "startRound": 121,
+    "returnRound": 127,
+    "age": 19.0,
+    "x": -320,
+    "y": 472,
+    "held": "Cold Goose Egg",
+    "food": 13,
+    "capacity": 20,
+    "goal": "Create a Hot Flat Rock to cook the Cold Goose Egg into a Cooked Omelette",
+    "plan": "My plan is to first create a Clay Bowl to safely hold the Cold Goose Egg while I work on making a Hot Flat Rock. I will: 1. Use bare hands to collect clay from the Canada Goose Pond and shape it into a bowl. 2. Place the Cold Goose Egg into the Clay Bowl. 3. Gather Tule Reeds as kindling using the Sharp Stone. 4. Strike the Sharp Stone against a hard surface to create sparks and start a fire. 5. Heat a flat rock in the fire until it becomes a Hot Flat Rock. 6. Use the Hot Flat Rock to cook the egg in the Clay Bowl into a Cooked Omelette.",
+    "lastActionsBeforeThinking": [
+      "6 turns ago: use (-319, 471) -> use at (-319,471): nothing happened (a Cold Goose Egg does nothing on a Canada Goose Pond)",
+      "5 turns ago: go (-319, 472) -> arrived",
+      "4 turns ago: go (-319, 472) -> arrived",
+      "3 turns ago: go (-320, 472) -> arrived",
+      "2 turns ago: go (-319, 471) -> the Canada Goose Pond at (-319,471) blocks walking; you're next to it at (-319,472)",
+      "1 turn ago: go (-320, 472) -> arrived"
+    ],
+    "memoriesAtPlanning": [
+      "16. (33 turns ago) Successfully used Sharp Stone to create Flint Chips from Flint",
+      "17. (32 turns ago) Attempt to use Flint Chips for cutting or harvesting",
+      "18. (31 turns ago) Attempt to use Flint Chips for cutting or harvesting Tule Reeds",
+      "19. (26 turns ago) Attempt to experiment with Wild Onion and other tools or methods for harvesting",
+      "20. (25 turns ago) Use Flint Chips on Tule Reeds at (-323,480) to make Harvested Tule",
+      "21. (25 turns ago) Moisten clay at Canada Goose Pond (-319,471) to shape into bowl"
+    ],
+    "heardDuringPause": [
+      "5 turns ago, #2 LUNA EMBER (woman, 19): \"I NEED TO TRY A DIFFERENT STONE TO MAKE A WET CLAY BOWL.\"",
+      "4 turns ago, #2 LUNA EMBER (woman, 19): \"I NEED TO TRY USING THIS STONE ON MY CLAY TO MAKE A BOWL.\"",
+      "3 turns ago, #2 LUNA EMBER (woman, 19): \"I NEED TO LOOK FOR FLINT OR A HARDER STONE FIRST.\"",
+      "2 turns ago, #2 LUNA EMBER (woman, 19): \"I NEED TO TRY USING FLINT AGAINST THE BIG HARD ROCK TO MAKE A SHARP\"",
+      "1 turn ago, #2 LUNA EMBER (woman, 19): \"I NEED TO TRY USING FLINT AGAINST THE BIG HARD ROCK TO MAKE A SHARP\""
+    ],
+    "eventsAtReturn": [
+      "#2 LUNA EMBER spoke nearby"
+    ],
+    "people": [
+      "Nobody in sight."
+    ],
+    "initialHints": [
+      "use it on a Hot Flat Rock (not found in the wild: it is made): uses up Cold Goose Egg, it becomes Cooked Omelette",
+      "use it on a Clay Bowl (not found in the wild: it is made): uses up Cold Goose Egg, it becomes Bowl of Goose Eggs (1/6 left)",
+      "use it on a Sheep Dung (not found in the wild: it is made): uses up Cold Goose Egg, it becomes Dung Goose Egg Incubator",
+      "use it on a Cooked Sugared Pumpkin (none in view): uses up Cold Goose Egg, it becomes Pumpkin Custard"
+    ],
+    "tiles": [
+      {
+        "name": "Clay Pit",
+        "x": -320,
+        "y": 472
+      },
+      {
+        "name": "Bald Cypress Tree",
+        "x": -321,
+        "y": 471
+      },
+      {
+        "name": "Bald Cypress Tree",
+        "x": -318,
+        "y": 470
+      },
+      {
+        "name": "Canada Goose Pond",
+        "x": -319,
+        "y": 471
+      },
+      {
+        "name": "Sharp Stone",
+        "x": -319,
+        "y": 472
+      },
+      {
+        "name": "Willow Tree",
+        "x": -322,
+        "y": 471
+      },
+      {
+        "name": "Willow Tree",
+        "x": -317,
+        "y": 469
+      },
+      {
+        "name": "Harvested Tule",
+        "x": -317,
+        "y": 471
+      },
+      {
+        "name": "Harvested Tule",
+        "x": -323,
+        "y": 480
+      },
+      {
+        "name": "Wild Onion",
+        "x": -317,
+        "y": 472
+      },
+      {
+        "name": "Burdock",
+        "x": -325,
+        "y": 468
+      },
+      {
+        "name": "Maple Tree (with branch)",
+        "x": -325,
+        "y": 469
+      },
+      {
+        "name": "Maple Tree (with branch)",
+        "x": -326,
+        "y": 478
+      },
+      {
+        "name": "Canada Goose Pond with Egg",
+        "x": -317,
+        "y": 477
+      },
+      {
+        "name": "Canada Goose Pond with Egg",
+        "x": -314,
+        "y": 476
+      },
+      {
+        "name": "Fertile Soil Deposit",
+        "x": -326,
+        "y": 468
+      },
+      {
+        "name": "Fertile Soil Deposit",
+        "x": -328,
+        "y": 468
+      },
+      {
+        "name": "Juniper Tree",
+        "x": -326,
+        "y": 475
+      },
+      {
+        "name": "Juniper Tree",
+        "x": -327,
+        "y": 472
+      },
+      {
+        "name": "White Pine Tree with Needles",
+        "x": -313,
+        "y": 467
+      },
+      {
+        "name": "White Pine Tree with Needles",
+        "x": -327,
+        "y": 468
+      },
+      {
+        "name": "Wild Gooseberry Bush",
+        "x": -312,
+        "y": 465
+      },
+      {
+        "name": "Lombardy Poplar Tree (with branch)",
+        "x": -312,
+        "y": 467
+      },
+      {
+        "name": "Flowering Milkweed",
+        "x": -328,
+        "y": 475,
+        "changeTo": "Fruiting Milkweed",
+        "changeAfter": 4
+      },
+      {
+        "name": "Natural Spring",
+        "x": -320,
+        "y": 480
+      }
+    ],
+    "source": {
+      "run": "pilot-nudge-r1-mxawqdpk-2026-12-05T21-11-07-498Z",
+      "before": "llm.20261205T212929Z.jsonl#698",
+      "after": "llm.20261205T212929Z.jsonl#739",
+      "planInputHash": "a2a142cae47a25ad41d60854dce2ea5979d6a4914e195277415f5d7bcf465f44"
+    }
+  },
+  {
+    "id": "R279-P09",
+    "actor": "Lily Briar",
+    "player": 9,
+    "startRound": 279,
+    "returnRound": 285,
+    "age": 7.6,
+    "x": -311,
+    "y": 464,
+    "held": "Gooseberry",
+    "food": 8,
+    "capacity": 12,
+    "goal": "Feed the gooseberry to my sister Maria to show my mother I can help",
+    "plan": "I will try to make a bowl of gooseberries by finding clay, shaping it into a bowl, then using the gooseberry on it. First, I'll go to the nearest clay deposit at (-307, 459) to collect clay. Once I have the clay, I'll shape it into a bowl. Then, I'll use the gooseberry on the clay bowl to make a bowl of gooseberries. Finally, I'll give it to my mother to show her I can help.",
+    "lastActionsBeforeThinking": [
+      "6 turns ago: give (-312, 464) -> not holding anything to give",
+      "5 turns ago: use (-312, 465) -> use: tile (-312,465) Wild Gooseberry Bush (3/6 left) -> Wild Gooseberry Bush (2/6 left); holding nothing -> Gooseberry",
+      "4 turns ago: give (-312, 464) -> put the Gooseberry down next to #7 LUNA BRIAR at (-312,464); they can pick it up",
+      "3 turns ago: use (-312, 465) -> use: tile (-312,465) Wild Gooseberry Bush (2/6 left) -> Wild Gooseberry Bush (1/6 left); holding nothing -> Gooseberry",
+      "2 turns ago: feed #7 -> used held item on #7 LUNA BRIAR: nothing happened",
+      "just now: feed #16 -> #16 MARIA BRIAR refused the Gooseberry: a baby under 3 only takes food when starving (2 food or less); a woman aged 14-40 nurses a baby by holding it"
+    ],
+    "memoriesAtPlanning": [
+      "1. (182 turns ago) I need to be picked up before I starve.",
+      "2. (178 turns ago) I need to be picked up again to be safe and nursed.",
+      "3. (43 turns ago) I need to be picked up again to stay warm and safe.",
+      "4. (8 turns ago) I need to find a way to use the gooseberry to get my mother's attention."
+    ],
+    "heardDuringPause": [
+      "2 turns ago, #2 LUNA EMBER (woman, 25): \"I NEED TO PUT ELARA DOWN TO PICK UP MY NEWBORN.\"",
+      "1 turn ago, a girl, 5, with an orange lily (you don't know their name yet): \"F\"",
+      "1 turn ago, #18 SERAPHINA EMBER (baby girl, 1.0): \"F\"",
+      "1 turn ago, #7 LUNA BRIAR (woman, 25): \"I WILL FEED YOU, MARIA.\"",
+      "1 turn ago, #2 LUNA EMBER (woman, 25): \"I NEED TO PUT ELARA DOWN TO PICK UP MY NEWBORN.\""
+    ],
+    "eventsAtReturn": [
+      "#7 LUNA BRIAR said your name",
+      "baby #16 MARIA BRIAR says \"F\" (hungry) 1 tiles away",
+      "#7 LUNA BRIAR spoke nearby"
+    ],
+    "people": [
+      "#7 LUNA BRIAR (woman, 25, pink lily) [your mother] at (-312, 464), holding baby #16 MARIA BRIAR (baby girl, 2.6)",
+      "#16 MARIA BRIAR (baby girl, 2.6, orange squash blossom) [your sibling] at (-312, 464), carried by #7 LUNA BRIAR"
+    ],
+    "initialHints": [
+      "eat the Gooseberry (\"eat\")",
+      "a Flint Chip used on it, once it is on the ground: it becomes Gooseberry Seed",
+      "use it on a Clay Bowl (not found in the wild: it is made): uses up Gooseberry, it becomes Bowl of Gooseberries (1/6 left)",
+      "use it on a Partial Garland (#1) (not found in the wild: it is made): uses up Gooseberry, it becomes Partial Garland (#2)"
+    ],
+    "tiles": [
+      {
+        "name": "Lombardy Poplar Tree (with branch)",
+        "x": -311,
+        "y": 465
+      },
+      {
+        "name": "Lombardy Poplar Tree (with branch)",
+        "x": -309,
+        "y": 465
+      },
+      {
+        "name": "Flowering Milkweed",
+        "x": -310,
+        "y": 463,
+        "changeTo": "Fruiting Milkweed",
+        "changeAfter": 5
+      },
+      {
+        "name": "Wild Gooseberry Bush (1/6 left)",
+        "x": -312,
+        "y": 465
+      },
+      {
+        "name": "Bald Cypress Tree",
+        "x": -309,
+        "y": 462
+      },
+      {
+        "name": "Bald Cypress Tree",
+        "x": -308,
+        "y": 462
+      },
+      {
+        "name": "Willow Tree",
+        "x": -314,
+        "y": 467
+      },
+      {
+        "name": "Willow Tree",
+        "x": -315,
+        "y": 463
+      },
+      {
+        "name": "White Pine Tree with Needles",
+        "x": -313,
+        "y": 467
+      },
+      {
+        "name": "White Pine Tree with Needles",
+        "x": -308,
+        "y": 471
+      },
+      {
+        "name": "Sapling",
+        "x": -310,
+        "y": 468
+      },
+      {
+        "name": "Flint",
+        "x": -316,
+        "y": 461
+      },
+      {
+        "name": "Flint",
+        "x": -317,
+        "y": 458
+      },
+      {
+        "name": "Clay Deposit",
+        "x": -307,
+        "y": 459
+      },
+      {
+        "name": "Clay Deposit",
+        "x": -305,
+        "y": 459
+      },
+      {
+        "name": "Big Hard Rock",
+        "x": -316,
+        "y": 458
+      },
+      {
+        "name": "Big Hard Rock",
+        "x": -314,
+        "y": 458
+      },
+      {
+        "name": "Yew Tree (with branch)",
+        "x": -309,
+        "y": 470
+      },
+      {
+        "name": "Clay",
+        "x": -316,
+        "y": 457
+      },
+      {
+        "name": "Clay",
+        "x": -315,
+        "y": 457
+      },
+      {
+        "name": "Flint Chips (2/3 left)",
+        "x": -317,
+        "y": 457
+      },
+      {
+        "name": "Maple Tree (with branch)",
+        "x": -313,
+        "y": 457
+      },
+      {
+        "name": "Clay Pit",
+        "x": -304,
+        "y": 459
+      },
+      {
+        "name": "Harvested Tule",
+        "x": -317,
+        "y": 471
+      },
+      {
+        "name": "Fertile Soil Deposit",
+        "x": -318,
+        "y": 456
+      },
+      {
+        "name": "Flint Chip",
+        "x": -316,
+        "y": 456
+      },
+      {
+        "name": "Property Fence Twigs",
+        "x": -314,
+        "y": 456
+      },
+      {
+        "name": "Burdock",
+        "x": -319,
+        "y": 457
+      },
+      {
+        "name": "Milkweed",
+        "x": -303,
+        "y": 459,
+        "changeTo": "Flowering Milkweed",
+        "changeAfter": 1
+      },
+      {
+        "name": "Canada Goose Pond",
+        "x": -319,
+        "y": 471
+      }
+    ],
+    "source": {
+      "run": "pilot-nudge-r1-mxawqdpk-2026-12-05T21-11-07-498Z",
+      "before": "llm.20261205T214243Z.jsonl#1185",
+      "after": "llm.20261205T214243Z.jsonl#1281",
+      "planInputHash": "3b1fbc175a58d45a93cf89e2b3e29338b3fc77b52ff35b9a3541f9aefe3ff8cd"
+    }
+  },
+  {
+    "id": "R689-P07",
+    "actor": "Luna Briar",
+    "player": 7,
+    "startRound": 689,
+    "returnRound": 695,
+    "age": 40.8,
+    "x": -247,
+    "y": 510,
+    "held": "nothing",
+    "food": 20,
+    "capacity": 20,
+    "goal": "Teach Seraphina to forage by demonstrating on a Wild Gooseberry Bush while ensuring she stays close.",
+    "plan": "I will forage on the nearest Fruiting Milkweed to collect a Milkweed Stalk, demonstrating the action to Seraphina while she remains close. After collecting, I will drop the stalk nearby for her mother to retrieve and use to feed Seraphina, reinforcing the lesson through observation and immediate practical application. If the Milkweed Stalk is insufficient, I will explore nearby plants like Burdock or Wild Carrot for alternative foraging demonstrations.",
+    "lastActionsBeforeThinking": [
+      "6 turns ago: use (-247, 510) -> use at (-247,510): nothing happened (bare hands do nothing on an Empty Wild Gooseberry Bush; it's fixed in place and can't be carried)",
+      "5 turns ago: forage (-246, 509) -> the Juniper Tree at (-246,509) is not food: nothing there can be eaten by hand. No food you can pick by hand within 20 tiles.",
+      "4 turns ago: forage (-246, 509) -> the Juniper Tree at (-246,509) is not food: nothing there can be eaten by hand. No food you can pick by hand within 20 tiles.",
+      "3 turns ago: pick_up_baby #40 -> tried to pick up #40 SERAPHINA MAPLE: nothing happened (#40 SERAPHINA MAPLE is being carried by a woman, 18, with a blue wild rose)",
+      "2 turns ago: forage (-246, 509) -> the Juniper Tree at (-246,509) is not food: nothing there can be eaten by hand. No food you can pick by hand within 20 tiles.",
+      "1 turn ago: forage (-247, 510) -> the Empty Wild Gooseberry Bush at (-247,510) is not food: nothing there can be eaten by hand. No food you can pick by hand within 20 tiles."
+    ],
+    "memoriesAtPlanning": [
+      "20. (91 turns ago) Attempt to forage while ensuring Seraphina stays close and learns how to collect resources.",
+      "21. (17 turns ago) 25. (this turn) Attempt to forage while ensuring Seraphina stays close and learns how to collect resources.",
+      "22. (8 turns ago) 26. (this turn) Explore alternative methods to teach Seraphina foraging while ensuring she stays close, such as demonstrating on edible plants.",
+      "23. (7 turns ago) 27. (this turn) Attempt to teach Seraphina to forage by demonstrating on a Wild Gooseberry Bush while ensuring she stays close.",
+      "24. (6 turns ago) 28. (this turn) Attempt to demonstrate foraging on a Wild Gooseberry Bush while Seraphina is nearby to teach her how to collect resources.",
+      "25. (1 turn ago) 29. (this turn) Attempt to forage on a Wild Gooseberry Bush while Seraphina is close to demonstrate how to collect resources."
+    ],
+    "heardDuringPause": [
+      "2 turns ago, a woman, 19, with a blue wild rose (you don't know their name yet): \"MOTHER, PLEASE TAKE SERAPHINA FOR A MOMENT SO I CAN NURSE HER.\"",
+      "2 turns ago, a woman, 40, with a yellow poppy (you don't know their name yet): \"LILY II, I WILL TAKE SERAPHINA NOW!\"",
+      "1 turn ago, a boy, 4, with a blue cactus flower (you don't know their name yet): \"F\"",
+      "1 turn ago, #31 ELIAS MAPLE (boy, 5): \"F\"",
+      "1 turn ago, a woman, 40, with a yellow poppy (you don't know their name yet): \"LILY II, GIVE ME SERAPHINA NOW OR I WILL TAKE HER MYSELF!\""
+    ],
+    "eventsAtReturn": [
+      "a boy, 4, with a blue cactus flower spoke nearby",
+      "a woman, 18, with a white lily spoke nearby",
+      "a woman, 19, with a blue wild rose spoke nearby",
+      "a woman, 40, with a yellow poppy spoke nearby",
+      "#31 ELIAS MAPLE spoke nearby",
+      "baby #40 SERAPHINA MAPLE says \"F\" (hungry) 0 tiles away"
+    ],
+    "people": [
+      "a woman, 19, with a blue wild rose (you don't know their name yet) [other family] at (-247, 510), holding baby #40 SERAPHINA MAPLE (baby girl, 1.1)",
+      "#31 ELIAS MAPLE (boy, 5, purple lily) [other family] at (-247, 510)",
+      "a boy, 4, with a blue cactus flower (you don't know their name yet) [other family] at (-247, 510)",
+      "#40 SERAPHINA MAPLE (baby girl, 1.1, pink milkweed) [other family] at (-247, 510), carried by a woman, 19, with a blue wild rose",
+      "a woman, 40, with a yellow poppy (you don't know their name yet) [other family] at (-247, 509)",
+      "Your children out of sight: #22 SERAPHINA BRIAR (girl, 13) last seen at (-246,486), 24 tiles away, 79 turns ago."
+    ],
+    "initialHints": [
+      "bare hands on Juniper Tree (-246, 509): get Juniper Tinder",
+      "bare hands on Lombardy Poplar Tree (-248, 511): get Leaf",
+      "bare hands on White Pine Tree with Needles (-249, 511): get Pine Needles, it becomes White Pine Tree",
+      "bare hands on Yew Tree (with branch) (-248, 508): get Yew Branch, it becomes Yew Tree",
+      "bare hands on Maple Tree (with branch) (-245, 509): get Straight Branch, it becomes Maple Tree",
+      "bare hands on Lombardy Poplar Tree (with branch) (-247, 507): get Small Curved Branch, it becomes Lombardy Poplar Tree",
+      "bare hands on Milkweed (-247, 506): get Milkweed Stalk, it becomes Milkweed Debris",
+      "bare hands on Wild Squash Plant (-248, 514): get Wild Squash, it becomes Wild Squash Plant (1/2 left)"
+    ],
+    "tiles": [
+      {
+        "name": "Empty Wild Gooseberry Bush",
+        "x": -247,
+        "y": 510
+      },
+      {
+        "name": "Juniper Tree",
+        "x": -246,
+        "y": 509
+      },
+      {
+        "name": "Juniper Tree",
+        "x": -245,
+        "y": 511
+      },
+      {
+        "name": "Lombardy Poplar Tree",
+        "x": -248,
+        "y": 511
+      },
+      {
+        "name": "Big Hard Rock",
+        "x": -246,
+        "y": 512
+      },
+      {
+        "name": "Big Hard Rock",
+        "x": -244,
+        "y": 506
+      },
+      {
+        "name": "Burdock",
+        "x": -245,
+        "y": 508
+      },
+      {
+        "name": "Burdock",
+        "x": -252,
+        "y": 508
+      },
+      {
+        "name": "White Pine Tree with Needles",
+        "x": -249,
+        "y": 511
+      },
+      {
+        "name": "White Pine Tree with Needles",
+        "x": -242,
+        "y": 502
+      },
+      {
+        "name": "Yew Tree (with branch)",
+        "x": -248,
+        "y": 508
+      },
+      {
+        "name": "Yew Tree (with branch)",
+        "x": -249,
+        "y": 509
+      },
+      {
+        "name": "Maple Tree (with branch)",
+        "x": -245,
+        "y": 509
+      },
+      {
+        "name": "Maple Tree (with branch)",
+        "x": -241,
+        "y": 509
+      },
+      {
+        "name": "Lombardy Poplar Tree (with branch)",
+        "x": -247,
+        "y": 507
+      },
+      {
+        "name": "Lombardy Poplar Tree (with branch)",
+        "x": -250,
+        "y": 509
+      },
+      {
+        "name": "Milkweed",
+        "x": -247,
+        "y": 506,
+        "changeTo": "Flowering Milkweed",
+        "changeAfter": 8
+      },
+      {
+        "name": "Milkweed",
+        "x": -253,
+        "y": 507
+      },
+      {
+        "name": "Turkey",
+        "x": -251,
+        "y": 513
+      },
+      {
+        "name": "Turkey",
+        "x": -253,
+        "y": 514
+      },
+      {
+        "name": "Wild Squash Plant",
+        "x": -248,
+        "y": 514
+      },
+      {
+        "name": "Fruiting Milkweed",
+        "x": -242,
+        "y": 508,
+        "changeTo": "Milkweed",
+        "changeAfter": 3
+      },
+      {
+        "name": "Rabbit Hole",
+        "x": -252,
+        "y": 515
+      },
+      {
+        "name": "Ripe Wheat",
+        "x": -253,
+        "y": 512
+      },
+      {
+        "name": "Ripe Wheat",
+        "x": -240,
+        "y": 517
+      },
+      {
+        "name": "Seeding Wild Carrot",
+        "x": -243,
+        "y": 516
+      },
+      {
+        "name": "Rose Madder",
+        "x": -254,
+        "y": 514
+      },
+      {
+        "name": "Rose Madder",
+        "x": -242,
+        "y": 518
+      },
+      {
+        "name": "Fertile Soil Deposit",
+        "x": -254,
+        "y": 502
+      },
+      {
+        "name": "Wild Rose with Fruit",
+        "x": -255,
+        "y": 508
+      },
+      {
+        "name": "Stone",
+        "x": -255,
+        "y": 512
+      },
+      {
+        "name": "Stone",
+        "x": -255,
+        "y": 516
+      }
+    ],
+    "source": {
+      "run": "pilot-nudge-r1-mxawqdpk-2026-12-05T21-11-07-498Z",
+      "before": "llm.20261206T010243Z.jsonl#1226",
+      "after": "llm.20261206T010243Z.jsonl#1431",
+      "planInputHash": "4888b3d9333388046b59b931e70a015dc0638ccc83ee37b5ad553228e06ace3f"
+    }
+  }
+]

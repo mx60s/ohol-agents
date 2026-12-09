@@ -10,7 +10,8 @@ import { Body } from "../game/body.ts";
 import { Agent } from "./agent.ts";
 import { TurnCoordinator } from "../turnclock.ts";
 import { ThinkGate } from "./thinkturn.ts";
-import { NudgeSchedule, nudgeAssignment, thinkNudgeProblems, THINK_NUDGE_TEXT } from "./thinknudge.ts";
+import { NudgeSchedule, nudgeAssignment, thinkNudgeProblems, THINK_NUDGE_TEXT, NUDGED_REPLY_FORMAT } from "./thinknudge.ts";
+import { decisionQuestion } from "./prompt.ts";
 import type { ChatMessage, ChatOptions, Llm } from "./llm.ts";
 import type { Config } from "../config.ts";
 import type { EventLog } from "../events.ts";
@@ -126,8 +127,8 @@ const base = {
 const JUMP = '{"action":{"type":"jump"}}';
 const THINK = '{"thought":"time to plan","action":{"type":"think"}}';
 
-/** one agent (age 20); replies "think" to a nudge when `follow`, else an invalid action every round */
-function rig(over: Record<string, unknown>, follow: "nudge" | "hint" | false = false) {
+/** One agent (age 20) choosing a fixed action unless it follows a thinking suggestion. */
+function rig(over: Record<string, unknown>, follow: "nudge" | "hint" | false = false, ordinaryReply = JUMP) {
   const cfg = { ...base, ...over } as unknown as Config;
   const port = new FakeClockPort(500, 8);
   const agents: Agent[] = [];
@@ -147,7 +148,7 @@ function rig(over: Record<string, unknown>, follow: "nudge" | "hint" | false = f
       const obs = String(m[m.length - 1].content);
       calls.push({ obs, messages: m, round: coord.n });
       const thinks = follow === "nudge" ? obs.includes(THINK_NUDGE_TEXT) : follow === "hint" ? obs.includes("You could think.") : false;
-      return done(thinks ? THINK : JUMP);
+      return done(thinks ? THINK : ordinaryReply);
     },
   } as unknown as Llm;
   const log = { emitEvent: () => {}, write: (_f: string, line: any) => void lines.push(line) } as unknown as EventLog;
@@ -200,6 +201,33 @@ test("in play: a think on a nudge's decision is recorded as following it, with t
   const c = R.gate.counts();
   assert.ok(c.nudgesFollowed >= thinks.length && c.nudgesFollowed <= thinks.length + 1, `followed ${c.nudgesFollowed}, records ${thinks.length}`);
   assert.ok(c.nudgesShown >= c.nudgesFollowed);
+});
+
+test("pilot reminders replace the ordinary ending and can be declined", async () => {
+  const reminder = 'You could choose "think" to reflect on your goals and what you have learned.';
+  const R = rig({
+    exclusiveActions: true, thinkHint: false, thinkNudge: true, thinkNudgeEveryTurns: 4, thinkNudgeShare: 1,
+    thinkNudgeText: reminder, thinkNudgeOnRepeat: 2, thinkNudgeRepeatWording: "b", thinkNudgeRepeatGap: 2,
+  }, false, '{"action":{"type":"wait","turns":1}}');
+  await run(R, () => R.calls.length >= 10);
+  const contexts = new Set<string>();
+  for (const c of R.calls) {
+    const context = R.lines.find((l) => !l.kind && l.round === c.round)?.thinkContext;
+    contexts.add(context);
+    if (context === "open") {
+      assert.ok(c.obs.endsWith(decisionQuestion(true)));
+      continue;
+    }
+    const ending = c.obs.split("\n\n").at(-1)!;
+    if (context === "scheduled") assert.ok(ending.includes(reminder));
+    else if (context === "repeat") assert.ok(ending.includes('You could stop and think it over ("think")'));
+    else assert.fail(`unexpected context ${context}`);
+    assert.ok(ending.endsWith(NUDGED_REPLY_FORMAT));
+    assert.ok(!c.obs.includes(decisionQuestion(true)));
+    assert.doesNotMatch(ending, /call "think" this round/i);
+  }
+  assert.deepEqual([...contexts].sort(), ["open", "repeat", "scheduled"]);
+  assert.equal(R.gate.counts().started, 0);
 });
 
 test("in play: a control life (share 0) never sees the nudge; its hint stays; a voluntary think says so", async () => {

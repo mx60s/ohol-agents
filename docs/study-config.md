@@ -105,7 +105,7 @@ as the study's choice, that was the earlier design.
   has one, disagrees with the pins or its entry is not `final` (or `candidate` when allowed; the status is printed;
   without a manifest the probe says so and the pins alone decide); the name does not change a greedy completion
   against `base`; any of 5 year-line calls through it (the harness's year-line prompt with a short transcript,
-  temperature 0.8, no JSON constraint) begins with `{`; or the run a start would resume recorded another control
+  temperature 0.8, plain text) begins with `{`, or returns reasoning while annual thinking is off; or the run a start would resume recorded another control
   adapter in its `settings.json`. During a run, a paused run (provider outage or cut pause) resumes only once every pod
   again serves the pinned build, and its recovery probes call the adapter (docs/data-format.md, outages.jsonl). A
   year-line reply that begins with `{` is rejected and retried like a cut-off one (`yearLineJsonRejects`). The four
@@ -122,6 +122,11 @@ as the study's choice, that was the earlier design.
   together (`mtsEveScatterStartCount=6`), `NO_NEW_EVES=1`, no world regeneration (`REGEN_ON_EXTINCTION=0`: a civ's
   run ends when it dies out), no spend halts, the early birth cap 3 in generations 1-5, a mother's birth
   cooldown 240-300 game seconds (4-5 game years; `mtsBirthCooldownMin/MaxSeconds`, the repo default is 300-480).
+- **Child arrivals.** In lockstep, `JOIN_STAGGER_GAME_S=90` with `JOIN_JITTER=0.3` puts successive
+  first-time child requests about 38 turns apart at 2.4 game seconds per turn. A slot returning after
+  a death has its own 30–90 game-second delay (`RESPAWN_DELAY_MIN_GAME_S` / `RESPAWN_DELAY_MAX_GAME_S`).
+  The scheduler admits eligible slots at turn boundaries. Both kinds of request must also wait for an
+  eligible mother. `FAMILY_ROOM_MAX_HOLD_GAME_S=0` lets a slot wait indefinitely.
 - **Founders' grace**: `FOUNDER_GRACE_YEARS=3` (agents: no login for 3 game years after the founders appear,
   `agents/src/logins.ts`) with `mtsEveBirthCooldownSeconds=180` (server: a new Eve starts on birth cooldown,
   `server/patches/zz-eve-cooldown.patch`). Both are needed: on the stock server an Eve has no cooldown, so the
@@ -139,8 +144,9 @@ as the study's choice, that was the earlier design.
   failure also starts the provider's usual 2 s backoff. 30 s since ordinary turns answer without thinking (measured replies 1.4-5 s, rounds 3.6-4.6 s at 36
   agents), so one stalled request no longer holds every agent for two minutes; the outage pause (`LLM_OUTAGE_PAUSE_S`
   60) then sees two failed calls before it pauses, and the cut and reply probes use the same 30 s. Thinking turns keep
-  `THINK_DEADLINE_S` (120) and life summaries (year lines, which think) keep 120 s of their own (`SUMMARY_DEADLINE_MS`
-  in agent.ts, deadline and attempt timeout); mixer requests have their own abort
+  `THINK_DEADLINE_S` (120). Life summaries have a 120 s transport deadline and attempt timeout (`SUMMARY_DEADLINE_MS`
+  in agent.ts). The memory writer waits 30 s for an attempt (`SUMMARY_TIMEOUT_MS` in memory.ts) and can retry the same year on a later decision.
+  Mixer requests have their own abort
   (`MIXER_TIMEOUT_S`) and are retried while turns are held.
 - **Clock**: the turn clock, 2.4 game seconds a turn, `TURN_DECIDE_TIMEOUT_S=30` (a later reply is dropped; ordinary
   replies without thinking take 1.4-5 s). A returning thinker's unfinished call is waited for separately, before the
@@ -312,7 +318,9 @@ rounds in both arms. Before that decide phase starts, the coordinator waits for 
 costs every agent wall time only, recorded per think and per turn. Its reply sets only `goal`, `remember` (at most
 `THINK_REMEMBER_MAX`) and a thought; nothing else is done.
 
-It can't start (the observation says why in one line, "not now: ...", and the hint is not shown): wounded, sick or
+The study explains unavailable thinking in the observation. The one-action pilot omits this notice and the
+routine hint. Its scheduled and repetition nudges still operate. The same eligibility checks apply in both formats.
+Thinking is blocked when wounded, sick or
 dying; food at a quarter or less; not safe (an urgent event in the observation the decision was made from, or since,
 or a dangerous animal within `DANGER_ALERT_TILES`); its own baby, not in its arms, cried in the last 3 rounds ("your
 baby needs you"); or within `THINK_COOLDOWN_TURNS` rounds of its last one (counted in game time, so it survives a
@@ -354,11 +362,14 @@ in docs/turn-clock.md "The thinking nudge".
 `chat_template_kwargs: {"enable_thinking": false}` (Qwen3's chat template on vLLM: no thought at all) and `max_tokens`
 `LLM_REPLY_MAX_TOKENS` (measured replies are about 74 tokens median), one plain request with the JSON constraint: no
 `thinking_token_budget`, no sentence cut, no out-of-tokens retry, no cut-alarm sampling, and a 400 is a failure (never
-re-sent without the switch, which would think). Thinking turns keep thinking with their own budget; the life summaries
-(year lines) are unchanged. The start refuses `off` with `LLM_THINK_CUT` sentence/paragraph, with
+re-sent without the switch, which would think). Deliberate thinking turns use their own budget. The start refuses `off` with `LLM_THINK_CUT` sentence/paragraph, with
 `PROMPT_THINKING_LIMIT=1`, without `LLM_REASONING_STYLE=vllm`, or with `LLM_REPLY_MAX_TOKENS` below 64
 (`ordinaryThinkingProblems`; study-diff reports the same). Decision lines in llm.jsonl (replies, errors, held turns)
 carry `thinking: "off"`.
+
+With `MEMORY_SUMMARY=years`, `MEMORY_YEAR_THINKING=0` switches off reasoning for the annual writer in both study arms and the pilot.
+Each call gets the same year transcript, asks for plain text and allows up to 200 output tokens. The game stores up to 240 characters.
+An unset value or `1` uses the earlier annual reasoning policy. Rolling notes use the existing summary policy.
 
 The replies' alarm (`LLM_REPLY_ALARM_WINDOW_S` 300, `LLM_REPLY_ALARM_MIN_CALLS` 30, `LLM_REPLY_ALARM_FAIL_SHARE` 0.2):
 when at least 30 ordinary decisions in the last 5 minutes include 20% or more that were unreadable or cut off (finish
@@ -367,10 +378,52 @@ flagged only if the failing stretch lasted `LLM_OUTAGE_PAUSE_S`, and it resumes 
 prompt) returns a readable action that was not cut off. Counts in `/api/state` `stats.replies`. It runs with thinking on
 or off.
 
-## One action per turn (ACTION_LIST)
+## One action per turn (EXCLUSIVE_ACTIONS and ACTION_LIST)
 
-`ACTION_LIST=1` (the study, and the default when unset): a reply may give an `"actions"` list of up to `ACTION_LIST_MAX`
-steps, as before. `ACTION_LIST=0` (the pilot, `deploy/study/pilot.env`): one action per turn.
+The pilot sets `EXCLUSIVE_ACTIONS=1` and `ACTION_LIST=0`. One ordinary decision contains exactly one
+`action` and may include a short `thought`. The game accepts the usual physical actions plus four alternatives.
+
+| Action | Example |
+| --- | --- |
+| Speak | `{"action":{"type":"say","text":"I found clay"}}` |
+| Set a goal | `{"action":{"type":"goal","text":"Make a bowl for gathering berries"}}` |
+| Save one memory | `{"action":{"type":"remember","text":"Clay is south of the pond"}}` |
+| Forget one memory | `{"action":{"type":"forget","number":2}}` |
+
+A single option copied verbatim, such as `{"type":"think"}`, also counts as one action. Its fields pass the
+same checks. A mixed reply, list or duplicate key loses the turn. The game explains the error on the next turn and applies none
+of the reply. The goal remains visible without being sent again. Repeating the same goal uses a turn and preserves
+its age. Goals use the available reply budget without an additional 200-character cutoff. The pilot keeps the
+full goal in the next observation and omits exact copies from the action history shown alongside it. The
+ordinary reply has a 400-token limit. The thinking request has a combined 1,900-token budget, including
+up to 1,400 requested reasoning tokens. The model can still run out of room before finishing the JSON.
+
+Choosing `think` starts a second call with its own instructions and no prefilled answer.
+With `EXCLUSIVE_ACTIONS=1` and `THINK_REMEMBER_MAX=0`, the pilot requires a nonempty `goal`.
+A short `thought` is optional. If the current goal still fits, repeat it exactly to keep its original date.
+The single text field can hold one goal or several goals for the foreseeable future, with steps, priorities or alternatives.
+
+`{"thought":"The pond is close to camp.","goal":"Keep the family fed by collecting a bowl of berries. Check the bushes near the pond first. If they are empty, try the ones south of camp."}`
+
+The game applies a completed reply on return, including an early return if the call has finished.
+An incomplete stream cannot change the goal. With `THINK_REMEMBER_MAX=0` in the pilot, including
+`remember`, `action` or any other unlisted field invalidates the entire thinking reply. To save a memory,
+choose `remember` on an ordinary turn. Each memory is limited to 200 characters.
+
+For ordinary pilot decisions where the menu offers thinking, `llm.jsonl` records `thinkContext` at prompt time.
+Its values are `open`, `blocked`, `scheduled`, `repeat` and `hint`. This field is for measurement only.
+An agent under three has no thinking action and no such field.
+
+Existing automatic movement, the forage action, life stages, annual summaries and emergency responses are unchanged.
+
+`EXCLUSIVE_ACTIONS` defaults to 0. A saved run from before this flag existed can continue with 0. Changing the
+rule requires a fresh run. Both settings are checked before resuming.
+
+### Earlier reply format
+
+With `EXCLUSIVE_ACTIONS=0`, a reply may include speech, a goal, and memory edits alongside a game action.
+`ACTION_LIST=1` (the study default) allows up to `ACTION_LIST_MAX` steps. The following describes
+`ACTION_LIST=0` on its own.
 - The reply format offers a single `"action"`: the sentence about `"actions"` lists is gone, so the instructions read
   exactly as with `ACTION_LIST_MAX=1` (which is taken as 1, whatever the file says). The same for children's prompt
   and the playbook baseline. The request itself is unchanged: `response_format` is `json_object`, with no schema that
@@ -409,8 +462,8 @@ Before every start (run-world.sh passes the world's env files to launch-checks.s
   must parse as a valid action, return no reasoning, finish with `stop` and use at most half of `LLM_REPLY_MAX_TOKENS`
   (with thinking on: parse as a valid action); (2) a thinking turn's request: reasoning came back, at most
   `THINK_TOKENS` + 64 reasoning tokens (or, when the server doesn't report them, at most `THINK_TOKENS` +
-  `THINK_ANSWER_TOKENS` in all), and the reply reads as a thinking reply; (3) a life summary (year line) is text not
-  beginning with `{`. Any failure refuses the start and prints what was seen.
+  `THINK_ANSWER_TOKENS` in all), and the reply reads as a thinking reply; (3) a life summary (year line) returns plain text.
+  When annual thinking is off, the probe also checks for unexpected reasoning and a truncated reply. Any failure refuses the start and prints what was seen.
 
 ## Distress monitor and the owner pause
 

@@ -65,14 +65,13 @@ export const ALLOWED: RegExp[] = [
 ];
 
 /**
- * Play settings a resumed run must have been started with (resume-check, launch-checks.sh): the model mode of ordinary
- * turns, the cut, every thinking-turn setting with the hint, the nudge and their words, the reply size, the danger alerts, the control
- * adapter. A run recorded before one of them existed counts as different: start a new run (NEW_RUN=1).
+ * Play settings compared before resuming a run (resume-check, launch-checks.sh). For older runs the check uses the
+ * historical behavior of settings added later when known (resumedSettingsProblems in adapter-probe.ts).
  */
 export const RESUME_FIELDS = [
   "llmOrdinaryThinking", "llmThinkCut", "llmReplyMaxTokens", "thinkTurn", "thinkTurns", "thinkTokens", "thinkAnswerTokens", "thinkCooldownTurns",
-  "thinkMaxConcurrent", "thinkDeadlineMs", "thinkModel", "thinkRememberMax", "thinkHint", "thinkHintText", "thinkNudge", "thinkNudgeEveryTurns", "thinkNudgeText", "thinkNudgeShare", "thinkNudgeOnRepeat", "thinkNudgeRepeatGap", "thinkNudgeRepeatWording", "lifeStages", "lifeStagesClearNotes", "resultHints", "promptFacts", "babyCryWhenNursed", "waitWake", "obsYouCould", "obsTrims", "summaryAtAct", "obsLayout", "obsActions", "actionList", "rememberDedup", "rememberWording", "goalWording", "goalKeepStamp", "dangerAlertTiles", "dangerAlertCooldownRounds",
-  "controlAdapter", "mixedIdentity",
+  "thinkMaxConcurrent", "thinkDeadlineMs", "thinkModel", "thinkRememberMax", "thinkHint", "thinkHintText", "thinkNudge", "thinkNudgeEveryTurns", "thinkNudgeText", "thinkNudgeShare", "thinkNudgeOnRepeat", "thinkNudgeRepeatGap", "thinkNudgeRepeatWording", "lifeStages", "lifeStagesClearNotes", "resultHints", "promptFacts", "babyCryWhenNursed", "waitWake", "obsYouCould", "obsTrims", "summaryAtAct", "obsLayout", "obsActions", "actionList", "exclusiveActions", "rememberDedup", "rememberWording", "goalWording", "goalKeepStamp", "dangerAlertTiles", "dangerAlertCooldownRounds",
+  "controlAdapter", "mixedIdentity", "goalAgeReminder", "assignedFounderSurnames", "followLanguageFraction", "memoryYearThinking",
 ];
 
 /** KEY=value lines; # comments and blank lines skipped; values literal (one pair of surrounding quotes removed). */

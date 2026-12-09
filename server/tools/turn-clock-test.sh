@@ -11,16 +11,15 @@
 #   1. boots paused (mtsClockNow.txt "<g> 1")
 #   2. a target of now+2.4 runs the clock ~2.4 s and holds exactly there
 #   3. CPU use while paused (ps, 10 s)
-#   4. a fake agent: login, SAY x2, walk while paused, stay connected through
-#      the pause, walk resumes only when the clock runs (turn-clock-client.mts;
-#      needs agents/node_modules)
+#   4. a live client: deferred commands, responsive queries, game-time speech
+#      and movement, and queue cleanup on reconnect (needs agents/node_modules)
 #   5. restart (SIGTSTP, start again): resumes paused at the same game time
 # Kills every server it started. Exit 1 if a check failed.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
-BUILD="$ROOT/.ohol-build"
+BUILD="${OHOL_BUILD:-$ROOT/.ohol-build}"
 RUN="${1:-$(mktemp -d "${TMPDIR:-/tmp}/turn-clock-test.XXXXXX")}"
 PAUSE_S="${2:-30}"
 PORT="${PORT:-18005}"
@@ -31,13 +30,19 @@ NOW="$RUN/mtsClockNow.txt"
 TARGET="$RUN/mtsClockTarget.txt"
 FAILED=0
 SERVER_PID=""
+FRESH=0
+if [ ! -e "$RUN/map.db" ] && [ ! -e "$RUN/mtsClockGame.txt" ] && [ ! -e "$RUN/mtsClockGame.txt.off" ] &&
+   [ ! -e "$RUN/timeScaleEpoch.txt" ] && [ ! -e "$RUN/playerSaves.txt" ]; then FRESH=1; fi
+STUDY_GAME_START_S="${STUDY_GAME_START_S:-1796688000}"
 
 say() { echo "== $*"; }
 bad() { echo "FAIL: $*"; FAILED=1; }
 
 start_server() {
   rm -f "$NOW"
-  TURN_CLOCK=1 TIME_SCALE=1 PORT_OVERRIDE="$PORT" \
+  OHOL_SETTING_mtsPlayerSaves=1 OHOL_SETTING_mtsPlayerSavesAtRoundEnd=1 \
+    OHOL_SETTING_mtsPlayerSavesIntervalSeconds=3600 OHOL_SETTING_mtsNoCooldownBypass=1 \
+    TURN_CLOCK=1 TIME_SCALE=1 STUDY_GAME_START_S="$STUDY_GAME_START_S" PORT_OVERRIDE="$PORT" \
     "$ROOT/server/run.sh" "$BUILD" "$RUN" >> "$LOG" 2>&1 &
   SERVER_PID=$!
   for _ in $(seq 1 120); do
@@ -70,6 +75,9 @@ say "run dir $RUN, port $PORT"
 start_server || exit 1
 
 say "1. boot state: $(cat "$NOW")"
+if [ "$FRESH" = 1 ]; then
+  awk -v start="$STUDY_GAME_START_S" '$1 == start { ok=1 } END { exit !ok }' "$NOW" || bad "fresh study clock missed its starting instant"
+fi
 [ "$(awk '{print $2}' "$NOW")" = 1 ] || bad "not paused at boot"
 
 say "2. run to now+2.4 and hold"

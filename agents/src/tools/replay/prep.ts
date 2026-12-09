@@ -28,7 +28,7 @@ import { thinkSuffix } from "../../agent/prompt.ts";
 import { REPEAT_TEXT } from "../../agent/thinknudge.ts";
 import { BABY_CRY_HELD_RESULT, describeAction } from "../../agent/agent.ts";
 import {
-  ageOf, dropSection, HINT_LINES, joinUser, keepActions, recordedToV2, selfOf, splitUser, StampMemory, withGoal, withHint, withLifeStage,
+  ageOf, dropSection, hasNearbyCarriedChild, HINT_LINES, joinUser, keepActions, recordedToV2, selfOf, splitUser, StampMemory, withGoal, withHint, withLifeStage,
   withResultHints, withSystem, withTrims, withoutNursedCries, stableUp, withOneAction, type Turn,
 } from "./variants.ts";
 
@@ -266,7 +266,7 @@ async function main() {
   // the pilot's carried-baby loop: rounds 667-724, players 5, 14, 40
   groups.push(["scene", ok.filter((d) => d.round >= 667 && d.round <= 724 && [5, 14, 40].includes(d.playerId))]);
   const heldBabies = ok.filter((d) => d.age! < 3 && /, carried by #\d+/.test(d.user.split("\n").find((l) => l.startsWith("Age ")) ?? ""));
-  const nearHeld = ok.filter((d) => d.age! >= 3 && /carried by #\d+/.test(d.user.split("== PEOPLE ==")[1]?.split("\n\n")[0] ?? ""));
+  const nearHeld = ok.filter((d) => d.age! >= 3 && hasNearbyCarriedChild(d.user));
   groups.push(["held_baby", pick(heldBabies, Number(arg("held", "200")))]);
   groups.push(["near_held", pick(nearHeld, Number(arg("held", "200")))]);
   groups.push(["child", childSample]);

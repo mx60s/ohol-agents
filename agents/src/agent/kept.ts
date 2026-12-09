@@ -28,11 +28,11 @@ export interface KeptFile {
    * the frame the entries' times are on: the saving process's clock (World.now) and the server's game time (s) at the
    * save; with it a new process shifts the times into its own clock (restore). Absent without the turn clock
    */
-  frame?: { now: number; gameTime: number };
+  frame?: { now: number; gameTime: number; timeScale?: number };
 }
 
 /** the clock reading and the server's game time now (KeptMemory.frame) */
-export type KeptFrame = () => { now: number; gameTime: number | null };
+export type KeptFrame = () => { now: number; gameTime: number | null; timeScale?: number };
 
 export type RememberResult = { kind: "kept"; dropped?: string } | { kind: "already" } | { kind: "empty" } | { kind: "updated"; old: string; index: number };
 
@@ -119,11 +119,10 @@ export class KeptMemory {
   }
 
   /**
-   * The same life after a restart: the entries saved for it (false if none were saved for this player). `shift` moves a
-   * time saved by the old process into this one's clock, given the file's frame (resumestate.ts frameShift), so a note's
-   * age reads the same as before the restart.
+   * Restore the same life's notes. The frame converter may return a constant time offset (same scale) or
+   * a timestamp conversion that also changes the rate at which the saved clock measured time.
    */
-  restore(playerId: number, shift?: (savedNow: number, savedGameTime: number) => number | null): boolean {
+  restore(playerId: number, shift?: (savedNow: number, savedGameTime: number, savedScale?: number) => number | ((t: number) => number) | null): boolean {
     this.playerId = playerId;
     this.entries = [];
     if (!this.file) return false;
@@ -131,8 +130,10 @@ export class KeptMemory {
       const d = JSON.parse(readFileSync(this.file, "utf8")) as KeptFile;
       if (d?.playerId !== playerId || !Array.isArray(d.entries)) return false;
       const f = d.frame;
-      const dt = shift && f && Number.isFinite(f.now) && Number.isFinite(f.gameTime) ? shift(f.now, f.gameTime) ?? 0 : 0;
-      for (const e of d.entries) if (typeof e?.text === "string" && e.text && Number.isFinite(e.t)) this.entries.push({ t: e.t + dt, text: e.text });
+      const move = shift && f && Number.isFinite(f.now) && Number.isFinite(f.gameTime) ? shift(f.now, f.gameTime, f.timeScale) : null;
+      for (const e of d.entries) if (typeof e?.text === "string" && e.text && Number.isFinite(e.t)) {
+        this.entries.push({ t: typeof move === "function" ? move(e.t) : e.t + (move ?? 0), text: e.text });
+      }
       this.entries = this.entries.slice(-this.max);
       return true;
     } catch {
@@ -142,7 +143,7 @@ export class KeptMemory {
 
   toJSON(): KeptFile {
     const f = this.frame?.();
-    return { playerId: this.playerId ?? 0, entries: this.entries, ...(f && f.gameTime != null && f.gameTime > 0 ? { frame: { now: f.now, gameTime: f.gameTime } } : {}) };
+    return { playerId: this.playerId ?? 0, entries: this.entries, ...(f && f.gameTime != null && f.gameTime > 0 ? { frame: { ...f, gameTime: f.gameTime } } : {}) };
   }
 
   private save() {

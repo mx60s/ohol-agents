@@ -2,11 +2,12 @@
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { Agent, type SpeechSink } from "./agent/agent.ts";
+import { Agent, type AgentHooks, type SpeechSink } from "./agent/agent.ts";
 import { describeLlmError, HOST_SUSPEND_MIN_MS, Llm, type LlmHealth, type SpendGate } from "./agent/llm.ts";
 import { decisionCall } from "./agent/agent.ts";
 import { FileMailer } from "./monitor/mailer.ts";
-import { parseReply, checkActions } from "./agent/reply.ts";
+import { parseReply, checkActions, parseExclusiveReply, checkExclusiveAction } from "./agent/reply.ts";
+import { decisionQuestion, systemPromptFor } from "./agent/prompt.ts";
 
 /** the cut's recovery probes: the first 15 s after the pause, then doubling to at most 5 min apart */
 const CUT_PROBE_FIRST_MS = 15_000;
@@ -26,7 +27,7 @@ import type { LifeStore } from "./lifestore.ts";
 import type { LeadershipResponse, MapCellTuple, MapResponse, MinimapResponse, PlayerView, StateResponse } from "./api-types.ts";
 import { buildLeadership } from "./leadership.ts";
 import { GraveBook, type Player, type TriedNothing, type World } from "./game/world.ts";
-import { LoginScheduler, type LoginDeps } from "./logins.ts";
+import { LoginScheduler, type AdmissionState, type LoginDeps } from "./logins.ts";
 import { LANGUAGES_MIN_PLAYERS } from "./agent/observe.ts";
 import { FileClockPort, TurnCoordinator, type ClockPort, type TurnClockOptions } from "./turnclock.ts";
 import { LiveTesterGoals, taskFor } from "./agent/tester.ts";
@@ -35,9 +36,11 @@ import { servedIdentityProblem } from "./agent/served-adapter.ts";
 import { mixedServedCheck } from "./agent/mixed-identity.ts";
 import { runAlert } from "./runalert.ts";
 import { ThinkGate } from "./agent/thinkturn.ts";
+import { turnClock } from "./agent/turns.ts";
+import { makeTimedGoalReminder, GOAL_REMINDER_TEXT } from "./tools/goal-reminder.ts";
 import { readBackupStatus } from "./backup/backup.ts";
 import { readPlayerSaves } from "./playersaves.ts";
-import { addReason, checkMissedTurns, HOLD_RECORD_MS, HUNGER_AFTER_TURNS, MISSED_TURNS_FLAG } from "./lives.ts";
+import { addReason, checkMissedTurns, GAME_S_PER_YEAR, HOLD_RECORD_MS, HUNGER_AFTER_TURNS, MISSED_TURNS_FLAG, type LifeCore } from "./lives.ts";
 import type { HoldInfo, StuckInfo } from "./turnclock.ts";
 import type { ResumeInfo } from "./agent/agent.ts";
 
@@ -52,6 +55,9 @@ const SPOKEN_KEEP_MS = 120_000;
 
 /** Shared across runs (owned by RunController). All optional. */
 export interface PopulationExtras {
+  /** Optional goal check for local experiments. Unset in the deployed study. */
+  reviewGoal?: AgentHooks["reviewGoal"];
+  goalReviewHint?: string;
   /** lives/lineages/traits store; decorates agent and player views */
   lives?: LifeStore;
   /** rolling daily spend gate for this run's LLM */
@@ -86,6 +92,8 @@ export interface PopulationExtras {
 export interface BirthReady {
   ready: number;
   soonest: number;
+  sampledGameS?: number;
+  highestPlayerId?: number;
 }
 
 /** the server rewrites it at least every 3 s; older than this = the server isn't writing it (setting off, or down) */
@@ -96,9 +104,10 @@ export function readBirthReady(dir: string, nowMs = Date.now()): BirthReady | nu
   try {
     const f = path.join(dir, "mtsBirthReady.txt");
     if (nowMs - statSync(f).mtimeMs > BIRTH_READY_STALE_MS) return null;
-    const [r, s] = readFileSync(f, "utf8").trim().split(/\s+/).map(Number);
+    const [r, s, sampled, highest] = readFileSync(f, "utf8").trim().split(/\s+/).map(Number);
     if (!Number.isFinite(r)) return null;
-    return { ready: r, soonest: Number.isFinite(s) ? s : 0 };
+    return { ready: r, soonest: Number.isFinite(s) ? s : 0,
+      ...(Number.isFinite(sampled) ? { sampledGameS: sampled } : {}), ...(Number.isInteger(highest) ? { highestPlayerId: highest } : {}) };
   } catch {
     return null;
   }
@@ -347,16 +356,23 @@ export class Population implements SpeechSink {
       {
         paused: () => this.outage != null || this.ownerPause != null || (extras.holdLogins?.() ?? false),
         // a held world holds births and joins too (reconnects go on)
-        held: () => this.hold != null, familyRoom: () => this.familyRoom(), motherComing: () => this.motherComing(),
+        held: () => this.hold != null && (!cfg.turnClock || this.agents.some(a => { const s = a.turnStatus(); return s.ready || s.away; })),
+        familyRoom: () => this.familyRoom(), motherComing: () => this.motherComing(),
+        requireFamilyRoom: () => this.noNewEves(),
+        roomReportReady: gameSeconds => this.roomReportReady(gameSeconds),
+        saveAdmission: () => {
+          if (this.turns && !this.turns.stoppedNow) this.writeTurnState(this.turns.phase);
+        },
         foundersGraceOver: () => this.foundersGraceOver(), ...extras.loginDeps,
       },
       extras.resume?.slots ?? [],
     );
     log.on("event", (e) => {
       // a reconnect to a still-open life (agent.ts): the slot is in the world, but nobody was born
-      if (e.kind === "system" && e.data?.reconnect === true && e.agentId) return this.logins.onBorn(e.agentId, false);
+      if (e.kind === "system" && e.data?.reconnect === true && e.agentId) return this.logins.onBorn(e.agentId, false, true);
       if (e.kind === "birth" && e.agentId) {
-        if (e.data?.eve === true && this.logins.phase !== "burst") this.lastEveAt = Date.now();
+        if (cfg.turnClock) this.lastAdmittedPlayer = { id: Number(e.data?.playerId ?? e.playerId), gameS: this.turns?.gameTimeNow() ?? null };
+        if (!cfg.turnClock && e.data?.eve === true && this.logins.phase !== "burst") this.lastEveAt = Date.now();
         // a founder: her vertex must differ from every other founder's (after the LifeStore has drawn it)
         if (e.data?.eve === true) queueMicrotask(() => this.checkGenomes());
         this.logins.onBorn(e.agentId, e.data?.eve === true);
@@ -387,13 +403,16 @@ export class Population implements SpeechSink {
     this.started = true;
     this.startedAt = this.extras.resume?.startedAt ?? Date.now();
     const c = this.cfg;
+    const admission = c.turnClock ? c.gameAdmissions ?? c : c;
     this.log.emitEvent("system", {
       text: `${this.extras.resume ? "run resumed after a restart" : "run started"}: ${c.agentCount} agents, model ${c.llmModelName}, memory ${c.memoryMode}, recipe hints ${c.recipeHints ? "on" : "off"}, ` +
-        `decision cycle ${c.decisionCycleMs / 1000}s, ${c.initialEves} starting Eves, joins every ~${Math.round(c.joinStaggerMs / 1000)}s`,
+        `decision cycle ${c.decisionCycleMs / 1000}s, ${c.initialEves} starting Eves, joins every ~${Math.round(admission.joinStaggerMs / 1000)} ${c.turnClock ? "game" : "wall"} seconds`,
       data: {
         agentCount: c.agentCount, model: c.llmModelName, decisionCycleMs: c.decisionCycleMs, babyDecisionIntervalMs: c.babyDecisionIntervalMs,
-        initialEves: c.initialEves, joinStaggerMs: c.joinStaggerMs, joinJitter: c.joinJitter,
-        respawnDelayMs: [c.respawnDelayMinMs, c.respawnDelayMaxMs], llmOutagePauseMs: c.llmOutagePauseMs,
+        initialEves: c.initialEves, joinStaggerMs: admission.joinStaggerMs, joinJitter: c.joinJitter,
+        admissionClock: c.turnClock ? "game" : "wall", familyRoomMaxHoldMs: admission.familyRoomMaxHoldMs, eveMinGapMs: admission.eveMinGapMs,
+        ...(c.turnClock ? { admissionSeed: c.genome?.seed ?? 0 } : {}),
+        respawnDelayMs: [admission.respawnDelayMinMs, admission.respawnDelayMaxMs], llmOutagePauseMs: c.llmOutagePauseMs,
         llmMaxTokens: c.llmMaxTokens, llmReasoningEffort: c.llmReasoningEffort || null, llmProviderSort: c.llmProviderSort || null,
         llmProviderOrder: c.llmProviderOrder, llmStream: c.llmStream, llmPromptCache: c.llmPromptCache,
         timeScale: (c as Config & { timeScale?: number }).timeScale ?? null,
@@ -435,6 +454,10 @@ export class Population implements SpeechSink {
         serverAnswersSince: (t) => (this.llm.health.lastSuccessAt ?? 0) > t,
         onOwnCause: (a, on) => void ((a as Agent).ownCauseCalls = on),
         onPhase: (phase) => this.writeTurnState(phase),
+        onAdmissionBoundary: async gameTime => {
+          try { return await this.logins.admissionBoundary(gameTime); }
+          finally { this.admissionReport = undefined; }
+        },
         onActEnd: (n, gameTime) => {
           this.endHold();
           this.logPositions(n, gameTime);
@@ -446,16 +469,28 @@ export class Population implements SpeechSink {
         ...this.extras.turnOptions,
       });
       // the run's held-time counters continue across restarts (research/turn-state.json)
-      if (this.extras.resume) this.turns.seedCounters(readTurnState(c.logDir)?.counters);
+      if (this.extras.resume) {
+        const saved = readTurnState(c.logDir);
+        this.turns.seedCounters(saved?.counters);
+        this.restoreAdmissions(saved?.admissions?.runId === c.runId ? saved.admissions.state : null);
+      }
     }
     // every slot starts now; the login scheduler decides when each one actually logs in
     this.graves.flowerOf = (pid: number) => this.extras.lives?.flowerLabel(pid) ?? null;
     const think = thinkHooks(c, !!this.turns, () => this.agents);
     this.thinkGate = think.thinkGate ?? null;
+    const timedGoal = !this.extras.reviewGoal && c.goalAgeReminder && c.exclusiveActions && c.thinkTurn && !!this.turns;
     const hooks = {
       ...think,
+      reviewGoal: timedGoal ? makeTimedGoalReminder(turnClock(c), row => this.log.write("reminders.jsonl", row)) : this.extras.reviewGoal,
+      goalReviewHint: timedGoal ? GOAL_REMINDER_TEXT : this.extras.goalReviewHint,
       cryHeld: () => void this.cryHeld++,
       beforeLogin: (a: Agent) => this.logins.beforeLogin(a.id, a.lifeIndex === 0, a.reconnecting),
+      ...(c.turnClock ? {
+        loginFailed: (a: Agent) => this.logins.loginFinished(a.id),
+        reconnectMissing: (a: Agent) => this.logins.onDied(a.id, Date.now()),
+        rollbackCleanup: (a: Agent, running: boolean) => this.logins.rollbackCleanup(a.id, running),
+      } : {}),
       flowerOf: (pid: number) => this.extras.lives?.flowerLabel(pid) ?? null,
       graves: this.graves,
       reconnect: (a: Agent, playerId: number, age: number, bornGame?: number | null) => {
@@ -583,6 +618,7 @@ export class Population implements SpeechSink {
     this.router?.stop();
     if (this.positionsTimer) clearInterval(this.positionsTimer);
     this.positionsTimer = null;
+    if (turns) for (const a of this.agents) if (a.status !== "alive") a.stop();
     this.logins.close();
     if (frozen) {
       await frozen;
@@ -668,7 +704,8 @@ export class Population implements SpeechSink {
    */
   familyRoom(): boolean {
     // a login just came out as an Eve: hold joins for a while (we can't see cooldowns; no Eve floods)
-    if (this.cfg.eveMinGapMs > 0 && Date.now() < this.lastEveAt + this.cfg.eveMinGapMs) return false;
+    if (this.cfg.turnClock ? !this.logins.eveGapOver((this.cfg.gameAdmissions ?? this.cfg).eveMinGapMs)
+      : this.cfg.eveMinGapMs > 0 && Date.now() < this.lastEveAt + this.cfg.eveMinGapMs) return false;
     let babies = 0, moms = 0, total = 0;
     for (const a of this.agents) {
       const me = a.status === "alive" ? a.world?.self : null;
@@ -699,7 +736,36 @@ export class Population implements SpeechSink {
   }
 
   private birthReady(): BirthReady | null {
+    if (this.admissionReport !== undefined) return this.admissionReport;
     return (this.extras.birthReady ?? (() => readBirthReady(this.cfg.clockDir)))();
+  }
+
+  private sawStampedBirthReport = false;
+  private admissionReport: BirthReady | null | undefined;
+  private lastAdmittedPlayer: { id: number; gameS: number | null } | null = null;
+
+  /** Wait for the server's publication at this pause. Older two-field servers keep their existing readiness protocol. */
+  private async roomReportReady(gameSeconds: number): Promise<boolean> {
+    let r = this.birthReady();
+    if (r?.sampledGameS == null) {
+      if (this.sawStampedBirthReport || (!r && this.noNewEves())) return false;
+      this.admissionReport = r;
+      return true;
+    }
+    this.sawStampedBirthReport = true;
+    const end = Date.now() + 3500;
+    while (this.playing && !this.turns?.stoppedNow) {
+      const born = this.lastAdmittedPlayer;
+      const caughtBirth = born?.gameS !== gameSeconds || r?.highestPlayerId == null || r.highestPlayerId >= born.id;
+      if (r?.sampledGameS != null && Math.abs(r.sampledGameS - gameSeconds) <= 0.001 && caughtBirth) {
+        this.admissionReport = r;
+        return true;
+      }
+      if (Date.now() >= end) return false;
+      await new Promise(resolve => setTimeout(resolve, 25));
+      r = this.birthReady();
+    }
+    return false;
   }
 
   /** the server's early birth cap: generation <= earlyMaxGenerations and earlyMaxBabies children already */
@@ -1264,7 +1330,45 @@ export class Population implements SpeechSink {
   /** the coordinator's phase, on disk (research/turn-state.json): a restart can tell whether the old process died mid-window */
   private writeTurnState(phase: string) {
     const t = this.turns;
-    writeTurnState(this.cfg.logDir, { phase, n: t?.n ?? 0, t: Date.now(), ...(t ? { counters: { heldMs: t.heldMs, heldMsBy: t.heldMsBy, missedTurns: t.missedTurns, lifeHolds: t.exportHolds?.() } } : {}) });
+    writeTurnState(this.cfg.logDir, { phase, n: t?.n ?? 0, t: Date.now(), ...(t ? {
+      counters: { totalActs: t.totalActs, heldMs: t.heldMs, heldMsBy: t.heldMsBy, missedTurns: t.missedTurns, lifeHolds: t.exportHolds?.() },
+      admissions: { runId: this.cfg.runId, state: this.logins.snapshot() },
+    } : {}) });
+  }
+
+  /** Reconcile any birth/death written after the last phase checkpoint. Old runs can reconstruct their completed lives. */
+  private restoreAdmissions(saved: AdmissionState | null) {
+    const state = saved ?? this.logins.snapshot();
+    const latest = new Map<string, LifeCore>();
+    const first = new Map<string, LifeCore>();
+    for (const life of this.extras.lives?.book.lives?.values() ?? []) {
+      if (life.runId !== this.cfg.runId) continue;
+      if (!first.has(life.agentId) || first.get(life.agentId)!.bornAt > life.bornAt) first.set(life.agentId, life);
+      if (!latest.has(life.agentId) || latest.get(life.agentId)!.bornAt < life.bornAt) latest.set(life.agentId, life);
+    }
+    const missedFirst = [...first.keys()].some(id => !(id in state.births));
+    for (const [id, life] of latest) {
+      const n = life.lifeIndex ?? 1;
+      const newer = n > (state.births[id] ?? 0);
+      state.births[id] = Math.max(state.births[id] ?? 0, n);
+      if (life.diedAt != null || life.lostAt != null) {
+        if (newer || !(id in state.respawns)) state.respawns[id] = null;
+      } else delete state.respawns[id];
+    }
+    if ((!saved || missedFirst) && first.size) {
+      const rows = [...first.values()].sort((a, b) => a.bornAt - b.bornAt);
+      state.eves = 0;
+      state.burstLogins = 0;
+      for (const life of rows) {
+        if (state.eves >= this.cfg.initialEves || state.burstLogins >= this.logins.maxBurst) break;
+        state.burstLogins++;
+        if (life.generation === 1) state.eves++;
+      }
+      state.phase = state.eves >= this.cfg.initialEves || state.burstLogins >= this.logins.maxBurst ? "join" : "burst";
+      const last = rows.at(-1)!;
+      if (last.bornGame != null && last.ageAtBirth != null) state.lastFirst = Math.round((last.bornGame + last.ageAtBirth * GAME_S_PER_YEAR) * 1000);
+    }
+    this.logins.restore(state);
   }
 
   /** Pause (write the flag file) or resume (remove it); applied at once. Returns the new state. */
@@ -1337,17 +1441,23 @@ export class Population implements SpeechSink {
     let ok = false, detail = "";
     try {
       const sample = this.llm.cutHealth.sample ?? this.llm.replyHealth.sample;
-      const messages = sample ?? [
+      const messages = sample ?? (this.cfg.exclusiveActions ? [
+        { role: "system" as const, content: systemPromptFor(this.cfg) },
+        { role: "user" as const, content: `You are hungry and a berry bush is two tiles away.\n\n${decisionQuestion(true)}` },
+      ] : [
         { role: "system" as const, content: "You are a person in a game. Reply with JSON only, like {\"thought\":\"...\",\"action\":{\"type\":\"wait\"}}." },
         { role: "user" as const, content: "You are hungry and a berry bush is two tiles away. Think it through, then reply with JSON only." },
-      ];
+      ]);
       // a live life's route; in the control arm with CONTROL_ADAPTER the adapter's name even when no life is open
       const route = this.router?.registeredRoute() ?? this.controlRoute();
       if (this.cfg.studyArm === "mixed" && !route) throw new Error("no registered adapter to probe with");
       const deadline = Date.now() + (this.cfg.llmCallDeadlineMs || 120_000);
       const r = await decisionCall({ chat: (m, x = {}) => this.llm.chat(m, { ...x, deadline, ...(route ? { route } : {}) }) }, messages, this.cfg, undefined, undefined, this.llm.cutHealth);
-      const p = parseReply(r.text);
-      const valid = p.ok && !("error" in checkActions(p.value as Record<string, unknown>, this.cfg.craftMacro, this.cfg.actionListMax ?? 4, false, this.cfg.actionList === false));
+      const p = this.cfg.exclusiveActions ? parseExclusiveReply(r.text) : parseReply(r.text);
+      // A saved prompt may belong to a baby. Its action menu omits thinking even in a world with thinking enabled.
+      const valid = p.ok && !("error" in (this.cfg.exclusiveActions
+        ? checkExclusiveAction(p.value, this.cfg.craftMacro, messages[0]?.content.includes('{"type":"think"}'), !!this.cfg.testerGoals?.length)
+        : checkActions(p.value, this.cfg.craftMacro, this.cfg.actionListMax ?? 4, false, this.cfg.actionList === false)));
       const end = r.thinkCut?.end ?? null;
       // the replies' alarm: a valid action that wasn't cut off is enough (there may be no thought at all)
       ok = valid && (o.kind === "replies" ? r.finishReason !== "length" : end === "boundary" || end === "natural");
@@ -1603,8 +1713,8 @@ export class Population implements SpeechSink {
   spoke(speaker: Agent, text: string, x: number, y: number) {
     const id = speaker.world?.selfId;
     if (id == null) return;
-    const now = Date.now();
-    const said = (this.recentSpoken.get(id) ?? []).filter((s) => now - s.t < this.spokenKeepMs);
+    const now = this.speechTimeMs();
+    const said = (this.recentSpoken.get(id) ?? []).filter((s) => now - s.t < SPOKEN_KEEP_MS);
     said.push({ t: now, text });
     this.recentSpoken.set(id, said.slice(-10));
     const e = this.pending(id, text);
@@ -1622,15 +1732,15 @@ export class Population implements SpeechSink {
   speechScrambled(speakerId: number, text: string): boolean | null {
     const alive = this.agents.filter((a) => a.status === "alive").length;
     if (alive < LANGUAGES_MIN_PLAYERS) return false;
-    const now = Date.now();
-    const said = (this.recentSpoken.get(speakerId) ?? []).filter((s) => now - s.t < this.spokenKeepMs);
+    const now = this.speechTimeMs();
+    const said = (this.recentSpoken.get(speakerId) ?? []).filter((s) => now - s.t < SPOKEN_KEEP_MS);
     if (!said.length) return null;
     return !said.some((s) => s.text === text);
   }
 
-  /** turn clock: heard lines stay in observations for 12 turns, which can be minutes of wall time */
-  private get spokenKeepMs() {
-    return this.cfg.turnClock ? SPOKEN_KEEP_MS * 10 : SPOKEN_KEEP_MS;
+  /** Keep the speaker's echo for comparison with what a listener heard while the world advances. */
+  private speechTimeMs() {
+    return this.turns ? (this.turns.gameTimeNow() ?? 0) * 1000 : Date.now();
   }
 
   heard(hearer: Agent, speakerPlayerId: number, text: string) {
@@ -1969,6 +2079,7 @@ export function turnStatePath(logDir: string): string {
 
 /** the run's held-time counters (TurnCoordinator.seedCounters): wall ms held in all and per cause, missed turns */
 export interface TurnCounters {
+  totalActs?: number;
   heldMs?: number;
   heldMsBy?: Record<string, number>;
   missedTurns?: number;
@@ -1976,7 +2087,9 @@ export interface TurnCounters {
   lifeHolds?: Record<string, { used: boolean; totalMs: number; slow?: boolean }>;
 }
 
-export function writeTurnState(logDir: string, st: { phase: string; n: number; t: number; counters?: TurnCounters }) {
+type SavedTurnState = { phase: string; n: number; t: number; counters?: TurnCounters; admissions?: { runId: string; state: AdmissionState } };
+
+export function writeTurnState(logDir: string, st: SavedTurnState) {
   if (!logDir) return;
   try {
     const f = turnStatePath(logDir);
@@ -1988,7 +2101,7 @@ export function writeTurnState(logDir: string, st: { phase: string; n: number; t
   }
 }
 
-export function readTurnState(logDir: string): { phase: string; n: number; t: number; counters?: TurnCounters } | null {
+export function readTurnState(logDir: string): SavedTurnState | null {
   try {
     return JSON.parse(readFileSync(turnStatePath(logDir), "utf8"));
   } catch {

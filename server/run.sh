@@ -97,6 +97,20 @@ if [ "${tc:-0}" = 0 ] && [ -f mtsClockGame.txt ]; then
   echo "turn clock off: moved mtsClockGame.txt to mtsClockGame.txt.off"
 fi
 
+# Match the phase of native whole-second timers across fresh study worlds.
+# A world with an existing clock or database keeps its own timeline.
+if [ "${tc:-0}" != 0 ] && [ -n "${STUDY_GAME_START_S:-}" ] &&
+   [ ! -e mtsClockGame.txt ] && [ ! -e mtsClockGame.txt.off ] &&
+   [ ! -e timeScaleEpoch.txt ] && [ ! -e map.db ] && [ ! -e playerSaves.txt ]; then
+  if ! [[ "$STUDY_GAME_START_S" =~ ^[1-9][0-9]{0,9}$ ]]; then
+    echo "STUDY_GAME_START_S must be a positive epoch in whole seconds" >&2
+    exit 1
+  fi
+  printf '%s.000000\n' "$STUDY_GAME_START_S" > mtsClockGame.txt.tmp
+  mv -f mtsClockGame.txt.tmp mtsClockGame.txt
+  echo "fresh study game clock: $STUDY_GAME_START_S"
+fi
+
 if [ -n "${PORT_OVERRIDE:-}" ]; then
   printf '%s' "$PORT_OVERRIDE" > settings/port.ini
 fi

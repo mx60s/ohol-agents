@@ -14,7 +14,7 @@ import { createReadStream, existsSync, readFileSync, readdirSync, writeFileSync 
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { rotatedFiles } from "../events.ts";
-import { parseReply } from "../agent/reply.ts";
+import { checkExclusiveAction, cleanGoal, parseExclusiveReply, parseReply } from "../agent/reply.ts";
 import { stepFailed } from "../agent/steps.ts";
 
 const home = (p: string) => p.replace(/^~(?=\/|$)/, process.env.HOME ?? "~");
@@ -32,7 +32,10 @@ export interface LifeRec {
   generation: number; activity?: Record<string, number>; thinkNudge?: { group: string; offset: number } | null;
 }
 
-export interface Decision { t: number; round: number | null; nudge: boolean | null; goal: string | null; types: string[]; steps: number; food: number | null; cap: number | null; ok: boolean }
+const THINK_CONTEXTS = ["open", "blocked", "scheduled", "repeat", "goal", "hint"] as const;
+type ThinkContext = typeof THINK_CONTEXTS[number] | "unknown";
+
+export interface Decision { t: number; round: number | null; nudge: boolean | null; goal: string | null; types: string[]; steps: number; food: number | null; cap: number | null; ok: boolean; exclusiveActions?: boolean; thinkContext?: ThinkContext }
 export interface Think {
   t: number; playerId: number; startRound: number | null; endRound: number | null; outcome: string; trigger: string | null; group: string | null;
   reasoningTokens: number | null; partialTokens: number | null; goal: string | null; remember: string[]; thought: string | null; interruptedBy: string | null;
@@ -45,6 +48,12 @@ export interface RunData {
   decisions: Map<string, Decision[]>;
   thinks: Map<string, Think[]>;
   acts: Map<string, Act[]>;
+  /** Ordinary goal actions that reached the turn handler. A valid selection can still be interrupted. */
+  goalEvents: { changed: number; unchanged: number };
+  /** All goal proposals in complete replies, before the game shortens or deduplicates them. */
+  goalProposalLengths: { ordinary: number[]; thinking: number[] };
+  /** Failed model calls (which can be retried while the clock is held) produced no choice. */
+  failedRequests: number;
   skipped: number;
   /** [t, alive players seen] per positions snapshot (sampled), and per player [t, age] */
   population: [number, number][];
@@ -107,10 +116,31 @@ function lifeIndex(lives: Map<string, LifeRec>) {
   };
 }
 
-function replyFields(text: unknown): { goal: string | null; types: string[]; steps: number; ok: boolean } {
-  const p = typeof text === "string" ? parseReply(text) : null;
-  if (!p || !p.ok) return { goal: null, types: [], steps: 0, ok: false };
+// Both legacy ordinary replies and long thinking replies put the goal at the top level.
+// Require complete JSON even when the legacy game decoder would have repaired a truncated reply.
+function recordTopLevelGoal(text: string, lengths: number[]) {
+  const raw = parseExclusiveReply(text);
+  const goal = raw.ok && cleanGoal(raw.value.goal);
+  if (goal) lengths.push(goal.length);
+}
+
+function replyFields(text: unknown, exclusive: boolean, bareAction: boolean, lengths: number[]): { goal: string | null; types: string[]; steps: number; ok: boolean } {
+  const invalid = { goal: null, types: [], steps: 0, ok: false };
+  if (typeof text !== "string") return invalid;
+  const p = exclusive ? parseExclusiveReply(text) : parseReply(text);
+  if (!p.ok) return invalid;
+  if (exclusive) {
+    // Match the pilot's ordinary action rules. Never count one part of a rejected mixed reply.
+    const checked = checkExclusiveAction(p.value, false, true);
+    if ("error" in checked) return invalid;
+    const a = checked.action;
+    // Validate the shape, but measure the original text even if this pilot rejected the bare form.
+    if (a.type === "goal" && a.text) lengths.push(a.text.length);
+    if (!bareAction && !("action" in p.value)) return invalid; // first pilot rejected bare options
+    return { goal: a.type === "goal" ? a.text ?? null : null, types: [a.type], steps: 1, ok: true };
+  }
   const v = p.value as Record<string, any>;
+  if (typeof v.goal === "string") recordTopLevelGoal(text, lengths);
   const list = Array.isArray(v.actions) ? v.actions : v.action ? [v.action] : [];
   const types = list.map((a: any) => String(a?.type ?? (a && typeof a === "object" ? Object.keys(a)[0] : "") ?? "").toLowerCase()).filter(Boolean);
   return { goal: typeof v.goal === "string" && v.goal.trim() ? v.goal.trim() : null, types, steps: list.length, ok: true };
@@ -121,7 +151,7 @@ const cheb = (a: unknown, b: unknown) => (Array.isArray(a) && Array.isArray(b) ?
 export async function readRun(logDir: string, runId: string): Promise<RunData> {
   const lives = readLives(logDir, runId);
   const lifeOf = lifeIndex(lives);
-  const d: RunData = { runId, lives, decisions: new Map(), thinks: new Map(), acts: new Map(), skipped: 0, population: [], ages: new Map(), inventions: [], firstT: Infinity, lastT: 0 };
+  const d: RunData = { runId, lives, decisions: new Map(), thinks: new Map(), acts: new Map(), goalEvents: { changed: 0, unchanged: 0 }, goalProposalLengths: { ordinary: [], thinking: [] }, failedRequests: 0, skipped: 0, population: [], ages: new Map(), inventions: [], firstT: Infinity, lastT: 0 };
   const push = <T>(m: Map<string, T[]>, k: string, v: T) => {
     const a = m.get(k);
     if (a) a.push(v);
@@ -135,6 +165,10 @@ export async function readRun(logDir: string, runId: string): Promise<RunData> {
         if (r.kind === "think") {
           const lid = lifeOf(r.playerId, t);
           if (!lid) continue;
+          // set.goal is only populated when the goal changed, and can already be truncated.
+          // Old thinking turns could keep a goal alongside an ignored world action.
+          if (typeof r.reply === "string" && r.error == null && (r.outcome === "kept" || r.outcome === "interrupted-kept"))
+            recordTopLevelGoal(r.reply, d.goalProposalLengths.thinking);
           push(d.thinks, lid, {
             t, playerId: Number(r.playerId), startRound: r.startRound ?? null, endRound: r.endRound ?? null, outcome: String(r.outcome), trigger: r.trigger ?? null, group: r.nudgeGroup ?? null,
             reasoningTokens: typeof r.reasoningTokens === "number" ? r.reasoningTokens : null, partialTokens: typeof r.partialTokens === "number" ? r.partialTokens : null,
@@ -150,8 +184,18 @@ export async function readRun(logDir: string, runId: string): Promise<RunData> {
         const lid = lifeOf(r.playerId, t);
         if (!lid) continue;
         const food = typeof r.observation === "string" ? /Food: (\d+)\/(\d+)/.exec(r.observation) : null;
-        const rf = replyFields(r.reply);
-        push(d.decisions, lid, { t, round: r.round ?? null, nudge: typeof r.nudge === "boolean" ? r.nudge : null, ...rf, ok: rf.ok && r.error == null, food: food ? Number(food[1]) : null, cap: food ? Number(food[2]) : null });
+        const exclusiveActions = r.exclusiveActions === true;
+        if (r.error != null) {
+          d.failedRequests++;
+          continue;
+        }
+        const rf = replyFields(r.reply, exclusiveActions, r.bareAction === true, d.goalProposalLengths.ordinary);
+        // Old logs, babies and decisions with thinking disabled have no context. Never infer it from nudge flags.
+        const thinkContext: ThinkContext = THINK_CONTEXTS.includes(r.thinkContext) ? r.thinkContext : "unknown";
+        push(d.decisions, lid, {
+          t, round: r.round ?? null, nudge: typeof r.nudge === "boolean" ? r.nudge : null, ...rf,
+          ...(exclusiveActions ? { exclusiveActions, thinkContext } : {}), food: food ? Number(food[1]) : null, cap: food ? Number(food[2]) : null,
+        });
         d.firstT = Math.min(d.firstT, t);
         d.lastT = Math.max(d.lastT, t);
       }
@@ -164,6 +208,10 @@ export async function readRun(logDir: string, runId: string): Promise<RunData> {
         const t = Number(e.t);
         const lid = lifeOf(e.playerId, t);
         if (!lid) continue;
+        if (a.type === "goal") {
+          if (typeof e.data.goalChanged === "boolean") d.goalEvents[e.data.goalChanged ? "changed" : "unchanged"]++;
+          continue; // like memory writes, keep this out of physical-action failure rates
+        }
         const text = String(e.text ?? "");
         const i = text.indexOf(" -> ");
         const result = i >= 0 ? text.slice(i + 4) : "";
@@ -214,6 +262,17 @@ export function quantile(x: number[], q: number): number {
   const i = (s.length - 1) * q;
   const lo = Math.floor(i);
   return s[lo] + (s[Math.min(s.length - 1, lo + 1)] - s[lo]) * (i - lo);
+}
+
+function goalLengths(lengths: number[]) {
+  const count = lengths.length;
+  return {
+    count,
+    median: count ? quantile(lengths, 0.5) : null,
+    p95: count ? Number(quantile(lengths, 0.95).toFixed(2)) : null,
+    max: count ? lengths.reduce((a, b) => Math.max(a, b)) : null,
+    over200: lengths.filter((n) => n > 200).length,
+  };
 }
 
 /** percentile bootstrap of a statistic over clusters (lives): resample clusters with replacement */
@@ -461,6 +520,48 @@ export function report(d: RunData, opts: { boot: number; seed: number; notes?: s
   const allThinks = [...d.thinks.entries()].flatMap(([lid, ts]) => ts.map((t) => ({ ...t, lid })));
   const byTrig = (tr: string) => allThinks.filter((t) => (t.trigger ?? "voluntary") === tr);
   const decs = [...d.decisions.values()].flat();
+  if (d.failedRequests) L.push(`Failed decision requests excluded from the decision counts  ${d.failedRequests}`);
+  J.failedDecisionRequests = d.failedRequests;
+  const ordinary = goalLengths(d.goalProposalLengths.ordinary);
+  const thinking = goalLengths(d.goalProposalLengths.thinking);
+  J.goalProposalLengths = { unit: "UTF-16 code units", includesRepeats: true, ordinary, thinking };
+  L.push("", "== PROPOSED GOAL LENGTHS ==");
+  L.push("Characters in model replies after whitespace cleanup, before truncation, including repeats (UTF-16).");
+  for (const [label, g] of [["Ordinary turns", ordinary], ["Long thinking turns", thinking]] as const) {
+    L.push(`${label}  count ${g.count}, median ${g.median ?? "n/a"}, P95 ${f(g.p95 ?? NaN, 1)}, max ${g.max ?? "n/a"}, over 200 characters ${g.over200}`);
+  }
+  const exclusive = decs.filter((x) => x.exclusiveActions);
+  if (exclusive.length) {
+    const choices: Record<string, number> = {};
+    for (const x of exclusive) if (x.ok) choices[x.types[0]] = (choices[x.types[0]] ?? 0) + 1;
+    const invalid = exclusive.filter((x) => !x.ok).length;
+    L.push("", "== ONE ACTION PER TURN ==");
+    L.push(`Ordinary decisions ${exclusive.length}, without a valid reply ${invalid}`);
+    L.push(`Valid selections by type  ${Object.entries(choices).map(([k, n]) => `${k} ${n}`).join(", ") || "none"}`);
+    L.push(`Goal actions recorded by the game  ${d.goalEvents.changed} changed the goal, ${d.goalEvents.unchanged} repeated it`);
+    J.exclusiveActions = { decisions: exclusive.length, invalid, choices, goalEvents: d.goalEvents };
+
+    // A valid request to think can still be blocked. Only kind "think" records describe actual turns.
+    const contexts = [...THINK_CONTEXTS, "unknown", "unprompted"] as const;
+    const selections = Object.fromEntries(contexts.map((k) => [k, { validDecisions: 0, thinkSelections: 0, share: null as number | null }]));
+    for (const x of exclusive) {
+      if (!x.ok) continue;
+      const group = selections[x.thinkContext ?? "unknown"];
+      group.validDecisions++;
+      if (x.types[0] === "think") group.thinkSelections++;
+    }
+    const { open, blocked, unprompted } = selections;
+    unprompted.validDecisions = open.validDecisions + blocked.validDecisions;
+    unprompted.thinkSelections = open.thinkSelections + blocked.thinkSelections;
+    L.push("Think selections / valid ordinary decisions by prompt context. Actual thinking turns are counted below.");
+    for (const k of contexts) {
+      const row = selections[k];
+      if (row.validDecisions) row.share = row.thinkSelections / row.validDecisions;
+      const label = k === "unprompted" ? "unprompted (open + blocked)" : k;
+      L.push(`  ${label}  ${row.thinkSelections}/${row.validDecisions} (${pct(row.share ?? NaN)})`);
+    }
+    J.thinkSelections = selections;
+  }
   const nudgesShown = decs.filter((x) => x.nudge === true).length;
   const years = lives.reduce((n, l) => n + thinkYears(d, l), 0);
   const interrupted = allThinks.filter((t) => t.outcome.startsWith("interrupted"));
@@ -469,6 +570,8 @@ export function report(d: RunData, opts: { boot: number; seed: number; notes?: s
   for (const t of allThinks) outcomes.set(t.outcome, (outcomes.get(t.outcome) ?? 0) + 1);
   L.push("", "== THINKING TURNS ==");
   L.push(`thinking turns: ${allThinks.length} (voluntary ${byTrig("voluntary").length}, after a nudge ${byTrig("nudge").length}); outcomes: ${[...outcomes.entries()].map(([k, v]) => `${k} ${v}`).join(", ") || "none"}`);
+  if (byTrig("repeat").length) L.push(`Thinking turns after a repetition reminder  ${byTrig("repeat").length}`);
+  if (byTrig("goal").length) L.push(`Thinking turns after a goal review  ${byTrig("goal").length}`);
   L.push(`per life-year at ages 3+: all ${f(allThinks.length / years, 2)}, voluntary ${f(byTrig("voluntary").length / years, 2)}, after a nudge ${f(byTrig("nudge").length / years, 2)} (${f(years, 1)} life-years)`);
   L.push(`nudges shown ${nudgesShown}, followed ${byTrig("nudge").length} (${pct(byTrig("nudge").length / nudgesShown)}), skipped ${d.skipped}`);
   L.push(`interrupted: ${interrupted.length} (${pct(interrupted.length / allThinks.length)}); thinking tokens per turn: median ${f(quantile(toks, 0.5), 0)}, mean ${f(mean(toks), 0)}, max ${f(quantile(toks, 1), 0)}`);
@@ -479,7 +582,7 @@ export function report(d: RunData, opts: { boot: number; seed: number; notes?: s
     const vt = allThinks.filter((t) => groupOf(t.lid) === g && (t.trigger ?? "voluntary") === "voluntary").length;
     L.push(`  ${g} lives (${ls.length}, ${f(y, 1)} life-years): voluntary thinking turns per life-year ${f(vt / y, 2)}`);
   }
-  J.thinking = { total: allThinks.length, voluntary: byTrig("voluntary").length, nudge: byTrig("nudge").length, perLifeYear: allThinks.length / years, nudgesShown, followedShare: byTrig("nudge").length / nudgesShown, skipped: d.skipped, interruptedShare: interrupted.length / allThinks.length, medianTokens: quantile(toks, 0.5) };
+  J.thinking = { total: allThinks.length, voluntary: byTrig("voluntary").length, nudge: byTrig("nudge").length, repeat: byTrig("repeat").length, goal: byTrig("goal").length, outcomes: Object.fromEntries(outcomes), perLifeYear: allThinks.length / years, nudgesShown, followedShare: byTrig("nudge").length / nudgesShown, skipped: d.skipped, interruptedShare: interrupted.length / allThinks.length, medianTokens: quantile(toks, 0.5) };
 
   // --- (a) before / after
   const eff = thinkEffects(d);
@@ -487,7 +590,7 @@ export function report(d: RunData, opts: { boot: number; seed: number; notes?: s
   L.push("after - before, mean per thinking turn [95% bootstrap interval over lives]; placebo = the same at ordinary decisions with no thinking turn near");
   const metrics: (keyof WindowStats)[] = ["goalChange", "failedShare", "repeatedFailed", "multiStep", "distinctTypes", "distance", "itemsGained"];
   const label: Record<string, string> = { goalChange: "goal changed (share of decisions)", failedShare: "failed actions (share)", repeatedFailed: "repeated identical failed actions", multiStep: "multi-step replies (share)", distinctTypes: "distinct action types", distance: "tiles moved", itemsGained: "new things held" };
-  const sets: [string, ThinkEffect[]][] = [["all", eff.filter((e) => !e.placebo)], ["voluntary", eff.filter((e) => e.trigger === "voluntary")], ["nudge", eff.filter((e) => e.trigger === "nudge")], ["placebo", eff.filter((e) => e.placebo)]];
+  const sets: [string, ThinkEffect[]][] = [["all", eff.filter((e) => !e.placebo)], ["voluntary", eff.filter((e) => e.trigger === "voluntary")], ["nudge", eff.filter((e) => e.trigger === "nudge")], ["repeat", eff.filter((e) => e.trigger === "repeat")], ["goal", eff.filter((e) => e.trigger === "goal")], ["placebo", eff.filter((e) => e.placebo)]];
   L.push(`  ${"".padEnd(36)}${sets.map(([n, s]) => `${n} (n=${s.length}, lives=${new Set(s.map((e) => e.lifeId)).size})`.padEnd(34)).join("")}`);
   const jA: Record<string, unknown> = {};
   for (const m of metrics) {
