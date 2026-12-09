@@ -122,9 +122,9 @@ test("resolvePerson: names, first names, flowers, with extra words, case-insensi
   assert.match(unknown.error, /"ANNA STONE"/);
   assert.match(unknown.error, /"the woman with the red poppy"/);
   assert.doesNotMatch(unknown.error, /#\d|people in view: .*LIRA/);
-  // "rose" alone also fits the wild rose: named back, not guessed
-  const rose = r("rose");
-  assert.ok("error" in rose && /fits more than one person: "the woman with the red rose", "the boy with the pink wild rose"/.test(rose.error));
+  // a flower without its colour is the whole flower name: "rose" is the red rose, not the wild rose
+  assert.deepEqual(r("rose"), { id: 6 });
+  assert.deepEqual(r("wild rose"), { id: 7 });
   // a woman's own remembered name
   acq.learn(6, "ROBIN", true);
   assert.deepEqual(r("Robin"), { id: 6 });
@@ -138,9 +138,9 @@ test("resolvePerson: ambiguous words are narrowed by sex and age, else named bac
   // "red" alone is not enough (colour only is never matched); the error lists the choices
   const red = r("red");
   assert.ok("error" in red);
-  // two roses-ish? "wild rose" vs "rose": a phrase both contain
-  const both = r("red poppy or red rose");
-  assert.ok("error" in both && /fits more than one person/.test(both.error));
+  // two flower labels of the same length: named back with references that resolve
+  const both = r("white lily or blue daisy");
+  assert.ok("error" in both && /fits more than one person: "ANNA STONE", "the man with the white lily"; use one of these/.test(both.error), JSON.stringify(both));
   // sex and age words pick one of several matches
   assert.deepEqual(r("the boy: pink wild rose, not red rose"), { id: 7 });
   assert.ok("error" in r(""));
@@ -215,4 +215,36 @@ test("PERSON_NAMES audit: a varied world through every agent-facing path shows n
   const b = body as unknown as { babyName(id: number): string; person(id: number): string };
   texts.push(b.babyName(10), b.babyName(5), b.person(2), b.person(3));
   for (const t of texts) assert.doesNotMatch(t, /#\d/, t);
+});
+
+test("resolvePerson: exact and longest matches win; every listed reference resolves; a newborn without a flower", () => {
+  const { w, acq, send } = world();
+  // ANNA STONE II (a niece, unnamed flower), a man named ROSE wearing a blue lily... (new people in view)
+  send({ type: "PU", updates: [pu(20, 1, 1, 20, true), pu(21, -1, 1, 30, false), pu(22, 0, -1, 0.1, true)] });
+  send({ type: "LN", lineages: [{ id: 20, ancestors: [2, 100], eveId: 100 }, { id: 21, ancestors: [300], eveId: 300 }, { id: 22, ancestors: [1, 100], eveId: 100 }] });
+  send({ type: "NM", names: [{ id: 20, first: "ANNA II", last: "STONE" }, { id: 21, first: "ROSE", last: "" }] });
+  const flowers: Record<number, string> = { ...FLOWERS, 20: "white daisy", 21: "blue lily" };
+  const fo = (id: number) => flowers[id] ?? null; // 22: a newborn, no life record yet
+  acq.learn(21, "ROSE");
+  acq.learn(4, "ANNA", true); // this character calls ASH "ANNA"
+  const v = new PeopleView(w, gd, acq, fo, false, true);
+  const r = (s: string) => resolvePerson(v, s, others(w));
+  assert.deepEqual(r("ANNA II STONE"), { id: 20 }, "the longer full name");
+  assert.deepEqual(r("ANNA STONE"), { id: 2 }, "exact, not her namesake");
+  assert.deepEqual(r("ANNA"), { id: 4 }, "this character's own name for him, exactly");
+  assert.deepEqual(r("ROSE"), { id: 21 }, "the man named ROSE");
+  assert.deepEqual(r("red rose"), { id: 6 }, "the red rose, not the man named ROSE");
+  assert.deepEqual(r("the woman with the red rose"), { id: 6 });
+  // the newborn: listed by a reference that resolves
+  assert.equal(v.handle(w.players.get(22)!), "your newborn baby");
+  assert.deepEqual(r("your newborn baby"), { id: 22 });
+  assert.deepEqual(r("my baby"), { id: 22 });
+  // every reference in a "nobody" list resolves back to its person
+  const err = r("somebody else");
+  assert.ok("error" in err);
+  for (const p of others(w)) {
+    const h = v.handle(p);
+    assert.ok(err.error.includes(`"${h}"`) || others(w).indexOf(p) >= 8, h);
+    assert.deepEqual(r(h), { id: p.id }, `"${h}" resolves`);
+  }
 });

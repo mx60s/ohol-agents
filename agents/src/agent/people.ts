@@ -19,7 +19,7 @@ import { BABY_NAMING_PHRASES, FAMILY_NAMING_PHRASES } from "./naming.ts";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { withArticle, type GameData } from "../game/gameData.ts";
-import { FLOWER_SHAPES } from "../flowers.ts";
+import { FLOWER_COLORS } from "../flowers.ts";
 import type { World, Player, Heard, DeadPerson } from "../game/world.ts";
 
 /**
@@ -354,11 +354,20 @@ export class PeopleView {
 
   /** PERSON_NAMES: what an action's "person" may say for someone in view: the name this character knows, else the flower */
   handle(p: Player): string {
-    const known = !this.acq || this.acq.knowsTruly(this.w, p.id);
-    const n = known ? this.visibleName(p.id, this.nameOf(p), p) : this.acq!.names.get(p.id)?.name ?? null;
+    const n = this.knownName(p);
     if (n) return n;
     const f = this.flower(p.id);
-    return f ? `the ${sexWord(p.female, this.w.currentAge(p))} with the ${f}` : this.describe(p);
+    if (f) return `the ${sexWord(p.female, this.w.currentAge(p))} with the ${f}`;
+    // no flower yet (a newborn whose life record isn't there yet): the mother's own baby, or where they are
+    if (this.w.selfId != null && p.ancestors[0] === this.w.selfId && this.w.currentAge(p) < 3) return "your newborn baby";
+    const [x, y] = this.w.posOf(p);
+    return `the ${sexWord(p.female, this.w.currentAge(p))} at (${x}, ${y})`;
+  }
+
+  /** the name this character knows for someone (their real one, or its own for them), or null */
+  knownName(p: Player): string | null {
+    const known = !this.acq || this.acq.knowsTruly(this.w, p.id);
+    return (known ? this.visibleName(p.id, this.nameOf(p), p) : this.acq!.names.get(p.id)?.name) ?? null;
   }
 
   /**
@@ -403,61 +412,77 @@ const normWords = (s: string) => ` ${s.toLowerCase().replace(/\([^)]*\)/g, " ").
 
 /**
  * PERSON_NAMES: the person an action's "person" text means, among `people` (those in view, not the agent itself).
- * Case-insensitive and tolerant of extra words: "LYRA SIRGO", "lyra", "red poppy", "the woman with the red poppy",
- * "LIRA (as you know her)". It matches the names this character knows (a first name alone when only one person in
- * view has it) and the flowers people wear (flowers are unique among the living; the shape alone when only one
- * person in view wears it). Sex and age words ("woman", "baby") narrow several matches. Names the character has
- * not learned never match. Returns the player id, or a message naming the people in view to choose from.
+ * Case-insensitive and tolerant of extra words ("the woman with the red poppy", "LIRA (as you know her)"). In order:
+ * 1. the whole text is someone's name or flower label (colour + flower): that person;
+ * 2. names and flower labels found inside the text: the longest match wins ("ANNA STONE II" over "ANNA STONE", "red
+ *    rose" over a person named ROSE, "pink wild rose" over "rose");
+ * 3. looser: a first name, a flower without its colour (the whole flower name: "wild rose" is not "rose"), coordinates
+ *    within a tile, "newborn" / "my baby" for the speaker's own baby that has no flower yet; again the longest wins.
+ * Sex and age words ("woman", "baby") narrow a tie. Names the character has not learned never match. Returns the player
+ * id, or a message listing each candidate, or everyone in view, by a reference that resolves.
  */
 export function resolvePerson(view: PeopleView, text: string, people: readonly Player[]): { id: number } | { error: string } {
   const t = normWords(text);
   const said = cleanQuote(text);
-  const choices = () => {
-    if (!people.length) return "nobody is in view";
-    const shown = people.slice(0, 8).map((p) => `"${view.handle(p)}"`);
-    return `people in view: ${shown.join(", ")}${people.length > 8 ? ` and ${people.length - 8} more` : ""}`;
-  };
+  const list = (ps: readonly Player[]) => ps.slice(0, 8).map((p) => `"${view.handle(p)}"`).join(", ") + (ps.length > 8 ? ` and ${ps.length - 8} more` : "");
+  const choices = () => (people.length ? `people in view: ${list(people)}` : "nobody is in view");
   if (!t.trim()) return { error: `"person" is empty; ${choices()}` };
+  const bare = t.trim().replace(/^(the|a|an|my|your) /, "");
   const has = (phrase: string) => !!phrase.trim() && t.includes(normWords(phrase));
-  const nameOf = (p: Player) => {
-    const known = !view.acq || view.acq.knowsTruly(view.w, p.id);
-    return (known ? view.visibleName(p.id, p.name ?? view.w.names.get(p.id) ?? null, p) : view.acq!.names.get(p.id)?.name) ?? null;
-  };
   const flowerOf = (p: Player) => view.flowerOf?.(p.id) ?? null;
-  const shapeOf = (f: string) => FLOWER_SHAPES.find((s) => f.endsWith(` ${s.name}`))?.name ?? null;
-  let found = people.filter((p) => {
-    const n = nameOf(p);
-    const f = flowerOf(p);
-    return (n && has(n)) || (f && has(f));
-  });
-  if (!found.length) {
-    // a first name, or a flower's shape, that only one person in view has
-    const first = people.filter((p) => {
-      const n = nameOf(p)?.split(/\s+/)[0];
-      return !!n && has(n);
-    });
-    const shape = people.filter((p) => {
-      const f = flowerOf(p);
-      const sh = f && shapeOf(f);
-      return !!sh && has(sh);
-    });
-    found = first.length === 1 ? first : shape.length === 1 ? shape : [...new Set([...first, ...shape])];
-  }
-  if (found.length > 1) {
+  const shapeOf = (f: string) => {
+    const c = FLOWER_COLORS.find((x) => f.startsWith(`${x.name} `));
+    return c ? f.slice(c.name.length + 1) : null;
+  };
+  /** the person(s) with the longest phrase found; [] when none */
+  const longest = (phrases: (p: Player) => (string | null | undefined)[]) => {
+    let best = 0;
+    let out: Player[] = [];
+    for (const p of people) {
+      const len = Math.max(0, ...phrases(p).filter((x): x is string => !!x && has(x)).map((x) => normWords(x).trim().length));
+      if (len > best) [best, out] = [len, [p]];
+      else if (len && len === best) out.push(p);
+    }
+    return out;
+  };
+  const narrow = (found: Player[]) => {
+    if (found.length < 2) return found;
     const female = /\b(woman|lady|girl|she|her)\b/.test(t);
     const male = /\b(man|boy|he|him)\b/.test(t);
-    let narrowed = female !== male ? found.filter((p) => p.female === female) : found;
-    const stage = /\bbab(y|ies)\b/.test(t) ? "baby" : /\b(girl|boy|child|kid)\b/.test(t) ? "child" : /\b(woman|man|lady)\b/.test(t) ? "adult" : null;
+    let n = female !== male ? found.filter((p) => p.female === female) : found;
+    const stage = /\bbab(y|ies)\b|\bnewborn\b/.test(t) ? "baby" : /\b(girl|boy|child|kid)\b/.test(t) ? "child" : /\b(woman|man|lady)\b/.test(t) ? "adult" : null;
     if (stage) {
-      narrowed = narrowed.filter((p) => {
+      n = n.filter((p) => {
         const a = view.w.currentAge(p);
         return stage === "baby" ? a < 3 : stage === "child" ? a >= 3 && a < 14 : a >= 14;
       });
     }
-    if (narrowed.length) found = narrowed;
+    return n.length ? n : found;
+  };
+  // 1. the whole text
+  let found = people.filter((p) => [view.knownName(p), flowerOf(p)].some((x) => x && normWords(x).trim() === bare));
+  // 2. full names and flower labels inside it
+  if (!found.length) found = longest((p) => [view.knownName(p), flowerOf(p)]);
+  // 3. looser
+  if (!found.length) {
+    const coords = [...text.matchAll(/(-?\d{1,6})\s*,\s*(-?\d{1,6})/g)].map((m) => [Number(m[1]), Number(m[2])] as const);
+    found = longest((p) => {
+      const f = flowerOf(p);
+      return [view.knownName(p)?.split(/\s+/)[0], f ? shapeOf(f) : null];
+    });
+    if (!found.length && coords.length) {
+      found = people.filter((p) => {
+        const [x, y] = view.w.posOf(p);
+        return coords.some(([cx, cy]) => Math.max(Math.abs(cx - x), Math.abs(cy - y)) <= 1);
+      });
+    }
+    if (!found.length && /\bnewborn\b|\b(my|your) baby\b/.test(t)) {
+      found = people.filter((p) => view.w.selfId != null && p.ancestors[0] === view.w.selfId && view.w.currentAge(p) < 3 && !flowerOf(p) && !view.knownName(p));
+    }
   }
+  found = narrow(found);
   if (found.length === 1) return { id: found[0].id };
-  if (found.length > 1) return { error: `"${said}" fits more than one person: ${found.slice(0, 6).map((p) => `"${view.handle(p)}"`).join(", ")}; use the full name or the flower` };
+  if (found.length > 1) return { error: `"${said}" fits more than one person: ${list(found)}; use one of these` };
   return { error: `nobody in view is "${said}"; ${choices()}` };
 }
 
