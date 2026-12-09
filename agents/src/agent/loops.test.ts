@@ -354,7 +354,8 @@ test("PROMPT_FACTS=1: the passing sentence after the arms-full line; off = uncha
   assert.ok(plain.includes(PROMPT_FACT_LINES.anchor));
   assert.ok(on.includes(`${PROMPT_FACT_LINES.anchor} ${PROMPT_FACT_LINES.passing}`));
   assert.ok(on.includes("walk somewhere, including places you cannot see yet"));
-  assert.equal(on.replace(` ${PROMPT_FACT_LINES.passing}`, "").replace(` ${PROMPT_FACT_LINES.world}`, "").replace(", including places you cannot see yet", ""), plain);
+  const exileWas = '"I EXILE YOU" marks the nearest person as an outsider to you and your followers. "I REDEEM YOU" lifts exiles you or your followers imposed on that person.';
+  assert.equal(on.replace(` ${PROMPT_FACT_LINES.passing}`, "").replace(` ${PROMPT_FACT_LINES.world}`, "").replace(", including places you cannot see yet", "").replace(" Only people who follow you get orders.", "").replace(PROMPT_FACT_LINES.exile, exileWas), plain);
   // the one-action prompt has the fixed-things sentence: the world line follows it
   const ex = systemPromptFor({ ...base, exclusiveActions: true, promptFacts: true });
   assert.ok(ex.includes(`${PROMPT_FACT_LINES.worldAnchor} ${PROMPT_FACT_LINES.world}`));

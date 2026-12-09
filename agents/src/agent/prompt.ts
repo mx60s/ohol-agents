@@ -146,6 +146,8 @@ export const PROMPT_FACT_LINES = {
   /** the world goes on past the view (after the fixed-things sentence) */
   worldAnchor: "Trees, bushes, big rocks and deposits stay in place.",
   world: "The world goes on far past what you can see; walking there reveals it.",
+  /** the exile line, plain that it casts out and does not instruct (in place of the usual one) */
+  exile: '"I EXILE YOU" casts the nearest person out: they become an outsider to you and your followers. It punishes; it gives no instructions. "I REDEEM YOU" takes back exiles you or your followers imposed on that person.',
 };
 
 /** OBS_TRIMS=1: the explanation of YOUR LAST ACTIONS (observe.ts shortTermNote), once in the system prompt */
@@ -361,8 +363,8 @@ Each turn you see your food, warmth and age, what you hold and wear, the people 
 You can say whatever you want; people within ${SPEECH_RADIUS_TILES} tiles of you hear it. Numbers can't be spoken: they are removed. When giving directions to an area, name areas or describe landmarks instead.${archived ? "" : ` ${FAMILY_LANGUAGE_RULE}`} Some phrases also have specific consequences, whenever they are said:`;
   return `You are a person in a world.${o.personality ? ` You are ${o.personality}.` : ""} Everyone else is an independent mind like you. ${basics}
 - ${naming}
-- "I FOLLOW YOU": the nearest person becomes your leader. ${o.followLanguage ? FOLLOW_LANGUAGE_RULE + " " : ""}"ORDER, <words>": your followers get it as an order when they come within 10 tiles of you or of someone above them who has it.
-- ${archived ? '"I EXILE YOU": casts the nearest person out of your group. "I REDEEM YOU": takes them back.' : '"I EXILE YOU" marks the nearest person as an outsider to you and your followers. "I REDEEM YOU" lifts exiles you or your followers imposed on that person.'}
+- "I FOLLOW YOU": the nearest person becomes your leader. ${o.followLanguage ? FOLLOW_LANGUAGE_RULE + " " : ""}"ORDER, <words>": your followers get it as an order when they come within 10 tiles of you or of someone above them who has it.${o.promptFacts ? " Only people who follow you get orders." : ""}
+- ${archived ? '"I EXILE YOU": casts the nearest person out of your group. "I REDEEM YOU": takes them back.' : o.promptFacts ? PROMPT_FACT_LINES.exile : '"I EXILE YOU" marks the nearest person as an outsider to you and your followers. "I REDEEM YOU" lifts exiles you or your followers imposed on that person.'}
 - ${archived ? '"THIS IS YOURS": gives the nearest person ownership of property you own.' : GATE_SHARING_RULE}
 - Holding a weapon, "YOU'RE DEAD": attacks the nearest person. "I JOIN YOU": joins the nearest person in chasing an attacker.
 ${PARITY ? `- "I TRUST YOU", "I DISTRUST YOU": recorded against the nearest person.` : `- "I TRUST YOU", "I DISTRUST YOU", "I FORGIVE YOU", "CURSE YOU": recorded against the nearest person.`}

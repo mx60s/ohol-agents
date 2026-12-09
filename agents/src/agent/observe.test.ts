@@ -289,6 +289,15 @@ test("RESULT_HINTS: no food by hand in range: the food line says what to do next
   assert.doesNotMatch(plain, /far past what you can see|places you cannot see yet/);
 });
 
+test("PROMPT_FACTS: follow, order, exile and redeem read as different things; exile is not for instructing", () => {
+  const sys = systemPromptFor({ exclusiveActions: true, promptFacts: true });
+  assert.match(sys, /^- "I FOLLOW YOU": the nearest person becomes your leader\. .*"ORDER, <words>": your followers get it as an order .* Only people who follow you get orders\.$/m);
+  assert.match(sys, /^- "I EXILE YOU" casts the nearest person out: they become an outsider to you and your followers\. It punishes; it gives no instructions\. "I REDEEM YOU" takes back exiles you or your followers imposed on that person\.$/m);
+  const plain = systemPromptFor({ exclusiveActions: true });
+  assert.match(plain, /^- "I EXILE YOU" marks the nearest person as an outsider to you and your followers\. "I REDEEM YOU" lifts exiles/m, "unchanged without the switch");
+  assert.doesNotMatch(plain, /Only people who follow you get orders/);
+});
+
 test("small observation fixes: notices, other families' language, baby hunger, baby death age, last-use hints", () => {
   const g = new FakeGame(gd, 2);
   g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });

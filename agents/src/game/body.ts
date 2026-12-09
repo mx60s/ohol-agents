@@ -1046,7 +1046,9 @@ export class Body {
     const nums = lostNumbers ? " (numbers can't be spoken: they were left out)" : "";
     // server.cpp: "ORDER," is an order only from someone with followers (FW, as the observation's "Your followers")
     const followers = s ? [...this.world.leaders.values()].filter((l) => l === s.id).length : 0;
-    const order = /^ORDER,/.test(clean) && !followers ? " (you have no followers: it was heard as plain speech, not as an order)" : "";
+    let order = /^ORDER,/.test(clean) && !followers ? " (you have no followers: it was heard as plain speech, not as an order)" : "";
+    // RESULT_HINTS: "ORDER" without the comma (bare, "ORDER:", "ORDER LIRA ...") is plain speech: say the form that works
+    if (this.resultHints && /^ORDER\b/.test(clean) && !/^ORDER,/.test(clean)) order = ` (heard as plain speech, not as an order: ${orderHowTo(followers)})`;
     return (clean.length > limit ? `said "${clean.slice(0, limit)}" (cut off: at your age you can only say ${limit} letters)${nums}${order}` : `said "${clean}"${nums}${order}`) + wrote;
   }
 
@@ -1117,7 +1119,12 @@ export class Body {
     if (await this.waitForReply(2500, () => replies().length > 0)) {
       return `/${name}: ${replies().map((h) => h.text).join(" ")}`;
     }
-    return name === "ORDER" ? `/${name}: no order to repeat` : `/${name}: no answer`;
+    if (name !== "ORDER") return `/${name}: no answer`;
+    if (!this.resultHints) return `/${name}: no order to repeat`;
+    // RESULT_HINTS: /ORDER only repeats an order received from a leader; giving one is speech
+    const me = this.world.self;
+    const followers = me ? [...this.world.leaders.values()].filter((l) => l === me.id).length : 0;
+    return `/${name}: no order to repeat (this repeats the last order your leader gave you; ${orderHowTo(followers)})`;
   }
 }
 
@@ -1180,4 +1187,10 @@ export function noFoodNextStep(w: World, gd: GameData, pos: [number, number], ma
   const walk = "Walk further to see new ground; different terrain has different food.";
   if (!best) return walk;
   return `You saw ${withArticle(gd.name(best.id))} at (${best.x},${best.y}), ${best.d} tiles away, earlier (it may have changed since). Or walk further to see new ground; different terrain has different food.`;
+}
+
+/** RESULT_HINTS: how an order is given, and who would get it */
+export function orderHowTo(followers: number): string {
+  const who = followers ? `your ${followers === 1 ? "follower gets" : `${followers} followers get`} it` : `only people who follow you get it, and nobody follows you yet (someone becomes your follower by saying "I FOLLOW YOU" to you)`;
+  return `to give an order, say "ORDER, <words>" with the comma; ${who}`;
 }

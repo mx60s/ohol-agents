@@ -636,13 +636,14 @@ export const config = {
    * RESULT_HINTS=1: result lines and texts that say what the game allows around carried babies (body.ts; observe.ts: a
    * carrier who can't nurse; salience.ts: a carried baby's cry), that picking up a loose thing is "use" (take_out on it),
    * and a next step when no hand-pickable food is in range (forage refusals and the food line: food seen farther off
-   * earlier, or new ground; body.ts noFoodNextStep)
+   * earlier, or new ground; body.ts noFoodNextStep); a bare or malformed "ORDER" said, and /ORDER with nothing to repeat,
+   * say how an order is given and who gets it (body.ts orderHowTo)
    */
   resultHints: env.RESULT_HINTS === "1",
   /**
    * PROMPT_FACTS=1: game facts in the instructions (prompt.ts PROMPT_FACT_LINES): after the arms-full line how things and
    * babies pass between people; after the fixed-things line that the world goes on past what you see, and "go" also
-   * walks to places not seen yet
+   * walks to places not seen yet; that only followers get orders, and that exile casts out and does not instruct
    */
   promptFacts: env.PROMPT_FACTS === "1",
   /** BABY_CRY_WHEN_NURSED=0: a baby's bare hunger cry is not uttered while a woman who can nurse it carries it (default 1: as before) */

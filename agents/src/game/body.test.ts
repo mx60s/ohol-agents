@@ -763,3 +763,22 @@ test("a reply to a command at the window edge can arrive after a long frozen dec
   t.mock.timers.tick(100);
   assert.match(await emote, /people near you see it/);
 });
+
+test("RESULT_HINTS: a bare or malformed ORDER, and /ORDER with nothing to repeat, say how an order is given and who gets it", async () => {
+  const g = setup(0, [9, 9]);
+  g.start();
+  const body = new Body(g.conn, g.world, gd);
+  assert.equal(body.say("ORDER"), 'said "ORDER"', "off: as before");
+  body.resultHints = true;
+  const none = 'to give an order, say "ORDER, <words>" with the comma; only people who follow you get it, and nobody follows you yet (someone becomes your follower by saying "I FOLLOW YOU" to you)';
+  assert.equal(body.say("ORDER"), `said "ORDER" (heard as plain speech, not as an order: ${none})`);
+  g.world.leaders.set(7, 1);
+  g.world.leaders.set(8, 1);
+  assert.equal(body.say("ORDER LIRA GATHER BERRIES"), 'said "ORDER LIRA GATHER BERRIES" (heard as plain speech, not as an order: to give an order, say "ORDER, <words>" with the comma; your 2 followers get it)');
+  assert.equal(body.say("ORDER, GATHER BERRIES"), 'said "ORDER, GATHER BERRIES"', "the real form is an order");
+  assert.equal(body.say("ORDERLY ROWS"), 'said "ORDERLY ROWS"');
+  g.world.leaders.delete(8);
+  assert.equal(await body.command("ORDER"), '/ORDER: no order to repeat (this repeats the last order your leader gave you; to give an order, say "ORDER, <words>" with the comma; your follower gets it)');
+  body.resultHints = false;
+  assert.equal(await body.command("ORDER"), "/ORDER: no order to repeat");
+});
