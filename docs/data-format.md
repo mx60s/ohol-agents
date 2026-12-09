@@ -111,8 +111,21 @@ The run's event stream (`RunEvent` in `agents/src/api-types.ts`):
 `{seq, t, kind, agentId, playerId, name, text, data?}`. `seq` increases across
 restarts of the same run. Kinds: `birth`, `death`, `say`, `action`, `thought`,
 `craft`, `narration`, `focus` (stream camera), `system` (run start/stop,
-pauses, errors, reconnects). `data` holds the details (positions, who heard a
+pauses, errors, reconnects), `phrase` (below). `data` holds the details (positions, who heard a
 line, craft actors/targets, cause of death, ...).
+
+A `phrase` event follows every special phrase an agent says (`agents/src/agent/phrases.ts`): `I FOLLOW ...`,
+`I EXILE ...`, `I REDEEM ...`, `ORDER, ...` and the naming phrases (`YOU ARE ...`, `I AM ...`). Its `agentId`,
+`playerId` and `name` are the speaker's; `text` is `"<words>" -> <names>` (or `-> nobody`); `data.phrase` is
+`{kind: "follow" | "exile" | "redeem" | "order" | "naming" | "self-naming", said, targets: [{playerId, agentId, name}],
+none, followers?}`. The targets are what the game server sent every client right after the line (within 1.5 game
+seconds): the new leader (FW), the people the speaker newly exiled or who lost an exile (EX; a redemption also clears
+exiles the speaker's followers imposed), the person the naming mark names; for `ORDER` the speaker's direct followers
+when the server confirmed the order, and `followers` the count it reported (null when it sent no confirmation, e.g.
+nobody follows the speaker). `none: true` means nobody was affected. `agentId` is null for a target no agent plays,
+`name` the true name (null if none yet). With `RESULT_HINTS=1` the speaker's own result line also says whom
+(`; this exiled <name>`, `; nobody was exiled (no one it applies to was in reach)`, `; the order went to your 2
+followers`, `; this named <name>`), by the names it knows (`I FOLLOW` already did).
 
 ### llm.jsonl
 

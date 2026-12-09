@@ -171,6 +171,8 @@ export type ServerMessage =
   | { type: "PE"; emotes: Emote[] }
   | { type: "CR"; craving: Craving }
   | { type: "FW"; follows: Follow[] }
+  /** exiles (protocol.txt EX): "<id> -1" clears id's list, then one "<id> <exilerId>" per person who exiled id */
+  | { type: "EX"; exiles: { id: number; by: number }[] }
   | { type: "GV"; graves: Grave[] }
   | { type: "GO"; graves: OldGrave[] }
   /** war and peace between families (protocol.txt WR): the full list; unlisted pairs are neutral */

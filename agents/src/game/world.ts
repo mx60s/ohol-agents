@@ -487,6 +487,11 @@ export class World {
   private ownerAsked = new Set<string>();
   /** the latest emote shown on each person (PE), when (World.now) */
   lastEmote = new Map<number, { emot: number; t: number; wall?: number }>();
+  /** the server's "AS <TITLE>, YOU ISSUED AN ORDER TO YOUR N FOLLOWERS" notice: N, and a count of such notices */
+  orderIssued: { followers: number; seq: number } | null = null;
+  private orderIssuedSeq = 0;
+  /** player id -> the people who exiled them (EX) */
+  exiledBy = new Map<number, Set<number>>();
   /** the emote we last asked for (Body.emote): its echo is not news to us */
   private emoteSent: { emot: number; t: number } | null = null;
   /** who lies in each grave the server told us of (GO), and when (World.now) it said so */
@@ -789,6 +794,13 @@ export class World {
         }
         break;
       }
+      case "EX":
+        // who exiled whom (the server sends changes to everyone): "<id> -1" starts id's list afresh
+        for (const e of m.exiles) {
+          if (e.by < 0) this.exiledBy.set(e.id, new Set());
+          else (this.exiledBy.get(e.id) ?? this.exiledBy.set(e.id, new Set()).get(e.id)!).add(e.by);
+        }
+        break;
       case "FW":
         // who follows whom (server leadership; the client draws badges from this). -1 = follows no one
         for (const f of m.follows) {
@@ -906,7 +918,14 @@ export class World {
         break;
       case "MS":
         // The issuer already hears their own order. Recipients get a distinct ORDER FROM message.
-        if (/^AS [^,]+, YOU ISSUED AN ORDER TO YOUR \d+ FOLLOWERS?:/i.test(m.text)) break;
+        {
+          const issued = /^AS [^,]+, YOU ISSUED AN ORDER TO YOUR (\d+) FOLLOWERS?:/i.exec(m.text);
+          if (issued) {
+            // not shown again, but the count is the order's outcome (phrases.ts)
+            this.orderIssued = { followers: Number(issued[1]), seq: ++this.orderIssuedSeq };
+            break;
+          }
+        }
         // shown to the player as an on-screen notice by the client
         // "**" is the client's line break ("ORDER FROM YOUR LADY:**PICK UP BABY")
         this.pushHeard({ t: now, speakerId: null, x: 0, y: 0, text: cleanText(m.text.replace(/:?\s*\*\*\s*/g, ": "), SPEECH_MAX), notice: true });

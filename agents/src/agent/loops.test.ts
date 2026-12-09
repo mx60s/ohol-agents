@@ -680,3 +680,28 @@ test("THINK_NUDGE_ON_REPEAT=3: a walk back and forth (a 2-step cycle) gets the s
   assert.deepEqual([c.repeatShown, c.repeatFollowed, c.cycleShown, c.cycleFollowed], [1, 1, 1, 1]);
   assert.equal(shown.lastIndexOf(true), 4, "not again right after the think (the count starts again, and the gap holds)");
 });
+
+test("special phrases: the run's logs name who an exile, follow or naming applied to (or nobody); the speaker is told (RESULT_HINTS)", async () => {
+  const say = (text: string) => JSON.stringify({ action: { type: "say", text } });
+  const R = rig({ exclusiveActions: true, actionList: false, resultHints: true }, [say("I EXILE YOU"), say("I REDEEM YOU"), say("I EXILE YOU"), '{"action":{"type":"jump"}}']);
+  const g = R.game as unknown as { onCommand: (c: string) => void; world: { handle: (m: unknown) => void } };
+  const orig = g.onCommand.bind(g);
+  let exiles = 0;
+  g.onCommand = (cmd: string) => {
+    orig(cmd);
+    // the server's answer to everyone: the first exile and the redemption apply to player 2; the second exile reaches no one
+    if (cmd === "SAY 0 0 I EXILE YOU" && exiles++ === 0) setTimeout(() => g.world.handle({ type: "EX", exiles: [{ id: 2, by: -1 }, { id: 2, by: 1 }] }), 5);
+    if (cmd === "SAY 0 0 I REDEEM YOU") setTimeout(() => g.world.handle({ type: "EX", exiles: [{ id: 2, by: -1 }] }), 5);
+  };
+  (R.A.hooks as Record<string, unknown>).agentOf = (pid: number) => (pid === 2 ? "a02" : null);
+  await run(R, () => R.calls.length >= 4, 20_000);
+  const phrases = R.events.filter((e) => e.kind === "phrase").map((e) => e.data.phrase);
+  assert.deepEqual(phrases.map((p) => [p.kind, p.targets.map((t: { playerId: number; agentId: string }) => [t.playerId, t.agentId]), p.none]), [
+    ["exile", [[2, "a02"]], false],
+    ["redeem", [[2, "a02"]], false],
+    ["exile", [], true],
+  ]);
+  assert.match(R.calls[1].obs, /say "I EXILE YOU" -> said "I EXILE YOU"; this exiled /);
+  assert.match(R.calls[2].obs, /say "I REDEEM YOU" -> said "I REDEEM YOU"; this redeemed /);
+  assert.match(R.calls[3].obs, /say "I EXILE YOU" -> said "I EXILE YOU"; nobody was exiled \(no one it applies to was in reach\)/);
+});

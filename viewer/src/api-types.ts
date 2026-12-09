@@ -359,6 +359,7 @@ export type RunEventKind =
   | "narration" // text = omniscient narrator's summary of recent plot (every ~30s); not seen by agents
   | "focus" // stream camera moved. agentId/playerId/name = new focus (all null if no one is alive); text = "camera follows <name>" (or "no one is alive"); data: { lifeId, previous: agentId | null, cause: "initial" | "switch" | "death" | "disconnect" | "empty" | "cutaway" | "cutaway-end", cutaway?: Cutaway (cause "cutaway"; agentId stays the main subject) }
   | "system" // run start/stop, errors
+  | "phrase" // a special phrase and who it applied to: data: { phrase: { kind, said, targets: { playerId, agentId, name }[], none, followers? } }
   | "issue"; // tester mode (TESTER_GOALS): text = a problem the model reported with the game or its controls (the reply's "issue"); data: { lifeId, lineageId, turn?, x, y, held, goal }. Also in issues.jsonl
 
 export interface RunEvent {

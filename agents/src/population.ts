@@ -535,6 +535,7 @@ export class Population implements SpeechSink {
         const lifeId = this.extras.lives?.agentFields(this.cfg.runId, a.id, playerId).lifeId;
         if (lifeId) this.router?.close(lifeId, died);
       },
+      agentOf: (playerId: number) => this.agents.find((x) => x.status === "alive" && x.world?.selfId === playerId)?.id ?? null,
       lifeOf: (a: Agent, playerId: number) => {
         const f = this.extras.lives?.agentFields(this.cfg.runId, a.id, playerId);
         return { lifeId: f?.lifeId ?? null, lineageId: f?.lineageId ?? null };

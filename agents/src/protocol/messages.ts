@@ -296,6 +296,11 @@ function parseInner(raw: RawMessage): ServerMessage {
     }
     case "FW":
       return { type: "FW", follows: lines.map(parseFollow) };
+    case "EX":
+      return {
+        type: "EX",
+        exiles: lines.map((l) => l.trim().split(/\s+/)).filter((f) => f.length >= 2).map((f) => ({ id: int(f[0]), by: int(f[1]) })),
+      };
     case "GV":
       return { type: "GV", graves: lines.map(parseGrave) };
     case "WR": {

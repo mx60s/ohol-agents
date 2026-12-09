@@ -15,6 +15,7 @@ import { isLostModelError, type LifeRoute, type LifeRouteHandle } from "./router
 import { YearMemory, summaryMaxTokens, yearLinesPath, YEAR_LINE_REPLY_TOKENS, type YearLine } from "./memory.ts";
 import { KEPT_MAX, KeptMemory, keptMemoryPath } from "./kept.ts";
 import { buildObservation, locationSpeaker, seenText, thingName, THOUGHTS_SHOWN } from "./observe.ts";
+import { exileChanges, exileSnapshot, phraseKind, type PhraseKind, type PhraseRecord } from "./phrases.ts";
 import { Acquaintances, PeopleView, knownNamesPath, rememberedName, resolvePerson } from "./people.ts";
 import { nudgeAssignment, NudgeSchedule, NUDGE_MIN_AGE, type NudgeAssignment } from "./thinknudge.ts";
 import { stageLine, stepsCrossed } from "./lifestages.ts";
@@ -147,6 +148,8 @@ export interface AgentHooks {
   personality?(playerId: number): string | null;
   /** the life and lineage ids of our life with this player id (LifeStore), for logs */
   lifeOf?(agent: Agent, playerId: number): { lifeId: string | null; lineageId: string | null };
+  /** the agent slot playing this player now, if one of ours (the "phrase" event's targets) */
+  agentOf?(playerId: number): string | null;
   /**
    * STUDY_ARM (router.ts): start routing our life with this player id, after its birth (or reconnect) is
    * recorded and before its first model call. null = no routing (calls go out as configured).
@@ -2385,10 +2388,65 @@ export class Agent implements TurnAgent<TurnPlan> {
       }
     }
     const leaderBefore = me ? this.world!.leaders.get(me.id) : undefined;
+    const exBefore = exileSnapshot(this.world!.exiledBy);
+    const orderSeq = this.world!.orderIssued?.seq ?? 0;
+    const heardBefore = new Set(this.world!.heard);
     const said = this.speak(text);
     if (turns && /^said "/.test(said)) this.lastSayGameS = turns.gameTime?.() ?? turns.now() / (1000 * this.clock.timeScale);
-    if (!me || !/^said "I FOLLOW\b/.test(said)) return said;
-    return said + (await this.followedWhom(me.id, leaderBefore));
+    const words = me ? /^said "([^"]*)"/.exec(said)?.[1] ?? null : null;
+    let kind = words ? phraseKind(words) : null;
+    // "I AM ..." / "I'M ..." names only someone without a name yet (an Eve naming herself); otherwise it is just talk
+    if (kind === "self-naming" && (me?.name ?? this.world!.names.get(me?.id ?? -1))) kind = null;
+    if (!me || !words || !kind) return said;
+    return said + (await this.phraseOutcome(kind, words, me.id, { leaderBefore, exBefore, orderSeq, heardBefore }));
+  }
+
+  /**
+   * After a special phrase: who it applied to, from what the server sends every client (FW, EX, the order notice, the
+   * naming mark), waited for briefly. Logged as a "phrase" event (docs/data-format.md); the speaker's result line says
+   * whom (the follow line as before; with RESULT_HINTS also exile, redeem, order and naming, or that nobody was).
+   */
+  private async phraseOutcome(kind: PhraseKind, words: string, myId: number, b: { leaderBefore: number | undefined; exBefore: Map<number, Set<number>>; orderSeq: number; heardBefore: Set<Heard> }): Promise<string> {
+    const w = this.world!;
+    const body = this.body!;
+    const hints = !!this.cfg.resultHints;
+    let targets: number[] = [];
+    let extra = "";
+    let followers: number | null | undefined;
+    const refs = (ids: number[]) => ids.map((id) => this.personRef(id, "someone out of sight")).join(", ");
+    if (kind === "follow") {
+      extra = await this.followedWhom(myId, b.leaderBefore);
+      const l = w.leaders.get(myId);
+      if (l != null && l !== b.leaderBefore) targets = [l];
+      else if (hints) extra = "; nobody new became your leader";
+    } else if (kind === "exile" || kind === "redeem") {
+      await body.waitForReply(FOLLOW_WAIT_MS, () => exileChanges(kind, myId, b.exBefore, w.exiledBy).length > 0, 50);
+      targets = exileChanges(kind, myId, b.exBefore, w.exiledBy);
+      const verb = kind === "exile" ? "exiled" : "redeemed";
+      if (hints) extra = targets.length ? `; this ${verb} ${refs(targets)}` : `; nobody was ${verb} (no one it applies to was in reach)`;
+    } else if (kind === "order") {
+      const direct = [...w.leaders].filter(([, l]) => l === myId).map(([f]) => f);
+      if (direct.length) await body.waitForReply(FOLLOW_WAIT_MS, () => (w.orderIssued?.seq ?? 0) > b.orderSeq, 50);
+      followers = (w.orderIssued?.seq ?? 0) > b.orderSeq ? w.orderIssued!.followers : null;
+      targets = followers ? direct : [];
+      if (hints && followers) extra = `; the order went to your ${followers === 1 ? "follower" : `${followers} followers`}`;
+    } else {
+      const mark = () => w.heard.find((h) => !b.heardBefore.has(h) && h.speakerId === myId && h.named != null);
+      // nobody it could name (the result already says so, namingMissNote): no wait
+      if (!/nobody was named/.test(this.lastSpeakNote)) await body.waitForReply(FOLLOW_WAIT_MS, () => !!mark(), 50);
+      const h = mark();
+      if (h) targets = [h.named!];
+      if (hints && kind === "naming" && h && h.named !== myId) extra = `; this named ${refs(targets)}`;
+    }
+    const record: PhraseRecord = {
+      kind, said: words,
+      targets: targets.map((id) => ({ playerId: id, agentId: this.hooks.agentOf?.(id) ?? null, name: w.players.get(id)?.name ?? w.names.get(id) ?? null })),
+      none: targets.length === 0,
+      ...(kind === "order" ? { followers: followers ?? null } : {}),
+    };
+    const who = record.targets.map((t) => t.name ?? `player ${t.playerId}`).join(", ");
+    this.ev("phrase", `"${words}" -> ${who || "nobody"}`, { phrase: record });
+    return extra;
   }
 
   /** After "I FOLLOW ...": whom the server's FW message says we now follow (nothing if none came). */
@@ -2407,6 +2465,8 @@ export class Agent implements TurnAgent<TurnPlan> {
     return `; you now follow ${this.personRef(l)}${age || rel ? ` (${(age + rel).slice(2)})` : ""}`;
   }
   private lastSayGameS = -Infinity;
+  /** the naming note of the latest line spoken (speak), e.g. "nobody was named: ..." */
+  private lastSpeakNote = "";
   /** this reply's top-level "say" was spoken (a say-only reply records "spoke", not "did nothing") */
   private spokeThisTurn = false;
 
@@ -2419,6 +2479,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     const miss = namingMissNote(r.say, me.held.id < 0, w.posOf(me),
       [...w.players.values()].filter((p) => p.id !== me.id).map((p) => ({ pos: w.posOf(p), age: w.currentAge(p), named: !!(p.name ?? w.names.get(p.id)), founder: w.founderSurnames.has(p.id) || w.lineage.get(p.id)?.eveId === p.id })));
     const note = [r.note, miss].filter(Boolean).join("; ");
+    this.lastSpeakNote = note;
     return note ? `${said}: ${note}` : said;
   }
 
