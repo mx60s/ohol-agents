@@ -116,8 +116,9 @@ fly logs -a artificial-selection-pilot              # study-diff, launch checks,
 
 A stopped machine stays stopped through a deploy: the configs set `min_machines_running = 0` (at 1, the deploy of 9 Dec
 started the stopped machine and the game began during the deploy; with `auto_stop_machines = "off"` the value has no
-other effect), and `fly-deploy.sh` notes the stopped machines first, deploys with `--detach` and stops again any the
-deploy started, with a warning (`deploy/study/fly-machines.sh`).
+other effect), and `fly-deploy.sh` notes the stopped machines first, deploys with `--detach` and then, also when the
+deploy fails (an exit trap), watches them until they have settled (at least 30 s, at most 3 min) and stops again any the
+deploy started, with a warning (`deploy/study/fly-machines.sh`). A machine that was running before is never stopped.
 
 The first start makes a fresh world in `/data/pilot` and a new run; later starts (a restart, a redeploy, `fly machine
 start`) resume it after the same checks. If the checks refuse for a reason that may pass by

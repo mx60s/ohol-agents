@@ -1,7 +1,7 @@
 // deploy/study: the two arms' effective configurations differ only in the allow-list.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -578,26 +578,57 @@ test("every test that runs a deploy script puts a fake fly first on PATH (never 
   assert.ok(runs >= 2);
 });
 
-test("fly-machines.sh: a deploy leaves a stopped machine stopped (one it started is stopped again); the configs keep none running", () => {
+test("fly-machines.sh: a deploy leaves a stopped machine stopped (one it started, even late, is stopped again; a running one never); the configs keep none running", () => {
   const dir = mkdtempSync(path.join(tmpdir(), "flym-"));
   try {
-    // a fake fly: machine list answers from $FLY_STATE, every call is logged
+    // a fake fly: each machine list answers the next line of states.txt (the last one again when they run out)
     const log = path.join(dir, "calls.log");
-    const state = path.join(dir, "state.json");
-    writeFileSync(path.join(dir, "fly"), `#!/usr/bin/env bash\necho "$*" >> "${log}"\nif [ "$1 $2" = "machine list" ]; then cat "${state}"; fi\n`, { mode: 0o755 });
-    const run = (...args: string[]) => spawnSync("bash", [path.join(study, "fly-machines.sh"), ...args], { encoding: "utf8", env: { PATH: `${dir}:${process.env.PATH ?? ""}` } });
-    writeFileSync(state, JSON.stringify([{ id: "m1", state: "stopped" }, { id: "m2", state: "started" }, { id: "m3", state: "suspended" }]));
+    const states = path.join(dir, "states.txt");
+    const n = path.join(dir, "n");
+    writeFileSync(path.join(dir, "fly"), `#!/usr/bin/env bash
+echo "$*" >> "${log}"
+if [ "$1 $2" = "machine list" ]; then
+  i=$(cat "${n}" 2>/dev/null || echo 0); echo $((i + 1)) > "${n}"
+  total=$(wc -l < "${states}"); line=$((i + 1)); [ "$line" -gt "$total" ] && line=$total
+  sed -n "\${line}p" "${states}"
+fi
+`, { mode: 0o755 });
+    const env = { PATH: `${dir}:${process.env.PATH ?? ""}`, FLY_KEEP_STOPPED_POLL_S: "0", FLY_KEEP_STOPPED_MIN_S: "0", FLY_KEEP_STOPPED_WAIT_S: "5" };
+    const run = (...args: string[]) => spawnSync("bash", [path.join(study, "fly-machines.sh"), ...args], { encoding: "utf8", env: { ...env, PATH: `${dir}:${process.env.PATH ?? ""}` } });
+    const reset = (...rows: { id: string; state: string }[][]) => {
+      writeFileSync(states, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+      rmSync(n, { force: true });
+      rmSync(log, { force: true });
+    };
+    const stops = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter((c) => c.startsWith("machine stop")) : []);
+    reset([{ id: "m1", state: "stopped" }, { id: "m2", state: "started" }, { id: "m3", state: "suspended" }]);
     assert.equal(run("stopped", "app-x").stdout, "m1\nm3\n");
-    // after the deploy: m1 was started by it, m3 stayed suspended
-    writeFileSync(state, JSON.stringify([{ id: "m1", state: "started" }, { id: "m2", state: "started" }, { id: "m3", state: "suspended" }]));
+    // the deploy (detached) has not touched m1 yet on the first look, then updates and starts it; m2 ran before and keeps
+    // running; m3 stays suspended
+    reset(
+      [{ id: "m1", state: "stopped" }, { id: "m2", state: "started" }, { id: "m3", state: "suspended" }],
+      [{ id: "m1", state: "replacing" }, { id: "m2", state: "replacing" }, { id: "m3", state: "suspended" }],
+      [{ id: "m1", state: "started" }, { id: "m2", state: "started" }, { id: "m3", state: "suspended" }],
+      [{ id: "m1", state: "stopping" }, { id: "m2", state: "started" }, { id: "m3", state: "suspended" }],
+      [{ id: "m1", state: "stopped" }, { id: "m2", state: "started" }, { id: "m3", state: "suspended" }],
+    );
     const k = run("keep-stopped", "app-x", "m1", "m3");
-    assert.equal(k.status, 0);
-    assert.match(k.stderr, /machine m1 of app-x was stopped before the deploy and is now started: stopping it again/);
-    assert.doesNotMatch(k.stderr, /m3/);
-    const calls = readFileSync(log, "utf8").trim().split("\n");
-    assert.deepEqual(calls.filter((c) => c.startsWith("machine stop")), ["machine stop m1 -a app-x"]);
+    assert.equal(k.status, 0, k.stderr);
+    assert.match(k.stderr, /machine m1 of app-x was stopped before the deploy and is now replacing: stopping it again/);
+    assert.deepEqual(stops(), ["machine stop m1 -a app-x"], "m1 once; m2 (running before) never");
+    // not settled in time: a warning and a failing status
+    reset([{ id: "m1", state: "stopping" }]);
+    const late = run("keep-stopped", "app-x", "m1");
+    assert.equal(late.status, 1);
+    assert.match(late.stderr, /did not settle stopped within 5s/);
     // nothing was stopped before: nothing to do
     assert.equal(run("keep-stopped", "app-x").status, 0);
+    // the deploy script's trap runs the check also when fly deploy fails (set -e)
+    const snippet = `set -euo pipefail; trap "${path.join(study, "fly-machines.sh")} keep-stopped 'app-x' m1" EXIT; fly deploy --fail; false`;
+    reset([{ id: "m1", state: "started" }], [{ id: "m1", state: "stopped" }]);
+    const failed = spawnSync("bash", ["-c", snippet], { encoding: "utf8", env });
+    assert.notEqual(failed.status, 0);
+    assert.deepEqual(stops(), ["machine stop m1 -a app-x"]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -608,7 +639,8 @@ test("fly-machines.sh: a deploy leaves a stopped machine stopped (one it started
   }
   const deploy = readFileSync(path.join(study, "fly-deploy.sh"), "utf8");
   assert.match(deploy, /fly-machines\.sh stopped "\$app"/);
-  assert.match(deploy, /--detach[^\n]*\n[^\n]*\n\s*deploy\/study\/fly-machines\.sh keep-stopped "\$app" \$stopped/);
+  // the check is a trap set before the detached deploy, so it runs whether or not the deploy succeeds
+  assert.match(deploy, /trap "deploy\/study\/fly-machines\.sh keep-stopped '\$app' \$stopped" EXIT\n\s*fly deploy [^\n]*--detach/);
 });
 
 test("the Fly configs: one per world, each its own app and volume, the arm and overlays only in the entrypoint, everything else as fly.toml", () => {

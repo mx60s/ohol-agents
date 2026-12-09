@@ -81,9 +81,10 @@ echo "deploying the $world world: $cfg, app $app, arm $arm${extra:+, EXTRA_ENV_F
 stopped="$(deploy/study/fly-machines.sh stopped "$app" | tr '\n' ' ')"
 if [ -n "${stopped// /}" ]; then
   echo "stopped machines ($stopped): they stay stopped; start the new version with fly machine start <id> -a $app" >&2
+  # also when fly deploy fails part-way (set -e exits here): the trap still checks and stops them again
+  # shellcheck disable=SC2064,SC2086
+  trap "deploy/study/fly-machines.sh keep-stopped '$app' $stopped" EXIT
   fly deploy --config "$cfg" --remote-only --detach --build-arg STUDY_COMMIT="$(git rev-parse HEAD)" ${extra_args[@]+"${extra_args[@]}"}
-  # shellcheck disable=SC2086
-  deploy/study/fly-machines.sh keep-stopped "$app" $stopped
 else
   exec fly deploy --config "$cfg" --remote-only --build-arg STUDY_COMMIT="$(git rev-parse HEAD)" ${extra_args[@]+"${extra_args[@]}"}
 fi
