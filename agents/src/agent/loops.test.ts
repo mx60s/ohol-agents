@@ -353,7 +353,11 @@ test("PROMPT_FACTS=1: the passing sentence after the arms-full line; off = uncha
   const on = systemPromptFor({ ...base, promptFacts: true });
   assert.ok(plain.includes(PROMPT_FACT_LINES.anchor));
   assert.ok(on.includes(`${PROMPT_FACT_LINES.anchor} ${PROMPT_FACT_LINES.passing}`));
-  assert.equal(on.replace(` ${PROMPT_FACT_LINES.passing}`, ""), plain);
+  assert.ok(on.includes("walk somewhere, including places you cannot see yet"));
+  assert.equal(on.replace(` ${PROMPT_FACT_LINES.passing}`, "").replace(` ${PROMPT_FACT_LINES.world}`, "").replace(", including places you cannot see yet", ""), plain);
+  // the one-action prompt has the fixed-things sentence: the world line follows it
+  const ex = systemPromptFor({ ...base, exclusiveActions: true, promptFacts: true });
+  assert.ok(ex.includes(`${PROMPT_FACT_LINES.worldAnchor} ${PROMPT_FACT_LINES.world}`));
 });
 
 test("BABY_CRY_WHEN_NURSED=0: a nursed baby's bare F is not uttered (history says so, counted); held by a man it is; default unchanged", async () => {

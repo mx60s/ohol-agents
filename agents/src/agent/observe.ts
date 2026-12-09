@@ -8,7 +8,7 @@ import { HOMESICK_LINE, STOCK_SECONDS_PER_YEAR, type MapMark, type World, type P
 import { withArticle, type GameData } from "../game/gameData.ts";
 import type { OldGrave } from "../protocol/types.ts";
 import { drainSecondsPerPip } from "./prompt.ts";
-import { sayLimit } from "../game/body.ts";
+import { noFoodNextStep, sayLimit } from "../game/body.ts";
 import { takenList } from "./naming.ts";
 import { NOTE_HEADINGS, yearLabel, type YearLine } from "./memory.ts";
 import { keptLines, type KeptEntry } from "./kept.ts";
@@ -304,7 +304,7 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
   if (under.id) L.push(`Under you: ${thingName(w, gd, pv, pos[0], pos[1])}${writingMark(gd, under.id)}.`);
 
   // --- resources: water, warmth, food
-  L.push(...resourceLines(w, gd, pos, o.foodSources ?? [], now, clock, o.obsTrims));
+  L.push(...resourceLines(w, gd, pos, o.foodSources ?? [], now, clock, o.obsTrims, !!o.resultHints));
   const danger = dangerLine(w, gd, pos);
   if (danger) L.push(danger);
 
@@ -656,7 +656,7 @@ function homeLine(w: World, pos: [number, number], isEve: boolean): string {
 }
 
 /** Nearest water and heat, and how much hand-pickable food is left nearby. */
-function resourceLines(w: World, gd: GameData, pos: [number, number], food: FoodSource[], now: number, clock: TurnClock, concise = false): string[] {
+function resourceLines(w: World, gd: GameData, pos: [number, number], food: FoodSource[], now: number, clock: TurnClock, concise = false, nextStep = false): string[] {
   let water: { id: number; p: [number, number]; d: number } | null = null;
   let heat: { id: number; p: [number, number]; d: number } | null = null;
   for (let dy = -RESOURCE_RADIUS; dy <= RESOURCE_RADIUS; dy++)
@@ -673,7 +673,8 @@ function resourceLines(w: World, gd: GameData, pos: [number, number], food: Food
   const heatTimer = heat ? cellTimer(w, gd, heat.p, now, clock) : null;
   // a fire is shown when there is one (a human sees it); "no fire" every turn read like a to-do item
   out.push(`Water: ${water ? at(water) : `none within ${RESOURCE_RADIUS} tiles`}.${heat ? ` Fire/heat: ${at(heat)}${heatTimer ? ` (${heatTimer})` : ""}.` : ""}`);
-  if (!food.length) out.push(`Food by hand: none within ${RESOURCE_RADIUS} tiles.`);
+  // RESULT_HINTS: say what to do next (food seen farther off earlier, or new ground)
+  if (!food.length) out.push(`Food by hand: none within ${RESOURCE_RADIUS} tiles.${nextStep ? ` ${noFoodNextStep(w, gd, pos, RESOURCE_RADIUS)}` : ""}`);
   else {
     const near = food.slice(0, 3).map((f) => `${gd.name(f.id)} (${f.x}, ${f.y}) ${f.d} away`);
     if (concise) {

@@ -143,6 +143,9 @@ Reply with JSON only: {"thought":"one short sentence","goal":"optional: what you
 export const PROMPT_FACT_LINES = {
   anchor: "While you carry a baby your arms are full: put the baby down to pick up or use anything else.",
   passing: "You pass something to another person by putting it down next to them (give does this, also with a baby); nobody can take anything, or a baby, out of someone else's hands.",
+  /** the world goes on past the view (after the fixed-things sentence) */
+  worldAnchor: "Trees, bushes, big rocks and deposits stay in place.",
+  world: "The world goes on far past what you can see; walking there reveals it.",
 };
 
 /** OBS_TRIMS=1: the explanation of YOUR LAST ACTIONS (observe.ts shortTermNote), once in the system prompt */
@@ -263,7 +266,7 @@ export function actionList(o: PromptOptions): string {
       : `{"type":"forage","x":X,"y":Y}  walk to that hand-pickable food, pick it and eat it; what you hold comes along, is set down by the food for a moment and picked back up (a baby too). Omit x,y for the nearest`,
     ...(o.craft ? [`{"type":"craft","item":"NAME"}  make an item from things in view: plans the recipe chain and does several steps; reports progress, what's missing, or why it stopped. Repeat to continue`] : []),
     `{"type":"undress","slot":N}  take off clothing: 0 hat, 1 tunic, 2 front shoe, 3 back shoe, 4 bottom, 5 backpack`,
-    `{"type":"go","x":X,"y":Y}  walk somewhere`,
+    `{"type":"go","x":X,"y":Y}  walk somewhere${o.promptFacts ? ", including places you cannot see yet" : ""}`,
     `{"type":"pick_up_baby","person":${P}}  pick up and carry a baby or small child`,
     `{"type":"feed","person":${P}}  use what you hold on another person: feed them (a baby only when starving), clothe them`,
     `{"type":"give","person":${P}}  put what you hold${o.exclusiveActions ? " (even a baby)" : ""} down next to another person for them to pick up`,
@@ -385,6 +388,7 @@ export function buildSystemPrompt(clock: TurnClock, o: PromptOptions): string {
   if (o.promptFacts) {
     const passing = o.exclusiveActions ? "Nobody can take an item or a baby out of someone else's hands." : PROMPT_FACT_LINES.passing;
     p = p.replace(PROMPT_FACT_LINES.anchor, `${PROMPT_FACT_LINES.anchor} ${passing}`);
+    p = p.replace(PROMPT_FACT_LINES.worldAnchor, `${PROMPT_FACT_LINES.worldAnchor} ${PROMPT_FACT_LINES.world}`);
   }
   const withNote = o.historyNote ? `${p}\n\n${o.historyNote}` : p;
   return o.thinkingLimit && o.thinkingLimit > 0 ? `${withNote}\n\n${thinkingLimitLine(o.thinkingLimit)}` : withNote;

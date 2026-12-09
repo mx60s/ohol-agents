@@ -833,6 +833,15 @@ export class Body {
     return { text: `give to ${this.person(id)}: ${r}`, at: null, item: null };
   }
 
+  /**
+   * RESULT_HINTS: when no hand-pickable food is in range, what to do next: the nearest such food this character's map
+   * still shows farther away (seen earlier in this life; it may have changed since), and walking on to new ground.
+   */
+  noFoodNext(maxDist = 20): string {
+    const s = this.world.self;
+    return s ? noFoodNextStep(this.world, this.gd, [s.x, s.y], maxDist) : "";
+  }
+
   /** Hand-pickable food near us: loose food, or things that yield food by hand. */
   foodSources(maxDist = 20): { x: number; y: number; d: number; id: number; gives: number }[] {
     const s = this.world.self;
@@ -843,10 +852,7 @@ export class Body {
         const x = s.x + dx, y = s.y + dy;
         const id = this.world.objAt(x, y).id;
         if (!id) continue;
-        const t = this.gd.transition(0, id);
-        let gives = 0;
-        if (t && this.gd.isFood(t.newActor)) gives = t.newActor;
-        else if (!t && this.gd.isFood(id) && !this.gd.isPermanent(id)) gives = id;
+        const gives = handFood(this.gd, id);
         if (gives) out.push({ x, y, d: Math.max(Math.abs(dx), Math.abs(dy)), id, gives });
       }
     return out.sort((a, b) => a.d - b.d);
@@ -876,11 +882,11 @@ export class Body {
         // name the thing: "nothing gives food" at a coordinate was missed (an agent kept trying to eat wild cabbage)
         const there = this.world.objAt(tx, ty).id;
         const nearest = sources[0];
-        const other = nearest ? ` The nearest food by hand: ${this.gd.name(nearest.id)} at (${nearest.x},${nearest.y}).` : ` No food you can pick by hand within ${maxDist} tiles.`;
+        const other = nearest ? ` The nearest food by hand: ${this.gd.name(nearest.id)} at (${nearest.x},${nearest.y}).` : ` No food you can pick by hand within ${maxDist} tiles.${this.resultHints ? ` ${this.noFoodNext(maxDist)}` : ""}`;
         return there > 0 ? `the ${this.gd.name(there)} at (${tx},${ty}) is not food: nothing there can be eaten by hand.${other}` : `nothing at (${tx},${ty}) gives food by hand.${other}`;
       }
     } else best = sources[0] ?? null;
-    if (!best) return `no food you can pick by hand within ${maxDist} tiles`;
+    if (!best) return `no food you can pick by hand within ${maxDist} tiles${this.resultHints ? `. ${this.noFoodNext(maxDist)}` : ""}`;
     const babyId = s.held.id < 0 ? -s.held.id : null;
     const toolId = s.held.id > 0 ? s.held.id : 0;
     const toolName = toolId ? this.gd.name(toolId) : "";
@@ -1146,4 +1152,32 @@ export function sayLimit(age: number): number {
     return 9 + Math.floor(fullIncrease * curved);
   }
   return floorAge + 1;
+}
+
+/** what a thing gives when picked by hand, if food: loose food itself, or the food a bare-hand use yields; else 0 */
+export function handFood(gd: GameData, id: number): number {
+  const t = gd.transition(0, id);
+  if (t && gd.isFood(t.newActor)) return t.newActor;
+  if (!t && gd.isFood(id) && !gd.isPermanent(id)) return id;
+  return 0;
+}
+
+/**
+ * RESULT_HINTS: the next step when no hand-pickable food is within `maxDist`: the nearest one this character's map
+ * still shows farther off (the World keeps every tile it was sent this life; it may have changed since), then walking
+ * on. Only food picked by hand is meant: other food may need tools or cooking.
+ */
+export function noFoodNextStep(w: World, gd: GameData, pos: [number, number], maxDist: number): string {
+  let best: { x: number; y: number; d: number; id: number } | null = null;
+  for (const [k, c] of w.cells) {
+    if (!c.obj.id || !handFood(gd, c.obj.id)) continue;
+    const i = k.indexOf(",");
+    const x = Number(k.slice(0, i)), y = Number(k.slice(i + 1));
+    const d = Math.max(Math.abs(x - pos[0]), Math.abs(y - pos[1]));
+    if (d <= maxDist) continue;
+    if (!best || d < best.d) best = { x, y, d, id: c.obj.id };
+  }
+  const walk = "Walk further to see new ground; different terrain has different food.";
+  if (!best) return walk;
+  return `You saw ${withArticle(gd.name(best.id))} at (${best.x},${best.y}), ${best.d} tiles away, earlier (it may have changed since). Or walk further to see new ground; different terrain has different food.`;
 }

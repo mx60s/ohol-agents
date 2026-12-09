@@ -416,6 +416,33 @@ test("forage aimed at something that isn't food names it and points to real food
   assert.match(r, /^the Dug Wild Cabbage at \(2,0\) is not food: nothing there can be eaten by hand\. The nearest food by hand: Wild Gooseberry Bush.* at \(6,0\)\.$/);
 });
 
+test("RESULT_HINTS: no hand-pickable food in range ends with a next step: food seen farther off, or new ground", async () => {
+  const g = setup(0, [30, 0]);
+  const CABBAGE = gd.idByName("Dug Wild Cabbage")!;
+  g.setTile(2, 0, CABBAGE);
+  g.food = 5;
+  g.start();
+  const body = new Body(g.conn, g.world, gd);
+  body.resultHints = true;
+  const seen = /You saw a Wild Gooseberry Bush.* at \(30,0\), 30 tiles away, earlier \(it may have changed since\)\. Or walk further to see new ground; different terrain has different food\.$/;
+  // a bush 30 tiles off, on the map this life was sent earlier
+  g.world.handle({ type: "MC", chunk: { x: 30, y: 0, w: 1, h: 1, cells: [{ biome: 0, floor: 0, obj: { id: BUSH, contained: [] } }] } });
+  assert.ok(g.world.objAt(30, 0).id);
+  {
+    assert.match(await body.forage(2, 0), /^the Dug Wild Cabbage at \(2,0\) is not food: nothing there can be eaten by hand\. No food you can pick by hand within 20 tiles\. You saw/);
+    assert.match(await body.forage(2, 0), seen);
+    assert.match(await body.forage(), /^no food you can pick by hand within 20 tiles\. You saw/);
+  }
+  // nothing known anywhere: walk on
+  g.world.cells.delete("30,0");
+  assert.equal(await body.forage(2, 0), "the Dug Wild Cabbage at (2,0) is not food: nothing there can be eaten by hand. No food you can pick by hand within 20 tiles. Walk further to see new ground; different terrain has different food.");
+  assert.equal(await body.forage(), "no food you can pick by hand within 20 tiles. Walk further to see new ground; different terrain has different food.");
+  // off: as before
+  body.resultHints = false;
+  assert.equal(await body.forage(), "no food you can pick by hand within 20 tiles");
+  assert.equal(await body.forage(2, 0), "the Dug Wild Cabbage at (2,0) is not food: nothing there can be eaten by hand. No food you can pick by hand within 20 tiles.");
+});
+
 test("an unexplained 'nothing happened' says what the tile has now, and who just changed it (two people, one tile, one turn)", async () => {
   const g = setup(0, [9, 9]);
   g.addPlayer({ id: 2, x: 2, y: 0, age: 30, held: 0, female: true, name: "LIRA THORNE" } as never);

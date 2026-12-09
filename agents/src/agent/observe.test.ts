@@ -272,6 +272,23 @@ test("a mother sees where her baby is and hears orders without a duplicate issue
   assert.match(systemPromptFor({}), /^- \{"type":"wait","turns":N\}  do nothing for 1-4 turns; you are woken early if something important happens$/m, "the study's prompt is unchanged");
 });
 
+test("RESULT_HINTS: no food by hand in range: the food line says what to do next; PROMPT_FACTS: the world goes on past the view", () => {
+  const g = new FakeGame(gd);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
+  g.start();
+  const bush = gd.idByName("Wild Gooseberry Bush")!;
+  const o = (extra: Record<string, unknown> = {}) => buildObservation(g.world, gd, { recipeHints: false, history: [], pastLifeNotes: [], goal: null, ...extra });
+  assert.match(o(), /^Food by hand: none within 20 tiles\.$/m, "off: as before");
+  assert.match(o({ resultHints: true }), /^Food by hand: none within 20 tiles\. Walk further to see new ground; different terrain has different food\.$/m);
+  g.world.handle({ type: "MC", chunk: { x: -25, y: 3, w: 1, h: 1, cells: [{ biome: 0, floor: 0, obj: { id: bush, contained: [] } }] } });
+  assert.match(o({ resultHints: true }), /^Food by hand: none within 20 tiles\. You saw a Wild Gooseberry Bush.* at \(-25,3\), 25 tiles away, earlier \(it may have changed since\)\. Or walk further to see new ground; different terrain has different food\.$/m);
+  const sys = systemPromptFor({ exclusiveActions: true, promptFacts: true });
+  assert.match(sys, /Trees, bushes, big rocks and deposits stay in place\. The world goes on far past what you can see; walking there reveals it\./);
+  assert.match(sys, /\{"type":"go","x":X,"y":Y\}  walk somewhere, including places you cannot see yet$/m);
+  const plain = systemPromptFor({ exclusiveActions: true });
+  assert.doesNotMatch(plain, /far past what you can see|places you cannot see yet/);
+});
+
 test("small observation fixes: notices, other families' language, baby hunger, baby death age, last-use hints", () => {
   const g = new FakeGame(gd, 2);
   g.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });

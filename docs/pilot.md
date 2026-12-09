@@ -38,7 +38,7 @@ pilot overlay test in `agents/src/tools/study-config.test.ts` checks every one):
 | `OBS_TRIMS` | 1 | 0 | shorter observations, up to three nearest food sources, no stock totals or routine time-to-empty estimate |
 | `OBS_YOU_COULD` | 0 | 1 | no YOU COULD section |
 | `SUMMARY_AT_ACT` | 1 | 0 | year lines start in the act window |
-| `RESULT_HINTS`, `PROMPT_FACTS` | 1 | 0 | what the game allows around carried babies; how things pass between people |
+| `RESULT_HINTS`, `PROMPT_FACTS` | 1 | 0 | what the game allows around carried babies; how things pass between people; with no hand-pickable food in range, the forage refusal and the food line end with a next step (food seen farther off earlier, or "Walk further to see new ground; different terrain has different food."); the world goes on past what you see |
 | `PERSON_NAMES` | 1 | 0 | no "#N" numbers: people by name, the unnamed and strangers by their flower; actions take `"person":"<name or flower>"` |
 | `BABY_CRY_WHEN_NURSED` | 0 | 1 | a nursed baby's bare hunger cry is not uttered |
 | `WAIT_WAKE` | urgent | all | a wait ends early only for urgent things and speech meant for the agent |
