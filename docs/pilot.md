@@ -31,10 +31,13 @@ pilot overlay test in `agents/src/tools/study-config.test.ts` checks every one):
 | `OHOL_SETTING_mtsFollowLanguageFraction` | 0.8 | 0 | to choose a leader from another family, the pair must be able to understand 80% of the game's frequency-weighted speech sounds. Babies can inherit a leader |
 | `THINK_NUDGE_EVERY_TURNS` | 25 | 50 | one scheduled reminder per game year for each eligible life |
 | `GOAL_AGE_REMINDER` | 0 | 0 | available for replaying the separate ten-turn goal-age trial |
-| `OBS_ACTIONS` | 20 | 30 | actions shown under YOUR LAST ACTIONS |
+| `OBS_ACTIONS` | 10 | 30 | actions shown under YOUR LAST ACTIONS (the newest 10, repeats in a row still collapsed with a count) |
+| `OBS_THOUGHTS` | 5 | 10 | thoughts shown under YOUR LAST ACTIONS; with `OBS_COMPACT` they are 5 different thoughts out of the last 40: a repeated one is shown once, at its latest time, with its count |
+| `THINK_COOLDOWN_TURNS` | 0 | 25 | no wait between thinking turns: `think` right after a `think` runs |
+| `MEMORY_YEAR_BLOCKS`, `MEMORY_BLOCK_YEARS` | 1, 5 | 0, 5 | YOUR PAST YEARS shows blocks of 5 years (2 to 10), the last `MEMORY_YEAR_LINES` (2) of them, instead of single years |
 | `THINK_NUDGE_ON_REPEAT` | 5 (wording b) | 0 | after five repeats without progress, or six decisions going round a cycle of 2 or 3 different steps that ends where it began (pick up, drop, pick up, ...), offer `think` as one possible choice |
 | `LIFE_STAGES` | 1, notes cleared | 0 | a line at each life stage; at 3 the goal, earlier thoughts and notes are cleared |
-| `REMEMBER_DEDUP` | 1 | 0 | a note much like an old one replaces it |
+| `REMEMBER_DEDUP` | 1 | 0 | a note too close to a kept one is not kept and the list stays as it was; the result reads "already remembered" |
 | `GOAL_WORDING`, `REMEMBER_WORDING` | owner, examples | today | wording for the goal and memory choices |
 | `OBS_TRIMS` | 1 | 0 | shorter observations, up to three nearest food sources, no stock totals or routine time-to-empty estimate |
 | `OBS_YOU_COULD` | 0 | 1 | no YOU COULD section |
@@ -63,7 +66,24 @@ Check the separate thinking outcomes to see what ran and what was kept.
 
 The pilot report also measures the length of goal proposals on ordinary and thinking turns, including repeats.
 There is no separate character limit on the active goal. A saved memory is still limited to 200 characters.
-The agent can keep 25, and it sees the last two automatic yearly summaries separately, each up to 240 characters.
+The agent can keep 25, and it sees the last two blocks of its past years separately, each up to 400 characters.
+
+**Past years in blocks.** The year lines are written as before, one per game year, and kept with the life. The page
+shows blocks instead: the first runs from birth to age 8 (3 + 5; nothing is shown before 3, and the baby years are
+folded into it), then 8 to 13, 13 to 18 and so on; an Eve's start at the age she starts at. Each time a year line
+lands, its block is written again from that block's year lines alone by one more background call (a block of one year
+is that year's line, with no call), so the open block grows a year at a time and a closed one never changes. Only the
+last two blocks are shown, so the section stops growing. Block calls are `kind: "yearblock"` in `llm.jsonl`; the blocks
+are saved beside the year lines (`research/year-lines/<run>/<agent>.json`, `blocks`) and come back after a restart.
+
+**Babies (`RESULT_HINTS`).** The server's rule (server.cpp, the BABY message and the food decrement): a woman of 14 to
+40 who picks up a baby under 3 fills its food only when it is at 2 or lower; above that the baby refuses; every
+pick-up costs her 1 food (from her bonus food first); in her arms the baby's food does not drain, on the ground it
+drains like anyone's. The page says so where it matters: the pick-up result says whether the baby fed or is full, for
+about how many turns it stays full on the ground, and that the pick-up cost 1 food; the "Your babies" line says a baby
+on the ground is full for about N turns more and cries "F" when hungry, or that it is hungry now; a fed baby on the
+ground reads "On the ground you are fine for about N turns." on its food line. The mother is not told the baby's food:
+the estimate is from her last pick-up and her own drain rate.
 
 For a same-build comparison of reply formats, start a fresh world with `EXCLUSIVE_ACTIONS=0` and
 `ACTION_LIST=0`. An earlier pilot also used `THINK_HINT=1`, `THINK_REMEMBER_MAX=2` and an earlier

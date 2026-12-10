@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { render, gd, PILOT_CLOCK, type FixtureState } from "../tools/retrofit-fixtures.ts";
-import { compactContext, compactObservation, foodWord, goalYears, heatWord, personAge, plantStageNames } from "./compact.ts";
+import { collapseHistory, compactContext, compactObservation, foodWord, goalYears, heatWord, personAge, plantStageNames } from "./compact.ts";
 
 const id = (n: string) => gd.idByName(n)!;
 const NAMES = { personNames: true, obsCompact: false };
@@ -150,4 +150,51 @@ test("report tools read the food and age of either page form", async () => {
   assert.equal(ageOf(neu), 20);
   assert.equal(conditionsOf(old).foodBelowHalf, true);
   assert.equal(conditionsOf(neu).foodBelowHalf, true);
+});
+
+test("collapseHistory with limits: N different thoughts, the newest M actions; a page already collapsed can be passed again", () => {
+  const raw = [
+    "Your recent thoughts:",
+    '- 9 turns ago: "I am safe."',
+    '- 8 turns ago: "Pick me up."',
+    '- 7 turns ago: "I am safe."',
+    '- 6 turns ago: "Pick me up."',
+    '- 5 turns ago: "Find berries."',
+    '- 1 turn ago: "I am safe."',
+    "- 6 turns ago: go (1, 1) -> arrived",
+    "- 5 turns ago: wait 1 turn -> waited 1 turn",
+    "- 4 turns ago: wait 1 turn -> waited 1 turn",
+    "- 3 turns ago: wait 1 turn -> waited 1 turn",
+    "- 1 turn ago: wait 1 turn -> waited 1 turn",
+    "- just now: eat -> ate",
+    "",
+  ];
+  // no limits: as before (consecutive repeats only)
+  assert.deepEqual(collapseHistory(raw).slice(1, 7), raw.slice(1, 7));
+  assert.deepEqual(collapseHistory(raw).slice(7), ["- 6 turns ago: go (1, 1) -> arrived", "- 5 to 1 turns ago: wait 1 turn -> waited 1 turn (×4)", "- just now: eat -> ate", ""]);
+  // 2 different thoughts: each once, at its latest time, with its count, in the order of those times
+  assert.deepEqual(collapseHistory(raw, { thoughts: 2 }).slice(0, 3), ["Your recent thoughts:", '- 5 turns ago: "Find berries."', '- 1 turn ago: "I am safe." (×3)']);
+  assert.deepEqual(collapseHistory(raw, { thoughts: 5 }).slice(1, 4), ['- 6 turns ago: "Pick me up." (×2)', '- 5 turns ago: "Find berries."', '- 1 turn ago: "I am safe." (×3)']);
+  // the newest 3 actions: the last two waits (their own times are known) and the eat
+  assert.deepEqual(collapseHistory(raw, { actions: 3 }).slice(7), ["- 3 to 1 turns ago: wait 1 turn -> waited 1 turn (×2)", "- just now: eat -> ate", ""]);
+  // a page that is already collapsed: counts are read, and a run cut short keeps a range only when it was one action a turn
+  const page = [
+    "Your recent thoughts:",
+    '- 6 turns ago: "Pick me up." (×2)',
+    '- 5 turns ago: "Find berries."',
+    '- 1 turn ago: "Pick me up."',
+    "- 12 to 9 turns ago: wait 1 turn -> waited 1 turn (×4)",
+    "- 8 to 3 turns ago: give \"LIRA\" -> not holding anything to give (×3)",
+    "- 2 turns ago to just now: eat -> ate (×3)",
+  ];
+  assert.deepEqual(collapseHistory(page), page, "unchanged without limits");
+  assert.deepEqual(collapseHistory(page, { thoughts: 5, actions: 5 }), [
+    "Your recent thoughts:",
+    '- 5 turns ago: "Find berries."',
+    '- 1 turn ago: "Pick me up." (×3)',
+    "- 3 turns ago: give \"LIRA\" -> not holding anything to give (×2)",
+    "- 2 turns ago to just now: eat -> ate (×3)",
+  ]);
+  assert.deepEqual(collapseHistory(page, { actions: 9 })[4], "- 11 to 9 turns ago: wait 1 turn -> waited 1 turn (×3)");
+  assert.deepEqual(collapseHistory(page, { actions: 2 }).slice(4), ["- 1 turn ago to just now: eat -> ate (×2)"]);
 });

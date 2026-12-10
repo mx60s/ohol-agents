@@ -12,10 +12,10 @@ import type { AgentView } from "../api-types.ts";
 import { contextLengthError, describeLlmError, lifeCauseError, Llm, LlmDeadlineError, LlmStreamError, llmLogFields, type ChatMessage, type ChatOptions, type LlmResult } from "./llm.ts";
 import { ThinkCooldown, thinkCooldownPath, readThinkReply, thoughtExcerpt, THINK_PARTIAL_MIN_TOKENS, THINK_POINTER_CHARS, type ThinkGate, type ThinkOutcome } from "./thinkturn.ts";
 import { isLostModelError, type LifeRoute, type LifeRouteHandle } from "./router.ts";
-import { YearMemory, summaryMaxTokens, yearLinesPath, YEAR_LINE_REPLY_TOKENS, type YearLine } from "./memory.ts";
+import { YearMemory, blocksShown, summaryMaxTokens, yearLinesPath, YEAR_LINE_REPLY_TOKENS, type YearLine } from "./memory.ts";
 import { KEPT_MAX, KeptMemory, keptMemoryPath } from "./kept.ts";
 import { compactContext, compactObservation } from "./compact.ts";
-import { buildObservation, peopleShown, locationSpeaker, seenText, thingName, THOUGHTS_SHOWN } from "./observe.ts";
+import { buildObservation, peopleShown, locationSpeaker, seenText, thingName, THOUGHTS_KEPT, THOUGHTS_SHOWN } from "./observe.ts";
 import { exileChanges, exileSnapshot, phraseKind, type PhraseKind, type PhraseRecord } from "./phrases.ts";
 import { Acquaintances, PeopleView, knownNamesPath, rememberedName, resolvePerson } from "./people.ts";
 import { nudgeAssignment, NudgeSchedule, NUDGE_MIN_AGE, type NudgeAssignment } from "./thinknudge.ts";
@@ -611,6 +611,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.mem = new YearMemory({
       mode: years ? "years" : "notes",
       yearsFile: years && cfg.logDir && cfg.runId ? yearLinesPath(cfg.logDir, cfg.runId, id) : null,
+      blockYears: years && cfg.memoryYearBlocks ? cfg.memoryBlockYears ?? 5 : 0,
       everyTurns: Math.max(1, Math.floor(cfg.memorySummaryTurns ?? 25)),
       lockstep: !!clock.lockstep,
       cycleMs: clock.cycleMs,
@@ -626,7 +627,7 @@ export class Agent implements TurnAgent<TurnPlan> {
       },
       onDone: (r) =>
         this.log.write("llm.jsonl", {
-          t: Date.now(), kind: years ? "yearline" : "summary", agentId: this.id, playerId: this.world?.selfId ?? null, lifeIndex: this.lifeIndex, input: r.input,
+          t: Date.now(), kind: r.block ? "yearblock" : years ? "yearline" : "summary", agentId: this.id, playerId: this.world?.selfId ?? null, lifeIndex: this.lifeIndex, input: r.input,
           ...(r.ok ? { reply: r.result.text, memory: r.memory, ...llmLogFields(r.result, this.log.dir ?? null), finishReason: r.result.finishReason } : { error: r.error, ...this.callTags(this.route?.route() ?? null) }),
           ...(years ? { yearLineJsonRejects: this.mem.jsonRejects } : {}),
         }),
@@ -657,6 +658,21 @@ export class Agent implements TurnAgent<TurnPlan> {
   /** this life's year lines, oldest first ([] unless MEMORY_SUMMARY=years) */
   get yearLines(): YearLine[] {
     return this.yearsOn ? this.mem.years : [];
+  }
+
+  /** MEMORY_YEAR_BLOCKS=1: YOUR PAST YEARS shows blocks of several years */
+  private get blocksOn(): boolean {
+    return this.yearsOn && !!this.cfg.memoryYearBlocks;
+  }
+
+  /** what YOUR PAST YEARS shows, oldest first: this life's year lines, or the blocks made from them */
+  private pastYears(shown: number): YearLine[] {
+    return this.blocksOn ? blocksShown(this.mem.blocks, shown) : this.yearLines;
+  }
+
+  /** OBS_THOUGHTS */
+  private get thoughtsShown(): number {
+    return Math.max(1, Math.min(THOUGHTS_SHOWN, Math.floor(this.cfg.obsThoughts ?? THOUGHTS_SHOWN)));
   }
 
   get email() {
@@ -1615,12 +1631,15 @@ export class Agent implements TurnAgent<TurnPlan> {
       pastLifeNotes: short ? [] : this.pastLifeNotes,
       memory: short ? this.memory.slice(-OBS_SHORT_MEMORY) : this.memory,
       kept: short ? this.kept.entries.slice(-OBS_SHORT_MEMORY) : this.kept.entries,
-      years: short ? this.yearLines.slice(-1) : this.yearLines,
+      years: this.pastYears(short ? 1 : Math.max(1, Math.floor(this.cfg.memoryYearLines ?? 2))),
       yearLinesShown: this.yearsOn ? (short ? 1 : Math.max(1, Math.floor(this.cfg.memoryYearLines ?? 2))) : 0,
+      ...(this.blocksOn ? { yearBlocks: true } : {}),
+      ...(this.thoughtsShown !== THOUGHTS_SHOWN ? { thoughtsShown: this.thoughtsShown } : {}),
       goal: this.goal,
       goalSetAt: this.goalSetAt,
       lastThought: this.lastThought,
-      recentThoughts: short ? this.recentThoughts.slice(-1) : this.recentThoughts,
+      // OBS_COMPACT picks OBS_THOUGHTS different thoughts out of all that are kept (compact.ts); else the latest ones
+      recentThoughts: short ? this.recentThoughts.slice(-1) : this.cfg.obsCompact ? this.recentThoughts : this.recentThoughts.slice(-this.thoughtsShown),
       foodSources: food,
       clock: this.clock,
       now: world.now(),
@@ -1643,7 +1662,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     // OBS_TRIMS: shorter wordings of repeated fixed text (agent/trims.ts); the recorded history is unchanged
     if (this.cfg.obsTrims) obs = trimObservation(obs);
     // OBS_COMPACT: a shorter, plainer page (agent/compact.ts), also a pass over the text
-    return this.cfg.obsCompact ? compactObservation(obs, { ...compactContext(this.clock, this.gd), age: world.currentAge(world.self!) }) : obs;
+    return this.cfg.obsCompact ? compactObservation(obs, { ...compactContext(this.clock, this.gd), age: world.currentAge(world.self!), thoughtsShown: short ? 1 : this.thoughtsShown }) : obs;
   }
 
   /** Apply a decision only after validating the whole choice in the exclusive pilot. */
@@ -1754,7 +1773,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     }
     this.lastThought = thought;
     this.recentThoughts.push({ t: at, text: thought });
-    if (this.recentThoughts.length > THOUGHTS_SHOWN) this.recentThoughts.shift();
+    if (this.recentThoughts.length > THOUGHTS_KEPT) this.recentThoughts.shift();
     this.ev("thought", thought, mark);
   }
 

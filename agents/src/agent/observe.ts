@@ -33,8 +33,10 @@ const HELD_HINTS = 4;
 const MADE_HINTS = 3;
 /** recent action results shown (an actions list adds one line per step) */
 export const HISTORY_SHOWN = 30;
-/** recent thoughts shown back each turn (agent.ts keeps this many; dated, in full up to the 400-char thought limit) */
+/** recent thoughts shown back each turn by default (OBS_THOUGHTS; dated, in full up to the 400-char thought limit) */
 export const THOUGHTS_SHOWN = 10;
+/** recent thoughts agent.ts keeps: with OBS_COMPACT the page shows OBS_THOUGHTS different ones out of these */
+export const THOUGHTS_KEPT = 40;
 /** a person in a thinking turn, as others see them in PEOPLE (like someone visibly standing still, lost in thought) */
 export const THINKING_MARK = "standing still, deep in thought";
 import { BABY_FEEDING_LEVEL, fedSecondsLeft, nurses, trackBabyCare } from "./babycare.ts";
@@ -81,6 +83,10 @@ export interface ObservationOptions {
   years?: YearLine[];
   /** MEMORY_YEAR_LINES when year lines are on; 0/absent = off (no section, no mention) */
   yearLinesShown?: number;
+  /** MEMORY_YEAR_BLOCKS=1: `years` holds blocks of several years (the note says so) */
+  yearBlocks?: boolean;
+  /** OBS_THOUGHTS: thoughts the page shows (the note's count; default THOUGHTS_SHOWN). The caller passes the thoughts to show */
+  thoughtsShown?: number;
   goal: string | null;
   /** when the goal was last set or changed (the clock of `now`); shown as its age in turns */
   goalSetAt?: number | null;
@@ -431,7 +437,7 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
     L.push(``);
     L.push(`== YOUR LAST ACTIONS ==`);
     const shown = o.actionsShown ?? HISTORY_SHOWN;
-    L.push(shortTermNote(o.yearLinesShown ?? 0, shown, v2));
+    L.push(shortTermNote(o.yearLinesShown ?? 0, shown, v2, o.thoughtsShown ?? THOUGHTS_SHOWN, !!o.yearBlocks));
     if (o.recentThoughts?.length) {
       L.push(`Your recent thoughts:`);
       for (const th of o.recentThoughts) L.push(`- ${turnsAgo(th.t, now, clock)}: "${th.text}"`);
@@ -480,10 +486,10 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
 }
 
 /** How much of the past the observation shows (under YOUR LAST ACTIONS); yearLines = MEMORY_YEAR_LINES when year lines are on, else 0. */
-export function shortTermNote(yearLines: number, shown = HISTORY_SHOWN, v2 = false): string {
-  const years = yearLines > 0 ? ` A one-line summary of each past year of this life is kept; the last ${yearLines === 1 ? "one is" : `${yearLines} are`} shown under YOUR PAST YEARS.` : "";
+export function shortTermNote(yearLines: number, shown = HISTORY_SHOWN, v2 = false, thoughts = THOUGHTS_SHOWN, blocks = false): string {
+  const years = yearLines <= 0 ? "" : blocks ? " Your earlier years are summed up under YOUR PAST YEARS." : ` A one-line summary of each past year of this life is kept; the last ${yearLines === 1 ? "one is" : `${yearLines} are`} shown under YOUR PAST YEARS.`;
   // v2: the window drops old actions ten at a time, so it shows between `shown` and `shown + 9`
-  return `(You see your last ${v2 ? `${shown} or more` : shown} actions and last ${THOUGHTS_SHOWN} thoughts; older ones fade unless you chose to remember them.${years})`;
+  return `(You see your last ${v2 ? `${shown} or more` : shown} actions and last ${thoughts} thoughts; older ones fade unless you chose to remember them.${years})`;
 }
 
 /** One WHAT YOU SAW NEARBY line: {0}, {1}... become the people as labelled elsewhere ("you" for ourselves). */

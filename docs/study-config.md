@@ -333,7 +333,7 @@ Thinking is blocked when wounded, sick or
 dying; food at a quarter or less; not safe (an urgent event in the observation the decision was made from, or since,
 or a dangerous animal within `DANGER_ALERT_TILES`); its own baby, not in its arms, cried in the last 3 rounds ("your
 baby needs you"); or within `THINK_COOLDOWN_TURNS` rounds of its last one (counted in game time, so it survives a
-restart). Once it thinks, every urgent event ends it at once (the call is aborted; the reasoning streamed so far is kept, with no extra model call: on the next turn the think line says `interrupted
+restart; 0, the pilot's value, means no wait: a think right after a think runs). Once it thinks, every urgent event ends it at once (the call is aborted; the reasoning streamed so far is kept, with no extra model call: on the next turn the think line says `interrupted
 after N turns: <why>; you had got this far: "<excerpt>"` and the recent thoughts get `(my thinking was interrupted:
 <why>) <excerpt>`, the excerpt being the last complete sentences of the partial thought, up to about 500 characters,
 starting at a sentence boundary (`thoughtExcerpt`); under about 20 tokens of thought only `interrupted after N turns:

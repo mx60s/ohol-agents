@@ -187,7 +187,9 @@ was not ready: `{t, agentId, playerId, lifeIndex, held: "adapter not ready"}`
 (MEMORY_SUMMARY=years) have `kind: "yearline"` with `input`, `reply`,
 `memory: ["Age 30-31: <line>"]` and `yearLineJsonRejects` (the agent's year-line
 replies so far that began with `{` and were rejected and retried, like a cut-off
-reply). Failed calls:
+reply). With MEMORY_YEAR_BLOCKS=1 a block written again from its year lines has
+`kind: "yearblock"` with `input` (the block's year lines), `reply` and
+`memory: ["Age 8-13: <line>"]`. Failed calls:
 `{t, agentId, playerId, lifeIndex, error}`. With a study arm, failed calls and
 held turns also carry `requestedModel` (the route's model name; null when there is
 none yet) and `pod`, and in the control arm `controlAdapter`. The biggest file (~150 MB/day before the replay

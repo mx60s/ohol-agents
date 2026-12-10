@@ -211,6 +211,13 @@ export const config = {
   /** 0 = write annual memory lines without reasoning. Unset or 1 uses the original reasoning settings. */
   memoryYearThinking: env.MEMORY_YEAR_THINKING !== "0",
   memoryYearLines: Math.max(1, Math.floor(num("MEMORY_YEAR_LINES", 2))),
+  /**
+   * MEMORY_YEAR_BLOCKS=1 (with MEMORY_SUMMARY=years): YOUR PAST YEARS shows blocks of MEMORY_BLOCK_YEARS years (default
+   * 5, 2 to 10) instead of single years, the last MEMORY_YEAR_LINES of them; a block is written again from its year
+   * lines each time one lands, in the background (agent/memory.ts). Default 0: one line per year, as before
+   */
+  memoryYearBlocks: env.MEMORY_YEAR_BLOCKS === "1",
+  memoryBlockYears: env.MEMORY_BLOCK_YEARS ? Math.floor(Number(env.MEMORY_BLOCK_YEARS)) : 5,
   /** entries an agent can keep in THINGS YOU CHOSE TO REMEMBER (the reply's "remember"; agent/kept.ts) */
   memoryMaxEntries: Math.max(1, Math.floor(num("MEMORY_MAX_ENTRIES", 25))),
   /** turns between memory summaries (turn clock: 25 turns of TURN_GAME_S=2.4 = one game year; else decisions) */
@@ -670,6 +677,11 @@ export const config = {
   summaryAtAct: env.SUMMARY_AT_ACT === "1",
   obsLayout: (env.OBS_LAYOUT ?? "").trim() || "current",
   obsActions: env.OBS_ACTIONS ? Math.floor(Number(env.OBS_ACTIONS)) : 30,
+  /**
+   * OBS_THOUGHTS: thoughts shown in YOUR LAST ACTIONS (1 to 10, default 10). With OBS_COMPACT=1 they are that many
+   * different thoughts: a repeated one is shown once, at its latest time, with a count (agent/compact.ts)
+   */
+  obsThoughts: env.OBS_THOUGHTS ? Math.floor(Number(env.OBS_THOUGHTS)) : 10,
   /** THINK_HINT_TEXT: the hint's words (empty = the default in prompt.ts THINK_TEXT.hint) */
   thinkHintText: (env.THINK_HINT_TEXT ?? "").trim(),
   /**

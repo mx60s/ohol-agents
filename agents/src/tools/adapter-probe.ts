@@ -121,6 +121,10 @@ export function resumedSettingsProblems(logDir: string, want: Record<string, unk
     // A build predating the exclusive pilot always allowed side fields. It can resume only in that mode.
     if (!("exclusiveActions" in got)) got.exclusiveActions = false;
     if (!("goalAgeReminder" in got)) got.goalAgeReminder = false;
+    // added with the year blocks and OBS_THOUGHTS: a run recorded before showed 10 thoughts and one line per year
+    if (!("obsThoughts" in got)) got.obsThoughts = 10;
+    if (!("memoryYearBlocks" in got)) got.memoryYearBlocks = false;
+    if (!("memoryBlockYears" in got)) got.memoryBlockYears = 5;
     if (!("assignedFounderSurnames" in got)) got.assignedFounderSurnames = false;
     if (!("followLanguageFraction" in got)) got.followLanguageFraction = 0;
     // added with the founder languages and PERSON_NAMES: a run recorded before had both off

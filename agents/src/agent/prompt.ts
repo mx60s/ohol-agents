@@ -153,9 +153,9 @@ export const PROMPT_FACT_LINES = {
 };
 
 /** OBS_TRIMS=1: the explanation of YOUR LAST ACTIONS (observe.ts shortTermNote), once in the system prompt */
-export function historyNoteLine(shown: number, yearLines: number, v2: boolean): string {
-  const years = yearLines > 0 ? ` A one-line summary of each past year of this life is kept; the last ${yearLines === 1 ? "one is" : `${yearLines} are`} shown under YOUR PAST YEARS.` : "";
-  return `Under YOUR LAST ACTIONS you see your last ${v2 ? `${shown} or more` : shown} actions and last 10 thoughts; older ones fade unless you chose to remember them.${years}`;
+export function historyNoteLine(shown: number, yearLines: number, v2: boolean, thoughts = 10, blocks = false): string {
+  const years = yearLines <= 0 ? "" : blocks ? " Your earlier years are summed up under YOUR PAST YEARS." : ` A one-line summary of each past year of this life is kept; the last ${yearLines === 1 ? "one is" : `${yearLines} are`} shown under YOUR PAST YEARS.`;
+  return `Under YOUR LAST ACTIONS you see your last ${v2 ? `${shown} or more` : shown} actions and last ${thoughts} thoughts; older ones fade unless you chose to remember them.${years}`;
 }
 
 /**
@@ -462,7 +462,7 @@ function founderNamingRule(o: PromptOptions): string {
 }
 
 /** The system prompt for this config (cached: identical on every call). */
-export function systemPromptFor(cfg: object & ThinkPromptCfg & { craftMacro?: boolean; actionListMax?: number; actionList?: boolean; foodBonusS?: number; promptBaseline?: "new" | "playbook"; assignedFounderSurnames?: boolean; followLanguageFraction?: number; founderLanguagesShared?: boolean; testerGoals?: readonly string[]; promptThinkingLimit?: boolean; llmReasoningCap?: boolean; llmReasoningMaxTokens?: number; rememberWording?: string; goalWording?: string; promptFacts?: boolean; personNames?: boolean; obsTrims?: boolean; obsActions?: number; obsLayout?: string; memoryYears?: boolean; memorySummary?: boolean; memoryYearLines?: number }, personality?: string | null, who: { child?: boolean; thinking?: boolean; assignedFounderSurnames?: boolean } = {}): string {
+export function systemPromptFor(cfg: object & ThinkPromptCfg & { craftMacro?: boolean; actionListMax?: number; actionList?: boolean; foodBonusS?: number; promptBaseline?: "new" | "playbook"; assignedFounderSurnames?: boolean; followLanguageFraction?: number; founderLanguagesShared?: boolean; testerGoals?: readonly string[]; promptThinkingLimit?: boolean; llmReasoningCap?: boolean; llmReasoningMaxTokens?: number; rememberWording?: string; goalWording?: string; promptFacts?: boolean; personNames?: boolean; obsTrims?: boolean; obsActions?: number; obsLayout?: string; memoryYears?: boolean; memorySummary?: boolean; memoryYearLines?: number; obsThoughts?: number; memoryYearBlocks?: boolean }, personality?: string | null, who: { child?: boolean; thinking?: boolean; assignedFounderSurnames?: boolean } = {}): string {
   const clock = turnClock(cfg);
   const baseline = cfg.promptBaseline ?? "new";
   // the craft macro is on by default only with the playbook (config.ts does the same). ACTION_LIST=0: one action per
@@ -477,7 +477,7 @@ export function systemPromptFor(cfg: object & ThinkPromptCfg & { craftMacro?: bo
   if (cfg.goalWording === "owner") o.goalWording = "owner";
   if (cfg.promptFacts) o.promptFacts = true;
   if (cfg.personNames) o.personNames = true;
-  if (cfg.obsTrims) o.historyNote = historyNoteLine(cfg.obsActions ?? 30, cfg.memoryYears && !cfg.memorySummary ? Math.max(1, Math.floor(cfg.memoryYearLines ?? 2)) : 0, cfg.obsLayout === "v2");
+  if (cfg.obsTrims) o.historyNote = historyNoteLine(cfg.obsActions ?? 30, cfg.memoryYears && !cfg.memorySummary ? Math.max(1, Math.floor(cfg.memoryYearLines ?? 2)) : 0, cfg.obsLayout === "v2", cfg.obsThoughts ?? 10, !!cfg.memoryYearBlocks);
   if (personality) o.personality = personality;
   // the thinking budget line: only when switched on and a token budget is in force
   if (cfg.promptThinkingLimit && cfg.llmReasoningCap !== false && (cfg.llmReasoningMaxTokens ?? 0) > 0) o.thinkingLimit = cfg.llmReasoningMaxTokens;

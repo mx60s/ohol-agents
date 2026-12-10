@@ -469,7 +469,9 @@ export function retrofitObservation(text: string, cfg: Record<string, unknown>):
   const model = readPage(page);
   if (!model.self) problems.push("person: YOU: the character's own line (#N NAME (...)) was not found");
   let out = mapOldWordings(convertPersons(page, model, problems, notes), problems);
-  if (cfg.obsCompact !== false) out = compactObservation(out, compactContext(turnClock(cfg), gd));
+  out = lastYears(babyLines(out, cfg, notes, text), Math.max(1, Math.floor(Number(cfg.memoryYearLines ?? 2))));
+  // OBS_THOUGHTS / OBS_ACTIONS: the history as the pilot shows it today (compact.ts collapseHistory)
+  if (cfg.obsCompact !== false) out = compactObservation(out, { ...compactContext(turnClock(cfg), gd), thoughtsShown: Number(cfg.obsThoughts ?? 10), actionsShown: Number(cfg.obsActions ?? 30) });
   // the closing paragraphs: a repeat or cycle sentence names the repeated action ("(feed #8)") as the history does
   const { w, pv } = pageWorld(model);
   const handles = pv.handles(peopleShown(w));

@@ -764,8 +764,10 @@ test("the pilot overlay (EXTRA_ENV_FILE=pilot.env): on both arms the check passe
   const e = effective([files.shared, files.control, pilot]) as any;
   assert.deepEqual(
     { agentCount: c.agentCount, initialEves: c.initialEves, timeScale: c.timeScale, serverTimeScale: e.server.timeScale, actionList: c.actionList, actionListMax: c.actionListMax, obsActions: c.obsActions, thinkNudgeOnRepeat: c.thinkNudgeOnRepeat, thinkNudgeRepeatWording: c.thinkNudgeRepeatWording, lifeStages: c.lifeStages, lifeStagesClearNotes: c.lifeStagesClearNotes, rememberDedup: c.rememberDedup, goalWording: c.goalWording, rememberWording: c.rememberWording, obsTrims: c.obsTrims, obsYouCould: c.obsYouCould, summaryAtAct: c.summaryAtAct, resultHints: c.resultHints, promptFacts: c.promptFacts, babyCryWhenNursed: c.babyCryWhenNursed, waitWake: c.waitWake, obsLayout: c.obsLayout },
-    { agentCount: 24, initialEves: 6, timeScale: 0.33, serverTimeScale: "0.33", actionList: false, actionListMax: 1, obsActions: 20, thinkNudgeOnRepeat: 5, thinkNudgeRepeatWording: "b", lifeStages: true, lifeStagesClearNotes: true, rememberDedup: true, goalWording: "owner", rememberWording: "examples", obsTrims: true, obsYouCould: false, summaryAtAct: true, resultHints: true, promptFacts: true, babyCryWhenNursed: false, waitWake: "urgent", obsLayout: "current" },
+    { agentCount: 24, initialEves: 6, timeScale: 0.33, serverTimeScale: "0.33", actionList: false, actionListMax: 1, obsActions: 10, thinkNudgeOnRepeat: 5, thinkNudgeRepeatWording: "b", lifeStages: true, lifeStagesClearNotes: true, rememberDedup: true, goalWording: "owner", rememberWording: "examples", obsTrims: true, obsYouCould: false, summaryAtAct: true, resultHints: true, promptFacts: true, babyCryWhenNursed: false, waitWake: "urgent", obsLayout: "current" },
   );
+  // the next pilot (owner's decisions 2026-12-09): no wait between thinking turns, 5 thoughts and 10 actions shown, year blocks
+  assert.deepEqual([c.thinkCooldownTurns, c.obsThoughts, c.memoryYearBlocks, c.memoryBlockYears, c.memoryYearLines], [0, 5, true, 5, 2]);
   assert.equal(c.exclusiveActions, true);
   assert.equal(c.personNames, true, "people by name or flower, no #N");
   assert.equal(c.thinkRememberMax, 0);
@@ -785,6 +787,7 @@ test("the pilot overlay (EXTRA_ENV_FILE=pilot.env): on both arms the check passe
   assert.equal(s.exclusiveActions, false);
   assert.equal(s.personNames, false);
   assert.equal(s.thinkRememberMax, 2);
+  assert.deepEqual([s.thinkCooldownTurns, s.obsThoughts, s.memoryYearBlocks, s.memoryBlockYears], [25, 10, false, 5]);
   assert.deepEqual([s.agentCount, s.timeScale, s.actionList, s.actionListMax, s.obsActions, s.lifeStages, s.obsLayout], [36, 1, true, 4, 30, false, "current"]);
 });
 

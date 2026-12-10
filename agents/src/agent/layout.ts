@@ -86,7 +86,7 @@ export function layoutV2(text: string, nowTurn: number): string {
 }
 
 /** the switches' values must be known ones (config.ts stops the start; study-diff reports it through the config) */
-export function loopSwitchProblems(c: { waitWake?: string; obsLayout?: string; obsActions?: number; rememberWording?: string; goalWording?: string; actionListRaw?: string }): string[] {
+export function loopSwitchProblems(c: { waitWake?: string; obsLayout?: string; obsActions?: number; obsThoughts?: number; memoryBlockYears?: number; rememberWording?: string; goalWording?: string; actionListRaw?: string }): string[] {
   const out: string[] = [];
   if (c.actionListRaw !== undefined && c.actionListRaw !== "" && c.actionListRaw !== "0" && c.actionListRaw !== "1") out.push(`ACTION_LIST must be 0 or 1; got "${c.actionListRaw}"`);
   if (c.rememberWording !== undefined && !["today", "examples"].includes(c.rememberWording)) out.push(`REMEMBER_WORDING must be today or examples; got "${c.rememberWording}"`);
@@ -94,5 +94,7 @@ export function loopSwitchProblems(c: { waitWake?: string; obsLayout?: string; o
   if (c.waitWake !== undefined && c.waitWake !== "all" && c.waitWake !== "urgent") out.push(`WAIT_WAKE must be "all" or "urgent"; got "${c.waitWake}"`);
   if (c.obsLayout !== undefined && c.obsLayout !== "current" && c.obsLayout !== "v2") out.push(`OBS_LAYOUT must be "current" or "v2"; got "${c.obsLayout}"`);
   if (c.obsActions !== undefined && !(Number.isInteger(c.obsActions) && c.obsActions >= 10 && c.obsActions <= 30)) out.push(`OBS_ACTIONS must be a whole number from 10 to 30; got ${c.obsActions}`);
+  if (c.obsThoughts !== undefined && !(Number.isInteger(c.obsThoughts) && c.obsThoughts >= 1 && c.obsThoughts <= 10)) out.push(`OBS_THOUGHTS must be a whole number from 1 to 10; got ${c.obsThoughts}`);
+  if (c.memoryBlockYears !== undefined && !(Number.isInteger(c.memoryBlockYears) && c.memoryBlockYears >= 2 && c.memoryBlockYears <= 10)) out.push(`MEMORY_BLOCK_YEARS must be a whole number from 2 to 10; got ${c.memoryBlockYears}`);
   return out;
 }

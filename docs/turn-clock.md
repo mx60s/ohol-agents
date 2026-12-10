@@ -105,6 +105,9 @@ window opens. Each decision prompt uses the latest finished summaries when it is
 A summary arriving after that moment first appears in a later prompt. This background
 delivery can change which turn first sees the summary when inference speeds differ.
 An explicit `remember` action and a voluntary `think` turn use their own rules.
+With the pilot's `MEMORY_YEAR_BLOCKS=1` the page shows blocks of several years: when a year's summary has arrived, the
+block it belongs to is written again from that block's year lines by a second background request, started at a later
+decision in the same way. Until it arrives the block reads as it did the year before.
 
 ## Stream
 

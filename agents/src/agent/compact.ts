@@ -4,7 +4,9 @@
 //
 // - YOUR LAST ACTIONS: consecutive identical action lines (same action, same result) become one line with a count,
 //   "- 4 to 1 turns ago: give "LIRA II" -> not holding anything to give (×4)"; consecutive identical thoughts become one,
-//   with the most recent time, "- 2 turns ago: "..." (×3)"
+//   with the most recent time, "- 2 turns ago: "..." (×3)". With OBS_THOUGHTS the page shows that many different
+//   thoughts: one thought more than once among those kept (agent.ts keeps 40) is shown once, at its latest time,
+//   with its count
 // - the "Holding: ... Wearing: ..." and "Food: ..." lines move from YOU to the very end of the observation, where the
 //   reply instruction follows them
 // - words for numbers: "Heat: very cold." (very cold / cold / comfortable / hot / very hot); "Age 20." (no "of at most
@@ -28,6 +30,10 @@ export interface CompactContext {
   plantStages?: ReadonlySet<string>;
   /** the character's age (unrounded; the live harness has it): babyhood is read from it, else from the Age line */
   age?: number;
+  /** OBS_THOUGHTS: different thoughts shown (collapseHistory); absent = every thought given, consecutive repeats collapsed */
+  thoughtsShown?: number;
+  /** the newest this many actions are kept (the retrofit of recorded pages; the live page is given only those) */
+  actionsShown?: number;
 }
 
 const stageCache = new WeakMap<GameData, Set<string>>();
@@ -121,49 +127,121 @@ function stampRange(first: string, last: string): string {
   if (first === last) return first;
   const a = /^(\d+) turns? ago$/.exec(first), b = /^(\d+) turns? ago$/.exec(last);
   if (a && b) return `${a[1]} to ${b[1]} turns ago`;
-  if (a && last === "just now") return `${a[1]} turns ago to just now`;
+  if (a && last === "just now") return `${first} to just now`;
   return `${first} to ${last}`;
 }
 
-/** consecutive identical thoughts and actions in YOUR LAST ACTIONS, collapsed (see the header) */
-function collapseHistory(lines: string[]): string[] {
-  const out: string[] = [];
-  const thought = new RegExp(`^- (${STAMP}): (".*")$`);
-  const action = new RegExp(`^- (${STAMP}): (.*)$`);
+/** "3 turns ago" -> 3, "just now" -> 0; null for the other stamps */
+function stampTurns(stamp: string): number | null {
+  if (stamp === "just now") return 0;
+  const m = /^(\d+) turns? ago$/.exec(stamp);
+  return m ? Number(m[1]) : null;
+}
+const turnsStamp = (n: number) => (n <= 0 ? "just now" : n === 1 ? "1 turn ago" : `${n} turns ago`);
+
+/** one history entry: a single line, or a run already collapsed ("4 to 1 turns ago: ... (×4)") */
+interface Run {
+  kind: "t" | "a";
+  first: string;
+  last: string;
+  body: string;
+  n: number;
+  /** each entry's stamp, oldest first, when the run was built from single lines (else not known) */
+  stamps?: string[];
+}
+
+export interface HistoryLimits {
+  /** OBS_THOUGHTS: this many different thoughts, a repeated one once at its latest time with a count; absent = all, consecutive repeats collapsed */
+  thoughts?: number;
+  /** the newest this many actions (counted singly, before collapsing); absent = all given */
+  actions?: number;
+}
+
+/**
+ * Thoughts and actions in YOUR LAST ACTIONS (see the header): consecutive identical actions collapsed; thoughts
+ * collapsed, or with `limits.thoughts` the newest N different ones. Lines that are already collapsed are read as such,
+ * so a compact page can be passed again with tighter limits (tools/retrofit-turn.ts).
+ */
+export function collapseHistory(lines: string[], limits: HistoryLimits = {}): string[] {
+  const head: string[] = [];
+  const between: string[] = [];
+  const tail: string[] = [];
+  const thoughts: Run[] = [];
+  const actions: Run[] = [];
+  const RANGE = String.raw`(?:(\d+) to (\d+) turns ago|(\d+) turns? ago to just now|(${STAMP}) to (${STAMP}))`;
+  const single = new RegExp(`^- (${STAMP}): (.*)$`);
+  const ranged = new RegExp(`^- ${RANGE}: (.*) \\(×(\\d+)\\)$`);
+  const counted = /^(.*) \(×(\d+)\)$/;
   let inThoughts = false;
-  let run: { kind: "t" | "a"; first: string; last: string; body: string; n: number } | null = null;
-  const flush = () => {
-    if (!run) return;
-    const count = run.n > 1 ? ` (×${run.n})` : "";
-    out.push(run.kind === "t" ? `- ${run.last}: ${run.body}${count}` : `- ${run.n > 1 ? stampRange(run.first, run.last) : run.last}: ${run.body}${count}`);
-    run = null;
+  let thoughtsHead = false;
+  const parse = (line: string): Run | null => {
+    const r = ranged.exec(line);
+    if (r) {
+      const first = r[1] ? turnsStamp(Number(r[1])) : r[3] ? turnsStamp(Number(r[3])) : r[4];
+      const last = r[1] ? turnsStamp(Number(r[2])) : r[3] ? "just now" : r[5];
+      return { kind: "a", first, last, body: r[6], n: Number(r[7]) };
+    }
+    const m = single.exec(line);
+    if (!m) return null;
+    const c = counted.exec(m[2]);
+    const body = c ? c[1] : m[2];
+    const n = c ? Number(c[2]) : 1;
+    const kind = inThoughts && /^".*"$/.test(body) ? "t" : "a";
+    return { kind, first: m[1], last: m[1], body, n, ...(n === 1 ? { stamps: [m[1]] } : {}) };
   };
   for (const line of lines) {
     if (line === "Your recent thoughts:") {
-      flush();
       inThoughts = true;
-      out.push(line);
+      thoughtsHead = true;
       continue;
     }
-    const t = inThoughts ? thought.exec(line) : null;
-    const m = t ?? action.exec(line);
-    if (!t) inThoughts = false;
-    if (!m) {
-      flush();
-      out.push(line);
+    const run = parse(line);
+    if (!run) {
+      // the note line before the entries, or anything else: kept where it stood
+      (actions.length ? tail : thoughts.length || thoughtsHead ? between : head).push(line);
       continue;
     }
-    const kind = t ? "t" : "a";
-    if (run && run.kind === kind && run.body === m[2]) {
-      run.last = m[1];
-      run.n++;
+    if (run.kind === "a") inThoughts = false;
+    const list = run.kind === "t" ? thoughts : actions;
+    const prev = list.at(-1);
+    // a thought seen before joins its earlier entry (with a limit: any earlier one; else only the one just before)
+    const same = run.kind === "t" && limits.thoughts != null ? thoughts.find((t) => t.body === run.body) : prev && prev.body === run.body ? prev : undefined;
+    if (!same) {
+      list.push(run);
       continue;
     }
-    flush();
-    run = { kind, first: m[1], last: m[1], body: m[2], n: 1 };
+    same.last = run.last;
+    same.n += run.n;
+    same.stamps = same.stamps && run.stamps ? [...same.stamps, ...run.stamps] : undefined;
+    if (run.kind === "t" && same !== prev) thoughts.push(...thoughts.splice(thoughts.indexOf(same), 1));
   }
-  flush();
-  return out;
+  const shownThoughts = limits.thoughts != null ? thoughts.slice(-Math.max(0, limits.thoughts)) : thoughts;
+  let shownActions = actions;
+  if (limits.actions != null) {
+    shownActions = [];
+    let room = Math.max(0, limits.actions);
+    for (let i = actions.length - 1; i >= 0 && room > 0; i--) {
+      const r = actions[i];
+      if (r.n <= room) shownActions.unshift(r);
+      else {
+        // the newest `room` of a longer run: its first stamp is known from the single lines, or when the run was one
+        // action a turn; otherwise only the latest time is said
+        const a = stampTurns(r.first), b = stampTurns(r.last);
+        const first = r.stamps ? r.stamps[r.stamps.length - room] : a != null && b != null && a - b === r.n - 1 ? turnsStamp(b + room - 1) : r.last;
+        shownActions.unshift({ ...r, first, n: room, stamps: r.stamps?.slice(-room) });
+      }
+      room -= r.n;
+    }
+  }
+  const count = (r: Run) => (r.n > 1 ? ` (×${r.n})` : "");
+  return [
+    ...head,
+    ...(shownThoughts.length ? ["Your recent thoughts:"] : []),
+    ...shownThoughts.map((r) => `- ${r.last}: ${r.body}${count(r)}`),
+    ...between,
+    ...shownActions.map((r) => `- ${r.n > 1 ? stampRange(r.first, r.last) : r.last}: ${r.body}${count(r)}`),
+    ...tail,
+  ];
 }
 
 /**
@@ -222,7 +300,7 @@ export function compactObservation(text: string, ctx: CompactContext): string {
   let hist: string[] | null = null;
   section = "";
   const endHistory = () => {
-    if (hist) out.push(...collapseHistory(hist));
+    if (hist) out.push(...collapseHistory(hist, { thoughts: ctx.thoughtsShown, actions: ctx.actionsShown }));
     hist = null;
   };
   for (const raw of lines) {
