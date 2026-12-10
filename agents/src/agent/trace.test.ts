@@ -747,11 +747,25 @@ test("TRACE_WIRE=native: native tool messages with stable ids and cache breakpoi
   const R = lena([
     { text: "The Stone is right there.", toolCalls: [{ id: "toolu_1", type: "function", function: { name: "use", arguments: '{"target": "Stone"}' } }], finishReason: "tool_calls" },
     { text: "", toolCalls: [{ id: "toolu_2", type: "function", function: { name: "drop", arguments: "{}" } }], finishReason: "tool_calls" },
+    // words and no call: asked once more within the same decision, and that reply (a look) is the turn's call
+    { text: "I have made good progress so far.", finishReason: "stop" },
+    { text: "", toolCalls: [{ id: "toolu_2b", type: "function", function: { name: "look", arguments: "{}" } }], finishReason: "tool_calls" },
+    // words twice: the turn is lost
     { text: "I will just look around without calling anything.", finishReason: "stop" },
+    { text: "Still only words.", finishReason: "stop" },
     { text: "", toolCalls: [{ id: "toolu_3", type: "function", function: { name: "think", arguments: "{}" } }], finishReason: "tool_calls" },
   ], { traceWire: "native", llmReasoningStyle: "openrouter" });
-  await R.until(() => R.calls.length >= 5 && R.thinkCalls.length >= 1, 30_000);
+  await R.until(() => R.calls.length >= 8 && R.thinkCalls.length >= 1, 30_000);
   const o0 = R.calls[0].opts, o2 = R.calls[2].opts;
+  // the second ask: the same request plus her words and one line; in the same round; not kept in the conversation
+  const ask = R.calls[3].opts.wire as any[];
+  assert.equal(R.calls[3].turn, R.calls[2].turn);
+  assert.deepEqual(ask.slice(-2), [{ role: "assistant", content: "I have made good progress so far." }, { role: "user", content: "You act only by calling a tool. Call one tool now." }]);
+  assert.deepEqual(ask.slice(0, -2), o2.wire);
+  assert.match(String(R.calls[4].messages.at(-1)!.content), /^<tool_response>\nYou are at /, "the look ran as that turn's action");
+  assert.ok(!R.calls.at(-1)!.messages.some((m) => /good progress|only by calling/.test(m.content)));
+  const retried = R.lines.find((l) => l.noCallRetry)!;
+  assert.deepEqual([retried.firstReply, retried.canonicalReply], ["I have made good progress so far.", '<tool_call>\n{"name": "look", "arguments": {}}\n</tool_call>']);
   // the request: the same 14 tools as native definitions, one call, no grammar, no vLLM fields
   assert.deepEqual([(o0.extra as any).tool_choice, (o0.extra as any).parallel_tool_calls, (o0.extra as any).response_format, (o0.extra as any).chat_template_kwargs], ["auto", false, undefined, undefined]);
   assert.deepEqual((o0.extra as any).tools, traceTools({ age: 23, thinkTurns: 6 }));
@@ -780,7 +794,7 @@ test("TRACE_WIRE=native: native tool messages with stable ids and cache breakpoi
   assert.deepEqual(line.canonical, R.calls[1].messages.slice(1));
   assert.equal(line.canonicalReply, '<tool_call>\n{"name": "drop", "arguments": {}}\n</tool_call>');
   // a reply with text and no call costs the turn, as any unreadable reply does
-  assert.match(String(R.calls[3].messages.at(-1)!.content), /Nothing happened: your reply could not be used \(it held no tool call\)\. Call one tool\./);
+  assert.match(String(R.calls[6].messages.at(-1)!.content), /Nothing happened: your reply could not be used \(it held no tool call\)\. Call one tool\./);
   // after a cut the ids of the turns kept do not change
   const t = emptyTrace();
   for (let i = 0; i < 8; i++) commitTurn(t, `w${i}`, `s${i}`, { thought: "", name: "look", args: {} }, { max: 4, keep: 2, years: "" });

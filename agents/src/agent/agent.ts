@@ -40,7 +40,7 @@ import { search, searchSection, searchSummary, type SearchResult } from "../game
 import { cleanText } from "../safety.ts";
 import type { TurnAgent, TurnLink, TurnStatus } from "../turnclock.ts";
 import { sameBirth } from "../lives.ts";
-import { fitWindow, requestChars, TokenGauge, callText, commitTurn, cutWindow, emptyTrace, parseTraceReply, readTrace, traceAction, traceMessages, traceNativeMessages, traceNativeRequest, traceRequest, traceTools, TRACE_SYSTEM, TRACE_SYSTEM_THOUGHT_ARG, yearsText, type ToolDef, type TraceCall, type TraceSaved } from "./trace.ts";
+import { TRACE_CALL_REMINDER, fitWindow, requestChars, TokenGauge, callText, commitTurn, cutWindow, emptyTrace, parseTraceReply, readTrace, traceAction, traceMessages, traceNativeMessages, traceNativeRequest, traceRequest, traceTools, TRACE_SYSTEM, TRACE_SYSTEM_THOUGHT_ARG, yearsText, type ToolDef, type TraceCall, type TraceSaved } from "./trace.ts";
 import { kindsInView, shortRef, chooseThing, identityText, lookText, meanwhileText, nameMatch, nearbyNames, newInView, NOTICE, notePlaces, noticesDue, placeWhere, recallAll, recallTopic, refusal, rememberedPlace, resultText, snapText, statusLine, tellNotices, thingsAround, thingWhere, viewKeys, type Notice, type RecallCtx, type ResultCtx, type ViewCtx } from "./traceview.ts";
 import { speechLooksScrambled } from "./observe.ts";
 import { blocksShown as yearBlocksShown } from "./memory.ts";
@@ -1898,14 +1898,28 @@ export class Agent implements TurnAgent<TurnPlan> {
       return null;
     }
     this.traceGauge.observe(requestChars(messages, tools), res.promptTokens);
-    const parsed = parseTraceReply(res.text, res.toolCalls);
+    let parsed = parseTraceReply(res.text, res.toolCalls);
+    // TRACE_WIRE=native: the call cannot be forced (Claude Sonnet 5.5 refuses a forced tool choice), and the model
+    // sometimes answers with words alone, as if reporting to someone. It is asked once more within the same decision, with
+    // its words and one line saying that only a tool call acts. Neither is kept: the conversation gets the call alone.
+    let firstReply: string | null = null;
+    if (native && !parsed.ok && res.text.trim() && res.finishReason !== "length") {
+      firstReply = res.text;
+      try {
+        const again = await this.lifeLlm(route, deadline).chat(messages, { ...base, wire: [...traceNativeMessages(system, tr, draft.text, { cache }), { role: "assistant", content: res.text }, { role: "user", content: TRACE_CALL_REMINDER }] });
+        res = { ...again, costUsd: res.costUsd + again.costUsd, latencyMs: res.latencyMs + again.latencyMs, promptTokens: res.promptTokens + again.promptTokens, completionTokens: res.completionTokens + again.completionTokens, cachedTokens: (res.cachedTokens ?? 0) + (again.cachedTokens ?? 0), cacheWriteTokens: (res.cacheWriteTokens ?? 0) + (again.cacheWriteTokens ?? 0) };
+        parsed = parseTraceReply(res.text, res.toolCalls);
+      } catch {
+        // the second ask failed: the first reply stands, and the turn is lost as before
+      }
+    }
     const acted = parsed.ok ? traceAction(parsed.call, tools.map((x) => x.function.name)) : null;
     // the messages as sent are in the replay fields (llmLogFields); `observation` is the new world message alone, and
     // `reply` the raw reply, as on the page, so readers of either format find them in the same place
     this.log.write("llm.jsonl", {
       t: Date.now(), agentId: this.id, playerId: world.selfId, lifeIndex: this.lifeIndex, ...this.roundField(),
       ...this.thinkingField(), ...this.nudgeField(), ...(thinkContext ? { thinkContext } : {}), trace: this.traceField(),
-      observation: draft.text, reply: res.text, ...(res.toolCalls ? { toolCalls: res.toolCalls } : {}), ...llmLogFields(res, this.log.dir ?? null), finishReason: res.finishReason,
+      observation: draft.text, reply: res.text, ...(res.toolCalls ? { toolCalls: res.toolCalls } : {}), ...(firstReply != null ? { noCallRetry: true, firstReply } : {}), ...llmLogFields(res, this.log.dir ?? null), finishReason: res.finishReason,
       // without a wire record (a test's model) the messages are logged here, so the line always has the full list
       ...(res.sentMessages ? {} : { messages }),
       // TRACE_WIRE=native: `messages` above is the native wire form; these are the same request and reply in the

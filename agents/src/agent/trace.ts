@@ -416,6 +416,9 @@ export function traceNativeRequest(tools: ToolDef[]): Record<string, unknown> {
   return { tools, tool_choice: "auto", parallel_tool_calls: false };
 }
 
+/** TRACE_WIRE=native: said once, within the same decision, to a model that answered with words and no tool call */
+export const TRACE_CALL_REMINDER = "You act only by calling a tool. Call one tool now.";
+
 /**
  * The model answered `draft` with `call`: both join the conversation. Past `max` finished turns the oldest are dropped
  * in one step so `keep` remain, and the opening becomes `years` plus who she was and what she saw at the last dropped
