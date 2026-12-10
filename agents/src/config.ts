@@ -278,6 +278,14 @@ export const config = {
   maxGeneration: num("MAX_GENERATION", 3),
   /** halt after this many lives in total across all slots */
   maxLives: num("MAX_LIVES", 40),
+  /**
+   * MAX_PEOPLE (0 = off; also in continuous mode): at most this many lives are ever started in the run. Past it a slot
+   * that would start a new life waits instead of logging in, so no more babies are born to our women (a baby is born
+   * only when a slot logs in). MAX_WORLD_TURNS (0 = off; also in continuous mode): the run halts once the turn clock
+   * has played this many turns. For small local runs.
+   */
+  maxPeople: Math.max(0, Math.floor(num("MAX_PEOPLE", 0))),
+  maxWorldTurns: Math.max(0, Math.floor(num("MAX_WORLD_TURNS", 0))),
   /** halt after this many minutes */
   maxRuntimeMin: num("MAX_RUNTIME_MIN", 90),
   /** omniscient broadcast narrator; 0 disables */

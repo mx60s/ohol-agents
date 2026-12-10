@@ -252,6 +252,10 @@ export class Population implements SpeechSink {
   /** what each of our characters actually said lately (the server's echo), for speechScrambled */
   private recentSpoken = new Map<number, { t: number; text: string }[]>();
   halted = false;
+  /** MAX_PEOPLE: new lives admitted by this process, and whether the cap was announced; `stopping`: stop() ran */
+  private newLives = 0;
+  private peopleCapSaid = false;
+  private stopping = false;
   haltReason: string | null = null;
   private limitTimer: NodeJS.Timeout | null = null;
   private positionsTimer: NodeJS.Timeout | null = null;
@@ -412,6 +416,7 @@ export class Population implements SpeechSink {
   }
 
   async start() {
+    this.stopping = false;
     if (this.started || this.halted) return;
     this.started = true;
     this.startedAt = this.extras.resume?.startedAt ?? Date.now();
@@ -498,7 +503,20 @@ export class Population implements SpeechSink {
       reviewGoal: timedGoal ? makeTimedGoalReminder(turnClock(c), row => this.log.write("reminders.jsonl", row)) : this.extras.reviewGoal,
       goalReviewHint: timedGoal ? GOAL_REMINDER_TEXT : this.extras.goalReviewHint,
       cryHeld: () => void this.cryHeld++,
-      beforeLogin: (a: Agent) => this.logins.beforeLogin(a.id, a.lifeIndex === 0, a.reconnecting),
+      beforeLogin: async (a: Agent) => {
+        // MAX_PEOPLE: no new life past the cap (a reconnect to a living character is not a new life)
+        const cap = c.maxPeople ?? 0;
+        if (cap > 0 && !a.reconnecting) {
+          if (Math.max(this.births, this.newLives) >= cap) {
+            if (!this.peopleCapSaid) console.log(`MAX_PEOPLE=${cap} reached: no more lives are started`);
+            this.peopleCapSaid = true;
+            while (!this.halted && !this.stopping) await new Promise((r) => setTimeout(r, 1000));
+            return "stopped" as const;
+          }
+          this.newLives++;
+        }
+        return this.logins.beforeLogin(a.id, a.lifeIndex === 0, a.reconnecting);
+      },
       ...(c.turnClock ? {
         loginFailed: (a: Agent) => this.logins.loginFinished(a.id),
         reconnectMissing: (a: Agent) => this.logins.onDied(a.id, Date.now()),
@@ -622,6 +640,7 @@ export class Population implements SpeechSink {
    * body it saves is the body as the world froze it.
    */
   async stop(): Promise<void> {
+    this.stopping = true;
     const turns = this.turns;
     const frozen = turns?.stop();
     if (turns) this.writeTurnState("stopped");
@@ -646,6 +665,7 @@ export class Population implements SpeechSink {
     const mins = (Date.now() - this.startedAt) / 60000;
     if (!this.cfg.continuous && mins >= this.cfg.maxRuntimeMin) return this.halt(`ran ${Math.round(mins)} min (limit ${this.cfg.maxRuntimeMin})`);
     if (this.llm.overRunBudget) return this.halt(`spent $${this.llm.totalCost.toFixed(2)} (limit $${this.cfg.maxCostUsd})`);
+    if ((this.cfg.maxWorldTurns ?? 0) > 0 && (this.turns?.n ?? 0) >= this.cfg.maxWorldTurns) return this.halt(`${this.turns!.n} turns played (limit ${this.cfg.maxWorldTurns})`);
     const paused = this.llm.pausedReason;
     this.checkClock();
     this.checkHeldShare();
