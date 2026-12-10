@@ -103,7 +103,7 @@ function AgentCard({
         {agent.held ?? "empty hands"}
         {agent.generation != null && ` · gen ${agent.generation}`}
       </div>
-      {agent.goal && <div className="agent-goal">→ {agent.goal}</div>}
+      {agent.goal && <div className="agent-goal" title={agent.goal}>Goal: {agent.goal}</div>}
       {agent.lastThought && (
         <div className="agent-thought">“{truncate(agent.lastThought, 90)}”</div>
       )}

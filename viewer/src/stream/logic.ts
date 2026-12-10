@@ -378,6 +378,24 @@ export function recentOf(events: readonly RunEvent[], agentId: string | null | u
   return out;
 }
 
+/**
+ * When the agent set its current goal, if the event feed shows it: the time of its latest "set goal" action
+ * (data.goalChanged) since `sinceT` whose text is the goal now shown. Null when the feed has no such event
+ * (goals set another way, or set before the events kept): the age is then simply not shown.
+ */
+export function goalSetTime(events: readonly RunEvent[], agentId: string | null | undefined, goal: string | null | undefined, sinceT: number): number | null {
+  if (!agentId || !goal) return null;
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i];
+    if (e.t < sinceT) break;
+    if (e.kind !== "action" || e.agentId !== agentId) continue;
+    const d = e.data as { goalChanged?: unknown; action?: { type?: unknown; text?: unknown } } | undefined;
+    if (d?.goalChanged !== true || d.action?.type !== "goal") continue;
+    return d.action.text === goal ? e.t : null;
+  }
+  return null;
+}
+
 // ================================================================== headline numbers
 
 export interface HeadlineNumbers {

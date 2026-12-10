@@ -8,7 +8,7 @@ import { getClient, useInventions, useLives, useMap, useMinimap, useNow, useObje
 import { ageStage, cueLabel, cueOfSay, deathReasonText, displayName, FlowerIcon, formatAge, formatRelative, LOST_IN_THOUGHT, lostInThought, ObjectIcon, PersonPortrait, PersonalityTag, personalityByLineage, withFamilyNames } from "../shared/index.ts";
 import { flowersForLives } from "../ohol/flower.ts";
 import { Sticker, Wordmark } from "../theme/index.ts";
-import { backHome, biomeName, cutawayShot, headlineNumbers, latestNarrations, objectIdsByName, recentOf, runTimeParts, selectTicker, shortAgo, speechBubbles, stateMarks, describeAction, traitTags, warmthLabel, type TickerItem } from "../stream/logic.ts";
+import { backHome, biomeName, cutawayShot, headlineNumbers, latestNarrations, objectIdsByName, goalSetTime, recentOf, runTimeParts, selectTicker, shortAgo, speechBubbles, stateMarks, describeAction, traitTags, warmthLabel, type TickerItem } from "../stream/logic.ts";
 import { CELL, FOCUS_DROP, WorldCamera } from "../stream/WorldCamera.tsx";
 import { MiniMap } from "../stream/MiniMap.tsx";
 import { ChatBox } from "../stream/ChatBox.tsx";
@@ -488,6 +488,9 @@ function Following(p: FollowingProps) {
     }
     return null;
   })();
+  // their own current goal (the live agent's; a dead or past life shows none), and when it was set if the feed shows it
+  const goal = !dead && agent && (agent.lifeId === life?.lifeId || !life) ? agent.goal : null;
+  const goalT = goalSetTime(p.events, agent?.agentId, goal, since);
   const agentName = (id: string) => displayName(p.agents.find((a) => a.agentId === id)?.name, "someone");
   const thought = agent?.lifeId === life?.lifeId || !life ? (agent?.lastThought ?? thoughtEv?.text ?? null) : (thoughtEv?.text ?? null);
 
@@ -583,6 +586,15 @@ function Following(p: FollowingProps) {
             <span className="tx ugc">{thought ?? "Nothing on their mind yet."}</span>
           </div>
         </div>
+        {goal && (
+          <div className="sec goal-sec">
+            <div className="label">
+              Goal
+              {goalT != null && <span className="t">set {formatRelative(goalT, p.now)}</span>}
+            </div>
+            <div className="goal-tx ugc">{goal}</div>
+          </div>
+        )}
         {doing && (
           <div className="sec doing-sec">
             <div className="label">Doing</div>

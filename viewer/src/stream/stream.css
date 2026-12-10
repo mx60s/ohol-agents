@@ -6,9 +6,11 @@ body.stream { background: var(--grain), var(--parchment); }
 .frame {
   width: 1920px; height: 1080px; padding: 14px 16px 16px;
   display: grid; gap: 14px;
-  grid-template-columns: 1300px minmax(0, 1fr);
+  /* the followed person's panel runs the full height beside the camera and the bottom row, so every field
+     (goal, thinking, doing, said recently) shows at once; news and inventions share the width under the camera */
+  grid-template-columns: 800px 486px minmax(0, 1fr);
   grid-template-rows: 96px minmax(0, 1fr) 300px;
-  grid-template-areas: "top top" "cam side" "news inventions";
+  grid-template-areas: "top top top" "cam cam side" "news inventions side";
 }
 .frame > * { min-width: 0; min-height: 0; }
 
@@ -178,7 +180,9 @@ body.stream { background: var(--grain), var(--parchment); }
 
 /* ---------- side: focused character ---------- */
 .side { grid-area: side; display: flex; flex-direction: column; }
-.side .panel { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.side .panel { flex: 1; display: flex; flex-direction: column; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+/* sections keep their own height; only unusually long text makes the panel scroll inside itself */
+.side .panel > * { flex-shrink: 0; }
 .side .panel-head { font-size: 22px; padding: 9px 16px 10px; }
 .side .panel-head .sub { font-size: 16px; }
 .who { display: grid; grid-template-columns: 164px minmax(0, 1fr); gap: 16px; padding: 14px 16px 6px; }
@@ -200,7 +204,7 @@ body.stream { background: var(--grain), var(--parchment); }
 .thinking .t { display: block; font-family: var(--font-body); font-size: 15px; font-weight: 800; color: var(--ink-3); letter-spacing: .06em; text-transform: uppercase; margin-bottom: 2px; }
 .thinking .tx { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .sec:has(.thinking) { flex: none; }
-.said-sec { flex: 1; padding-bottom: 12px; overflow: hidden; }
+.said-sec { flex: 1 0 auto; padding-bottom: 12px; overflow: hidden; }
 .said { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .said li { display: flex; align-items: baseline; gap: 10px; font-size: 18px; min-width: 0; }
 .said .speech { font-size: 21px; padding: 1px 10px 2px; border-radius: 12px; box-shadow: none; max-width: 300px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: none; }
@@ -275,6 +279,11 @@ body.stream { background: var(--grain), var(--parchment); }
 /* "Doing": the followed person's latest hands-on action, in full (results like "not food… nearest food…" matter) */
 .side .doing-sec .tx { white-space: normal; overflow-wrap: anywhere; }
 .side .doing-sec .t { margin-right: 6px; }
+
+/* "Goal": the followed agent's own current goal, in full, with when it was set if the feed shows it */
+.side .goal-sec { flex: none; }
+.side .goal-sec .label .t { font-weight: 800; color: var(--ink-3); letter-spacing: .06em; }
+.side .goal-tx { font-size: 19px; line-height: 1.28; font-weight: 700; color: var(--ink); }
 
 /* ---------- phone / small screens ----------
    Same query as PHONE_QUERY in pages/stream.tsx. The 1920x1080 overlay above is untouched (OBS never matches):
@@ -356,6 +365,7 @@ body.stream { background: var(--grain), var(--parchment); }
   .thinking .t { font-size: 14px; }
   .thinking .tx { -webkit-line-clamp: 6; }
   .side .doing-sec .thought { font-size: 16px; }
+  .side .goal-tx { font-size: 16px; }
   .said-sec { padding-bottom: 12px; }
   .said li { flex-wrap: wrap; gap: 2px 8px; font-size: 16px; }
   .said .speech { font-size: 17px; max-width: 100%; white-space: normal; flex: 0 1 auto; overflow-wrap: anywhere; }

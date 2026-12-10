@@ -137,6 +137,11 @@ function RightNow({ life }: { life: LifeRecord }) {
         </p>
       )}
 
+      {a.goal && (
+        <p className="ugc">
+          <b>Goal</b> {a.goal}
+        </p>
+      )}
       {a.lastThought && <div className="thought ugc">{a.lastThought}</div>}
       {a.lastSaid && !cueOfSay(a.lastSaid) && (
         <p>

@@ -13,6 +13,7 @@ import {
   cutawayShot,
   fanOut,
   focusTransition,
+  goalSetTime,
   headlineNumbers,
   latestNarrations,
   objectIdsByName,
@@ -171,6 +172,19 @@ test("narrations and per-agent recents", () => {
   assert.deepEqual(recentOf(events, "a1", "say", 0, 4).map((e) => e.text), ["BYE", "HI"]);
   assert.deepEqual(recentOf(events, "a1", "say", events[3].t, 4).map((e) => e.text), ["BYE"]);
   assert.deepEqual(recentOf(events, null, "say", 0, 4), []);
+});
+
+test("when the current goal was set, from the feed", () => {
+  const set = (agentId, text, goalChanged = true) => ev("action", { agentId, text: `goal -> goal set`, data: { action: { type: "goal", text }, goalChanged } });
+  const events = [set("a1", "find water"), ev("action", { agentId: "a1", text: "use 3,4 -> ok", data: { action: { type: "use" } } }), set("a2", "make a basket"), set("a1", "find water", false)];
+  assert.equal(goalSetTime(events, "a1", "find water", 0), events[0].t);
+  assert.equal(goalSetTime(events, "a2", "make a basket", 0), events[2].t);
+  // the goal shown is not the one the latest "set goal" event set (set another way since): no age
+  assert.equal(goalSetTime(events, "a1", "feed the baby", 0), null);
+  // before this life, no agent, no goal
+  assert.equal(goalSetTime(events, "a1", "find water", events[0].t + 1), null);
+  assert.equal(goalSetTime(events, null, "find water", 0), null);
+  assert.equal(goalSetTime(events, "a1", null, 0), null);
 });
 
 test("headlineNumbers: births/deaths/generation from this run's lives, counters as fallback", () => {
