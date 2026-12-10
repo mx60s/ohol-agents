@@ -8,7 +8,7 @@ import { GameData } from "../game/gameData.ts";
 import type { Heard, SeenEvent, World } from "../game/world.ts";
 import { dangerEvents } from "./salience.ts";
 import { emptyTrace, readTrace, TokenGauge, traceTools } from "./trace.ts";
-import { heardText, NOTICE, newInView, alertText, babyLines, deathText, kinTarget, meanwhileText, namedText, noticesDue, personText, resultText, emptyMemory, keptMarked, tellNotices, type ViewCtx } from "./traceview.ts";
+import { heardText, NOTICE, newInView, alertText, babyLines, deathText, kinTarget, meanwhileText, namedText, noticesDue, personText, resultText, emptyMemory, keptMarked, speechLetters, tellNotices, type ViewCtx } from "./traceview.ts";
 import { call, sleep, traceRig, type TraceRig } from "./trace-rig.ts";
 
 const gd = new GameData();
@@ -251,7 +251,9 @@ test("a line cut by her age shows what was said and the limit each time, and the
   const long = "Elara, would you like to collect more clay or explore the forest with me today?";
   const R = lena([call("say", { text: long }), call("say", { text: long }), call("recall")], { players: [{ id: 1, x: 0, y: 0, age: 14.2, held: 0, female: true }] , names: [[1, "LENA KRETZSCHMER"]] });
   await R.until(() => R.calls.length >= 4, 30_000);
-  for (const i of [1, 2]) assert.match(body(R, i), /^You said: "ELARA, WOULD YOU LIKE TO COLLECT MORE CLAY OR EXPLORE THE F[A-Z ]*"\. You can say about \d+ letters at a time at your age\. You will remember this\.\n/);
+  // the limit every time; "You will remember this." with the first cut only (the limit is the same at the second)
+  assert.match(body(R, 1), /^You said: "ELARA, WOULD YOU LIKE TO COLLECT MORE CLAY OR EXPLORE THE F[A-Z ]*"\. You can say about \d+ letters at a time at your age\. You will remember this\.\n/);
+  assert.match(body(R, 2), /^You said: "ELARA, WOULD YOU LIKE TO COLLECT MORE CLAY OR EXPLORE THE F[A-Z ]*"\. You can say about \d+ letters at a time at your age\.\n/);
   assert.doesNotMatch(body(R, 1) + body(R, 2), /cut short|for now/);
   assert.equal(body(R, 3).split("you can say about").length - 1, 1, "one line in what she has learned");
 });
@@ -574,6 +576,12 @@ test("a notice that is kept for recall ends with 'You will remember this.'; seve
   const cut = 'You said: "HELLO THERE". You can say about 59 letters at a time at your age.';
   assert.deepEqual(keptMarked([cut], []), [`${cut} You will remember this.`]);
   assert.deepEqual(keptMarked([cut], [kept("You are now 15.")]), [cut, "You are now 15. You will remember these."]);
+  // only when the length differs from the one she was last told: the first cut, and again when the limit has grown
+  assert.deepEqual(keptMarked([cut], [], 59), [cut], "the same limit again: the result alone");
+  assert.deepEqual(keptMarked([cut], [kept("You are now 15.")], 59), [cut, "You are now 15. You will remember this."]);
+  assert.deepEqual(keptMarked([cut], [], 57), [`${cut} You will remember this.`], "the limit has grown");
+  assert.equal(speechLetters([cut]), 59);
+  assert.equal(speechLetters(["You waited 1 turn."]), null);
   // what recall gives back is the line itself
   const mem = emptyMemory();
   tellNotices(mem, [kept("You are now 7.")]);

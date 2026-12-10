@@ -377,9 +377,11 @@ the closing line.
   kept lines come in one message the sentence is said once, after the last of them, as "You will remember these.":
   "You are now 14, and can give birth to children." then "You can now hold 20 food, up from 19. You will remember
   these." A kept line that replaces an earlier one (her age, her food capacity, the length of her speech) is treated
-  the same. The length of her speech is kept from the result of a say that was cut, so that result carries the
-  sentence, and counts among the kept lines of its message: `You said: "...". You can say about 59 letters at a time
-  at your age. You will remember this.` The sentence is not part of what recall gives back. The results of her own
+  the same. The length of her speech is kept from the result of a say that was cut. That result says what was said
+  and the limit every time, but carries the sentence, and counts among the kept lines of its message, only when the
+  number of letters differs from the one she was last told: the first cut, and again each time the limit has grown:
+  `You said: "...". You can say about 59 letters at a time at your age. You will remember this.` The sentence is not
+  part of what recall gives back. The results of her own
   remember and set_goal are unchanged.
 - **A birth** is told from the world, not from the game's event alone: only for a live baby of hers (under 3) that she
   has not been told of. The children she knows of are saved with the conversation. After a restart or a reconnect the

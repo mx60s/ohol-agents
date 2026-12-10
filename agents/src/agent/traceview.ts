@@ -1317,6 +1317,8 @@ export interface TraceMemory {
    *  reconnect the game shows her every living child anew). null = not looked yet: her first message notes the children
    *  she has then without telling them as births */
   kids: number[] | null;
+  /** the length of speech (letters) she was last told she will remember; null = not told yet */
+  speech: number | null;
   /** her food at her last message (a baby is told it is hungry each time its food drops); null = not seen yet */
   food: number | null;
   /** what she has been told about hungry babies (babyLines) */
@@ -1324,7 +1326,7 @@ export interface TraceMemory {
   ground: Record<string, number>;
 }
 
-export const emptyMemory = (): TraceMemory => ({ told: [], learned: [], places: {}, people: {}, held: [], lookups: {}, view: null, kinds: [], age: null, cap: null, heat: null, births: 0, kids: null, food: null, cry: {}, ground: {} });
+export const emptyMemory = (): TraceMemory => ({ told: [], learned: [], places: {}, people: {}, held: [], lookups: {}, view: null, kinds: [], age: null, cap: null, heat: null, births: 0, kids: null, speech: null, food: null, cry: {}, ground: {} });
 
 /** a saved memory read back (anything missing or of the wrong shape starts empty) */
 export function readMemory(v: unknown): TraceMemory {
@@ -1342,6 +1344,7 @@ export function readMemory(v: unknown): TraceMemory {
   for (const k of ["age", "cap", "heat", "food"] as const) if (typeof o[k] === "number") m[k] = o[k] as number;
   for (const k of ["cry", "ground"] as const) if (o[k] && typeof o[k] === "object") m[k] = Object.fromEntries(Object.entries(o[k] as object).filter(([, v]) => typeof v === "number")) as Record<string, number>;
   if (typeof o.births === "number") m.births = o.births;
+  if (typeof o.speech === "number") m.speech = o.speech;
   if (Array.isArray(o.kids)) m.kids = o.kids.filter((x): x is number => typeof x === "number");
   return m;
 }
@@ -1470,14 +1473,22 @@ export function noticesDue(c: ViewCtx, mem: TraceMemory, i: NoticeInput): { noti
 export const REMEMBER_ONE = "You will remember this.";
 export const REMEMBER_SEVERAL = "You will remember these.";
 /** a result that carries a line kept for recall: the length of speech at her age (agent.ts record) */
-const KEPT_RESULT = /You can say about \d+ letters at a time at your age\.$/;
+const KEPT_RESULT = /You can say about (\d+) letters at a time at your age\.$/;
+
+/** the length of speech the results of a message state (a say that was cut), or null */
+export function speechLetters(results: readonly string[]): number | null {
+  const n = results.map((t) => KEPT_RESULT.exec(t)).filter(Boolean).pop();
+  return n ? Number(n[1]) : null;
+}
 
 /**
  * The results and the notices of one message as its lines, with the kept ones marked: one kept line ends with "You will
  * remember this."; of several only the last is marked, with "You will remember these." Lines that are not kept get nothing.
+ * A cut say states the length of her speech every time; it counts as kept only when that length differs from the one
+ * she was last told (`speechTold`): the first cut, and again each time the limit has grown.
  */
-export function keptMarked(results: readonly string[], notices: readonly Notice[]): string[] {
-  const lines = [...results.map((text) => ({ text, kept: KEPT_RESULT.test(text) })), ...notices.map((n) => ({ text: n.text, kept: !!n.learn }))];
+export function keptMarked(results: readonly string[], notices: readonly Notice[], speechTold: number | null = null): string[] {
+  const lines = [...results.map((text) => ({ text, kept: KEPT_RESULT.test(text) && Number(KEPT_RESULT.exec(text)![1]) !== speechTold })), ...notices.map((n) => ({ text: n.text, kept: !!n.learn }))];
   const n = lines.filter((l) => l.kept).length;
   const last = lines.map((l) => l.kept).lastIndexOf(true);
   return lines.map((l, i) => (i === last ? `${l.text} ${n === 1 ? REMEMBER_ONE : REMEMBER_SEVERAL}` : l.text));

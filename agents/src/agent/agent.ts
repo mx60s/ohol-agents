@@ -42,7 +42,7 @@ import { cleanText } from "../safety.ts";
 import type { TurnAgent, TurnLink, TurnStatus } from "../turnclock.ts";
 import { sameBirth } from "../lives.ts";
 import { TRACE_CALL_REMINDER, fitWindow, requestChars, TokenGauge, callText, commitTurn, cutWindow, emptyTrace, parseTraceReply, readTrace, traceAction, traceMessages, traceNativeMessages, traceNativeRequest, traceRequest, traceTools, TRACE_SYSTEM, TRACE_SYSTEM_THOUGHT_ARG, yearsText, type ToolDef, type TraceCall, type TraceSaved } from "./trace.ts";
-import { alertText, babyHungry, babyLines, shownName, compass, kinTarget, childRef, namedText, kindsInView, shortRef, chooseThing, identityText, lookText, meanwhileText, nameMatch, nearbyNames, newInView, NOTICE, notePlaces, noticesDue, keptMarked, placeWhere, recallAll, recallTopic, refusal, rememberedPlace, resultText, snapText, statusLine, tellNotices, thingsAround, thingWhere, viewKeys, type Notice, type RecallCtx, type ResultCtx, type ViewCtx } from "./traceview.ts";
+import { alertText, babyHungry, babyLines, shownName, compass, kinTarget, childRef, namedText, kindsInView, shortRef, chooseThing, identityText, lookText, meanwhileText, nameMatch, nearbyNames, newInView, NOTICE, notePlaces, noticesDue, keptMarked, speechLetters, placeWhere, recallAll, recallTopic, refusal, rememberedPlace, resultText, snapText, statusLine, tellNotices, thingsAround, thingWhere, viewKeys, type Notice, type RecallCtx, type ResultCtx, type ViewCtx } from "./traceview.ts";
 import { speechLooksScrambled } from "./observe.ts";
 import { blocksShown as yearBlocksShown } from "./memory.ts";
 import { loadResumeState, recordedScaleAt, restoreTimestamp, resumeStatePath, saveResumeState, shiftResumeTimes, type ResumeState } from "./resumestate.ts";
@@ -1858,7 +1858,8 @@ export class Agent implements TurnAgent<TurnPlan> {
       L.push(identityText(c), ...(goalLine ? [goalLine] : []), lookText(c));
     }
     // a line the harness keeps for her recall says so ("You will remember this.")
-    L.push(...keptMarked(tr.results, notices));
+    L.push(...keptMarked(tr.results, notices, mem.speech));
+    const letters = speechLetters(tr.results);
     const nv = first ? { text: null, kinds: kindsInView(c) } : newInView(c, mem.view, mem.kinds);
     if (nv.text) L.push(nv.text);
     const babies = babyLines(c, mem, { heard, seen, round: this.round() });
@@ -1866,7 +1867,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     if (mw) L.push(mw);
     if (hint) L.push(hint);
     const body = L.join("\n");
-    return { text: `${body}${body ? "\n\n" : ""}${statusLine(c)}`, snap: snapText(c, goalLine), keys: viewKeys(c), kinds: nv.kinds, notices, due, heard, seen, babies };
+    return { text: `${body}${body ? "\n\n" : ""}${statusLine(c)}`, snap: snapText(c, goalLine), keys: viewKeys(c), kinds: nv.kinds, notices, due, heard, seen, babies, letters };
   }
 
   /** "Your goal, set at 22: ..." for an opening message (the goal is not shown each turn); null without a goal */
@@ -1883,6 +1884,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     const tr = this.trace!;
     const cut = commitTurn(tr, d.text, d.snap, call, { max: this.cfg.traceTurnsMax ?? 75, keep: this.cfg.traceTurnsKeep ?? 50, years: this.traceYears() });
     tr.results = [];
+    if (d.letters != null) tr.mem.speech = d.letters;
     tellNotices(tr.mem, d.notices);
     // the year-line writer's transcript has what she was told
     for (const n of d.notices) this.mem.notice(n.text);
