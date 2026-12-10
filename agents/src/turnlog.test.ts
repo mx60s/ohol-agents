@@ -3,14 +3,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { TurnLog, describeTurnAction, fileLives, handleTurnsApi, pageAge, pageName, type TurnFull, type TurnLife } from "./turnlog.ts";
-import { applyPiece, haveOf, safeRel, type Piece } from "./tools/logreader.ts";
+import { TurnLog, describeTraceCall, describeTurnAction, fileLives, handleTurnsApi, openingAge, pageAge, pageName, parseTraceCall, worldMessageParts, type TurnFull, type TurnLife } from "./turnlog.ts";
+import { applyPiece, haveOf, resolveLogs, safeRel, type Piece } from "./tools/logreader.ts";
 
 const RUN = "pilot-x-r1-abc";
 const SHA = "a".repeat(64);
@@ -352,5 +352,156 @@ test("the copy follows the volume: new bytes only, a rotation is a rename, the r
   } finally {
     rmSync(root, { recursive: true, force: true });
     rmSync(copyRoot, { recursive: true, force: true });
+  }
+});
+
+// ---- the trace format (one running conversation per agent) ----------------------
+
+const TRACE_FIX = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "fixtures/turnlog-trace");
+
+test("trace format: a reply is a thought and one tool call; a world message has its parts", () => {
+  assert.deepEqual(parseTraceCall('The Stone is right there.\n<tool_call>\n{"name": "use", "arguments": {"target": "Stone"}}\n</tool_call>'), { call: { thought: "The Stone is right there.", name: "use", args: { target: "Stone" } } });
+  assert.deepEqual(parseTraceCall("Fed and cold.", [{ function: { name: "wait", arguments: '{"turns": 4}' } }]), { call: { thought: "Fed and cold.", name: "wait", args: { turns: 4 } } });
+  assert.deepEqual(parseTraceCall("I made progress but have no fire yet."), { error: "it held no tool call" });
+  assert.deepEqual(parseTraceCall(""), { error: "it was empty" });
+  assert.deepEqual(parseTraceCall('<tool_call>\n{"name": "use", "arguments": {"target": "St'), { error: "the tool call was cut off or not readable" });
+  assert.equal(describeTraceCall({ thought: "", name: "use", args: { target: "Stone" } }), "use Stone");
+  assert.equal(describeTraceCall({ thought: "", name: "go", args: { x: -300, y: 459 } }), "go (-300, 459)");
+  assert.equal(describeTraceCall({ thought: "", name: "say", args: { text: "I AM Willow" } }), 'say "I AM Willow"');
+  assert.equal(describeTraceCall({ thought: "", name: "wait", args: { turns: 4 } }), "wait 4 turns");
+  assert.equal(describeTraceCall({ thought: "", name: "drop", args: {} }), "drop");
+  const msg = "<tool_response>\nYou walked 4 tiles to (-298, 435) and ate a Wild Onion.\nYou are now 7.\nNow in view: Wild Onion 3 north-east.\nMeanwhile: LENA II said \"MAMA\", beside you.\nYou could choose \"think\" to reflect.\n\nHands: Stone. Food: 19 of 20. Heat: very cold.\n</tool_response>";
+  assert.deepEqual(worldMessageParts(msg, "eat"), {
+    result: "You walked 4 tiles to (-298, 435) and ate a Wild Onion.", notices: ["You are now 7."], view: "Now in view: Wild Onion 3 north-east.",
+    meanwhile: 'Meanwhile: LENA II said "MAMA", beside you.', nudge: 'You could choose "think" to reflect.', closing: "Hands: Stone. Food: 19 of 20. Heat: very cold.",
+  });
+  // look and recall answer over many lines: all of it is the result
+  const look = worldMessageParts("You are at (1, 2) on grassland.\nPeople: LIRA beside you.\nClose by: Stone 1 north.\n\nHands: empty. Food: 5 of 20. Heat: cold.", "look");
+  assert.equal(look.result.split("\n").length, 3);
+  assert.deepEqual(look.notices, []);
+  assert.equal(openingAge("Your earlier years:\n- Ages 14 to 18: ...\n\nYou are LENA KRETZSCHMER, 23, the first of the Kretzschmer family."), 23);
+  assert.equal(openingAge("You are a baby girl, newborn, of the Noling family. You have no first name yet."), 0);
+});
+
+test("trace format, a Qwen run: calls, answers, marks, the conversation only when asked for", async () => {
+  const logs = resolveLogs(path.join(TRACE_FIX, "qwen"));
+  assert.equal(logs, path.join(TRACE_FIX, "qwen", "logs"), "a run folder is accepted for its logs folder");
+  const tl = new TurnLog(logs, fileLives(logs), { minRefreshMs: 0 });
+  await tl.refresh();
+  const e = tl.list({ agent: "a01.1" }).entries;
+  assert.equal(e.length, 13);
+  assert.equal(e.every((x) => x.format === "trace"), true);
+  assert.equal(e.some((x) => /unreadable/.test(x.action ?? "")), false);
+  assert.deepEqual(e.slice(0, 6).map((x) => x.action!.split(" ")[0]), ["go", "say", "wait", "say", "look", "use"]);
+  assert.equal(e[0].action, "go woman with orange forget-me-not");
+  assert.match(e[0].thought ?? "", /\w/);
+  // the answer to a call is the newest world message of her next decision: its first line is the result
+  for (const x of e.slice(0, 5)) assert.match(x.result ?? "", /^(You |Nothing happened)/, x.action ?? "");
+  assert.match(e[1].result!, /^You said: "HELLO, AIKO/);
+  assert.equal(e[1].marks.includes("said"), true);
+  assert.equal(e[4].marks.includes("look"), true);
+  assert.match(e[4].result!, /^You are at \(/);
+  assert.equal(e[0].age, 14);
+  // the think call, the thinking turn's own line, and the answer after it
+  assert.deepEqual([e[6].kind, e[6].marks.includes("think"), e[7].kind], ["decision", true, "think"]);
+  assert.match(e[6].result!, /^You thought for 6 turns\./);
+  assert.equal(e[6].marks.includes("refused"), false);
+  assert.match(e[7].action!, /^thinking turn \(/);
+  // the window was cut before the turn whose line counts one more cut
+  assert.deepEqual(e.map((x) => x.marks.includes("window-cut")), [false, false, false, false, false, false, false, false, false, false, false, true, false]);
+
+  const full = tl.one(e[1].seq)!;
+  assert.deepEqual(full.messages, [], "the conversation is not loaded with the turn");
+  assert.equal(full.trace!.messageCount, 3);
+  assert.equal(full.trace!.call!.name, "say");
+  assert.match(full.trace!.call!.thought, /\w/);
+  assert.deepEqual(full.trace!.window, { turns: 1, dropped: 0, cuts: 0 });
+  assert.equal(typeof full.trace!.cachedTokens, "number");
+  assert.equal(typeof full.promptTokens, "number");
+  assert.match(full.trace!.answer!, /^You said: "HELLO, AIKO[\s\S]*\n\nHands: .* Food: \d+ of \d+\. Heat: /);
+  assert.match(full.trace!.told!, /Hands: /);
+  assert.equal(full.trace!.tools, null);
+  assert.ok(JSON.stringify(full).length < 20_000, "a trace turn without its conversation is small");
+  assert.equal(full.events.some((ev) => ev.kind === "action"), true, "the raw results are still there");
+  // the last turn in the log has no answer yet
+  assert.equal(tl.one(e[12].seq)!.trace!.answer, null);
+
+  const conv = tl.one(e[1].seq, null, { conversation: true })!;
+  assert.deepEqual(conv.messages.map((m) => m.role), ["user", "assistant", "user"]);
+  assert.match(conv.messages[1].content, /<tool_call>\n\{"name": "go"/);
+  assert.match(conv.messages[2].content, /^<tool_response>\n[\s\S]*\n<\/tool_response>$/);
+  assert.equal(conv.messages[2].content.includes(conv.trace!.told!), true, "the newest message is the one she answered");
+  assert.match(conv.system!.text!, /^You are a person in a world\./);
+  assert.equal(conv.trace!.tools!.some((t) => t.name === "look" && /See the people/.test(t.description)), true);
+
+  // the thinking turn: its reasoning and what it set
+  const think = tl.one(e[7].seq)!;
+  assert.match(think.reasoning ?? "", /\w{3}/);
+  assert.equal(typeof (think.meta.set as { goal?: unknown }).goal, "string");
+  assert.match(think.trace!.told!, /^You are thinking\./);
+});
+
+test("trace format, a Sonnet run on the native route: the kept text form, replies with no call, several starts as one run", async () => {
+  const tmp = mkdtempSync(path.join(tmpdir(), "turnlog-sonnet-"));
+  try {
+    cpSync(path.join(TRACE_FIX, "sonnet"), tmp, { recursive: true });
+    // the same world started again: its later lines are in a second folder of the same run
+    const logs = path.join(tmp, "logs");
+    const first = readdirSync(logs).find((d) => d.endsWith("Z"))!;
+    const second = first.replace(/T08-47-17-260Z$/, "T09-02-26-997Z");
+    assert.notEqual(first, second);
+    const lines = readFileSync(path.join(logs, first, "llm.jsonl"), "utf8").trimEnd().split("\n");
+    mkdirSync(path.join(logs, second, "prompts"), { recursive: true });
+    cpSync(path.join(logs, first, "prompts"), path.join(logs, second, "prompts"), { recursive: true });
+    writeFileSync(path.join(logs, first, "llm.jsonl"), lines.slice(0, 6).join("\n") + "\n");
+    writeFileSync(path.join(logs, second, "llm.jsonl"), lines.slice(6).join("\n") + "\n");
+    const evs = readFileSync(path.join(logs, first, "events.jsonl"), "utf8").trimEnd().split("\n");
+    const cutT = JSON.parse(lines[6]).t;
+    writeFileSync(path.join(logs, first, "events.jsonl"), evs.filter((l) => JSON.parse(l).t < cutT).join("\n") + "\n");
+    writeFileSync(path.join(logs, second, "events.jsonl"), evs.filter((l) => JSON.parse(l).t >= cutT).join("\n") + "\n");
+
+    const tl = new TurnLog(resolveLogs(tmp), fileLives(logs), { minRefreshMs: 0 });
+    await tl.refresh();
+    assert.equal(tl.runs().length, 1, "one run, whatever the number of starts");
+    const e = tl.list({ agent: "a02.1" }).entries;
+    assert.equal(e.length, 9);
+    assert.deepEqual(e.map((x) => x.n), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    assert.deepEqual(e.slice(0, 3).map((x) => x.action!.split(" ")[0]), ["say", "recall", "set_goal"]);
+    assert.equal(e[1].marks.includes("recall"), true);
+    // words alone: no valid call, and the world says so
+    assert.equal(e[4].marks.includes("invalid"), true);
+    assert.match(e[4].action!, /^\(no tool call: it held no tool call\)$/);
+    assert.match(e[4].result!, /^Nothing happened: your reply could not be used \(it held no tool call\)/);
+    assert.match(tl.one(e[4].seq)!.trace!.answer!, /could not be used/);
+    assert.match(tl.one(e[4].seq)!.reply!, /\*\*Goal:\*\*/);
+    assert.deepEqual(e.map((x) => x.marks.includes("window-cut")), [false, false, false, true, false, false, true, false, false]);
+    // a line in the second start answers the call before it in the first
+    assert.match(e[6].result ?? "", /\w/);
+
+    const asked = tl.one(e[7].seq)!;
+    assert.match(asked.trace!.firstReply ?? "", /\w/, "the first reply, which held no call, is kept");
+    assert.equal(asked.trace!.call!.name, "look");
+    const conv = tl.one(e[7].seq, null, { conversation: true })!;
+    assert.equal(conv.trace!.canonical, true);
+    assert.equal(conv.messages.every((m) => m.role === "user" || m.role === "assistant"), true, "the text form, not the native tool messages");
+    assert.match(conv.messages[conv.messages.length - 1].content, /^<tool_response>/);
+    assert.equal("canonical" in conv.meta, false);
+    assert.ok(JSON.stringify(asked).length < 20_000);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("--dir takes a logs folder or a run folder", () => {
+  const f = fixture();
+  try {
+    assert.equal(resolveLogs(f.logDir), f.logDir);
+    const run = mkdtempSync(path.join(tmpdir(), "turnlog-run-"));
+    mkdirSync(path.join(run, "data", "logs", `${RUN}-2026-12-10T04-31-09-032Z`), { recursive: true });
+    assert.equal(resolveLogs(run), path.join(run, "data", "logs"));
+    rmSync(run, { recursive: true, force: true });
+    assert.equal(resolveLogs(path.join(TRACE_FIX, "sonnet")), path.join(TRACE_FIX, "sonnet", "logs"));
+  } finally {
+    rmSync(f.logDir, { recursive: true, force: true });
   }
 });

@@ -52,8 +52,25 @@ const TURN_KINDS: ReadonlySet<TurnKind> = new Set(["decision", "think", "error",
  * nudge / repeat-nudge: the page ended with the nudge line; repeat: the same action as the turn before; cut: the reply
  * ran out of tokens; trimmed: the page was shortened to fit the model; error: the call failed; held: no call was made;
  * said: the agent spoke; died: the life ended after this turn.
+ * Trace-format turns also: look / recall: the tool called; notice: the world's answer told her something once (a
+ * birthday, cold, hunger); window-cut: the oldest turns were dropped from her conversation before this turn. For them
+ * failed means the answer says "Nothing happened", and invalid a reply with no usable tool call.
  */
-export type TurnMark = "invalid" | "failed" | "refused" | "think" | "nudge" | "repeat-nudge" | "repeat" | "cut" | "trimmed" | "error" | "held" | "said" | "died";
+export type TurnMark = "invalid" | "failed" | "refused" | "think" | "look" | "recall" | "notice" | "window-cut" | "nudge" | "repeat-nudge" | "repeat" | "cut" | "trimmed" | "error" | "held" | "said" | "died";
+
+/** one tool call of a trace-format reply (docs/trace-format.md on the trace-format branch) */
+export interface TraceCallView {
+  thought: string;
+  name: string;
+  args: Record<string, unknown>;
+}
+
+/** the conversation window as the decision line records it */
+export interface TraceWindow {
+  turns: number | null;
+  dropped: number | null;
+  cuts: number | null;
+}
 
 export interface TurnSummary {
   /** position in the run's log (the cursor for ?after=) */
@@ -82,6 +99,8 @@ export interface TurnSummary {
   completionTokens: number | null;
   reasoningTokens: number | null;
   latencyMs: number | null;
+  /** "trace": a turn of a run in the trace format (one running conversation); absent for the page format */
+  format?: "trace";
 }
 
 export interface TurnEvent {
@@ -108,6 +127,29 @@ export interface TurnFull extends TurnSummary {
   meta: Record<string, unknown>;
   /** the events of this life between this line and its next one, thoughts left out (they repeat the reply) */
   events: TurnEvent[];
+  /**
+   * Trace format only. The conversation is long (about 100 messages on every line), so `messages` is empty unless the
+   * turn was asked for with conversation=1; `messageCount` says how many there are.
+   */
+  trace?: {
+    /** the thought and the tool call read from the reply; null when it held no usable call */
+    call: TraceCallView | null;
+    /** why the reply held no usable call */
+    callError: string | null;
+    /** the world's message she was answering (the newest one on this line) */
+    told: string | null;
+    /** the world's message that answered this call: the next decision line's newest message; null until there is one */
+    answer: string | null;
+    window: TraceWindow | null;
+    cachedTokens: number | null;
+    messageCount: number;
+    /** a first reply that held no call, before the harness asked once more (the native route) */
+    firstReply: string | null;
+    /** the messages shown are the text form kept beside the provider's native tool messages (TRACE_WIRE=native) */
+    canonical: boolean;
+    /** the tool list as sent (with conversation=1) */
+    tools: { name: string; description: string; parameters: unknown }[] | null;
+  };
 }
 
 export interface TurnAgentRow extends Partial<Omit<TurnLife, "playerId" | "agentId" | "lifeIndex" | "name">> {
@@ -161,6 +203,9 @@ interface Entry extends TurnSummary {
   sig: string | null;
   evs: { file: FileRef; off: number; len: number }[];
   lifeIndex: number | null;
+  /** trace format: the tool called, and the line whose newest message answers it */
+  tool?: string | null;
+  answerSeq?: number;
 }
 
 interface Stream {
@@ -181,6 +226,14 @@ interface RunIndex {
   lastTurn: Map<string, number>;
   streams: Map<string, Stream>;
   lastT: number | null;
+  /** the run is in the trace format (a decision line with `trace` was seen) */
+  trace: boolean;
+  /** trace format, per life: its latest decision (waiting for its answer), the cuts counted so far, its age */
+  lastDecision: Map<string, number>;
+  cuts: Map<string, number>;
+  ages: Map<string, number>;
+  /** trace format, per life: the world message on its latest decision line */
+  lastTold: Map<string, string>;
 }
 
 const RUN_DIR_RE = /^(.*)-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z)$/;
@@ -314,6 +367,147 @@ export function pageName(obs: string): string | null {
   return name && !/^(?:a|an|the)\s/i.test(name) ? name : null;
 }
 
+// ---- the trace format ---------------------------------------------------------
+
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+
+/** the first balanced {...} in s from index `from` (strings and escapes respected), or null */
+function firstObject(s: string, from: number): string | null {
+  const start = s.indexOf("{", from);
+  if (start < 0) return null;
+  let depth = 0, inStr = false, esc = false;
+  for (let i = start; i < s.length; i++) {
+    const c = s[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (c === "\\") esc = true;
+      else if (c === '"') inStr = false;
+    } else if (c === '"') inStr = true;
+    else if (c === "{") depth++;
+    else if (c === "}" && --depth === 0) return s.slice(start, i + 1);
+  }
+  return null;
+}
+
+/**
+ * A trace-format reply as the harness reads it (agent/trace.ts parseTraceReply on the trace-format branch): an
+ * optional thought, then one <tool_call>{"name", "arguments"}</tool_call>; or the provider's parsed tool_calls with the
+ * thought as the text. Nothing is guessed.
+ */
+export function parseTraceCall(text: unknown, toolCalls?: unknown): { call: TraceCallView } | { error: string } {
+  const raw = (typeof text === "string" ? text : "").replace(/<think>[\s\S]*?<\/think>/gi, "");
+  const tidy = (t: string) => t.replace(/<\/?tool_call>/g, " ").replace(/\s+/g, " ").trim();
+  const finish = (name: unknown, args: unknown, thought: string): { call: TraceCallView } | { error: string } => {
+    if (typeof name !== "string" || !name.trim()) return { error: "the call named no tool" };
+    let a = args;
+    if (typeof a === "string") {
+      try {
+        a = a.trim() ? JSON.parse(a) : {};
+      } catch {
+        return { error: `the arguments of ${name.trim()} were not readable` };
+      }
+    }
+    if (a == null) a = {};
+    if (!isObj(a)) return { error: `the arguments of ${name.trim()} were not readable` };
+    let th = thought;
+    if (typeof a.thought === "string") {
+      if (!th) th = tidy(a.thought);
+      const { thought: _t, ...rest } = a;
+      a = rest;
+    }
+    return { call: { thought: th, name: name.trim(), args: a as Record<string, unknown> } };
+  };
+  if (Array.isArray(toolCalls) && toolCalls.length) {
+    const c = toolCalls[0] as { function?: { name?: unknown; arguments?: unknown } };
+    return finish(c?.function?.name, c?.function?.arguments, tidy(raw));
+  }
+  const at = raw.indexOf("<tool_call>");
+  if (at < 0) {
+    const t = raw.trim();
+    if (t.startsWith("{")) {
+      try {
+        const j = JSON.parse(t);
+        if (isObj(j) && typeof j.name === "string" && (j.arguments === undefined || isObj(j.arguments))) return finish(j.name, j.arguments ?? {}, "");
+      } catch {
+        // not a call
+      }
+    }
+    return { error: t ? "it held no tool call" : "it was empty" };
+  }
+  const body = firstObject(raw, at);
+  if (!body) return { error: "the tool call was cut off or not readable" };
+  let j: unknown;
+  try {
+    j = JSON.parse(body);
+  } catch {
+    return { error: "the tool call was not readable" };
+  }
+  if (!isObj(j)) return { error: "the tool call was not readable" };
+  return finish(j.name, j.arguments ?? j.parameters ?? {}, tidy(raw.slice(0, at)));
+}
+
+/** use {"target": "Stone"} -> `use Stone`; go {"x": -300, "y": 459} -> `go (-300, 459)`; say {"text": "HI"} -> `say "HI"` */
+export function describeTraceCall(c: TraceCallView): string {
+  const parts = [c.name];
+  for (const [k, v] of Object.entries(c.args)) {
+    if (k === "x" || k === "y" || v == null) continue;
+    if (typeof v === "string") parts.push(k === "target" || k === "person" || k === "topic" || k === "name" ? clip(v, 80) : `"${clip(v, 120)}"`);
+    else if (typeof v === "number" || typeof v === "boolean") parts.push(k === "turns" ? `${v} turn${v === 1 ? "" : "s"}` : `${k} ${v}`);
+  }
+  if (typeof c.args.x === "number" && typeof c.args.y === "number") parts.push(`(${c.args.x}, ${c.args.y})`);
+  return parts.join(" ");
+}
+
+export interface WorldMessageParts {
+  /** what the action did (for look and recall: everything they returned) */
+  result: string;
+  /** lines told once when they happen: a birthday, getting cold, hunger */
+  notices: string[];
+  /** "Now in view: ..." */
+  view: string | null;
+  /** "Meanwhile: ..." */
+  meanwhile: string | null;
+  /** a line after Meanwhile: the nudge towards thinking */
+  nudge: string | null;
+  /** "Hands: ... Food: N of M. Heat: ..." */
+  closing: string | null;
+}
+
+/**
+ * A world message in its parts, in the order the harness writes them (the trace-format branch's agent.ts): what the
+ * action did, the notices due, "Now in view:", "Meanwhile:", a nudge, a blank line, the closing line. The log does not
+ * mark where the result ends and the notices begin: the first line is taken as the result and the lines after it as
+ * notices, except after look and recall, whose answer runs over many lines.
+ */
+export function worldMessageParts(text: string, tool?: string | null): WorldMessageParts {
+  let t = text.replace(/^\s*<tool_response>\n?/, "").replace(/\n?<\/tool_response>\s*$/, "");
+  let closing: string | null = null;
+  const m = /(?:^|\n)\n?(Hands: [^\n]*)\s*$/.exec(t);
+  if (m) {
+    closing = m[1];
+    t = t.slice(0, m.index);
+  }
+  const lines = t.split("\n");
+  while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+  const head: string[] = [];
+  let view: string | null = null, meanwhile: string | null = null, nudge: string | null = null;
+  for (const l of lines) {
+    if (meanwhile != null) nudge = nudge ? `${nudge}\n${l}` : l;
+    else if (l.startsWith("Meanwhile: ")) meanwhile = l;
+    else if (view != null) nudge = nudge ? `${nudge}\n${l}` : l;
+    else if (l.startsWith("Now in view: ")) view = l;
+    else head.push(l);
+  }
+  const long = tool === "look" || tool === "recall" || tool == null;
+  return { result: (long ? head : head.slice(0, 1)).join("\n"), notices: long ? [] : head.slice(1).filter((l) => l.trim()), view, meanwhile, nudge, closing };
+}
+
+/** the age an opening message states: "You are LENA KRETZSCHMER, 23, the first of ..." or "You are a baby girl, newborn, of ..." */
+export function openingAge(text: string): number | null {
+  const m = /^You are [^\n]*?, (\d+|newborn)[,.]/m.exec(text);
+  return m ? (m[1] === "newborn" ? 0 : Number(m[1])) : null;
+}
+
 export class TurnLog {
   private runsIdx = new Map<string, RunIndex>();
   private refreshing = new Map<string, Promise<void>>();
@@ -373,7 +567,7 @@ export class TurnLog {
   private async refreshRun(runId: string) {
     let idx = this.runsIdx.get(runId);
     if (!idx) {
-      idx = { runId, turns: [], byLife: new Map(), bySlot: new Map(), counts: new Map(), lastTurn: new Map(), streams: new Map(), lastT: null };
+      idx = { runId, turns: [], byLife: new Map(), bySlot: new Map(), counts: new Map(), lastTurn: new Map(), streams: new Map(), lastT: null, trace: false, lastDecision: new Map(), cuts: new Map(), ages: new Map(), lastTold: new Map() };
       this.runsIdx.set(runId, idx);
     }
     const ix = idx;
@@ -485,7 +679,7 @@ export class TurnLog {
     const agent = lifeKey(d.agentId, lifeIndex);
     const kind: TurnKind =
       d.kind === "think" ? "think"
-      : d.kind === "yearline" || d.kind === "summary" ? "note"
+      : d.kind === "yearline" || d.kind === "yearblock" || d.kind === "summary" ? "note"
       : d.kind === "nudge" ? "nudge-skipped"
       : d.kind != null ? "other"
       : typeof d.held === "string" ? "held"
@@ -498,7 +692,39 @@ export class TurnLog {
     let result: string | null = null;
     let sig: string | null = null;
     const obs = typeof d.observation === "string" ? d.observation : "";
-    if (kind === "decision") {
+    const traceLine = kind === "decision" && isObj(d.trace);
+    if (traceLine) ix.trace = true;
+    let tool: string | null = null;
+    if (traceLine) {
+      // the trace format: an optional thought and one tool call (the native route logs the same text as canonicalReply)
+      const r = typeof d.canonicalReply === "string" ? parseTraceCall(d.canonicalReply) : parseTraceCall(d.reply, d.toolCalls);
+      if ("error" in r) {
+        marks.add("invalid");
+        action = `(no tool call: ${r.error})`;
+        thought = str(d.reply);
+      } else {
+        tool = r.call.name;
+        action = describeTraceCall(r.call);
+        thought = str(r.call.thought);
+        sig = JSON.stringify([r.call.name, r.call.args]);
+        if (tool === "think" || tool === "look" || tool === "recall") marks.add(tool);
+        if (tool === "say") say = str(r.call.args.text);
+      }
+      if (d.finishReason === "length" || d.finishReason === "max_tokens") marks.add("cut");
+      const cuts = num(d.trace.cuts);
+      const before = ix.cuts.get(agent);
+      if (cuts != null) {
+        if (before != null && cuts > before) marks.add("window-cut");
+        ix.cuts.set(agent, cuts);
+      }
+      // her age: the opening message states it once, the birthday notices after that
+      if (!ix.ages.has(agent)) {
+        const first = (Array.isArray(d.canonical) ? d.canonical : Array.isArray(d.messages) ? d.messages : []).find((m: any) => m && m.role !== "system");
+        const a = first ? openingAge(messageText(first.content)) : null;
+        if (a != null) ix.ages.set(agent, a);
+      }
+      for (const m of obs.matchAll(/^You are now (\d+)\b/gm)) ix.ages.set(agent, Number(m[1]));
+    } else if (kind === "decision") {
       const reply = parseReplyObject(d.reply);
       if (!reply) {
         marks.add("invalid");
@@ -530,7 +756,7 @@ export class TurnLog {
       action = "(turn held)";
       result = d.held;
     } else if (kind === "note") {
-      action = d.kind === "summary" ? "memory summary" : "year note";
+      action = d.kind === "summary" ? "memory summary" : d.kind === "yearblock" ? "year block" : "year note";
       result = Array.isArray(d.memory) ? d.memory.join(" ") : str(d.reply);
     } else if (kind === "nudge-skipped") {
       action = "nudge given up on";
@@ -552,16 +778,49 @@ export class TurnLog {
     if (name) this.names.set(`${ix.runId}|${agent}`, name);
     const e: Entry = {
       seq: ix.turns.length, t: d.t, agent, agentId: d.agentId, playerId: num(d.playerId), lifeIndex, kind,
-      round: num(d.round), n, age: obs ? pageAge(obs) : null,
+      round: num(d.round), n, age: ix.trace ? ix.ages.get(agent) ?? null : obs ? pageAge(obs) : null,
       action: action ? clip(action) : null, thought: thought ? clip(thought) : null, say: say ? clip(say) : null, result: result ? clip(result) : null,
       marks: [...marks],
       promptTokens: num(d.promptTokens), completionTokens: num(d.completionTokens), reasoningTokens: num(d.reasoningTokens), latencyMs: num(d.latencyMs),
       file, off, len, sig, evs: [],
+      ...(ix.trace && (traceLine || kind === "think") ? { format: "trace" as const } : {}),
+      ...(traceLine ? { tool } : {}),
     };
+    if (traceLine) {
+      // this line's newest world message answers the life's decision before it
+      const prev = ix.lastDecision.get(agent);
+      if (prev != null) {
+        const p = ix.turns[prev];
+        // a reply with no call that got no answer: the turn was lost and the same message is sent again
+        if (p.tool == null && ix.lastTold.get(agent) === obs) p.result = "No answer: the turn was lost, and the same message was sent again.";
+        else this.applyAnswer(p, obs, e.seq);
+      }
+      ix.lastDecision.set(agent, e.seq);
+      ix.lastTold.set(agent, obs);
+    }
     ix.turns.push(e);
     push(ix.byLife, agent, e.seq);
     push(ix.bySlot, d.agentId, e.seq);
     if (ix.lastT == null || d.t > ix.lastT) ix.lastT = d.t;
+  }
+
+  /** Trace format: the world message that answered a call gives the turn its result line and its marks. */
+  private applyAnswer(e: Entry, answer: string, answerSeq: number) {
+    e.answerSeq = answerSeq;
+    const parts = worldMessageParts(answer, e.tool);
+    const lines = parts.result.split("\n").filter((l) => l.trim());
+    // after a reply with no call the message repeats what the call before it did, then says the reply was not used
+    const first = (e.tool == null ? lines.find((l) => /^Nothing happened: your reply could not be used/.test(l)) : null) ?? lines[0] ?? parts.closing ?? "";
+    const died = e.marks.includes("died") ? e.result : null;
+    e.result = clip(first) || null;
+    const marks = new Set(e.marks);
+    // the answer is what she was told: "Nothing happened" is the trace format's refusal, whatever the raw result said
+    marks.delete("failed");
+    marks.delete("refused");
+    if (/^(?:You walked[^.]*\. )?Nothing happened\b/.test(first)) marks.add(e.tool === "think" ? "refused" : "failed");
+    if (parts.notices.length) marks.add("notice");
+    e.marks = [...marks];
+    if (died && e.result !== died) e.result = clip(`${e.result ?? ""} | ${died}`);
   }
 
   private addEvent(ix: RunIndex, ev: Record<string, any>, file: FileRef, off: number, len: number) {
@@ -585,7 +844,10 @@ export class TurnLog {
     e.evs.push({ file, off, len });
     const text = typeof ev.text === "string" ? ev.text : "";
     const marks = new Set(e.marks);
-    const addResult = (r: string) => {
+    // a trace turn that has its answer keeps the answer's first line; the raw results stay in its events
+    const answered = e.answerSeq != null;
+    const addResult = (r: string, always = false) => {
+      if (answered && !always) return;
       e.result = clip(e.result ? `${e.result} | ${r}` : r);
     };
     if (ev.kind === "action") {
@@ -593,7 +855,9 @@ export class TurnLog {
       const r = i >= 0 ? text.slice(i + 4) : text;
       const type = ev.data?.action?.type;
       addResult(ev.data?.reflex ? text : r);
-      if (type === "think" && !ev.data?.think) marks.add("refused");
+      if (answered) {
+        // marked from the answer
+      } else if (type === "think" && !ev.data?.think) marks.add("refused");
       else if (!ev.data?.think && type !== "search" && stepFailed(r)) marks.add("failed");
     } else if (ev.kind === "system" && (ev.data?.invalidAction || ev.data?.parseError)) {
       marks.add("invalid");
@@ -603,13 +867,13 @@ export class TurnLog {
       if (!e.say) e.say = clip(text);
     } else if (ev.kind === "death") {
       marks.add("died");
-      addResult(text);
+      addResult(text, true);
     }
     e.marks = [...marks];
   }
 
   private summary(e: Entry): TurnSummary {
-    const { file: _f, off: _o, len: _l, sig: _s, evs: _e, lifeIndex: _i, ...rest } = e;
+    const { file: _f, off: _o, len: _l, sig: _s, evs: _e, lifeIndex: _i, tool: _t, answerSeq: _a, ...rest } = e;
     return rest;
   }
 
@@ -716,7 +980,7 @@ export class TurnLog {
   }
 
   /** One turn with everything that was sent and came back. null: no such turn (or its file is gone). */
-  one(seq: number, run?: string | null): TurnFull | null {
+  one(seq: number, run?: string | null, opts: { conversation?: boolean } = {}): TurnFull | null {
     const runId = this.pickRun(run);
     const ix = runId ? this.runsIdx.get(runId) : undefined;
     const e = ix?.turns[seq];
@@ -736,10 +1000,18 @@ export class TurnLog {
       system = { sha, text };
     }
     const messages: TurnFull["messages"] = [];
-    if (Array.isArray(d.messages)) {
-      for (const m of d.messages) {
+    const isTrace = e.format === "trace";
+    // the trace format's text form, kept beside the provider's native tool messages when the route is native
+    const canonical = isTrace && Array.isArray(d.canonical);
+    const sent: any[] | null = canonical ? d.canonical : Array.isArray(d.messages) ? d.messages : null;
+    if (isTrace && !opts.conversation) {
+      // about 100 messages on every line: only when asked for
+    } else if (sent) {
+      for (const m of sent) {
         if (!m || m.role === "system") continue;
-        const content = typeof m.content === "string" ? m.content : Array.isArray(m.content) ? m.content.map((p: any) => (typeof p?.text === "string" ? p.text : "")).join("") : "";
+        let content = messageText(m.content);
+        // a native tool call not kept as text: written out the way the text form writes it
+        if (Array.isArray(m.tool_calls)) for (const c of m.tool_calls) content += `${content ? "\n" : ""}<tool_call>\n{"name": ${JSON.stringify(c?.function?.name ?? null)}, "arguments": ${typeof c?.function?.arguments === "string" ? c.function.arguments : JSON.stringify(c?.function?.arguments ?? {})}}\n</tool_call>`;
         messages.push({ role: String(m.role), content });
       }
     } else {
@@ -747,9 +1019,37 @@ export class TurnLog {
       const body = typeof d.observation === "string" ? d.observation : typeof d.input === "string" ? d.input : null;
       if (body != null) messages.push({ role: "user", content: body });
     }
-    const big = new Set(["observation", "reply", "content", "messages", "reasoning", "input", "partialThought", "systemSha", "error", "t", "agentId", "playerId", "lifeIndex", "round"]);
+    const big = new Set(["observation", "reply", "content", "messages", "canonical", "reasoning", "input", "partialThought", "systemSha", "error", "t", "agentId", "playerId", "lifeIndex", "round"]);
     const meta: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(d)) if (!big.has(k)) meta[k] = v;
+    let trace: TurnFull["trace"];
+    if (isTrace) {
+      // the request repeats the tool list and the grammar on every line: left to the conversation view
+      if (isObj(d.request)) {
+        meta.request = Object.fromEntries(Object.entries(d.request).map(([k, v]) => {
+          const n = JSON.stringify(v)?.length ?? 0;
+          return [k, n > 1500 ? `(${n.toLocaleString("en-US")} characters, in the log)` : v];
+        }));
+      }
+      const r = e.kind !== "decision" ? null : typeof d.canonicalReply === "string" ? parseTraceCall(d.canonicalReply) : parseTraceCall(d.reply, d.toolCalls);
+      const a = e.answerSeq != null ? ix.turns[e.answerSeq] : null;
+      const answer = a ? this.readAt(a.file, a.off, a.len)?.observation : null;
+      const tools = opts.conversation && Array.isArray(d.request?.tools)
+        ? d.request.tools.map((t: any) => ({ name: String(t?.function?.name ?? t?.name ?? "?"), description: String(t?.function?.description ?? t?.description ?? ""), parameters: t?.function?.parameters ?? t?.input_schema ?? null }))
+        : null;
+      trace = {
+        call: r && "call" in r ? r.call : null,
+        callError: r && "error" in r ? r.error : null,
+        told: typeof d.observation === "string" ? d.observation : null,
+        answer: typeof answer === "string" ? answer : null,
+        window: isObj(d.trace) ? { turns: num(d.trace.turns), dropped: num(d.trace.dropped), cuts: num(d.trace.cuts) } : null,
+        cachedTokens: num(d.cachedTokens),
+        messageCount: sent ? sent.filter((m) => m && m.role !== "system").length : 0,
+        firstReply: str(d.firstReply),
+        canonical,
+        tools,
+      };
+    }
     const events: TurnEvent[] = [];
     for (const r of e.evs) {
       const ev = this.readAt(r.file, r.off, r.len);
@@ -761,8 +1061,16 @@ export class TurnLog {
       reasoning: str(d.reasoning) ?? str(d.partialThought),
       error: typeof d.error === "string" ? d.error : typeof d.held === "string" ? d.held : null,
       meta, events,
+      ...(trace ? { trace } : {}),
     };
   }
+}
+
+/** a message's text: a string, or the text parts of a content-part array */
+function messageText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) return content.map((p: any) => (typeof p?.text === "string" ? p.text : "")).join("");
+  return "";
 }
 
 function push<K>(m: Map<K, number[]>, k: K, v: number) {
@@ -818,7 +1126,7 @@ export function handleTurnsApi(url: URL, res: http.ServerResponse, log: () => Tu
     }
     const rest = p.slice("/api/turns/".length);
     if (!/^\d{1,12}$/.test(rest)) return send(404, { error: "not found" });
-    const one = tl.one(Number(rest), run);
+    const one = tl.one(Number(rest), run, { conversation: flag(url, "conversation") });
     return one ? send(200, one) : send(404, { error: "unknown turn" });
   })().catch((e) => {
     if (e instanceof BadRequest) send(400, { error: e.message });

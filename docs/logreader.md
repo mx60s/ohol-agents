@@ -13,6 +13,7 @@ From `agents/`:
 
     npx tsx src/tools/logreader.ts                                  # the live pilot world
     npx tsx src/tools/logreader.ts --dir ~/ohol-pilot-data/pilot/logs   # a folder of logs
+    npx tsx src/tools/logreader.ts --dir ~/ohol-pilot-data/trace-local-test-3   # a run folder (its logs/ or data/logs/)
 
 Then open http://localhost:8790/ . Options: `--app <fly app>` (default `artificial-selection-pilot`), `--run <folder
 under /data>` (default: the one whose run is newest), `--port`, `--every <seconds>` (default 20), `--mirror <folder>`
@@ -25,6 +26,9 @@ minute or two. It runs two commands and no others: `fly status --json` and `fly 
 script that opens files for reading. It never starts, stops or changes a machine and never writes to the volume. While
 the machine is not running, or has no logs yet, the page says so and the tool keeps trying. The server listens on
 localhost only.
+
+`--dir` takes the folder that holds the run dirs, or a run folder with `logs/` or `data/logs/` in it. Several starts
+of one world are several dirs of one run there; they are read as one run, in order.
 
 ## Served by the world
 
@@ -77,3 +81,32 @@ that are new since the turn before, and, one click away, the whole page section 
 call's details. Names, flowers and `#N` numbers in the text are links to that person's log at the same moment. New
 turns never move the page: they wait behind a "N new turns: show" button. "Copy link" gives a link to one agent and
 turn.
+
+## Trace-format runs
+
+A run with `TRACE_FORMAT=1` (branch `trace-format`, `docs/trace-format.md` there) has no page: each agent has one
+running conversation, and every `llm.jsonl` line carries all of it. The reader tells such a line by its `trace` field
+and reads it this way:
+
+- The reply is an optional thought and one tool call (`<tool_call>{"name", "arguments"}</tool_call>`, or the
+  provider's `toolCalls`; a Claude route's `canonicalReply` is the same text). The turn's `action` is the call in
+  short (`use Stone`, `go (-300, 459)`, `say "..."`).
+- The world message that answers a call is the newest message on the same life's next decision line (`observation`
+  there). Its first line is the turn's `result`; until that line exists the raw result from the events stands in.
+- Marks: `failed` when the answer says "Nothing happened" (`refused` for a think), `invalid` for a reply with no
+  usable call, `look`, `recall`, `think`, `notice` (the answer told her something once: a birthday, cold, hunger),
+  `window-cut` (the line counts one more cut than her line before), `repeat` (the same call as her turn before),
+  `nudge` on the turn whose message ended with the nudge.
+- Age: from the opening message, then the birthday notices ("You are now 7.").
+- A turn in full has `trace`: `{call, callError, told, answer, window: {turns, dropped, cuts}, cachedTokens,
+  messageCount, firstReply, canonical, tools}`. `messages` is empty: a line holds about 100 of them. Ask for
+  `/api/turns/<seq>?conversation=1` to get them with the tool list; for a native route they are the text form the
+  harness keeps (`canonical`), not the provider's tool messages.
+
+On the page an open trace turn shows her thought, the tool call, the world's answer in its parts (result, notices,
+Now in view, Meanwhile, nudge, closing line), the raw results from the events, and, one click each, what she had just
+been told and the whole conversation as sent (system prompt and tool list folded, then every message in order).
+A thinking turn shows the reasoning text if any was recorded and what it concluded.
+
+The log does not mark where a result ends and the notices begin. The first line of an answer is taken as the result
+and the lines after it as notices, except after look and recall, whose answers run over many lines.

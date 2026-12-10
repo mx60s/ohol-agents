@@ -225,6 +225,24 @@ function expand(p: string): string {
   return path.resolve(p.replace(/^~(?=\/|$)/, homedir()));
 }
 
+/**
+ * The folder that holds the run dirs: the folder given, or its logs/ or data/logs/ (a run folder as it sits on the
+ * volume or under a local test world). Several starts of one run are several dirs there; the reader shows them as
+ * one run, in order.
+ */
+export function resolveLogs(dir: string): string {
+  const hasRuns = (d: string) => {
+    try {
+      return readdirSync(d, { withFileTypes: true }).some((e) => e.isDirectory() && /-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z$/.test(e.name));
+    } catch {
+      return false;
+    }
+  };
+  for (const c of [dir, path.join(dir, "logs"), path.join(dir, "data", "logs")]) if (hasRuns(c)) return c;
+  for (const c of [path.join(dir, "data", "logs"), path.join(dir, "logs")]) if (existsSync(c)) return c;
+  return dir;
+}
+
 function main() {
   const port = Number(arg("port") ?? 8790);
   const dirArg = arg("dir");
@@ -232,12 +250,12 @@ function main() {
   let mirror: FlyMirror | null = null;
   let source: () => { logs: string | null; sync: SyncState };
   if (dirArg) {
-    const dir = expand(dirArg);
-    if (!existsSync(dir)) {
-      console.error(`no such folder: ${dir}`);
+    if (!existsSync(expand(dirArg))) {
+      console.error(`no such folder: ${expand(dirArg)}`);
       process.exit(1);
     }
-    const state: SyncState = { source: `folder ${path.basename(path.dirname(dir))}/${path.basename(dir)}`, ok: true, message: null, lastSyncAt: null };
+    const dir = resolveLogs(expand(dirArg));
+    const state: SyncState = { source: `folder ${dir.split(path.sep).slice(-3).join("/")}`, ok: true, message: null, lastSyncAt: null };
     source = () => ({ logs: dir, sync: state });
   } else {
     mirror = new FlyMirror(app, expand(arg("mirror") ?? "~/ohol-pilot-data/mirror"), arg("run"), Math.max(5, Number(arg("every") ?? 20)) * 1000);
@@ -276,7 +294,7 @@ function main() {
   });
   server.listen(port, "127.0.0.1", () => {
     console.log(`Turn log reader: http://localhost:${port}/`);
-    console.log(dirArg ? `Reading ${expand(dirArg)}` : `Copying the logs of ${app} every ${Math.max(5, Number(arg("every") ?? 20))} s (read-only)`);
+    console.log(dirArg ? `Reading ${resolveLogs(expand(dirArg))}` : `Copying the logs of ${app} every ${Math.max(5, Number(arg("every") ?? 20))} s (read-only)`);
   });
 }
 

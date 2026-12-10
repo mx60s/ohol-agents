@@ -74,7 +74,9 @@
   .mark { font-size: 11px; line-height: 1.5; padding: 0 6px; border-radius: 8px; border: 1px solid currentColor; white-space: nowrap; }
   .m-invalid, .m-failed, .m-error, .m-died { color: var(--red); }
   .m-refused, .m-cut, .m-trimmed, .m-held { color: var(--amber); }
-  .m-think { color: var(--blue); }
+  .m-think, .m-look, .m-recall { color: var(--blue); }
+  .m-notice { color: var(--green); }
+  .m-window-cut { color: var(--amber); }
   .m-nudge, .m-repeat-nudge { color: var(--violet); }
   .m-repeat { color: var(--grey); }
   .m-said { color: var(--green); }
@@ -98,6 +100,19 @@
   details.sec > summary { text-transform: none; letter-spacing: 0; font: 700 12.5px/1.6 var(--mono); color: var(--ink); }
   details.sec > pre { border: 0; border-left: 2px solid var(--line); border-radius: 0; padding: 0 0 6px 10px; background: none; }
   .page { background: var(--code); border: 1px solid var(--line); border-radius: 5px; padding: 6px 10px; }
+  .world { border: 1px solid var(--line); border-radius: 5px; background: var(--code); }
+  .wp { display: flex; gap: 12px; padding: 6px 10px; border-top: 1px solid var(--line); }
+  .wp:first-child { border-top: 0; }
+  .wl { flex: none; width: 7.5em; color: var(--dim); font-size: 12px; padding-top: 1px; }
+  .wb { flex: 1; min-width: 0; font: 12.5px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .wp.bad .wb { color: var(--red); }
+  .wp.closing .wb { color: var(--dim); }
+  .thought { font-size: 14px; max-width: 70em; }
+  .msg { margin-top: 8px; }
+  .msg .who-says { font-size: 12px; color: var(--dim); margin-bottom: 2px; }
+  .msg.from-her { margin-left: 28px; }
+  .msg.from-her pre { border-left: 3px solid var(--link); }
+  .msg.now pre { border-left-color: var(--newbar); }
   .who { color: var(--link); text-decoration: underline; text-decoration-style: dotted; cursor: pointer; }
   .empty { color: var(--dim); padding: 24px 16px; }
   #more { position: sticky; bottom: 16px; height: 0; z-index: 3; }
@@ -155,7 +170,10 @@
     invalid: "invalid reply", failed: "action failed", refused: "think refused", think: "think", nudge: "nudge shown",
     "repeat-nudge": "repeat nudge shown", repeat: "same as last turn", cut: "reply cut off", trimmed: "page shortened",
     error: "call failed", held: "turn held", said: "spoke", died: "died",
+    look: "look", recall: "recall", notice: "notice", "window-cut": "window cut",
   };
+  // the trace format has its own words for three of them
+  const TRACE_MARKS = { invalid: "no valid call", failed: "nothing happened", repeat: "same call as last turn" };
 
   let run = params.get("run");
   let agents = [];
@@ -417,7 +435,7 @@
     else if (s.thought) what.append(el("span", "res", `  ·  ${s.thought}`));
     what.title = [s.action, s.result].filter(Boolean).join("  →  ");
     const marks = el("span", "marks");
-    for (const m of s.marks) marks.append(el("span", `mark m-${m}`, MARKS[m] || m));
+    for (const m of s.marks) marks.append(el("span", `mark m-${m}`, (s.format === "trace" && TRACE_MARKS[m]) || MARKS[m] || m));
     line.append(what, marks);
   }
 
@@ -495,11 +513,13 @@
       // the page before this one, to show what changed: the latest earlier line of this person that has a page
       const i = cur.turns.indexOf(s);
       let before = null;
-      for (let j = i - 1; j >= 0 && !before; j--) if (cur.turns[j].kind === "decision" || cur.turns[j].kind === "think") before = cur.turns[j];
+      // (a trace turn is not compared: its conversation only ever grows)
+      for (let j = i - 1; j >= 0 && !before && s.format !== "trace"; j--) if (cur.turns[j].kind === "decision" || cur.turns[j].kind === "think") before = cur.turns[j];
       const [full, prev] = await Promise.all([getFull(seq), before ? getFull(before.seq).catch(() => null) : null]);
       if (!cur || cur.key !== key || cur.sel !== seq) return;
       box.textContent = "";
-      renderDetail(box, full, prev, s);
+      if (full.trace) renderTrace(box, full, s);
+      else renderDetail(box, full, prev, s);
     } catch (e) {
       box.textContent = "";
       box.append(el("div", "empty", `Could not load this turn (${e.message}).`));
@@ -536,7 +556,7 @@
   }
 
   function renderEvents(box, full) {
-    const h = el("h3", null, "Result");
+    const h = el("h3", null, full.trace ? "Recorded events (raw results)" : "Result");
     box.append(h);
     const evs = full.events || [];
     if (!evs.length) {
@@ -576,7 +596,7 @@
     box.append(ul);
   }
 
-  function renderDetail(box, full, prev, s) {
+  function renderMeta(box, full, extra) {
     const meta = el("div", "meta");
     const bits = [
       full.n != null ? `turn ${full.n}` : full.kind,
@@ -584,7 +604,8 @@
       ageText(full.age) || null,
       dayClock(full.t),
       full.latencyMs != null ? `${(full.latencyMs / 1000).toFixed(1)} s` : null,
-      full.promptTokens != null ? `${full.promptTokens} tokens in, ${full.completionTokens ?? 0} out${full.reasoningTokens ? ` (${full.reasoningTokens} thinking)` : ""}` : null,
+      full.promptTokens != null ? `${full.promptTokens.toLocaleString()} tokens in, ${full.completionTokens ?? 0} out${full.reasoningTokens ? ` (${full.reasoningTokens} thinking)` : ""}` : null,
+      ...(extra || []),
     ].filter(Boolean);
     for (const b of bits) meta.append(el("span", null, b));
     const copy = el("button", null, "Copy link");
@@ -600,6 +621,216 @@
     };
     meta.append(copy);
     box.append(meta);
+  }
+
+  // ---- a turn of a trace-format run: one running conversation ----------------
+
+  /** a world message in its parts: result, notices, "Now in view", "Meanwhile", a nudge, the closing line */
+  function worldParts(text, tool) {
+    let t = text.replace(/^\s*<tool_response>\n?/, "").replace(/\n?<\/tool_response>\s*$/, "");
+    let closing = null;
+    const m = /(?:^|\n)\n?(Hands: [^\n]*)\s*$/.exec(t);
+    if (m) {
+      closing = m[1];
+      t = t.slice(0, m.index);
+    }
+    const lines = t.split("\n");
+    while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+    const head = [];
+    let view = null, meanwhile = null, nudge = null;
+    for (const l of lines) {
+      if (meanwhile != null) nudge = nudge ? `${nudge}\n${l}` : l;
+      else if (l.startsWith("Meanwhile: ")) meanwhile = l.slice(11);
+      else if (view != null) nudge = nudge ? `${nudge}\n${l}` : l;
+      else if (l.startsWith("Now in view: ")) view = l.slice(13);
+      else head.push(l);
+    }
+    const long = !tool || tool === "look" || tool === "recall";
+    return { result: (long ? head : head.slice(0, 1)).join("\n"), notices: long ? [] : head.slice(1).filter((l) => l.trim()), view, meanwhile, nudge, closing };
+  }
+
+  function renderWorld(box, text, tool, full) {
+    const p = worldParts(text, tool);
+    const wrap = el("div", "world");
+    const part = (label, body, cls) => {
+      if (!body) return;
+      const row = el("div", `wp${cls ? " " + cls : ""}`);
+      row.append(el("div", "wl", label));
+      const b = el("div", "wb");
+      b.append(linked(body, full.t, full.agent));
+      row.append(b);
+      wrap.append(row);
+    };
+    part("Result", p.result, /^(?:You walked[^.]*\. )?Nothing happened\b/.test(p.result) ? "bad" : null);
+    part("Notices", p.notices.join("\n"));
+    part("Now in view", p.view);
+    part("Meanwhile", p.meanwhile);
+    part("Nudge", p.nudge);
+    part("Closing line", p.closing, "closing");
+    box.append(wrap);
+  }
+
+  function renderConversation(d, full) {
+    let loaded = false;
+    d.ontoggle = async () => {
+      if (!d.open || loaded) return;
+      loaded = true;
+      const body = el("div");
+      body.append(el("div", "res", "Loading the conversation"));
+      d.append(body);
+      try {
+        const c = await api(`/api/turns/${full.seq}`, { conversation: true });
+        body.textContent = "";
+        if (c.trace.canonical) body.append(el("div", "res", "This model was sent the same conversation as native tool messages. What is shown is the text form the harness keeps beside them, word for word."));
+        if (c.system) {
+          const sd = el("details");
+          const sum = el("summary", null, "System prompt ");
+          sum.append(el("span", "note", `(${c.system.text != null ? `${c.system.text.length.toLocaleString()} characters` : "text not available"}, ${String(c.system.sha).slice(0, 8)})`));
+          sd.append(sum, el("pre", null, c.system.text ?? "The file with this prompt is not in the log folder."));
+          body.append(sd);
+        }
+        if (c.trace.tools) {
+          const td = el("details");
+          const sum = el("summary", null, "Tool list ");
+          sum.append(el("span", "note", `(${c.trace.tools.length} tools: ${c.trace.tools.map((t) => t.name).join(", ")})`));
+          td.append(sum, el("pre", null, c.trace.tools.map((t) => `${t.name}  ${JSON.stringify(t.parameters?.properties ?? {})}${t.parameters?.required?.length ? `  required: ${t.parameters.required.join(", ")}` : ""}\n    ${t.description}`).join("\n\n")));
+          body.append(td);
+        }
+        const self = byKey.get(full.agent);
+        const her = (self?.name || "the agent").split(/\s+/)[0];
+        c.messages.forEach((m, i) => {
+          const world = m.role !== "assistant";
+          const row = el("div", `msg ${world ? "from-world" : "from-her"}`);
+          row.append(el("div", "who-says", `${i + 1}  ${world ? (i === 0 ? "world (opens the window)" : "world") : her}`));
+          const pre = el("pre");
+          pre.append(linked(m.content, full.t, full.agent));
+          row.append(pre);
+          body.append(row);
+        });
+        const replyRow = el("div", "msg from-her now");
+        replyRow.append(el("div", "who-says", `${her}, this turn's reply`));
+        const pre = el("pre");
+        pre.append(linked(c.meta?.canonicalReply ?? c.reply ?? "(no reply recorded)", full.t, full.agent));
+        replyRow.append(pre);
+        body.append(replyRow);
+      } catch (e) {
+        loaded = false;
+        body.textContent = "";
+        body.append(el("div", "res bad", `Could not load the conversation (${e.message}).`));
+      }
+    };
+  }
+
+  function fillAnswer(box, full) {
+    const tr = full.trace;
+    box.append(el("h3", null, "The world's answer"));
+    if (tr.answer != null) renderWorld(box, tr.answer, tr.call?.name, full);
+    else if (!tr.call && full.result) box.append(el("div", "res", full.result));
+    else box.append(el("div", "res", Date.now() - full.t < 60000 ? "Not in the log yet. It comes with her next turn." : "None: this is her last turn in the log."));
+  }
+
+  function renderTrace(box, full, s) {
+    const tr = full.trace;
+    const w = tr.window;
+    renderMeta(box, full, [
+      tr.cachedTokens != null ? `${tr.cachedTokens.toLocaleString()} read from cache` : null,
+      w && w.turns != null ? `${w.turns} turns in the window` : null,
+      w && w.dropped ? `${w.dropped} dropped in ${w.cuts} cut${w.cuts === 1 ? "" : "s"}` : null,
+    ]);
+    if (full.error) {
+      box.append(el("h3", null, full.kind === "held" ? "Turn held, no call made" : "The call failed"));
+      box.append(el("pre", null, full.error));
+    }
+    if (full.kind === "think") {
+      // the thinking turn's own call: its reasoning and what it concluded
+      const h = el("h3", null, "Thinking ");
+      box.append(h);
+      if (full.reasoning) {
+        if (full.reply == null) h.append(el("span", "note", "(cut short, what it had so far)"));
+        const pre = el("pre", "tall");
+        pre.append(linked(full.reasoning.trim(), full.t, full.agent));
+        box.append(pre);
+      } else box.append(el("div", "res", "No reasoning text was recorded for this thinking turn."));
+      box.append(el("h3", null, "Conclusion"));
+      const set = full.meta?.set;
+      const wrap = el("div", "world");
+      const part = (label, body) => {
+        if (!body) return;
+        const row = el("div", "wp");
+        row.append(el("div", "wl", label));
+        const b = el("div", "wb");
+        b.append(linked(String(body), full.t, full.agent));
+        row.append(b);
+        wrap.append(row);
+      };
+      part("Outcome", full.meta?.outcome + (full.meta?.interruptedBy ? `, interrupted by ${typeof full.meta.interruptedBy === "string" ? full.meta.interruptedBy : JSON.stringify(full.meta.interruptedBy)}` : ""));
+      part("Thought", set?.thought);
+      part("Goal", set?.goal ?? (set ? "kept as it was" : null));
+      if (!set && full.reply) part("Reply", full.reply);
+      box.append(wrap);
+      if (tr.told) {
+        const d = el("details");
+        d.append(el("summary", null, "What she was asked"), el("pre", null, tr.told));
+        box.append(d);
+      }
+    } else {
+      if (tr.firstReply) {
+        box.append(el("h3", null, "First reply, with no tool call"));
+        const pre = el("pre", "tall");
+        pre.append(linked(tr.firstReply, full.t, full.agent));
+        box.append(pre, el("div", "res", "The harness asked once more. The reply below is the second one."));
+      }
+      if (full.reasoning) {
+        box.append(el("h3", null, "Thinking"));
+        const pre = el("pre", "tall");
+        pre.append(linked(full.reasoning.trim(), full.t, full.agent));
+        box.append(pre);
+      }
+      if (tr.call) {
+        box.append(el("h3", null, "Thought"));
+        const th = el("div", "thought");
+        if (tr.call.thought) th.append(linked(tr.call.thought, full.t, full.agent));
+        else th.append(el("span", "res", "None: the reply was the call alone."));
+        box.append(th, el("h3", null, "Tool call"));
+        const pre = el("pre");
+        pre.append(linked(`${tr.call.name} ${JSON.stringify(tr.call.args).replace(/":/g, '": ').replace(/,"/g, ', "')}`, full.t, full.agent));
+        box.append(pre);
+      } else {
+        const h = el("h3", null, "Reply ");
+        h.append(el("span", "note bad", `(no valid tool call: ${tr.callError ?? "not readable"})`));
+        const pre = el("pre", "tall");
+        pre.append(linked(full.reply ?? "", full.t, full.agent));
+        box.append(h, pre);
+      }
+      const ans = el("div", "answerbox");
+      fillAnswer(ans, full);
+      box.append(ans);
+    }
+    const resBox = el("div", "resbox");
+    renderEvents(resBox, full);
+    box.append(resBox);
+    if (full.kind !== "think" && tr.told) {
+      const d = el("details");
+      d.append(el("summary", null, "What she had just been told"));
+      const inner = el("div");
+      renderWorld(inner, tr.told, null, full);
+      d.append(inner);
+      box.append(d);
+    }
+    const conv = el("details");
+    const sum = el("summary", null, "The conversation as the model saw it ");
+    sum.append(el("span", "note", `(${tr.messageCount} messages, loaded when opened)`));
+    conv.append(sum);
+    renderConversation(conv, full);
+    box.append(conv);
+    const d = el("details");
+    d.append(el("summary", null, "Call details"));
+    d.append(el("pre", null, JSON.stringify({ seq: full.seq, run: full.run, agent: full.agent, playerId: full.playerId, kind: full.kind, ...full.meta }, null, 1)));
+    box.append(d);
+  }
+
+  function renderDetail(box, full, prev, s) {
+    renderMeta(box, full);
 
     if (full.error) {
       box.append(el("h3", null, full.kind === "held" ? "Turn held, no call made" : "The call failed"));
@@ -767,6 +998,12 @@
         if (full && cur && cur.sel === s.seq) {
           resBox.textContent = "";
           renderEvents(resBox, full);
+          // a trace turn's answer arrives with her next turn
+          const ans = have.row.querySelector(".answerbox");
+          if (ans && full.trace) {
+            ans.textContent = "";
+            fillAnswer(ans, full);
+          }
         }
       } else fullCache.delete(`${run || ""}|${s.seq}`);
     }
