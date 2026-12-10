@@ -37,7 +37,7 @@ pilot overlay test in `agents/src/tools/study-config.test.ts` checks every one):
 | `MEMORY_YEAR_BLOCKS`, `MEMORY_BLOCK_YEARS` | 1, 5 | 0, 5 | YOUR PAST YEARS shows blocks of 5 years (2 to 10), the last `MEMORY_YEAR_LINES` (2) of them, instead of single years |
 | `THINK_NUDGE_ON_REPEAT` | 5 (wording b) | 0 | after five repeats without progress, or six decisions going round a cycle of 2 or 3 different steps that ends where it began (pick up, drop, pick up, ...), offer `think` as one possible choice |
 | `LIFE_STAGES` | 1, notes cleared | 0 | a line at each life stage; at 3 the goal, earlier thoughts and notes are cleared |
-| `REMEMBER_DEDUP` | 1 | 0 | a note too close to a kept one is not kept and the list stays as it was; the result reads "already remembered" |
+| `REMEMBER_DEDUP` | 1 | 0 | a note too close to a kept one replaces it in place (same number, new text and time; "you already had a note like this; it was updated"); an exact duplicate changes nothing ("already remembered") |
 | `GOAL_WORDING`, `REMEMBER_WORDING` | owner, examples | today | wording for the goal and memory choices |
 | `OBS_TRIMS` | 1 | 0 | shorter observations, up to three nearest food sources, no stock totals or routine time-to-empty estimate |
 | `OBS_YOU_COULD` | 0 | 1 | no YOU COULD section |

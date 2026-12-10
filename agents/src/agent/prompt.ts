@@ -173,11 +173,12 @@ export const GOAL_FIELD = {
   owner: "optional: what you are working toward; a goal takes more than a few turns to complete. Only set it when your previous goal is out of date",
 } as const;
 
-/** REMEMBER_DEDUP=1 (off by default): result lines. A note too close to a kept one is not kept and reads "already remembered", as an exact duplicate does */
+/** REMEMBER_DEDUP=1 (off by default): result lines. A note too close to a kept one replaces it; an exact duplicate changes nothing */
 export const REMEMBER_TEXT = {
   already: "already remembered",
   droppedOldest: "kept; your oldest note was dropped",
 };
+  updated: "you already had a note like this; it was updated",
 
 /** Result lines in YOUR LAST ACTIONS ("think -> ...") and the "not now" lines in the observation. */
 export const THINK_TEXT = {

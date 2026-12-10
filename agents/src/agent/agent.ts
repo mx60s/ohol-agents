@@ -1801,8 +1801,8 @@ export class Agent implements TurnAgent<TurnPlan> {
     for (const remember of remembered.texts) {
       const dedup = !!this.cfg.rememberDedup;
       const r = this.kept.remember(remember, madeAt, dedup);
-      // REMEMBER_DEDUP=1: a near-duplicate is not kept (the list stays as it was), and a full list says only that the oldest went
-      let result = r.kind === "already" ? REMEMBER_TEXT.already : r.kind === "empty" ? "not kept: no words to keep"
+      // REMEMBER_DEDUP=1: a near-duplicate replaces the note it is like, and a full list says only that the oldest went
+      let result = r.kind === "already" ? REMEMBER_TEXT.already : r.kind === "empty" ? "not kept: no words to keep" : r.kind === "updated" ? REMEMBER_TEXT.updated
         : r.dropped != null ? (dedup ? REMEMBER_TEXT.droppedOldest : `kept; you forgot the oldest: "${r.dropped}"`) : "kept";
       // the old note-taker (MEMORY_SUMMARY=1) still gets it for its next notes
       if (this.cfg.memorySummary) this.mem.remember(remember);
@@ -1811,7 +1811,7 @@ export class Agent implements TurnAgent<TurnPlan> {
       const named = pv ? rememberedName(remember, pv) : null;
       if (named && this.acq.learn(named.id, named.name, true)) result += `; you'll know ${named.who} as ${named.name}`;
       this.record(`remember "${remember}"`, result, false);
-      this.ev("action", `remember "${remember}" -> ${result}`, { remember, ...(r.kind === "kept" && r.dropped != null ? { dropped: r.dropped } : {}), ...(r.kind === "already" && r.similar != null ? { similarTo: r.similar } : {}) });
+      this.ev("action", `remember "${remember}" -> ${result}`, { remember, ...(r.kind === "kept" && r.dropped != null ? { dropped: r.dropped } : {}), ...(r.kind === "updated" ? { replaced: r.old, note: r.index } : {}) });
     }
   }
 

@@ -34,11 +34,11 @@ export interface KeptFile {
 /** the clock reading and the server's game time now (KeptMemory.frame) */
 export type KeptFrame = () => { now: number; gameTime: number | null; timeScale?: number };
 
-/** already: an exact duplicate, or (REMEMBER_DEDUP) too close to note `similar` (its number in the list): nothing was added or changed */
-export type RememberResult = { kind: "kept"; dropped?: string } | { kind: "already"; similar?: number } | { kind: "empty" };
+/** already: an exact duplicate, nothing changed; updated (REMEMBER_DEDUP): too close to note `index` (its number in the list), which now holds the new text and time */
+export type RememberResult = { kind: "kept"; dropped?: string } | { kind: "already" } | { kind: "empty" } | { kind: "updated"; old: string; index: number };
 
-// --- near-duplicate notes (REMEMBER_DEDUP=1; off by default): a new note that closely matches one already kept is
-// not kept, and the list stays as it was. Content words: lower-case words and numbers without function words and
+// --- near-duplicate notes (REMEMBER_DEDUP=1; off by default): a new note that closely matches one already kept
+// replaces it in place (same number, new text and time), so a corrected wording wins and the list does not grow. Content words: lower-case words and numbers without function words and
 // intention verbs, plural/-ing/-ed endings cut. Near-duplicate = content-word Jaccard >= NEAR_JACCARD and character
 // similarity >= NEAR_CHARS, or NEAR_CONTAINED of the shorter note's content words (at least NEAR_CONTAINED_MIN of them)
 // are in the longer one (the same note said shorter or longer); never when both name coordinates and they differ (two
@@ -168,7 +168,7 @@ export class KeptMemory {
 
   /**
    * Keep this text (already cleaned) as made at t. An exact duplicate is not added; past max the oldest is dropped.
-   * dedup (REMEMBER_DEDUP=1): a near-duplicate of a kept note is not added either, and no kept note changes.
+   * dedup (REMEMBER_DEDUP=1): a near-duplicate of a kept note replaces the most similar one in place (same number).
    */
   remember(text: string, t: number, dedup = false): RememberResult {
     if (!text.trim()) return { kind: "empty" };
@@ -179,7 +179,12 @@ export class KeptMemory {
         const s = nearDuplicate(text, e.text);
         if (s > score) { score = s; best = i; }
       });
-      if (best >= 0) return { kind: "already", similar: best + 1 };
+      if (best >= 0) {
+        const old = this.entries[best].text;
+        this.entries[best] = { t, text };
+        this.save();
+        return { kind: "updated", old, index: best + 1 };
+      }
     }
     this.entries.push({ t, text });
     const dropped = this.entries.length > this.max ? this.entries.shift()!.text : undefined;
