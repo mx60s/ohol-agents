@@ -50,7 +50,7 @@ test("14 tools for an adult; jump only under 3, pick_up_baby from 10, think from
   assert.deepEqual(names(10), ADULT);
   assert.deepEqual(names(23, null), ADULT.filter((n) => n !== "think"));
   const params = Object.fromEntries(traceTools({ age: 23, thinkTurns: 6 }).map((t) => [t.function.name, t.function.parameters]));
-  assert.deepEqual(Object.keys(params.use.properties), ["target", "x", "y", "item"]);
+  assert.deepEqual(Object.keys(params.use.properties), ["target", "x", "y"]);
   assert.deepEqual(Object.keys(params.go.properties), ["target", "x", "y"]);
   assert.deepEqual(Object.keys(params.drop.properties), ["target", "x", "y"]);
   assert.deepEqual(Object.keys(params.eat.properties), ["target"]);
@@ -128,9 +128,11 @@ test("a reply is read: thought and call as text, the server's tool_calls, a bare
 test("a call becomes an action: arguments checked, coordinates read, an unknown tool refused", () => {
   const act = (name: string, args: Record<string, unknown> = {}, tools = ADULT) => traceAction({ thought: "", name, args }, tools);
   assert.deepEqual(act("use", { target: "Stone" }), { action: { type: "use", target: "Stone" } });
-  assert.deepEqual(act("use", { x: -3, y: "4", item: "Gooseberry" }), { action: { type: "use", x: -3, y: 4, item: "Gooseberry" } });
-  // coordinates win over a name; a name that is coordinates is read as such
-  assert.deepEqual(act("go", { target: "Stone", x: 1, y: 2 }), { action: { type: "go", x: 1, y: 2 } });
+  // an "item" is not read (the model used it for the thing it holds)
+  assert.deepEqual(act("use", { x: -3, y: "4", item: "Gooseberry" }), { action: { type: "use", x: -3, y: 4 } });
+  assert.deepEqual(act("use", { target: "Flint Chip", item: "Sharp Stone" }), { action: { type: "use", target: "Flint Chip" } });
+  // a name with coordinates: both kept (the name wins when the action runs, unless such a thing is there); a name that is coordinates is read as such
+  assert.deepEqual(act("go", { target: "Stone", x: 1, y: 2 }), { action: { type: "go", target: "Stone", x: 1, y: 2 } });
   assert.deepEqual(act("go", { target: "(-297, 442)" }), { action: { type: "go", x: -297, y: 442 } });
   assert.deepEqual(act("drop"), { action: { type: "drop" } });
   assert.deepEqual(act("eat", { target: "Wild Onion" }), { action: { type: "eat", target: "Wild Onion" } });
@@ -823,4 +825,15 @@ test("a thinking call refused as too long is made once more on a shorter window"
   assert.ok(R.thinkCalls[1].messages.length < R.thinkCalls[0].messages.length);
   assert.equal(R.lines.find((l) => l.kind === "think")!.outcome, "kept");
   assert.match(String(R.calls.at(-1)!.messages.at(-1)!.content) + String(R.calls.at(-2)!.messages.at(-1)!.content), /You thought for 6 turns\./);
+});
+
+test("use: a name sent with coordinates means the name, unless such a thing is at the coordinates; an item is ignored", async () => {
+  // the Stone is at (0, 1); she stands at (0, 0)
+  const R = lena([call("use", { target: "Stone", x: 0, y: 0, item: "Stone" }), call("drop"), call("use", { target: "Onion", x: 6, y: 6 }), call("wait", { turns: 1 })]);
+  await R.until(() => R.calls.length >= 4, 30_000);
+  assert.equal(body(R, 1).split("\n")[0], "You picked up the Stone.", "her own tile was sent with the name: the name wins");
+  assert.match(body(R, 3), /^You walked \d+ tiles to \(\d, \d\) and ate|^You walked \d+ tiles to \(\d, \d\) and picked up the Wild Onion/, "the coordinates point at a Wild Onion: that one, not the nearer one");
+  assert.deepEqual([R.events.find((e) => e.kind === "action")!.data.action.x, R.events.find((e) => e.kind === "action")!.data.action.y], [0, 1]);
+  const third = R.events.filter((e) => e.kind === "action")[2];
+  assert.deepEqual([third.data.action.x, third.data.action.y], [6, 6]);
 });

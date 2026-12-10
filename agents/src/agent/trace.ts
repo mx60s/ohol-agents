@@ -70,7 +70,7 @@ export function traceTools(o: ToolOptions): ToolDef[] {
   }
   out.push(
     tool("go", "Walk to a thing or person by name, or to x,y. You can walk to places you cannot see yet.", { target: str, x: int, y: int }),
-    tool("use", "Use what you hold, or your bare hands, on a thing: name it and the nearest one is used, or give x,y. You walk to it first. Empty hands pick up a small thing, or take the top item out of a container; name an item to take that one.", { target: str, x: int, y: int, item: str }),
+    tool("use", "Use what you hold, or your bare hands, on a thing: name it and the nearest one is used, or give x,y. You walk to it first. Empty hands pick up a small thing, or take the top item out of a container.", { target: str, x: int, y: int }),
     tool("drop", "Put down what you hold next to you, or name a container or give x,y to put it there. On a tile that already holds a small thing, you swap with it.", { target: str, x: int, y: int }),
     tool("eat", "Eat the food you hold. With no food in hand, pick and eat the nearest food, or the food you name. When you are full you only pick the food, and you need empty hands for that.", { target: str }),
     tool("give", "Give what you hold to another person, by name or flower. A starving baby is fed. Anything else is set down beside them to pick up.", { person: str }, ["person"]),
@@ -251,7 +251,8 @@ const name60 = (v: unknown) => (typeof v === "string" ? cleanText(v, 60).replace
 
 /**
  * A parsed call as an action the agent can run, or why not (a plain sentence that ends "Nothing happened: ...").
- * `tools`: the names offered this turn. A target written as coordinates ("(3, 4)") is read as x,y.
+ * `tools`: the names offered this turn. A target written as coordinates ("(3, 4)") is read as x,y. A name and
+ * coordinates together are both kept, for the agent to settle when the action runs.
  */
 export function traceAction(call: TraceCall, tools: readonly string[]): { action: Action } | { error: string } {
   const a = call.args;
@@ -267,7 +268,8 @@ export function traceAction(call: TraceCall, tools: readonly string[]): { action
     target = "";
   }
   if ((x === undefined) !== (y === undefined) && !xyIn) return { error: `${n} needs both x and y, or a target` };
-  if (target && out.x === undefined) out.target = target;
+  // a name given with coordinates is kept: the name wins unless a thing of that name is at the coordinates (agent.ts)
+  if (target) out.target = target;
   switch (n) {
     case "look":
     case "think":
@@ -287,11 +289,9 @@ export function traceAction(call: TraceCall, tools: readonly string[]): { action
     }
     case "go":
       return out.target || out.x !== undefined ? { action: out } : { error: "go needs a target, or x and y" };
-    case "use": {
-      const item = name60(a.item).replace(/[^A-Za-z0-9 '\-]/g, " ").replace(/\s+/g, " ").trim();
-      if (item) out.item = item;
+    case "use":
+      // (an "item" is not read: the first real-model run used it for the thing in hand, which is used anyway)
       return out.target || out.x !== undefined ? { action: out } : { error: "use needs a target, or x and y" };
-    }
     case "drop":
     case "eat":
       if (n === "eat") {

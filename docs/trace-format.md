@@ -52,7 +52,7 @@ no coordinates.
 | `set_goal` | `text` | Set a goal in your own words. It can hold one goal or several, why they matter to you, and what success would look like. Set one when you have none, reach it, or decide it no longer fits. |
 | `think` | none | Spend this turn thinking, when you need a new goal or face a complicated situation. Your body stands still for 6 turns while the world goes on, and you can think far longer than usual. Urgent things pull you out at once. End by setting a goal; you can keep your current one if it still fits. |
 | `go` | `target`, or `x`, `y` | Walk to a thing or person by name, or to x,y. You can walk to places you cannot see yet. |
-| `use` | `target`, or `x`, `y`; `item` (optional) | Use what you hold, or your bare hands, on a thing: name it and the nearest one is used, or give x,y. You walk to it first. Empty hands pick up a small thing, or take the top item out of a container; name an item to take that one. |
+| `use` | `target`, or `x`, `y` | Use what you hold, or your bare hands, on a thing: name it and the nearest one is used, or give x,y. You walk to it first. Empty hands pick up a small thing, or take the top item out of a container. |
 | `drop` | `target`, or `x`, `y` (all optional) | Put down what you hold next to you, or name a container or give x,y to put it there. On a tile that already holds a small thing, you swap with it. |
 | `eat` | `target` (optional) | Eat the food you hold. With no food in hand, pick and eat the nearest food, or the food you name. When you are full you only pick the food, and you need empty hands for that. |
 | `give` | `person` | Give what you hold to another person, by name or flower. A starving baby is fed. Anything else is set down beside them to pick up. |
@@ -264,7 +264,7 @@ The flower rule. look shows each stranger's flower, and the tools say "by name o
 
 - forage and eat are one tool, eat. It eats what she holds, or picks and eats food nearby.
 - swap is part of drop. Dropping onto a tile that holds a small thing swaps with it.
-- take_out is part of use. Empty hands on a container take the top item, or the one she names.
+- take_out is part of use. Empty hands on a container take the top item.
 - feed is part of give. Giving food to a starving baby feeds it. This loses one thing: feeding a hungry adult
   directly. The food is set beside them instead.
 - forget is gone. With more room for memories and near-repeats replaced automatically, there is little reason to
@@ -306,8 +306,11 @@ All of them are in the resume check: a run recorded with one value is not resume
 
 ## Names
 
-use, eat, drop and go take `target`, a name, or `x`, `y`. If both are given the coordinates are used. A name is
-resolved when the action runs, against what is in view then:
+use, eat, drop and go take `target`, a name, or `x`, `y`. If both are given the name wins, unless a thing of that name
+is at the coordinates (in the first run on the real model the coordinates sent with a name were usually her own
+tile). `use` no longer takes `item`: the mock-up had it for taking a named item out of a container, and the model put
+the thing it held there instead (73 of 186 uses), which made the harness look for a container. Taking a named item
+out can come back under a clearer name. A name is resolved when the action runs, against what is in view then:
 
 1. The nearest thing in view whose name it is. Case, a leading "the" or "a", a plural "s" and a bracketed part are
    ignored: "stone" is a Stone, "Maple Tree" is a Maple Tree (with branch).

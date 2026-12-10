@@ -1995,6 +1995,15 @@ export class Agent implements TurnAgent<TurnPlan> {
     const c = this.viewCtx(w);
     const pos = w.posOf(me);
     const hasXY = () => Number.isFinite(a.x) && Number.isFinite(a.y);
+    // a name and coordinates together: the name wins, unless a thing of that name is at the coordinates
+    if (a.target && hasXY() && (a.type === "go" || a.type === "use" || a.type === "drop")) {
+      const x = Math.round(a.x!), y = Math.round(a.y!);
+      const at = thingsAround(c, 24).find((t) => t.x === x && t.y === y);
+      if (!(at && nameMatch(a.target, at.name) > 0)) {
+        delete a.x;
+        delete a.y;
+      }
+    }
     switch (a.type) {
       case "look":
         this.traceNative = lookText(c);
@@ -2024,8 +2033,8 @@ export class Agent implements TurnAgent<TurnPlan> {
         const x = Math.round(a.x!), y = Math.round(a.y!);
         const st = w.objAt(x, y);
         const o = this.gd.get(st.id);
-        // empty hands on a container: the top item, or the one named, comes out
-        if (me.held.id === 0 && o && o.numSlots > 0 && (a.item || st.contained.length > 0)) return await b.takeOut(x, y, a.item);
+        // empty hands on a container with something in it: the top item comes out
+        if (me.held.id === 0 && o && o.numSlots > 0 && st.contained.length > 0) return await b.takeOut(x, y);
         return null;
       }
       case "drop": {
