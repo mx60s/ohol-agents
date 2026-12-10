@@ -602,7 +602,8 @@ export class Llm {
 
 /** the provider refused the request as longer than the model's context (vLLM: 400 "maximum context length is N tokens") */
 export function contextLengthError(e: unknown): boolean {
-  return e instanceof LlmHttpError && (e.status === 400 || e.status === 413) && /context length|context window|too long|too many tokens|maximum.*tokens|exceeds/i.test(e.message);
+  // vLLM, with a prompt exactly at the limit (nothing left for the reply): "max_tokens must be at least 1, got 0"
+  return e instanceof LlmHttpError && (e.status === 400 || e.status === 413) && /context length|context window|too long|too many tokens|maximum.*tokens|exceeds|max_tokens must be at least 1, got -?\d+/i.test(e.message);
 }
 
 /**

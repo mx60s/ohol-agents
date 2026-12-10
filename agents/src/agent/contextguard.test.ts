@@ -51,6 +51,9 @@ const ok = (): LlmResult => ({ text: '{"action":{"type":"wait"}}', promptTokens:
 
 test("contextLengthError: vLLM's 400 for an over-long prompt, not other 400s", () => {
   assert.equal(contextLengthError(new LlmHttpError(400, TOO_LONG)), true);
+  // the prompt lands exactly at the limit: vLLM refuses with this text (seen in the first trace run on the real model)
+  assert.equal(contextLengthError(new LlmHttpError(400, "max_tokens must be at least 1, got 0. (parameter=max_tokens, value=0)")), true);
+  assert.equal(contextLengthError(new LlmHttpError(400, "max_tokens must be at least 1, got -37.")), true);
   assert.equal(contextLengthError(new LlmHttpError(400, "invalid JSON schema")), false);
   assert.equal(contextLengthError(new LlmHttpError(503, TOO_LONG)), false);
 });
