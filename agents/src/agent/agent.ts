@@ -942,6 +942,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.conn = conn;
     this.body = new Body(conn, world, gd, this.hooks.turns);
     this.body.resultHints = !!this.cfg.resultHints;
+    this.body.turnMs = this.clock.cycleMs;
     this.body.interrupt = () => this.urgentSinceActionStart();
     // results name people (and graves) as this character knows them
     this.body.who = (id, fallback) => this.people(world)!.ref(id, fallback ?? (this.cfg.personNames ? "someone" : `#${id}`));

@@ -9,6 +9,8 @@ import type { TriedNothing, World } from "./world.ts";
 import { withArticle, type GameData } from "./gameData.ts";
 import { COMMANDS, EMOTES } from "../agent/reply.ts";
 import { OBS_LEGACY } from "../config.ts";
+import { BABY_FEEDING_LEVEL, REFUSE_FOOD_EMOTE, fedSecondsLeft, notePickup, nurses } from "../agent/babycare.ts";
+import { turnsTextWall } from "../agent/turns.ts";
 
 type Pos = [number, number];
 
@@ -963,6 +965,34 @@ export class Body {
    * player would see or know, no strategy.
    */
   resultHints = false;
+  /** ms of the World.now clock per turn (the agent sets it): for "about N turns" in RESULT_HINTS results; 0 = not known */
+  turnMs = 0;
+
+  /**
+   * RESULT_HINTS, after a nursing woman picked up a child under 5: whether it nursed (agent/babycare.ts has the
+   * server's rule), how long it stays fed set down again, and what the pick-up cost. Empty for anyone else.
+   */
+  private async nursedNote(id: number, t0: number): Promise<string> {
+    const w = this.world;
+    const o = w.players.get(id);
+    if (!this.resultHints || !o || !nurses(w, w.self)) return "";
+    const age = w.currentAge(o);
+    const cost = " Each pick-up costs you 1 food.";
+    if (age >= 3) return `: it nursed, and its food is full now.${cost}`;
+    // the refusal shows as an emote on the baby, sent with or just after the pick-up
+    const refused = () => {
+      const e = w.lastEmote.get(id);
+      return !!e && e.emot === REFUSE_FOOD_EMOTE && (e.wall ?? 0) >= t0;
+    };
+    for (let i = 0; i < 4 && !refused(); i++) await sleep(100);
+    const nursed = !refused();
+    const { food, cap } = notePickup(w, o, nursed);
+    const left = fedSecondsLeft(w, id);
+    const stays = left != null && this.turnMs > 0 ? ` Set down here, it stays fed for ${turnsTextWall(left, { cycleMs: this.turnMs, timeScale: 1 })}.` : "";
+    return nursed
+      ? `: it was hungry and nursed, and its food is full now (${food} of ${cap}).${stays}${cost}`
+      : `: it was not hungry (its food is above ${BABY_FEEDING_LEVEL} of ${cap}) and did not nurse.${stays}${cost}`;
+  }
 
   /** Pick up a baby (or anyone small enough). */
   async pickUpBaby(id: number): Promise<string> {
@@ -984,9 +1014,10 @@ export class Body {
     if (me && this.world.currentAge(me) < MIN_PICKUP_BABY_AGE) return `tried to pick up ${this.person(id)}: you're ${Math.floor(this.world.currentAge(me))}: you can carry a baby from ${MIN_PICKUP_BABY_AGE}`;
     const n = await this.nearPlayer(id);
     if (typeof n === "string") return n;
+    const t0 = Date.now();
     const r = await this.act(`BABY ${n.p[0]} ${n.p[1]} ${id}`, n.p[0], n.p[1]);
     for (let i = 0; i < 10 && this.world.self?.held.id !== -id; i++) await sleep(100);
-    if (this.world.self?.held.id === -id) return `picked up ${this.heldName()}`;
+    if (this.world.self?.held.id === -id) return `picked up ${this.heldName()}${await this.nursedNote(id, t0)}`;
     if (r.heldBefore !== r.heldAfter) return `picked up ${r.heldAfter}`;
     return `tried to pick up ${this.person(id)}: nothing happened${this.babyPickupWhy(id)}`;
   }

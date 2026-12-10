@@ -487,6 +487,12 @@ export class World {
   private ownerAsked = new Set<string>();
   /** the latest emote shown on each person (PE), when (World.now) */
   lastEmote = new Map<number, { emot: number; t: number; wall?: number }>();
+  /**
+   * RESULT_HINTS: what we learned about a baby's food when we last picked it up as a nursing woman (Body.pickUpBaby:
+   * it nursed and is full, or it refused and so has more than 2), and since when (World.now) it has been out of a
+   * nursing woman's arms (agent/babycare.ts keeps it; null while held)
+   */
+  babyCare = new Map<number, { food: number; cap: number; downAt: number | null }>();
   /** the server's "AS <TITLE>, YOU ISSUED AN ORDER TO YOUR N FOLLOWERS" notice: N, and a count of such notices */
   orderIssued: { followers: number; seq: number } | null = null;
   private orderIssuedSeq = 0;

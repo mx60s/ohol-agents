@@ -37,6 +37,7 @@ export const HISTORY_SHOWN = 30;
 export const THOUGHTS_SHOWN = 10;
 /** a person in a thinking turn, as others see them in PEOPLE (like someone visibly standing still, lost in thought) */
 export const THINKING_MARK = "standing still, deep in thought";
+import { BABY_FEEDING_LEVEL, fedSecondsLeft, nurses, trackBabyCare } from "./babycare.ts";
 const FERTILE_MIN = 14, FERTILE_MAX = 40;
 /** timers are shown for things that change on their own within this many game seconds */
 const TIMER_MAX_S = 300;
@@ -193,7 +194,7 @@ function nursedBy(w: World, p: Player): Player | null {
 }
 
 /** The food line: "Food: 9/20, hungry. 1 pip per ~1 turn (cold); lasts about 9 turns." */
-export function foodLine(w: World, clock: TurnClock, pv?: PeopleView, concise = false): string {
+export function foodLine(w: World, clock: TurnClock, pv?: PeopleView, concise = false, resultHints = false): string {
   const me = w.self!;
   const baby = w.currentAge(me) < 3;
   const nurse = nursedBy(w, me);
@@ -217,7 +218,9 @@ export function foodLine(w: World, clock: TurnClock, pv?: PeopleView, concise = 
     return `Food: 0/${w.foodCapacity}${label}: empty; you starve to death in ${turnsTextWall(left, clock)} unless you eat (at the next drain; it drains ${rate}${why}).`;
   }
   const estimate = concise ? "" : `; it runs out in ${turnsTextWall(per * w.food, clock)}`;
-  return `Food: ${w.food}/${w.foodCapacity}${label}. Drains ${rate}${why}${estimate}.`;
+  // RESULT_HINTS: a fed baby on the ground is told so (a woman's pick-up nurses it only at 2 or lower: agent/babycare.ts)
+  const fed = resultHints && baby && w.food > BABY_FEEDING_LEVEL ? ` On the ground you are fine for ${turnsTextWall(per * (w.food - BABY_FEEDING_LEVEL), clock)}.` : "";
+  return `Food: ${w.food}/${w.foodCapacity}${label}. Drains ${rate}${why}${estimate}.${fed}`;
 }
 
 export function buildObservation(w: World, gd: GameData, o: ObservationOptions): string {
@@ -281,7 +284,7 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
   if (age < 3) L.push(o.obsTrims ? "You are a baby. You can't feed yourself or walk far." : `You are a baby: you can't feed yourself or walk far, and can barely talk. A woman must carry you.`);
   const carrier = w.carrierOf(me);
   L.push(`Age ${ageText(age, 1)} of at most 60. At (${pos[0]}, ${pos[1]})${carrier ? `, carried by ${pv.ref(carrier.id)}` : ""}, ${here ? BIOMES[here.biome] ?? `biome ${here.biome}` : "unknown biome"}${here && here.floor ? `, on ${gd.name(here.floor)}` : ""}.`);
-  L.push(foodLine(w, clock, pv, o.obsTrims));
+  L.push(foodLine(w, clock, pv, o.obsTrims, !!o.resultHints));
   // the client's yum slips: "+N" bonus food beside the food bar, and the "Nx" chain slip
   const yum = [w.yumBonus > 0 ? `Bonus food stored: +${w.yumBonus}.` : "", w.yumMultiplier > 0 ? `Yum chain: ${w.yumMultiplier}x.` : ""].filter(Boolean).join(" ");
   if (yum && PARITY) L.push(yum);
@@ -334,9 +337,18 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
   if (people.length > MAX_PEOPLE) L.push(`- ...and ${people.length - MAX_PEOPLE} more`);
   const myBabies = babiesShown(w);
   if (myBabies.length) {
+    if (o.resultHints) trackBabyCare(w);
     const parts = myBabies.map((b) => {
       const c = w.carrierOf(b);
-      return `${o.personNames ? pv.ref(b.id) : `#${b.id}`} ${c ? (c.id === me.id ? "in your arms" : `held by ${pv.ref(c.id)}`) : `on the ground at (${w.posOf(b)[0]}, ${w.posOf(b)[1]})`}`;
+      // RESULT_HINTS: the baby's food as far as we know it (agent/babycare.ts): in our arms it doesn't drain; on the
+      // ground, fed for about so long after our last pick-up, or hungry
+      let state = "";
+      if (o.resultHints && c && c.id === me.id && nurses(w, me)) state = " (its food doesn't drain while you hold it)";
+      else if (o.resultHints && !nurses(w, c)) {
+        const left = fedSecondsLeft(w, b.id);
+        if (left != null) state = left > 0 ? `, fed (fine there for ${turnsTextWall(left, clock)} more)` : ", hungry (picking it up nurses it)";
+      }
+      return `${o.personNames ? pv.ref(b.id) : `#${b.id}`} ${c ? (c.id === me.id ? "in your arms" : `held by ${pv.ref(c.id)}`) : `on the ground at (${w.posOf(b)[0]}, ${w.posOf(b)[1]})`}${state}`;
     });
     L.push(`Your babies: ${parts.join("; ")}.`);
   }

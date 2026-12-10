@@ -174,7 +174,9 @@ export function compactFoodLine(line: string, baby: boolean): string | null {
   const m = /^Food: (\d+)\/(\d+)(.*)$/.exec(line);
   if (!m) return null;
   const nursed = /your food doesn't drain while she holds you\./i.test(m[3]);
-  const drain = nursed ? " Your food doesn't drain while she holds you." : "";
+  // RESULT_HINTS: a fed baby on the ground (observe.ts foodLine)
+  const fed = /( On the ground you are fine for [^.]*\.)/.exec(m[3]);
+  const drain = nursed ? " Your food doesn't drain while she holds you." : fed ? fed[1] : "";
   const death = /(you starve to death in .+? unless you eat)/.exec(m[3]);
   if (Number(m[1]) === 0 && death && !nursed) return `Food: 0 of ${m[2]} (empty: ${death[1]}).`;
   return `Food: ${m[1]} of ${m[2]} (${foodWord(Number(m[1]), Number(m[2]), baby, nursed)}).${drain}`;
