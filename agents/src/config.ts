@@ -612,7 +612,7 @@ export const config = {
   thinkHint: env.THINK_HINT === "1",
   /**
    * REMEMBER_DEDUP=1 (off by default; a proposal for the owner, docs/round-time-notes.md): a new note that closely
-   * matches a kept one replaces it in place ("you already had a note like this; it was updated"), and a full list says
+   * matches a kept one is not kept and nothing in the list changes ("already remembered"), and a full list says
    * only "kept; your oldest note was dropped". 0 = as before, byte for byte
    */
   rememberDedup: env.REMEMBER_DEDUP === "1",

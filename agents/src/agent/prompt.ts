@@ -173,9 +173,9 @@ export const GOAL_FIELD = {
   owner: "optional: what you are working toward; a goal takes more than a few turns to complete. Only set it when your previous goal is out of date",
 } as const;
 
-/** REMEMBER_DEDUP=1 (off by default): what the notes are for, and the result lines of a note that replaced a similar one */
+/** REMEMBER_DEDUP=1 (off by default): result lines. A note too close to a kept one is not kept and reads "already remembered", as an exact duplicate does */
 export const REMEMBER_TEXT = {
-  updated: "you already had a note like this; it was updated",
+  already: "already remembered",
   droppedOldest: "kept; your oldest note was dropped",
 };
 
