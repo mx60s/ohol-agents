@@ -206,6 +206,7 @@ memories automatically, so recall brings it back.
 | Turning 3 | You are now 3. You can feed yourself. You will walk slowly until you are 10. |
 | Turning 10 | You are now 10. You walk at full speed, and you can carry a baby. |
 | Turning 14 (women) | You are now 14, and can give birth to children. |
+| Turning 40 (women) | You are now 40. You can no longer give birth or nurse a baby. (added after the mock-up, at the owner's request; the server's rule is 14 to 40) |
 | First birth | You gave birth to a baby girl. Name her by saying "YOU ARE" and one word while you hold her. Her food stops draining while you hold her. Once fed she can lie beside you while you work; on the ground her food drains again, and she cries F when hungry. |
 | Carrying a baby | Your arms are full while you carry her. Put her down to pick up or use anything else. |
 | Capacity changes | You can now hold 20 food, up from 19. |
@@ -486,12 +487,11 @@ turn, each checked for one valid call, no reasoning and a normal finish.
 - Things are shown under the names the game data gives. A few differ from the mock-up: the plant is "Wild Onion
   (plant)" where a food of the same name exists.
 - A birthday is told each year, and kept for recall as one line that the next birthday replaces. The lines for 1, 3,
-  10 and 14 are kept.
+  10, 14 and 40 are kept.
 - "You are cold" and "You are no longer cold" are each told once in a life; after that the closing line's heat word
   carries it.
-- The page's lines at ages 5, 40 and 45 (nobody can carry you; no more babies or nursing; the stomach shrinks) are not
-  told, because section 4 has no row for them. The capacity notice covers 45. Nothing tells a woman of 40 that she can
-  no longer nurse.
+- The page's lines at ages 5 and 45 (nobody can carry you; the stomach shrinks) are not told, because section 4 has no
+  row for them. The capacity notice covers 45.
 - recall "mother" asks the game where her mother is, as the removed command did. Leader, order and property are not
   offered.
 - A second and later birth is told as "You gave birth to a baby girl." without the naming lines.

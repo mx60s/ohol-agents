@@ -233,6 +233,12 @@ test("results read as plain sentences: the walk, what changed, and refusals as '
   // a result with no wording of its own is passed on as a sentence, never dropped
   assert.equal(resultText("use", "something the body has never said before"), "Something the body has never said before.");
   for (const n of Object.values(NOTICE)) assert.doesNotMatch(typeof n === "string" ? n : "", /—/);
+  // birthdays: the plain line, and the ages at which something changes (40 for a woman: server.cpp isFertileAge)
+  assert.equal(NOTICE.birthday(7, true), "You are now 7.");
+  assert.equal(NOTICE.birthday(14, true), "You are now 14, and can give birth to children.");
+  assert.equal(NOTICE.birthday(14, false), "You are now 14.");
+  assert.equal(NOTICE.birthday(40, true), "You are now 40. You can no longer give birth or nurse a baby.");
+  assert.equal(NOTICE.birthday(40, false), "You are now 40.");
 });
 
 // --- the conversation and its window

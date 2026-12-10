@@ -709,7 +709,9 @@ export const NOTICE = {
       : age === 3 ? "You are now 3. You can feed yourself. You will walk slowly until you are 10."
         : age === 10 ? "You are now 10. You walk at full speed, and you can carry a baby."
           : age === 14 && female ? "You are now 14, and can give birth to children."
-            : `You are now ${age}.`,
+            // server.cpp isFertileAge: a woman while her age is 14 to 40, for giving birth and for nursing a held baby
+            : age === 40 && female ? "You are now 40. You can no longer give birth or nurse a baby."
+              : `You are now ${age}.`,
   firstBirth: (girl: boolean | null) => {
     const [she, her] = girl === false ? ["he", "him"] : ["she", "her"];
     const his = girl === false ? "His" : "Her";
@@ -990,7 +992,7 @@ export function noticesDue(c: ViewCtx, mem: TraceMemory, i: NoticeInput): { noti
   // birthdays since her last message
   if (mem.age != null) {
     for (let y = mem.age + 1; y <= age; y++) {
-      const special = y === 1 || y === 3 || y === 10 || (y === 14 && !!me.female);
+      const special = y === 1 || y === 3 || y === 10 || ((y === 14 || y === 40) && !!me.female);
       out.push({ key: "", text: NOTICE.birthday(y, !!me.female), learn: special ? `age:${y}` : "age" });
     }
   }
