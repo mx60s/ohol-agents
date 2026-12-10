@@ -32,25 +32,26 @@ test("capacity of the young is 4 plus the age in whole years (server computeFood
 test("pick_up_baby says whether the baby nursed, how long it stays fed set down, and the cost; the babies line follows", async () => {
   const { g, body } = motherAndBaby();
   // nothing known yet: the line is as before
-  assert.match(obsOf(g, true), /^Your babies: #2 on the ground at \(1, 0\)\.$/m);
+  assert.match(obsOf(g, true), /^Your babies: #2 on the ground at \(1, 0\) \(it cries "F" when hungry\)\.$/m);
+  assert.match(obsOf(g, false), /^Your babies: #2 on the ground at \(1, 0\)\.$/m);
   // no refusal shown: it nursed. Capacity lrint(0.5) + 4; (cap - 2) pips at 2 turns each
   const cap = babyFoodCapacity(g.world.currentAge(g.world.players.get(2)!));
   const r = await body.pickUpBaby(2);
-  assert.equal(r, `picked up baby #2: it was hungry and nursed, and its food is full now (${cap} of ${cap}). Set down here, it stays fed for about ${(cap - 2) * 2} turns. Each pick-up costs you 1 food.`);
+  assert.equal(r, `picked up baby #2: it was hungry and fed, and is full now. On the ground it stays full for about ${(cap - 2) * 2} turns. The pick-up cost you 1 food.`);
   assert.match(obsOf(g, true), /^Your babies: #2 in your arms \(its food doesn't drain while you hold it\)\.$/m);
   assert.match(obsOf(g, false), /^Your babies: #2 in your arms\.$/m, "without RESULT_HINTS the line is unchanged");
   assert.match(await body.drop(), /holding baby/);
-  assert.match(obsOf(g, true), new RegExp(`^Your babies: #2 on the ground at \\(-?\\d+, -?\\d+\\), fed \\(fine there for about ${(cap - 2) * 2} turns more\\)\\.$`, "m"));
+  assert.match(obsOf(g, true), new RegExp(`^Your babies: #2 on the ground at \\(-?\\d+, -?\\d+\\) \\(full for about ${(cap - 2) * 2} turns more; it cries "F" when hungry\\)\\.$`, "m"));
   // picked up again while fed: the server shows the refusal on the baby
   const again = body.pickUpBaby(2);
   setTimeout(() => g.world.handle({ type: "PE", emotes: [{ id: 2, emot: REFUSE_FOOD_EMOTE, ttl: 5 }] }), 50);
-  assert.match(await again, new RegExp(`^picked up baby #2: it was not hungry \\(its food is above 2 of ${cap}\\) and did not nurse\\. Set down here, it stays fed for about \\d+ turns\\. Each pick-up costs you 1 food\\.$`));
+  assert.match(await again, /^picked up baby #2: it is full and will not feed right now\. On the ground it stays full for about \d+ turns\. The pick-up cost you 1 food\.$/);
   await body.drop();
   obsOf(g, true);
   // long enough on the ground: hungry
   g.world.babyCare.get(2)!.downAt = g.world.now() - 60_000;
   assert.ok(fedSecondsLeft(g.world, 2)! < 0);
-  assert.match(obsOf(g, true), /^Your babies: #2 on the ground at \(-?\d+, -?\d+\), hungry \(picking it up nurses it\)\.$/m);
+  assert.match(obsOf(g, true), /^Your babies: #2 on the ground at \(-?\d+, -?\d+\) \(hungry now: pick it up to feed it\)\.$/m);
 });
 
 test("without RESULT_HINTS the pick-up result is the plain one", async () => {

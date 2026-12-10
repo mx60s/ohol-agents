@@ -9,7 +9,7 @@ import type { TriedNothing, World } from "./world.ts";
 import { withArticle, type GameData } from "./gameData.ts";
 import { COMMANDS, EMOTES } from "../agent/reply.ts";
 import { OBS_LEGACY } from "../config.ts";
-import { BABY_FEEDING_LEVEL, REFUSE_FOOD_EMOTE, fedSecondsLeft, notePickup, nurses } from "../agent/babycare.ts";
+import { REFUSE_FOOD_EMOTE, fedSecondsLeft, notePickup, nurses } from "../agent/babycare.ts";
 import { turnsTextWall } from "../agent/turns.ts";
 
 type Pos = [number, number];
@@ -977,8 +977,8 @@ export class Body {
     const o = w.players.get(id);
     if (!this.resultHints || !o || !nurses(w, w.self)) return "";
     const age = w.currentAge(o);
-    const cost = " Each pick-up costs you 1 food.";
-    if (age >= 3) return `: it nursed, and its food is full now.${cost}`;
+    const cost = " The pick-up cost you 1 food.";
+    if (age >= 3) return `: it fed and is full now.${cost}`;
     // the refusal shows as an emote on the baby, sent with or just after the pick-up
     const refused = () => {
       const e = w.lastEmote.get(id);
@@ -986,12 +986,12 @@ export class Body {
     };
     for (let i = 0; i < 4 && !refused(); i++) await sleep(100);
     const nursed = !refused();
-    const { food, cap } = notePickup(w, o, nursed);
+    notePickup(w, o, nursed);
     const left = fedSecondsLeft(w, id);
-    const stays = left != null && this.turnMs > 0 ? ` Set down here, it stays fed for ${turnsTextWall(left, { cycleMs: this.turnMs, timeScale: 1 })}.` : "";
+    const stays = left != null && this.turnMs > 0 ? ` On the ground it stays full for ${turnsTextWall(left, { cycleMs: this.turnMs, timeScale: 1 })}.` : "";
     return nursed
-      ? `: it was hungry and nursed, and its food is full now (${food} of ${cap}).${stays}${cost}`
-      : `: it was not hungry (its food is above ${BABY_FEEDING_LEVEL} of ${cap}) and did not nurse.${stays}${cost}`;
+      ? `: it was hungry and fed, and is full now.${stays}${cost}`
+      : `: it is full and will not feed right now.${stays}${cost}`;
   }
 
   /** Pick up a baby (or anyone small enough). */

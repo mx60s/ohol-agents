@@ -341,12 +341,13 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
     const parts = myBabies.map((b) => {
       const c = w.carrierOf(b);
       // RESULT_HINTS: the baby's food as far as we know it (agent/babycare.ts): in our arms it doesn't drain; on the
-      // ground, fed for about so long after our last pick-up, or hungry
+      // ground, full for about so long after our last pick-up, or hungry; and how a hungry baby says so
       let state = "";
       if (o.resultHints && c && c.id === me.id && nurses(w, me)) state = " (its food doesn't drain while you hold it)";
-      else if (o.resultHints && !nurses(w, c)) {
+      else if (o.resultHints && !nurses(w, c) && nurses(w, me)) {
         const left = fedSecondsLeft(w, b.id);
-        if (left != null) state = left > 0 ? `, fed (fine there for ${turnsTextWall(left, clock)} more)` : ", hungry (picking it up nurses it)";
+        if (left == null) state = ` (it cries "F" when hungry)`;
+        else state = left > 0 ? ` (full for ${turnsTextWall(left, clock)} more; it cries "F" when hungry)` : " (hungry now: pick it up to feed it)";
       }
       return `${o.personNames ? pv.ref(b.id) : `#${b.id}`} ${c ? (c.id === me.id ? "in your arms" : `held by ${pv.ref(c.id)}`) : `on the ground at (${w.posOf(b)[0]}, ${w.posOf(b)[1]})`}${state}`;
     });
