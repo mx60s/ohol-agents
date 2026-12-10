@@ -534,7 +534,7 @@ export function seenClause(c: ViewCtx, e: SeenEvent): string {
 }
 
 /** the salient events' reasons that only repeat a heard line (the words themselves are in the message) */
-const SPEECH_REASON = /(spoke nearby|said your name|spoke to you)$|\bsays "/;
+const SPEECH_REASON = /(spoke nearby|said your name|spoke to you)$|\bsays "|^your baby .*is crying with hunger$/;
 
 export interface MeanwhileInput {
   /** lines heard since her last message */

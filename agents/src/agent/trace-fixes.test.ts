@@ -358,3 +358,61 @@ test("'where you left it' is said of things she put down, not of a tree she took
   assert.doesNotMatch(nv, /Maple Tree[^.]*where you left it/);
   assert.match(nv, /Maple Tree/);
 });
+
+test("go's description says x,y is a place, not a number of steps", () => {
+  const go = traceTools({ age: 23, thinkTurns: 6 }).find((t) => t.function.name === "go")!.function.description;
+  assert.equal(go, "Walk to a thing or person by name, or to x,y. x,y is a place on the map, not a number of steps. You can walk to places you cannot see yet.");
+});
+
+test("her baby becoming hungry ends a mother's wait early and stops her thinking turn, once per hungry spell", async () => {
+  const food: Record<number, number> = { 3: 5 };
+  const R = lena([call("wait", { turns: 4 }), call("wait", { turns: 4 }), call("wait", { turns: 4 }), call("think"), call("wait", { turns: 1 })], { thinks: [{ hang: true, text: "" }], hooks: { foodOf: (id: number) => (id in food ? { food: food[id], cap: 5 } : null) } });
+  const g = R.game, w = g.world;
+  place(w, 3, 4, 0);
+  const cries: { urgent: boolean }[] = [];
+  const note = R.A.noteSalient.bind(R.A);
+  R.A.noteSalient = (s: { reason: string; urgent: boolean } | null) => {
+    note(s);
+    if (s && /crying with hunger/.test(s.reason)) cries.push({ urgent: R.A.pending.at(-1)?.urgent ?? s.urgent });
+  };
+  // (the rig's world is not wired to the agent as a login's is: this is what runs after each server message)
+  const tick = () => R.A.cryCheck(w, w.self);
+  void g;
+  R.coord.start();
+  const end = Date.now() + 40_000;
+  const upTo = async (n: number) => {
+    while (R.calls.length < n && Date.now() < end) await sleep(5);
+  };
+  try {
+  await upTo(1);
+  // she waits; her baby's food falls to the feeding level
+  await sleep(5);
+  food[3] = 2;
+  while (R.calls.length < 2 && Date.now() < end) {
+    tick();
+    await sleep(3);
+  }
+  assert.match(body(R, 1), /^You waited \d of 4 turns and were woken\.\nMeanwhile: Your baby LENA III is crying with hunger, 4 tiles east\. Pick her up to feed her\.\n\nHands/);
+  assert.equal(cries.length, 1);
+  // the same spell goes on: more news from the world does not make it urgent again
+  tick();
+  tick();
+  assert.equal(cries.length, 1, "once per hungry spell");
+  // fed; some rounds later her mother thinks, and the baby becomes hungry again: the thinking turn ends at once
+  food[3] = 5;
+  tick();
+  while (!R.thinkCalls.length && Date.now() < end) await sleep(5);
+  await sleep(40);
+  food[3] = 2;
+  tick();
+  await upTo(5);
+  } finally {
+    await R.coord.stop();
+    for (const th of R.thinkCalls) (th.opts.signal as AbortSignal | undefined)?.dispatchEvent?.(new Event("abort"));
+  }
+  assert.equal(cries.length, 2, "a new spell is urgent again");
+  assert.ok(cries.every((c) => c.urgent));
+  assert.match(body(R, 4), /Meanwhile: Your baby LENA III is crying with hunger, 4 tiles east\. Pick her up to feed her\./);
+  assert.doesNotMatch(body(R, 4), /^You thought for 6 turns/);
+  assert.match(body(R, 4), /^(Interrupted|You were interrupted|Your thoughts)/i);
+});

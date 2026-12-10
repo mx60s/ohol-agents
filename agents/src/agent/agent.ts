@@ -7,7 +7,7 @@ import { World, GraveBook, EMOTE_WORDS, homesickNotice, type Heard, type Player,
 import { Body } from "../game/body.ts";
 import type { GameData } from "../game/gameData.ts";
 import { OBS_LEGACY, PEOPLE_RADIUS, type Config } from "../config.ts";
-import { trackBabyCare } from "./babycare.ts";
+import { nurses, trackBabyCare } from "./babycare.ts";
 import type { EventLog } from "../events.ts";
 import type { AgentView } from "../api-types.ts";
 import { contextLengthError, describeLlmError, lifeCauseError, Llm, LlmDeadlineError, LlmStreamError, llmLogFields, type ChatMessage, type ChatOptions, type LlmResult } from "./llm.ts";
@@ -42,7 +42,7 @@ import { cleanText } from "../safety.ts";
 import type { TurnAgent, TurnLink, TurnStatus } from "../turnclock.ts";
 import { sameBirth } from "../lives.ts";
 import { TRACE_CALL_REMINDER, fitWindow, requestChars, TokenGauge, callText, commitTurn, cutWindow, emptyTrace, parseTraceReply, readTrace, traceAction, traceMessages, traceNativeMessages, traceNativeRequest, traceRequest, traceTools, TRACE_SYSTEM, TRACE_SYSTEM_THOUGHT_ARG, yearsText, type ToolDef, type TraceCall, type TraceSaved } from "./trace.ts";
-import { alertText, babyLines, compass, kinTarget, childRef, namedText, kindsInView, shortRef, chooseThing, identityText, lookText, meanwhileText, nameMatch, nearbyNames, newInView, NOTICE, notePlaces, noticesDue, placeWhere, recallAll, recallTopic, refusal, rememberedPlace, resultText, snapText, statusLine, tellNotices, thingsAround, thingWhere, viewKeys, type Notice, type RecallCtx, type ResultCtx, type ViewCtx } from "./traceview.ts";
+import { alertText, babyHungry, babyLines, compass, kinTarget, childRef, namedText, kindsInView, shortRef, chooseThing, identityText, lookText, meanwhileText, nameMatch, nearbyNames, newInView, NOTICE, notePlaces, noticesDue, placeWhere, recallAll, recallTopic, refusal, rememberedPlace, resultText, snapText, statusLine, tellNotices, thingsAround, thingWhere, viewKeys, type Notice, type RecallCtx, type ResultCtx, type ViewCtx } from "./traceview.ts";
 import { speechLooksScrambled } from "./observe.ts";
 import { blocksShown as yearBlocksShown } from "./memory.ts";
 import { loadResumeState, recordedScaleAt, restoreTimestamp, resumeStatePath, saveResumeState, shiftResumeTimes, type ResumeState } from "./resumestate.ts";
@@ -618,6 +618,8 @@ export class Agent implements TurnAgent<TurnPlan> {
   private traceReachedId: number | null = null;
   /** TRACE_FORMAT: who the naming phrase just said named, for its result */
   private traceNamed: number[] | null = null;
+  /** TRACE_FORMAT: her babies whose present hungry spell has already pulled her out of a wait or a think (once per spell) */
+  private cryAlerted = new Set<number>();
   /** TRACE_FORMAT: the window was cut for the token budget since the last answered message (what she was told is new again) */
   private traceBudgetCut = false;
   /** TRACE_FORMAT: prompt tokens per character, learned from the server's own counts (trace.ts TokenGauge) */
@@ -998,6 +1000,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.pending = [];
     this.lastSnap = null;
     this.knownKids = new Set();
+    this.cryAlerted.clear();
     this.dangerAlerts = new Map();
     this.posseSeen = new Map();
     this.obsKeys = new Map();
@@ -1319,6 +1322,13 @@ export class Agent implements TurnAgent<TurnPlan> {
   /** Queue a salient event; it wakes an idle agent (the minimum interval still applies). */
   noteSalient(s: Salient | null | undefined) {
     if (!s) return;
+    // TRACE_FORMAT: her own baby's hungry crying is urgent once per hungry spell (cryCheck); a further cry in the same
+    // spell is still told, but does not end a wait, stop a thinking turn or keep her from thinking
+    const cryId = this.cfg.traceFormat && s.urgent && !s.notWhileThinking ? /^cry:(\d+)$/.exec(s.key ?? "") : null;
+    if (cryId) {
+      if (this.cryAlerted.has(Number(cryId[1]))) s = { ...s, urgent: false, key: undefined };
+      else this.cryAlerted.add(Number(cryId[1]));
+    }
     if (s.key?.startsWith("cry:") && !s.notWhileThinking) this.babyCryRound = this.round();
     this.pending.push(s);
     this.salientCount++;
@@ -1349,11 +1359,31 @@ export class Agent implements TurnAgent<TurnPlan> {
       this.dropThinking();
       return this.poke();
     }
+    if (this.cfg.traceFormat) this.cryCheck(w, me);
     const radius = this.cfg.dangerAlertTiles ?? 5;
     if (radius > 0) {
       for (const e of dangerEvents(w, this.gd, this.dangerAlerts, this.round(), { radius, cooldownRounds: this.cfg.dangerAlertCooldownRounds ?? 5, thinking: this.thinkingNow, ...(this.cfg.traceFormat ? { from: this.body?.walkingAt() ?? null } : {}) })) this.noteSalient(e);
     }
     for (const e of othersWoundEvents(w, this.gd, this.woundsSeen, PEOPLE_RADIUS, Date.now(), this.refIn(w))) this.noteSalient(e);
+  }
+
+  /**
+   * TRACE_FORMAT: her own baby (under 3, out of her arms) has become hungry: an urgent event, as "your baby crying" is on
+   * the page, so it ends her wait early and pulls her out of a thinking turn. Once per hungry spell: the spell ends when
+   * the baby is known not to be hungry or is in the arms of a woman who can nurse.
+   */
+  private cryCheck(w: World, me: Player) {
+    const c = this.viewCtx(w);
+    for (const id of this.cryAlerted) {
+      const p = w.players.get(id);
+      if (!p || w.currentAge(p) >= 3 || nurses(w, w.carrierOf(p)) || babyHungry(c, p) === false) this.cryAlerted.delete(id);
+    }
+    for (const p of w.players.values()) {
+      if (p.ancestors[0] !== me.id || w.currentAge(p) >= 3 || this.cryAlerted.has(p.id) || me.held.id === -p.id) continue;
+      if (babyHungry(c, p) !== true) continue;
+      const who = shortRef(c, p.id);
+      this.noteSalient({ reason: `${who === "your baby" ? who : `your baby ${who}`} is crying with hunger`, urgent: true, t: Date.now(), key: `cry:${p.id}` });
+    }
   }
 
   /** Game progress for event cooldowns and repeat nudges. */

@@ -51,7 +51,7 @@ no coordinates.
 | `remember` | `text` | Save one thing you have found out, in your own words, for the rest of your life: a lesson, a location, a promise. Saving something close to a note you already have replaces that note. Plans belong in your goal. |
 | `set_goal` | `text` | Set a goal in your own words. It can hold one goal or several, why they matter to you, and what success would look like. Set one when you have none, reach it, or decide it no longer fits. |
 | `think` | none | Spend this turn thinking, when you need a new goal or face a complicated situation. Your body stands still for 6 turns while the world goes on, and you can think far longer than usual. Urgent things pull you out at once. End by setting a goal; you can keep your current one if it still fits. |
-| `go` | `target`, or `x`, `y` | Walk to a thing or person by name, or to x,y. You can walk to places you cannot see yet. |
+| `go` | `target`, or `x`, `y` | Walk to a thing or person by name, or to x,y. x,y is a place on the map, not a number of steps. You can walk to places you cannot see yet. |
 | `use` | `target`, or `x`, `y` | Use what you hold, or your bare hands, on a thing: name it and the nearest one is used, or give x,y. You walk to it first. Empty hands pick up a small thing, or take the top item out of a container. |
 | `drop` | `target`, or `x`, `y` (all optional) | Put down what you hold, next to you. Call it with no arguments for that. To put it somewhere else, give a target or x,y: the target is the container or place it goes to, not the thing you hold. On a tile that already holds a small thing, you swap with it. |
 | `eat` | `target` (optional) | Eat the food you hold. With no food in hand, pick and eat the nearest food, or the food you name. When you are full you only pick the food, and you need empty hands for that. |
@@ -397,6 +397,9 @@ it, when the baby is one of the minds in the same process (the hook `foodOf`; th
 this is the harness speaking for the crying a mother would hear); else, for her own baby, her estimate from her last
 pick-up (`agents/src/agent/babycare.ts`); else a food cry heard from it ("F", "FE", "FEE", "FOOD").
 
+- For its mother the start of a hungry spell is an urgent event, as her baby crying out of her arms is on the page: it
+  ends her wait early and pulls her out of a thinking turn, once per spell (a spell ends when the baby is fed or
+  picked up by a woman who can nurse). The repeats below are lines only and interrupt nothing.
 - Her own baby: told in Meanwhile when it becomes hungry, wherever she is, and again every 3 rounds while it stays
   hungry within hearing (16 tiles): "Your baby ELIRA is crying with hunger, 3 tiles north. Pick her up to feed her."
   Out of hearing the first telling reads "Your baby ELIRA is hungry, 20 tiles north. Pick her up to feed her."

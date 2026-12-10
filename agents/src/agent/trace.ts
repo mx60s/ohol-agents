@@ -69,7 +69,7 @@ export function traceTools(o: ToolOptions): ToolDef[] {
     out.push(tool("think", `Spend this turn thinking, when you need a new goal or face a complicated situation. Your body stands still for ${o.thinkTurns} turn${o.thinkTurns === 1 ? "" : "s"} while the world goes on, and you can think far longer than usual. Urgent things pull you out at once. End by setting a goal; you can keep your current one if it still fits.`));
   }
   out.push(
-    tool("go", "Walk to a thing or person by name, or to x,y. You can walk to places you cannot see yet.", { target: str, x: int, y: int }),
+    tool("go", "Walk to a thing or person by name, or to x,y. x,y is a place on the map, not a number of steps. You can walk to places you cannot see yet.", { target: str, x: int, y: int }),
     tool("use", "Use what you hold, or your bare hands, on a thing: name it and the nearest one is used, or give x,y. You walk to it first. Empty hands pick up a small thing, or take the top item out of a container.", { target: str, x: int, y: int }),
     tool("drop", "Put down what you hold, next to you. Call it with no arguments for that. To put it somewhere else, give a target or x,y: the target is the container or place it goes to, not the thing you hold. On a tile that already holds a small thing, you swap with it.", { target: str, x: int, y: int }),
     tool("eat", "Eat the food you hold. With no food in hand, pick and eat the nearest food, or the food you name. When you are full you only pick the food, and you need empty hands for that.", { target: str }),
