@@ -40,6 +40,10 @@ import { search, searchSection, searchSummary, type SearchResult } from "../game
 import { cleanText } from "../safety.ts";
 import type { TurnAgent, TurnLink, TurnStatus } from "../turnclock.ts";
 import { sameBirth } from "../lives.ts";
+import { callText, commitTurn, cutWindow, emptyTrace, parseTraceReply, readTrace, traceAction, traceMessages, traceRequest, traceTools, TRACE_SYSTEM, TRACE_SYSTEM_THOUGHT_ARG, yearsText, type ToolDef, type TraceCall, type TraceSaved } from "./trace.ts";
+import { shortRef, chooseThing, identityText, lookText, meanwhileText, nameMatch, nearbyNames, newInView, NOTICE, notePlaces, noticesDue, placeWhere, recallAll, recallTopic, refusal, rememberedPlace, resultText, snapText, statusLine, tellNotices, thingsAround, thingWhere, viewKeys, type Notice, type RecallCtx, type ResultCtx, type ViewCtx } from "./traceview.ts";
+import { speechLooksScrambled } from "./observe.ts";
+import { blocksShown as yearBlocksShown } from "./memory.ts";
 import { loadResumeState, recordedScaleAt, restoreTimestamp, resumeStatePath, saveResumeState, shiftResumeTimes, type ResumeState } from "./resumestate.ts";
 
 export { sanitizeAction, type Action };
@@ -393,6 +397,16 @@ export function thinkRequestOptions(cfg: Pick<Config, "llmReasoningStyle" | "thi
   return { maxTokens: cfg.thinkTokens + cfg.thinkAnswerTokens, extra, stream: true, streamIdleMs: cfg.llmThinkCutIdleMs, attemptTimeoutMs: cfg.thinkDeadlineMs, isolated: true, noFallback: true };
 }
 
+/**
+ * The request options of a trace decision (TRACE_FORMAT=1; docs/trace-format.md "Talking to the model"): thinking off, a
+ * reply-sized budget, the tools, and the fields that guarantee one well-formed call (trace.ts traceRequest). A 400 is a
+ * failure: the grammar is never dropped for a retry.
+ */
+export function traceCallOptions(cfg: Partial<Pick<Config, "llmReplyMaxTokens" | "llmReasoningStyle" | "traceToolChoice" | "traceThought">>, tools: ToolDef[]): ChatOptions {
+  const req = traceRequest(tools, { toolChoice: cfg.traceToolChoice === "auto" ? "auto" : "none", thought: cfg.traceThought === "arg" ? "arg" : "text" });
+  return { maxTokens: cfg.llmReplyMaxTokens ?? 400, json: false, noFallback: true, extra: { ...(cfg.llmReasoningStyle === "vllm" ? { chat_template_kwargs: { enable_thinking: false } } : {}), ...req } };
+}
+
 /** The request options of an ordinary decision with LLM_ORDINARY_THINKING=off. */
 export function ordinaryNoThinkingOptions(cfg: Partial<Pick<Config, "llmReplyMaxTokens">>): ChatOptions {
   return { maxTokens: cfg.llmReplyMaxTokens ?? 400, extra: { chat_template_kwargs: { enable_thinking: false } }, noFallback: true };
@@ -554,6 +568,17 @@ export class Agent implements TurnAgent<TurnPlan> {
   private salientCount = 0;
   /** counts lives (logins); the turn coordinator ignores work left over from an earlier one */
   private lifeSeq = 0;
+  /** TRACE_FORMAT: this life's conversation and what the harness keeps beside it (trace.ts); saved with the life */
+  trace: TraceSaved | null = null;
+  /** TRACE_FORMAT: this is a new life whose first message is still to be answered (the birth or founder notice) */
+  private traceNew = false;
+  /** TRACE_FORMAT: heard lines and seen events already told in a message */
+  private traceTold = new WeakSet<object>();
+  /** TRACE_FORMAT: the step whose result is being recorded, and a result worded by the trace layer itself (look, recall) */
+  private traceStep: ResultCtx | null = null;
+  private traceNative: string | undefined;
+  /** TRACE_FORMAT: notices raised by an action's result, told with the next message */
+  private traceNotices: Notice[] = [];
   /** whom this character knows by name (people.ts), saved per agent for the current life */
   readonly acq: Acquaintances;
   /** false while a login hasn't settled which life this is (nothing is learned into the wrong one) */
@@ -745,6 +770,7 @@ export class Agent implements TurnAgent<TurnPlan> {
       lastSearch: this.lastSearch, pastLifeNotes: this.pastLifeNotes, lifeTurn0: this.lifeTurn0, stageAge: this.stageAge,
       pending: this.pending, stepsLeft: this.stepsLeft,
       ...(this.lastReflexGameS != null ? { lastReflexGameS: this.lastReflexGameS } : {}),
+      ...(this.cfg.traceFormat && this.trace ? { trace: this.trace } : {}),
     };
     saveResumeState(this.stateFile, st);
   }
@@ -760,6 +786,12 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.stageAge = st?.stageAge ?? null;
     const reflexAt = st?.lastReflexGameS;
     this.lastReflexGameS = typeof reflexAt === "number" && Number.isFinite(reflexAt) ? reflexAt : null;
+    // TRACE_FORMAT: the conversation continues where it was saved (none saved: a new one opens with who she is and a look)
+    if (this.cfg.traceFormat) {
+      this.trace = readTrace(st?.trace) ?? emptyTrace();
+      this.traceNew = false;
+      this.traceNotices = [];
+    }
     if (!st) return { st: null, stepsCut: 0 };
     if (st.gameTime != null && st.timeScale == null) st.timeScale = recordedScaleAt(this.cfg.logDir, this.cfg.runId, st.savedAt);
     st = shiftResumeTimes(st, world.now(), this.hooks.turns?.gameTime?.() ?? null, this.clock.timeScale);
@@ -961,9 +993,9 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.body.turnMs = this.clock.cycleMs;
     this.body.interrupt = () => this.urgentSinceActionStart();
     // results name people (and graves) as this character knows them
-    this.body.who = (id, fallback) => this.people(world)!.ref(id, fallback ?? (this.cfg.personNames ? "someone" : `#${id}`));
+    this.body.who = (id, fallback) => this.cfg.traceFormat ? shortRef(this.viewCtx(world), id, fallback ?? "someone") : this.people(world)!.ref(id, fallback ?? (this.cfg.personNames ? "someone" : `#${id}`));
     // PERSON_NAMES: the game's pointer notices ("Your leader is ...", a new baby in the family) name people the same way
-    if (this.cfg.personNames) world.personRef = (id) => this.people(world)!.ref(id, "someone");
+    if (this.cfg.personNames) world.personRef = (id) => this.cfg.traceFormat ? shortRef(this.viewCtx(world), id) : this.people(world)!.ref(id, "someone");
     this.body.tileName = (x, y) => thingName(world, gd, this.people(world)!, x, y);
     // where people walk (docs/data-format.md, positions.jsonl)
     this.body.onWalk = (from, to) => this.log.write("positions.jsonl", { t: Date.now(), kind: "walk", id: world.selfId, from, to });
@@ -1081,6 +1113,9 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.lastGoalReminderAt = null;
     this.lastThought = this.lastAction = this.lastSaid = null;
     this.recentThoughts = [];
+    this.trace = this.cfg.traceFormat ? emptyTrace() : null;
+    this.traceNew = !!this.cfg.traceFormat;
+    this.traceNotices = [];
     const nudge = this.nudgeRecord(me.id);
     this.ev("birth", isEve ? `${this.id} appeared as an Eve (age ${age.toFixed(0)})` : `${this.id} was born to mother #${me.ancestors[0]}`, {
       playerId: me.id, motherId: me.ancestors[0] ?? null, eve: isEve, generation: me.ancestors.length + 1, lifeIndex: this.lifeIndex, x: me.x, y: me.y,
@@ -1407,6 +1442,8 @@ export class Agent implements TurnAgent<TurnPlan> {
 
   /** TurnAgent.discard: a decision kept through a hold is dropped unused; what its observation showed is shown again */
   discard(plan: TurnPlan) {
+    // TRACE_FORMAT: the call is in the conversation, so its result must say it did not run
+    if (plan.kind === "reply" && this.cfg.traceFormat && this.trace) this.trace.results.push("Nothing happened: play was interrupted before your action ran.");
     if (plan.kind === "reflex" || !plan.consumed?.length) return;
     this.pending = [...plan.consumed, ...this.pending].slice(-PENDING_MAX);
   }
@@ -1452,6 +1489,10 @@ export class Agent implements TurnAgent<TurnPlan> {
     } else this.lastReflexAt = this.world!.now();
     const before = this.actionContext();
     const r = await this.body!.forage();
+    if (this.cfg.traceFormat) {
+      const me = this.world?.self;
+      this.traceStep = { from: before.from, to: me ? this.world!.posOf(me) : null, heldBefore: before.heldBefore };
+    }
     this.record("forage (reflex: starving)", r);
     this.ev("action", `reflex forage -> ${r}`, { reflex: true, ...this.actionData(before) });
     return !r.startsWith("no food");
@@ -1499,6 +1540,8 @@ export class Agent implements TurnAgent<TurnPlan> {
     // a repeat nudge may be shown inside the thinking cooldown, and then the observation leaves out the cooldown's "not
     // now" line (the think it suggests is accepted inside the cooldown: startThinking)
     const nudge = this.nudgeLine() ?? this.repeatNudgeLine();
+    // TRACE_FORMAT: the decision is the next message of this life's conversation (docs/trace-format.md)
+    if (this.cfg.traceFormat) return this.traceDecision(world, consumed, nudge, route, deadline, obsWorldT);
     // Hide availability notices in the pilot without altering the checks used to schedule nudges or start a call.
     const cooldownNote = !this.cfg.exclusiveActions && !this.repeatShown;
     let obs = this.observation(world, alerts, cooldownNote);
@@ -1666,8 +1709,358 @@ export class Agent implements TurnAgent<TurnPlan> {
     return this.cfg.obsCompact ? compactObservation(obs, { ...compactContext(this.clock, this.gd), age: world.currentAge(world.self!), thoughtsShown: short ? Math.min(1, this.thoughtsShown) : this.thoughtsShown }) : obs;
   }
 
+  // --- the trace format (TRACE_FORMAT=1; trace.ts, traceview.ts, docs/trace-format.md)
+
+  /** the character's world as the trace layer's view functions take it */
+  private viewCtx(world: World): ViewCtx {
+    return { w: world, gd: this.gd, pv: this.people(world)!, clock: this.clock, flowerOf: this.hooks.flowerOf, thinking: this.hooks.thinkingNow, resultHints: !!this.cfg.resultHints };
+  }
+
+  /** "Your earlier years:" for the opening (the blocks the page would show) or for recall (all of them) */
+  private traceYears(all = false): string {
+    const shown = Math.max(1, Math.floor(this.cfg.memoryYearLines ?? 2));
+    if (this.blocksOn) return yearsText(yearBlocksShown(this.mem.blocks, all ? Math.max(1, this.mem.blocks.length) : shown));
+    return yearsText(all ? this.yearLines : this.yearLines.slice(-shown));
+  }
+
+  /** the baby in her arms, if any */
+  private heldBaby(): Player | null {
+    const me = this.world?.self;
+    return me && me.held.id < 0 ? this.world!.players.get(-me.held.id) ?? null : null;
+  }
+
+  /** a line heard in a language she does not understand (as the page's "their language differs" tag decides it) */
+  private foreignSpeech(world: World, h: Heard): boolean {
+    const me = world.self;
+    const sp = h.speakerId != null ? world.players.get(h.speakerId) : undefined;
+    if (!me || !sp || !me.eveId || !sp.eveId || sp.eveId === me.eveId) return false;
+    return speechLooksScrambled(world, sp.id, h.spoken ?? h.text, this.hooks.speechScrambled);
+  }
+
+  /**
+   * The world message this decision answers: what her last action did, the notices due, what is new in view, what
+   * happened meanwhile, a nudge if one is due, and the closing line of hands, food and heat. The first message of a
+   * conversation opens with her earlier years, who she is and one look. Nothing is marked as told or seen here: that
+   * happens once the model has answered (traceCommit), so a failed call is asked again with the same content.
+   */
+  private traceDraft(world: World, consumed: Salient[], hint: string | null) {
+    const tr = this.trace!;
+    const c = this.viewCtx(world);
+    const me = world.self!;
+    const mem = tr.mem;
+    notePlaces(c, mem.places, mem.people);
+    if (me.held.id > 0 && !this.gd.condition(me.held.id)) {
+      const n = this.gd.name(me.held.id);
+      if (!mem.held.includes(n)) mem.held.push(n);
+      if (mem.held.length > 300) mem.held.shift();
+    }
+    const heard = world.heard.filter((h) => !this.traceTold.has(h));
+    const seen = world.seen.filter((e) => !this.traceTold.has(e));
+    const alerts = consumed.map((s) => s.reason);
+    const first = tr.opening == null;
+    const due = noticesDue(c, mem, { newLife: this.traceNew, alerts, heard, assignedSurnames: this.founderNamingMode(world), foreign: (h) => this.foreignSpeech(world, h) });
+    const notices = [...this.traceNotices, ...due.notices];
+    const L: string[] = [];
+    if (first) {
+      const years = this.traceYears();
+      if (years) L.push(years, "");
+      L.push(identityText(c), lookText(c));
+    }
+    L.push(...tr.results);
+    for (const n of notices) L.push(n.text);
+    const nv = first ? null : newInView(c, mem.view);
+    if (nv) L.push(nv);
+    const mw = meanwhileText(c, { heard, seen: first ? [] : seen, alerts, othersActions: !!this.cfg.traceOthersActions, skip: due.skip });
+    if (mw) L.push(mw);
+    if (hint) L.push(hint);
+    const body = L.join("\n");
+    return { text: `${body}${body ? "\n\n" : ""}${statusLine(c)}`, snap: snapText(c), keys: viewKeys(c), notices, due, heard, seen };
+  }
+
+  /** The model answered the draft with a call: both join the conversation, and what the draft told is now told. */
+  private traceCommit(d: ReturnType<Agent["traceDraft"]>, call: TraceCall): number {
+    const tr = this.trace!;
+    const cut = commitTurn(tr, d.text, d.snap, call, { max: this.cfg.traceTurnsMax ?? 75, keep: this.cfg.traceTurnsKeep ?? 50, years: this.traceYears() });
+    tr.results = [];
+    tellNotices(tr.mem, d.notices);
+    // the year-line writer's transcript has what she was told
+    for (const n of d.notices) this.mem.notice(n.text);
+    this.traceNotices = [];
+    Object.assign(tr.mem, { view: d.keys, age: d.due.age, cap: d.due.cap, heat: d.due.heat, births: d.due.births });
+    for (const h of d.heard) this.traceTold.add(h);
+    for (const e of d.seen) this.traceTold.add(e);
+    this.traceNew = false;
+    return cut;
+  }
+
+  private traceCallOptions(tools: ToolDef[]): ChatOptions {
+    return traceCallOptions(this.cfg, tools);
+  }
+
+  /** the tools offered now, the system prompt, and how the conversation goes on the wire */
+  private traceSetup(world: World) {
+    const thoughtArg = this.cfg.traceThought === "arg";
+    const t = this.thinkOn ? thinkPromptOptions(this.cfg) : null;
+    const tools = traceTools({ age: world.currentAge(world.self!), thinkTurns: t ? t.turns : null, thoughtArg });
+    return { tools, system: thoughtArg ? TRACE_SYSTEM_THOUGHT_ARG : TRACE_SYSTEM, wire: { toolResponse: this.cfg.traceToolResponse !== false, thoughtArg } };
+  }
+
+  /**
+   * One decision in the trace format: the conversation so far plus the new world message go to the model, which answers
+   * with a short thought and one tool call. A reply that cannot be read does not join the conversation: the turn is
+   * lost, and the next message says so. null = the call failed or was held (logged only), as on the page.
+   */
+  private async traceDecision(world: World, consumed: Salient[], nudge: string | null, route: LifeRoute | null, deadline: number | undefined, obsWorldT: number): Promise<Decision | null> {
+    const me = world.self!;
+    const tr = (this.trace ??= emptyTrace());
+    const child = world.currentAge(me) < BABY_AGE;
+    this.goalNudgeShown = false;
+    const hint = nudge ?? this.thinkHintLine();
+    const thinkContext = this.thinkOn && !child ? (this.nudgeShown ? "scheduled" : this.repeatShown ? "repeat" : hint ? "hint" : this.thinkAvailable() ? "open" : "blocked") : undefined;
+    const draft = this.traceDraft(world, consumed, hint);
+    const obsBuiltAt = Date.now();
+    this.seen = seenSnapshot(world, world.now());
+    const { tools, system, wire } = this.traceSetup(world);
+    const opts = this.traceCallOptions(tools);
+    let messages = traceMessages(system, tr, draft.text, wire);
+    let res: LlmResult;
+    let trimmedFor: string | null = null;
+    try {
+      try {
+        res = await this.lifeLlm(route, deadline).chat(messages, opts);
+      } catch (e0) {
+        if (!contextLengthError(e0)) throw e0;
+        // the conversation plus the reply's budget is over the model's context: the window is cut at once to
+        // TRACE_TURNS_KEEP turns (if it holds no more than that, to half of what it holds) and the same message asked
+        // again, within the same deadline
+        trimmedFor = describeLlmError(e0);
+        const done = tr.turns.filter((x) => x.world != null).length;
+        const kept = this.cfg.traceTurnsKeep ?? 50;
+        const keep = Math.max(1, done > kept ? kept : Math.floor(done / 2));
+        cutWindow(tr, { max: keep, keep, years: this.traceYears() });
+        messages = traceMessages(system, tr, draft.text, wire);
+        res = await this.lifeLlm(route, deadline).chat(messages, opts);
+      }
+    } catch (e) {
+      this.log.write("llm.jsonl", { t: Date.now(), agentId: this.id, playerId: world.selfId, lifeIndex: this.lifeIndex, ...this.roundField(), ...this.thinkingField(), ...this.nudgeField(), trace: this.traceField(), error: String(e), ...(e instanceof LlmDeadlineError ? { deadline: true } : {}), ...(trimmedFor ? { contextTrimmed: trimmedFor } : {}), ...this.callTags(route) });
+      this.pending = [...consumed, ...this.pending].slice(-PENDING_MAX);
+      this.problem = describeLlmError(e);
+      this.noneWhy = lifeCauseError(e) ? "refused" : "failed";
+      this.timedOut = e instanceof LlmDeadlineError || (e instanceof LlmStreamError && e.kind === "stalled") || describeLlmError(e) === "timed out";
+      return null;
+    }
+    const parsed = parseTraceReply(res.text, res.toolCalls);
+    const acted = parsed.ok ? traceAction(parsed.call, tools.map((x) => x.function.name)) : null;
+    // the messages as sent are in the replay fields (llmLogFields); `observation` is the new world message alone, and
+    // `reply` the raw reply, as on the page, so readers of either format find them in the same place
+    this.log.write("llm.jsonl", {
+      t: Date.now(), agentId: this.id, playerId: world.selfId, lifeIndex: this.lifeIndex, ...this.roundField(),
+      ...this.thinkingField(), ...this.nudgeField(), ...(thinkContext ? { thinkContext } : {}), trace: this.traceField(),
+      observation: draft.text, reply: res.text, ...(res.toolCalls ? { toolCalls: res.toolCalls } : {}), ...llmLogFields(res, this.log.dir ?? null), finishReason: res.finishReason,
+      // without a wire record (a test's model) the messages are logged here, so the line always has the full list
+      ...(res.sentMessages ? {} : { messages }),
+      ...(trimmedFor ? { contextTrimmed: trimmedFor } : {}),
+    });
+    const cutOff = res.finishReason === "length" || res.finishReason === "max_tokens";
+    this.llm.replyHealth?.record("single", parsed.ok && !cutOff, parsed.ok ? "reply cut off (finish reason length)" : parsed.reason);
+    this.llm.replyQuality?.reply(this.id, !parsed.ok, cutOff);
+    if (this.llm.replyHealth) this.llm.replyHealth.sample = messages;
+    if (!parsed.ok) {
+      // nothing was answered: what this message told is told again with the next one
+      this.pending = [...consumed, ...this.pending].slice(-PENDING_MAX);
+      return { kind: "unparseable", reason: parsed.reason, cut: res.finishReason === "length" };
+    }
+    this.traceCommit(draft, parsed.call);
+    const reply: Record<string, any> = { thought: parsed.call.thought, ...(acted && "action" in acted ? { action: acted.action } : { invalid: (acted as { error: string }).error }), ...(parsed.extra ? { extraCalls: parsed.extra } : {}) };
+    return { kind: "reply", reply, obsBuiltAt, obsWorldT, consumed, ...(trimmedFor ? { trimmed: true } : {}) };
+  }
+
+  /** llm.jsonl: where the conversation stands (turns in the window, turns dropped so far, times it was cut) */
+  private traceField(): { turns: number; dropped: number; cuts: number } {
+    const tr = this.trace;
+    return { turns: tr?.turns.length ?? 0, dropped: tr?.dropped ?? 0, cuts: tr?.cuts ?? 0 };
+  }
+
+  /** Apply a trace decision: the thought, then the one call (goal and memory calls need no body step). */
+  private async applyTrace(d: Decision) {
+    if (d.kind === "unparseable") {
+      this.repeatRun = null;
+      this.cycleTrail = [];
+      const cut = d.cut ? "; it was cut off: keep it short" : "";
+      this.record("(unreadable reply)", `wasted turn: ${d.reason}${cut}`);
+      this.ev("system", `unparseable reply: ${d.reason}`, { parseError: true });
+      return;
+    }
+    const reply = d.reply;
+    this.decisionTrimmed = !!d.trimmed;
+    const at = d.obsWorldT ?? this.world?.now() ?? Date.now();
+    this.applyThought(cleanText(reply.thought, 400), at, true);
+    if (typeof reply.invalid === "string") {
+      this.repeatRun = null;
+      this.cycleTrail = [];
+      this.record("(no valid action)", reply.invalid);
+      this.ev("system", `invalid action: ${reply.invalid}`, { invalidAction: true });
+      this.llm.replyQuality?.invalid(this.id);
+      return;
+    }
+    const a = reply.action as Action;
+    if (a.type === "goal" || a.type === "remember") {
+      this.repeatRun = null;
+      this.cycleTrail = [];
+      this.lastAction = describeAction(a);
+      if (a.type === "goal") {
+        const goalChanged = this.applyGoal(a.text!, at);
+        const result = goalChanged ? "goal set" : "already your goal";
+        this.record(this.lastAction, result, false);
+        this.ev("action", `${this.lastAction} -> ${result}`, { action: a, goalChanged });
+      } else this.applyRemember({ texts: [a.text!], unusable: false }, at);
+    } else await this.runSteps([a], [], d.obsBuiltAt);
+    if (reply.extraCalls) this.record("(one action)", "only the first call was done: one tool each turn", false, "Only your first call was done: one tool each turn.");
+    const job = this.thinkJob;
+    if (job && !job.ended && job.life === this.lifeSeq) await this.thinkOut(job);
+  }
+
+  /** what recall draws on */
+  private recallCtx(c: ViewCtx): RecallCtx {
+    const mem = this.trace!.mem;
+    return { ...c, kept: this.kept.entries, learned: mem.learned.map((l) => l.text), goal: this.goal, years: this.traceYears(true), places: mem.places, people: mem.people, held: mem.held, lookups: mem.lookups };
+  }
+
+  /**
+   * Resolve a named target to a tile (docs/trace-format.md "Names"): sets a.x, a.y and returns null, or returns why not,
+   * as a result that did nothing. In order: the nearest thing in view with exactly that name; for go, a person in view;
+   * the nearest thing whose name holds the words, if they fit things of one name only (several names: none is chosen and
+   * they are listed); for go, a place she has seen such a thing, or where she last saw that person. Otherwise the result
+   * says what is near instead. Nothing is guessed.
+   */
+  private traceTarget(a: Action, kind: "go" | "use" | "drop"): string | null {
+    const w = this.world!, me = w.self!;
+    const c = this.viewCtx(w);
+    const pos = w.posOf(me);
+    const q = a.target ?? "";
+    if (!q) return `nothing happened (${kind} needs a target, or x and y)`;
+    const set = (x: number, y: number) => {
+      a.x = x;
+      a.y = y;
+      return null;
+    };
+    const things = thingsAround(c);
+    const exact = things.find((t) => nameMatch(q, t.name) === 2);
+    if (exact) return set(exact.x, exact.y);
+    if (kind === "go") {
+      const who = this.targetPerson({ type: "go", who: q }, false, 0, 0);
+      const p = typeof who === "number" ? w.players.get(who) : undefined;
+      if (p) return set(...w.posOf(p));
+      if (typeof who === "string" && / fits more than one person: /.test(who)) return who;
+    }
+    const ch = chooseThing(q, things);
+    if (ch.kind === "one") return set(ch.thing.x, ch.thing.y);
+    if (ch.kind === "several") return `nothing happened ("${q}" could be ${ch.things.slice(0, 4).map((t) => `${t.name} ${thingWhere(pos, [t.x, t.y])}`).join(" or ")}; use the full name)`;
+    const mem = this.trace!.mem;
+    const place = rememberedPlace(q, mem.places, pos);
+    if (kind === "go") {
+      if (place) return set(place.at[0], place.at[1]);
+      const known = knownByName(this.people(w)!, q);
+      const last = known ? mem.people[String(known.id)] ?? w.lastInView.get(known.id) : undefined;
+      if (last) return set(last.x, last.y);
+      if (known) return `nothing happened (${known.name} is not in view, and you have not seen where they went)`;
+    } else if (place) return `nothing happened (no ${place.name} is in view; you last saw one ${placeWhere(pos, place.at)}; walk there with go)`;
+    const near = nearbyNames(pos, things);
+    return `nothing happened (you see nothing called "${q}" here${kind === "go" ? " and remember none" : ""}${near ? `; close by: ${near}` : ""})`;
+  }
+
+  /**
+   * The trace tools that are not one of the page's actions as it stands. null = run the page's action of the same name
+   * (with the tile a name resolved to). look and recall word their own result (traceNative) and change nothing.
+   */
+  private async traceExecute(a: Action): Promise<string | null> {
+    const b = this.body!, w = this.world!, me = w.self!;
+    const tr = this.trace!;
+    const c = this.viewCtx(w);
+    const pos = w.posOf(me);
+    const hasXY = () => Number.isFinite(a.x) && Number.isFinite(a.y);
+    switch (a.type) {
+      case "look":
+        this.traceNative = lookText(c);
+        // the look showed everything: nothing in view now is new at her next message
+        tr.mem.view = viewKeys(c);
+        return "looked around";
+      case "recall": {
+        notePlaces(c, tr.mem.places, tr.mem.people);
+        const rc = this.recallCtx(c);
+        let text = a.what ? recallTopic(a.what, rc, w.currentAge(me)) : recallAll(rc);
+        // her mother: the game's own answer (the client's /MOTHER), which points to her if she lives
+        if (a.what && /^(my |your )?(mother|mom|mum|mama)$/i.test(a.what.trim()) && me.ancestors.length) {
+          const said = await b.command("MOTHER");
+          const m = /^\/MOTHER: (.+)$/.exec(said);
+          if (m && !/no answer/.test(m[1])) text += `\n${m[1].replace(/\s+/g, " ").trim()}`;
+        }
+        this.traceNative = text;
+        return a.what ? `recalled "${a.what}"` : "recalled everything";
+      }
+      case "go":
+        return hasXY() ? null : this.traceTarget(a, "go");
+      case "use": {
+        if (!hasXY()) {
+          const r = this.traceTarget(a, "use");
+          if (r) return r;
+        }
+        const x = Math.round(a.x!), y = Math.round(a.y!);
+        const st = w.objAt(x, y);
+        const o = this.gd.get(st.id);
+        // empty hands on a container: the top item, or the one named, comes out
+        if (me.held.id === 0 && o && o.numSlots > 0 && (a.item || st.contained.length > 0)) return await b.takeOut(x, y, a.item);
+        return null;
+      }
+      case "drop": {
+        if (!hasXY() && a.target) {
+          const r = this.traceTarget(a, "drop");
+          if (r) return r;
+        }
+        if (hasXY() && me.held.id > 0) {
+          const x = Math.round(a.x!), y = Math.round(a.y!);
+          const o = this.gd.get(w.objAt(x, y).id);
+          // a tile that already holds a small thing: the two swap
+          if (o && !(o.numSlots > 0) && !o.permanent) return await b.swap(x, y);
+        }
+        return null;
+      }
+      case "eat": {
+        if (!a.target) return await b.forage();
+        const q = a.target;
+        const held = me.held.id > 0 && this.gd.isFood(me.held.id) && nameMatch(q, this.gd.name(me.held.id)) > 0;
+        if (held) return await b.forage();
+        const food = b.foodSources();
+        const fits = (level: number) => food.find((f) => nameMatch(q, this.gd.name(f.id)) === level || nameMatch(q, this.gd.name(f.gives)) === level);
+        const f = fits(2) ?? fits(1);
+        if (f) return await b.forage(f.x, f.y);
+        // a thing of that name that is no food by hand: the body says so, and what food is near
+        const ch = chooseThing(q, thingsAround(c));
+        if (ch.kind === "one") return await b.forage(ch.thing.x, ch.thing.y);
+        const names = [...new Set(food.map((x) => `${this.gd.name(x.id)} ${thingWhere(pos, [x.x, x.y])}`))].slice(0, 4);
+        return `nothing happened (you see no food called "${q}" here${names.length ? `; food you can pick by hand: ${names.join(", ")}` : `; no food you can pick by hand is near. ${b.noFoodNext()}`})`;
+      }
+      case "give": {
+        const who = this.targetPerson(a, false, 0, 0);
+        if (typeof who === "string") return who;
+        const o = w.players.get(who);
+        // a starving baby is fed; anything else is set down beside them
+        if (o && w.currentAge(o) < BABY_AGE && me.held.id > 0 && this.gd.isFood(me.held.id)) {
+          const r = await b.useOnPerson(who);
+          if (/^gave\/used /.test(r)) return r;
+        }
+        const g = await b.give(who);
+        if (g.at && g.item) this.hooks.gave?.(this, who, g.item, g.at);
+        return g.text;
+      }
+      default:
+        return null;
+    }
+  }
+
   /** Apply a decision only after validating the whole choice in the exclusive pilot. */
   private async apply(d: Decision) {
+    if (this.cfg.traceFormat) return this.applyTrace(d);
     if (d.kind === "unparseable") {
       if (this.cfg.exclusiveActions) {
         this.repeatRun = null;
@@ -1853,6 +2246,7 @@ export class Agent implements TurnAgent<TurnPlan> {
       const desc = describeAction(action);
       this.lastAction = desc;
       const before = this.actionContext();
+      const babyBefore = this.heldBaby();
       const startedAt = this.startAction();
       this.stepNow = action.type;
       this.stepOpen = true;
@@ -1877,7 +2271,15 @@ export class Agent implements TurnAgent<TurnPlan> {
         this.thinkStartedNow = false;
         break;
       }
-      this.record(stepLabel(desc, i, n), result);
+      if (this.cfg.traceFormat) {
+        const me = this.world?.self;
+        const baby = babyBefore ?? this.heldBaby();
+        const at = Number.isFinite(action.x) && Number.isFinite(action.y) ? this.world!.objAt(Math.round(action.x!), Math.round(action.y!)).id : 0;
+        this.traceStep = { action, from: before.from, to: me ? this.world!.posOf(me) : null, heldBefore: before.heldBefore, pronoun: baby ? (baby.female === false ? "he" : "she") : null, targetName: at > 0 ? this.gd.name(at) : action.target ?? null };
+      }
+      const native = this.traceNative;
+      this.traceNative = undefined;
+      this.record(stepLabel(desc, i, n), result, true, native);
       if (i === 0) this.noteRepeat(action, desc, result);
       const noop = this.body?.lastNoop;
       if (noop && RELAYED_TRIES.has(action.type)) this.hooks.triedNothing?.(this, noop);
@@ -1934,7 +2336,8 @@ export class Agent implements TurnAgent<TurnPlan> {
         this.lastThought = null;
         if (this.cfg.lifeStagesClearNotes !== false) cleared.notes = this.kept.clearBefore(world.now());
       }
-      if (line) {
+      // TRACE_FORMAT: the birthday notices say it (traceview.ts NOTICE.birthday); the clearing at 3 is as before
+      if (line && !this.cfg.traceFormat) {
         this.noteSalient({ reason: line, urgent: false, t: Date.now() });
         this.mem.notice(line);
       }
@@ -2158,11 +2561,26 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.repeatRun = null;
     this.cycleTrail = [];
     // a fresh observation: nothing consumed (pending alerts stay for the return), no memory tick
-    const observation = this.observation(w, this.pending.map((p) => p.reason), false);
-    const messages: ChatMessage[] = [
-      { role: "system", content: systemPromptFor(this.cfg, this.hooks.personality?.(me.id) ?? null, { thinking: true, assignedFounderSurnames: this.founderNamingMode(w) }) },
-      { role: "user", content: `${observation}\n\n${repeat ? `${repeat.cycle ? REPEAT_TEXT.cycleThinkSentence(repeat.desc, repeat.n) : REPEAT_TEXT.thinkSentence(repeat.desc, repeat.n)}\n\n` : ""}${thinkSuffix(t)}` },
-    ];
+    const repeatLine = repeat ? `${repeat.cycle ? REPEAT_TEXT.cycleThinkSentence(repeat.desc, repeat.n) : REPEAT_TEXT.thinkSentence(repeat.desc, repeat.n)}\n\n` : "";
+    let observation: string;
+    let messages: ChatMessage[];
+    let traceExtra: Record<string, unknown> = {};
+    if (this.cfg.traceFormat && this.trace) {
+      // TRACE_FORMAT: the thinking call continues the conversation. Its message is the think tool's result so far: all
+      // she remembers, one look, and the question. It is not kept; the conclusion is (finishThinking)
+      const c = this.viewCtx(w);
+      const { tools, system, wire } = this.traceSetup(w);
+      observation = `You are thinking. Your body stands still.\n\n${recallAll(this.recallCtx(c))}\n\n${lookText(c)}\n\n${statusLine(c)}\n\n${repeatLine}${thinkSuffix(t)}`;
+      messages = traceMessages(system, this.trace, observation, wire);
+      // the tools stay in the system block (the same prefix as her ordinary turns); no call is parsed or wanted
+      traceExtra = { tools, tool_choice: "none" };
+    } else {
+      observation = this.observation(w, this.pending.map((p) => p.reason), false);
+      messages = [
+        { role: "system", content: systemPromptFor(this.cfg, this.hooks.personality?.(me.id) ?? null, { thinking: true, assignedFounderSurnames: this.founderNamingMode(w) }) },
+        { role: "user", content: `${observation}\n\n${repeatLine}${thinkSuffix(t)}` },
+      ];
+    }
     const now = Date.now();
     const job: ThinkJob = {
       life: this.lifeSeq, playerId: me.id, startRound: turns.n?.() ?? 0, startActs: turns.acts?.() ?? 0, startHeld: turns.heldTurns?.() ?? 0,
@@ -2184,7 +2602,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     // isolated: never touches the shared provider health
     job.promise = this.llm
       .chat(messages, {
-        ...thinkRequestOptions(this.cfg), deadline: job.deadline, signal: job.abort.signal, ...routeOpt,
+        ...thinkRequestOptions(this.cfg), ...(this.cfg.traceFormat ? { extra: { ...thinkRequestOptions(this.cfg).extra, ...traceExtra } } : {}), deadline: job.deadline, signal: job.abort.signal, ...routeOpt,
         // kept in case an urgent event interrupts it (interruptThinking)
         onProgress: (r, toks) => {
           job.partial = r;
@@ -2282,10 +2700,18 @@ export class Agent implements TurnAgent<TurnPlan> {
     if (r.rememberDropped) parts.push(THINK_TEXT.rememberCapped(this.cfg.thinkRememberMax, r.rememberDropped));
     if (r.notDone.length) parts.push(THINK_TEXT.notDone(r.notDone, this.cfg.actionList === false));
     const text = parts.join("; ");
-    this.record("think", text);
+    this.record("think", text, true, this.traceThinkText(Math.min(thinkPromptOptions(this.cfg)!.turns, this.thinkActsOut(job)), r.thought ?? "", goalSet, null));
     this.applyRemember({ texts: r.remember, unusable: r.rememberUnusable }, keptAt);
     this.applyThought(r.thought ?? "", keptAt);
     this.endThinking(job, "kept", text, { returnWaitMs, set: { thought: r.thought, goal: goalSet ? this.goal : null, remember: r.remember }, notDone: r.notDone });
+  }
+
+  /** TRACE_FORMAT: a thinking turn's result as the conversation keeps it: how long, the conclusion, and the goal */
+  private traceThinkText(n: number, thought: string, goalSet: boolean, cutBy: string | null): string | undefined {
+    if (!this.cfg.traceFormat) return undefined;
+    const said = thought.trim() ? ` ${/[.!?]$/.test(thought.trim()) ? thought.trim() : `${thought.trim()}.`}` : "";
+    const goal = goalSet ? ` Your goal is now: ${this.goal}` : this.goal ? " You kept your goal." : "";
+    return `You thought for ${n} turn${n === 1 ? "" : "s"}${cutBy ? `, and were cut short: ${cutBy}` : ""}.${said}${goal}`;
   }
 
   /**
@@ -2314,7 +2740,7 @@ export class Agent implements TurnAgent<TurnPlan> {
         if (r.rememberDropped) parts.push(THINK_TEXT.rememberCapped(this.cfg.thinkRememberMax, r.rememberDropped));
         if (r.notDone.length) parts.push(THINK_TEXT.notDone(r.notDone, this.cfg.actionList === false));
         const text = parts.join("; ");
-        this.record("think", text);
+        this.record("think", text, true, this.traceThinkText(n, r.thought ?? "", goalSet, reason));
         this.applyRemember({ texts: r.remember, unusable: r.rememberUnusable }, keptAt);
         this.applyThought(r.thought ?? "", keptAt);
         return this.endThinking(job, "interrupted-kept", text, { interruptedBy: reason, replyBack: true, set: { thought: r.thought, goal: goalSet ? this.goal : null, remember: r.remember }, notDone: r.notDone });
@@ -2631,14 +3057,32 @@ export class Agent implements TurnAgent<TurnPlan> {
   }
 
   /** an action and its result for the history; also the note-taker's transcript unless transcript is false */
-  private record(action: string, result: string, transcript = true) {
+  private record(action: string, result: string, transcript = true, traceText?: string) {
     this.history.push({ t: this.world?.now() ?? Date.now(), action, result, n: ++this.historyN });
     if (this.history.length > HISTORY_MAX) this.history.shift();
     if (transcript) this.mem.add(`${action} -> ${result}`);
+    // TRACE_FORMAT: the same result as a plain sentence, for the next message of the conversation
+    if (this.cfg.traceFormat && this.trace) {
+      const step = this.traceStep;
+      this.traceStep = null;
+      const told = this.trace.mem.told.includes("numbers") || this.traceNotices.some((n) => n.key === "numbers");
+      const said = /^said "([^"]*)"/.exec(result);
+      if (said && /numbers can't be spoken/.test(result) && !told) this.traceNotices.push({ key: "numbers", text: NOTICE.numbers(said[1]), learn: "numbers" });
+      this.trace.results.push(traceText ?? resultText(action, result, { ...(step ?? {}), numbersTold: told }));
+    }
   }
 
   private async execute(a: Action): Promise<string> {
     const b = this.body!;
+    // TRACE_FORMAT: names become tiles, and the tools that differ from the page's actions run here (null: as below)
+    if (this.cfg.traceFormat && this.trace) {
+      try {
+        const r = await this.traceExecute(a);
+        if (r != null) return r;
+      } catch (e) {
+        return `error: ${(e as Error).message}`;
+      }
+    }
     const hasXY = Number.isFinite(a.x) && Number.isFinite(a.y);
     const x = Math.round(a.x as number), y = Math.round(a.y as number);
     try {
@@ -2794,6 +3238,17 @@ export class Agent implements TurnAgent<TurnPlan> {
       // only the people the observation showed (not everyone the client was ever sent: they leave w.players only at death)
       const shown = this.seen?.shown ?? peopleShown(w).map((p) => p.id);
       const people = shown.map((id) => w.players.get(id)).filter((p): p is Player => !!p && p.id !== w.selfId).sort((p, q) => d(p) - d(q));
+      // TRACE_FORMAT: a name given without the family name ("LENA III" for LENA III KRETZSCHMER) is that one person, also
+      // when another's name begins the same way (LENA II KRETZSCHMER)
+      if (this.cfg.traceFormat) {
+        const key = (x: string) => x.trim().replace(/\s+/g, " ").toUpperCase();
+        const pv = this.people(w)!;
+        const given = people.filter((p) => {
+          const parts = key(pv.knownName(p) ?? "").split(" ");
+          return parts.length > 1 && parts.slice(0, -1).join(" ") === key(a.who!);
+        });
+        if (given.length === 1) return given[0].id;
+      }
       const r = resolvePerson(this.people(w)!, a.who, people);
       if ("id" in r) return r.id;
       // someone known by name who is not in view: say that, and where they were last seen
@@ -2834,6 +3289,8 @@ export class Agent implements TurnAgent<TurnPlan> {
 
   /** the salience/notes mention of a person by this character's name rules */
   private refIn(world: World): (id: number) => string {
+    // TRACE_FORMAT: as the messages name people (her own family by their own names, strangers in a few words)
+    if (this.cfg.traceFormat) return (id) => shortRef(this.viewCtx(world), id);
     return (id) => this.people(world)!.ref(id);
   }
 
@@ -2949,7 +3406,10 @@ export function describeAction(a: Action): string {
   // the reply's top-level "say" carried the words (recorded on its own)
   if (a.type === "say") return a.text ? `say "${a.text}"` : "(no other action)";
   if (a.type === "emote" || a.type === "command") return `${a.type} ${a.name ?? "?"}`;
+  if (a.type === "recall") return a.what ? `recall "${a.what}"` : "recall";
   const worn = a.worn !== undefined ? ` worn ${a.worn}` : "";
   const item = a.item ? ` "${a.item}"` : "";
-  return `${a.type}${pos}${worn}${item}${who}`;
+  // TRACE_FORMAT: a thing or person named instead of a tile (the tile it resolved to is in the action event's data)
+  const target = a.target ? ` "${a.target}"` : "";
+  return `${a.type}${target || pos}${worn}${item}${who}`;
 }
