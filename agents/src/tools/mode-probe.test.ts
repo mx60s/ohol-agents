@@ -133,7 +133,7 @@ test("the host smoke test's fake vLLM pod (fake-llm.ts --vllm) passes the mode p
     writeFileSync(path.join(dir, "key"), "k\n");
     // fly-smoke.env's pod is 127.0.0.1:8791 on the machine; here a free port, and a key file outside /run/secrets
     const base = `http://127.0.0.1:${port}/v1`;
-    writeFileSync(path.join(dir, "local.env"), `LLM_PODS=[{"name":"fake1","llm":"${base}"}]\nLLM_BASE_URL=${base}\nLLM_API_KEY_FILE=${path.join(dir, "key")}\nLOG_DIR=${path.join(dir, "logs")}\n`);
+    writeFileSync(path.join(dir, "local.env"), `LLM_PODS=[{"name":"fake1","llm":"${base}"}]\nLLM_BASE_URL=${base}\nLLM_API_KEY_FILE=${path.join(dir, "key")}\nLOG_DIR=${path.join(dir, "logs")}\nTRACE_FORMAT=0\n`);
     const files = ["shared.env", "control.env", "pilot.env", "fly-pilot.env", "fly-smoke.env"].map((f) => path.join(study, f)).concat(path.join(dir, "local.env")).join(":");
     const out = await new Promise<{ status: number | null; out: string }>((resolve) => {
       const c = spawn(process.execPath, ["--import", "tsx", path.join(agents, "src/tools/mode-probe.ts"), "--env-files", files, "--deadline-s", "20"], { cwd: agents, env: { ...process.env, OHOL_NO_DOTENV: "1" } });
@@ -200,4 +200,42 @@ test("the pods' context: recorded per pod, and a pod serving another length than
   assert.match(String(modelLenCheck({ data: [{ id: "m", max_model_len: 32768 }] }, 16384).problem), /32768, not the pinned LLM_MAX_MODEL_LEN 16384/);
   assert.match(String(modelLenCheck({ data: [{ id: "m" }] }, 16384).problem), /not reported/);
   assert.equal(modelLenCheck({ data: [{ id: "m", max_model_len: 8192 }] }, 0).problem, null, "not pinned: recorded only");
+});
+
+test("TRACE_FORMAT=1 (the pilot's files as they are): the mode probe sends trace decisions, with and without history, and the thinking turn", async () => {
+  const { startFakeLlm } = await import("./fake-llm.ts");
+  const fake = startFakeLlm({ vllm: true, jsonErrorRate: 0, random: () => 0.6 });
+  const port = await fake.ready;
+  const dir = mkdtempSync(path.join(tmpdir(), "mode-probe-trace-"));
+  try {
+    writeFileSync(path.join(dir, "key"), "k\n");
+    const base = `http://127.0.0.1:${port}/v1`;
+    writeFileSync(path.join(dir, "local.env"), `LLM_PODS=[{"name":"fake1","llm":"${base}"}]\nLLM_BASE_URL=${base}\nLLM_API_KEY_FILE=${path.join(dir, "key")}\nLOG_DIR=${path.join(dir, "logs")}\n`);
+    const files = ["shared.env", "control.env", "pilot.env", "fly-pilot.env", "fly-smoke.env"].map((f) => path.join(study, f)).concat(path.join(dir, "local.env")).join(":");
+    const out = await new Promise<{ status: number | null; out: string }>((resolve) => {
+      const c = spawn(process.execPath, ["--import", "tsx", path.join(agents, "src/tools/mode-probe.ts"), "--env-files", files, "--deadline-s", "20"], { cwd: agents, env: { ...process.env, OHOL_NO_DOTENV: "1" } });
+      let o = "";
+      c.stdout.on("data", (d: Buffer) => (o += d));
+      c.stderr.on("data", (d: Buffer) => (o += d));
+      c.on("close", (status: number | null) => resolve({ status, out: o }));
+    });
+    assert.equal(out.status, 0, out.out);
+    assert.match(out.out, /trace decision \(opening\): .* 0 reasoning tokens[\s\S]*trace decision \(with history\): .* 0 reasoning tokens[\s\S]*thinking turn: [\s\S]*life summary: [\s\S]*MODE PROBE OK \(1 endpoint\)/);
+    const [first, second, think] = fake.bodies;
+    for (const b of [first, second]) {
+      assert.deepEqual([b.tool_choice, b.parallel_tool_calls, b.response_format.type, b.chat_template_kwargs.enable_thinking, b.max_tokens], ["none", false, "structural_tag", false, 400]);
+      assert.equal(b.tools.length, 14);
+      assert.match(b.messages[0].content, /^You are a person in a world\./);
+    }
+    assert.deepEqual(first.messages.map((m: { role: string }) => m.role), ["system", "user"]);
+    assert.match(first.messages[1].content, /\n\nHands: empty\. Food: 9 of 20\. Heat: [a-z ]+\.$/);
+    assert.deepEqual(second.messages.map((m: { role: string }) => m.role), ["system", "user", "assistant", "user"]);
+    assert.match(second.messages[2].content, /<tool_call>\n\{"name": "use", "arguments": \{"target": "Stone"\}\}\n<\/tool_call>$/);
+    assert.match(second.messages[3].content, /^<tool_response>\n[\s\S]*\n<\/tool_response>$/);
+    // the thinking turn: the same tools in the prompt, no call wanted, a JSON reply with a goal
+    assert.deepEqual([think.tool_choice, think.response_format.type, think.chat_template_kwargs.enable_thinking], ["none", "json_object", true]);
+    assert.match(think.messages.at(-1).content, /End this turn by writing what you want to work toward in "goal"/);
+  } finally {
+    fake.close();
+  }
 });
