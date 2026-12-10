@@ -319,13 +319,14 @@ out can come back under a clearer name. A name is resolved when the action runs,
 
 1. The nearest thing in view whose name it is. Case, a leading "the" or "a", a plural "s" and a bracketed part are
    ignored: "stone" is a Stone, "Maple Tree" is a Maple Tree (with branch).
-2. For go only: a person in view by that name or flower.
+2. For go only: a person in view by the name she knows them by.
 3. Otherwise the nearest thing whose name contains all the words, if those things share one name: "rock" finds the
    Big Hard Rock when it is the only kind of rock in view.
 4. If the words fit things of different names, nothing is chosen and the result lists them:
    `Nothing happened: "stone" could be Sharp Stone 2 north or Stone Hatchet 4 east; use the full name.`
-5. For go only: the nearest place she has seen such a thing, then the place she last saw a person she knows by that
-   name. This is how she walks to places out of view.
+5. For go only: the nearest place she has seen such a thing; then a person in view by any other words (a flower);
+   then the place she last saw a person she knows by that name. This is how she walks to places out of view. A word
+   that is both a thing and a flower ("Milkweed") is the thing; "blue milkweed" is the person wearing it.
 6. For use and drop, a thing she has seen but that is not in view is refused with its place:
    `Nothing happened: no Milkweed is in view; you last saw one at (-300, 447), 9 tiles south; walk there with go.`
 7. A name that fits nothing is refused, and the result says what is near instead:
@@ -345,9 +346,11 @@ the closing line.
 - **What the action did** is the existing result (kept as it is in the life log and the events), reworded as a
   sentence. A walk comes first: "You walked 7 tiles to (-297, 441) and ...". A result that did nothing begins
   "Nothing happened:" and gives the reason. A result this layer has no wording for is passed on as a sentence.
-- **Now in view** lists people and things in view now that were not in view at her last message, nearest first, one
-  line per kind of thing ("3 Wild Onion, nearest 4 north-east."), at most ten kinds. A thing she put down herself is
-  not listed. After a look nothing is new.
+- **Now in view** lists the people in view now who were not at her last message, and of the things newly in view the
+  kinds she has not been told of in this window (by a look or an earlier Now in view), nearest first, at most five
+  ("3 Wild Onion, nearest 4 north-east."), then how many more kinds there are. A thing she put down herself is said
+  when she comes back in sight of it ("Sharp Stone 4 north-east, where you left it."), not when she has just put it
+  down. After a look nothing is new.
 - **Meanwhile** has the words she heard (with who and where), what her own children did, anything done to her, and
   the other alerts the page shows under JUST HAPPENED (food falling low, a dangerous animal, a death nearby).
 - **The closing line** is always `Hands: ... Food: N of M. Heat: ...`, built from the game state at that moment.
@@ -359,7 +362,8 @@ told as before, as a sentence.
 
 ## look and recall
 
-look gives where she is, the people, the things close by and the nearest water (and warmth, if any), as in section 3.
+look gives where she is, the people, the eight nearest kinds of thing with their distance and direction, the other
+kinds in view by name ("Farther off: Bay Tree, Rabbit Hole, ..."), and the nearest water (and warmth, if any).
 recall without a topic gives her notes, numbered; what she has learned (the notices of section 4); her goal; and all
 her earlier years. With a topic it gives, for a person, who they are and where she last saw them; for "water", "food"
 or "warmth", the nearest such places she has seen; for a thing, how it is made (the game's hint search), her notes
@@ -387,28 +391,38 @@ look. The look and the closing line in the rebuilt opening are those of the mome
 world message is saved with a snapshot for this), not of the present, so the first kept turn follows from it. The
 cache is lost once per cut, every 25 turns (one game year) with the pilot's values, and when the tool list changes at ages 3 and 10.
 
-If the model server refuses a request as too long, the window is cut at once to `TRACE_TURNS_KEEP` turns (or, if it
-holds no more than that, to half of what it holds) and the same message is asked again, within the same decision.
+**The token budget is the real limit.** `TRACE_TURNS_MAX` and `TRACE_TURNS_KEEP` are upper bounds. Before every
+request the harness estimates its prompt tokens (from the characters it is about to send and the tokens the server
+reported for the last request) and, if the prompt plus the reply's budget would not fit `LLM_MAX_MODEL_LEN`, drops the
+oldest third of the turns in one step, again if needed. The reply's budget is 400 tokens for an ordinary turn and the
+whole thinking budget (`THINK_TOKENS` + `THINK_ANSWER_TOKENS`, 1,900) for a thinking turn. A pod served at a higher
+limit simply holds more turns; with `LLM_MAX_MODEL_LEN=0` (unknown) only the turn bounds apply. If the server refuses a
+request as too long all the same, the window is cut to half and the same message asked again, for thinking turns too.
 
-**How big it gets.** Measured on the scripted life of `agents/src/tools/trace-demo.ts` (20 turns) with Qwen3-32B's
-own tokenizer and chat template:
+**How big it gets.** The scripted life of `agents/src/tools/trace-demo.ts` gave 88 tokens for an ordinary turn, but
+its world is nearly empty. The first run on the real model (six founders, 165 turns, a forest) cost 201 tokens a
+turn: three agents reached the 16,384 limit at about 50 turns. Where those tokens went, per turn on average, counted
+with Qwen3's tokenizer:
 
-| part | tokens |
-| --- | --- |
-| system prompt with the tool block | 1,507 |
-| opening message (two year blocks, who she is, one look) | 317 |
-| an ordinary turn: the call and its result | 88 on average (63 to 186) |
-| a look | about 190 (182, 200) |
-| a recall | about 235 (227, 246) |
-| the whole prompt after those 20 turns | 4,096 |
+| part | tokens a turn | notes |
+| --- | --- | --- |
+| the agent's own thought and call | 53 | about half is the call's fixed text |
+| the result of her action | 74 | median 21; a look was about 430, and one turn in eight was a look |
+| Now in view | 36 | present on two turns in three, up to 250 |
+| the closing line | 20 | |
+| Meanwhile | 9 | |
+| the `<tool_response>` wrapper and turn marks | 8 | |
+| notices and nudges | 3 | |
 
-From these, with one look and one recall in every ten turns, the prompt is about 7,500 tokens at 50 turns, 10,300 at
-75 and 13,100 at 100; with ordinary turns only, 6,200, 8,400 and 10,600. A reply adds at most 400. Qwen3-32B takes
-32,768 tokens natively (its model card; `max_position_embeddings` in its config is 40,960), and our pods are started
-with `--max-model-len 16384` (`serving/launch/serve.sh`; `LLM_MAX_MODEL_LEN=16384` in `shared.env`, which the launch
-checks against the pod). So 75 turns should fit with room, and 100 only just. The scripted world is sparse: a real
-one has more in view and more happening, so these are low estimates, and the limit should be set from a real run
-(`llm.jsonl` has `promptTokens` and `trace.turns` on every decision line).
+What was trimmed without losing truth: Now in view names only kinds she has not been told of in this window, five at
+most, then a count; a look gives the eight nearest kinds with their place and names the rest ("Farther off: ..."),
+since any of them can be walked to by name; "standing still" is no longer said; the hint after a use that did nothing
+names two things that work, not three with notes. Put through the same log's messages as text (an estimate, not a
+re-run), a turn costs 161 tokens on average (median 123; an ordinary turn 125, a look 388). At that size about 78
+turns fit under 16,384 beside the system block (1,507), an opening (about 450) and a thinking turn's reply (1,900),
+and 87 with an ordinary reply. Qwen3-32B takes 32,768 tokens natively (its model card; `max_position_embeddings` is
+40,960), but our pods are started with `--max-model-len 16384`, and one H200's prefix cache holds about 15,100 tokens
+a conversation with 24 agents in flight, so 16,384 is the working budget.
 
 The whole conversation is saved with the life each turn. A cut is one array splice and one string built.
 
@@ -526,11 +540,29 @@ launch's mode probe does not cover this route.
   offered.
 - A second and later birth is told as "You gave birth to a baby girl." without the naming lines.
 - The thought before a call is one line of at most 300 characters (the grammar's limit); the page kept up to 400.
-- People are listed with "standing still" or "walking" whenever they are on their feet, and a baby's "full" is said
-  only when the harness knows it (after her own pick-up).
+- People are listed as "walking" when they are; standing still is not said. A baby's "full" is said only when the
+  harness knows it (after her own pick-up).
+- Every opening message has her goal as one line ("Your goal, set at 22: ...") when she has one, so it is seen once
+  per window. It is still not shown each turn.
+- At 3 the notes and the goal of the baby years are cleared, as on the page (`LIFE_STAGES_CLEAR_NOTES`), and she is
+  told: "What you saved and the goal you set in your baby years have faded."
+- A go by name says what it reached ("You walked 12 tiles to the Milkweed at (-300, 447).").
+- Someone carried reads "LENA carried you 6 tiles to (...)", never "You walked".
 - Results the body words for the page are reworded here, not rewritten at the source. The common ones have their own
   sentence; an unusual one is passed on as a sentence in the body's words, so a few still read like the page's.
 - Ordinary turns always go out with thinking off in this format.
+
+## Known gaps, left for later
+
+- The distress monitor and `pilot-report.ts` read page replies and cannot read trace replies; the monitor's reply
+  checks and the report's action counts are wrong or empty for a trace run. The per-life activity counts for forages
+  and feeds stay 0, because `eat` and `give` do not carry the page's action names.
+- `llm.jsonl` grows by about 0.7 GB an hour with 24 agents, because every decision line carries the whole conversation,
+  the tools and the grammar. A compact form would store the conversation once per window (at the opening and after
+  each cut) and on other lines only the two new messages and a reference to the line before, with the tools and
+  grammar by sha in `prompts/` as the system prompt is; a reader would rebuild the exact messages by walking back to
+  the last full line. Not built.
+- The launch's mode probe does not cover `TRACE_WIRE=native`.
 
 ## Checks that were run
 

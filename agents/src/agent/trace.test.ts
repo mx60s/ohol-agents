@@ -380,7 +380,7 @@ test("a scripted life: the opening, each result, the closing line on every messa
   assert.equal(first.messages[1].content, [
     "You are LENA KRETZSCHMER, 23, the first of the Kretzschmer family. You wear a purple lily in your hair.",
     "You are at (0, 0) on grassland.",
-    "People: LENA III (your baby, 1, blue milkweed in hair) on the ground beside you. LENA II (your daughter, 4, orange iris in hair) 8 tiles east, standing still. A woman, 23, with a white poppy, 9 tiles west, standing still.",
+    "People: LENA III (your baby, 1, blue milkweed in hair) on the ground beside you. LENA II (your daughter, 4, orange iris in hair) 8 tiles east. A woman, 23, with a white poppy, 9 tiles west.",
     "Close by: Stone 1 north. Maple Tree 2 south. Tule Reeds 2 north-west. Canada Goose Pond 3 north-west. 2 Wild Onion (plant), nearest 4 north-east. Big Hard Rock 5 south-east.",
     "Water: Canada Goose Pond 3 north-west.",
     "You are cold. You will get hungrier a little faster until you're not anymore.",
@@ -899,7 +899,7 @@ test("a carried baby reads that she is carried: her mother is 'carrying you', an
     while (R.calls.length < n && Date.now() < end) await sleep(5);
   };
   await upTo(1);
-  assert.match(body(R, 0), /\nYou are at \(0, 0\) on grassland, in the arms of LENA\.\nPeople: LENA \(your mother, 25\) beside you, standing still, carrying you\.\n/);
+  assert.match(body(R, 0), /\nYou are at \(0, 0\) on grassland, in the arms of LENA\.\nPeople: LENA \(your mother, 25\) beside you, carrying you\.\n/);
   assert.doesNotMatch(body(R, 0), /sister|carrying a baby|carrying LENA/);
   await upTo(3);
   await R.coord.stop();
@@ -996,4 +996,18 @@ test("the recovery probe in trace mode is a trace decision, valid when the reply
   const sample: ChatMessage[] = [{ role: "system", content: TRACE_SYSTEM }, { role: "user", content: "opening" }];
   assert.equal(traceProbeRequest({ ...traceCfg } as never, sample).messages, sample);
   assert.deepEqual([(traceProbeRequest({ ...traceCfg, traceWire: "native" } as never).opts.extra as any).tool_choice, (traceProbeRequest({ ...traceCfg, traceWire: "native" } as never).opts.extra as any).response_format], ["auto", undefined]);
+});
+
+test("a look in a dense place: the eight nearest kinds with their place, the rest by name; nobody is 'standing still'", async () => {
+  const kinds = ["Stone", "Sharp Stone", "Basket", "Flint", "Wild Onion", "Milkweed", "Sapling", "Burdock", "Clay", "Round Stone", "Big Hard Rock", "Tule Reeds"].filter((n) => gd.idByName(n));
+  const R = lena([call("look"), call("go", { target: kinds.at(-1)! })], {}, { tiles: kinds.map((n, i) => [1 + (i % 6), 1 + Math.floor(i / 6), n] as [number, number, string]) });
+  await R.until(() => R.calls.length >= 3, 30_000);
+  const look = body(R, 1);
+  const close = look.split("\n").find((l) => l.startsWith("Close by: "))!;
+  const far = look.split("\n").find((l) => l.startsWith("Farther off: "))!;
+  assert.equal(close.split(/\d (?:north|south|east|west)/).length - 1, 8, close);
+  assert.equal(far.replace(/^Farther off: |\.$/g, "").split(", ").length, kinds.length - 8, far);
+  assert.doesNotMatch(look, /standing still/);
+  // a kind named only as farther off can be walked to by name
+  assert.match(body(R, 2), new RegExp(`^You walked \\d+ tiles? to (the ${kinds.at(-1)} at \\(|\\(\\d, \\d\\)\\. You stand next to the ${kinds.at(-1)})`));
 });

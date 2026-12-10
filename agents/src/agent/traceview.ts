@@ -160,7 +160,8 @@ export function personText(c: ViewCtx, p: Player): string {
   else if (carrier) where = `in the arms of ${shortRef(c, carrier.id)}, ${personWhere(pos, at)}`;
   else where = age < 3 && dist(pos, at) <= 1 ? "on the ground beside you" : age < 3 ? `on the ground ${personWhere(pos, at)}` : personWhere(pos, at);
   const bits: string[] = [];
-  if (!carrier && age >= 3) bits.push(c.thinking?.(p.id) ? THINKING_MARK : w.isWalking(p) ? "walking" : "standing still");
+  // (someone on their feet and not walking is standing: not said, to keep the line short)
+  if (!carrier && age >= 3 && (c.thinking?.(p.id) || w.isWalking(p))) bits.push(c.thinking?.(p.id) ? THINKING_MARK : "walking");
   if (p.held.id < 0) {
     // the one carried is named in a few words (and is "you" when it is her); a carried person has no line of their own
     bits.push(`carrying ${-p.held.id === me.id ? "you" : w.players.has(-p.held.id) ? shortRef(c, -p.held.id) : "a baby"}`);
@@ -201,6 +202,8 @@ export function thingsText(pos: Pos, things: readonly Thing[], maxKinds = 60): s
 }
 
 const RESOURCE_RADIUS = 20;
+/** the kinds of thing a look gives with their distance and direction (the nearest); the rest are named only */
+export const LOOK_NEAR_KINDS = 8;
 
 /**
  * The look: where she is, the people, the things close by, the nearest water and fire (docs/trace-format.md section 3).
@@ -223,8 +226,12 @@ export function lookText(c: ViewCtx): string {
     return !by || by.id === me.id;
   });
   L.push(people.length ? `People: ${people.slice(0, MAX_PEOPLE).map((p) => personText(c, p)).join(" ")}${people.length > MAX_PEOPLE ? ` And ${people.length - MAX_PEOPLE} more.` : ""}` : "People: nobody in view.");
+  // the nearest kinds with their place; the kinds beyond them by name only (any of them can be walked to by name)
   const things = thingsAround(c);
-  L.push(things.length ? `Close by: ${thingsText(pos, things)}` : "Close by: nothing.");
+  const kinds = [...new Set(things.map((t) => t.name))];
+  const near = new Set(kinds.slice(0, LOOK_NEAR_KINDS));
+  L.push(things.length ? `Close by: ${thingsText(pos, things.filter((t) => near.has(t.name)))}` : "Close by: nothing.");
+  if (kinds.length > LOOK_NEAR_KINDS) L.push(`Farther off: ${kinds.slice(LOOK_NEAR_KINDS).join(", ")}.`);
   let water: Thing | null = null, fire: Thing | null = null;
   for (const t of thingsAround(c, RESOURCE_RADIUS)) {
     if (!water && c.gd.isWaterSource(t.id)) water = t;
