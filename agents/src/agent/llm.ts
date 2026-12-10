@@ -60,6 +60,8 @@ export interface LlmResult {
   cutReasoning?: string;
   /** the thinking cut (thinkcut.ts): how the thought ended, its tokens, the second step's time */
   thinkCut?: import("./thinkcut.ts").ThinkCutInfo;
+  /** message.tool_calls as the server parsed them (TRACE_TOOL_CHOICE=auto; agent/trace.ts); absent when there are none */
+  toolCalls?: unknown[];
 }
 
 /**
@@ -542,6 +544,7 @@ export class Llm {
           ...(retries.length ? { retries } : {}),
           ...(route ? { route: { model: route.model, pod: route.pod ?? null, ...(route.adapter ? { adapter: route.adapter } : {}), ...(route.kind ? { kind: route.kind } : {}), ...(route.via ? { via: route.via } : {}) } } : {}),
           ...(stopped ? { stoppedByClient: true } : {}),
+          ...(Array.isArray(message?.tool_calls) && message.tool_calls.length ? { toolCalls: message.tool_calls } : {}),
         };
       } catch (e) {
         // the caller's abort: no outcome, nothing counted
@@ -662,6 +665,7 @@ export async function readStream(
   let contentSeen = false;
   let content = "";
   let reasoning = "";
+  const toolCalls: { id?: string; type: "function"; function: { name: string; arguments: string } }[] = [];
   const details: any[] = [];
   let ttftMs: number | null = null;
   const j: any = { choices: [{ message: {}, finish_reason: null }] };
@@ -691,6 +695,14 @@ export async function readStream(
     const got = (typeof d.content === "string" && d.content) || (typeof d.reasoning === "string" && d.reasoning) || (Array.isArray(d.reasoning_details) && d.reasoning_details.length);
     if (got && ttftMs == null) ttftMs = Date.now() - t0;
     if (typeof d.content === "string") content += d.content;
+    if (Array.isArray(d.tool_calls)) {
+      for (const tc of d.tool_calls) {
+        const k = Number(tc?.index) || 0;
+        const cur = (toolCalls[k] ??= { id: tc?.id, type: "function", function: { name: "", arguments: "" } });
+        if (typeof tc?.function?.name === "string") cur.function.name += tc.function.name;
+        if (typeof tc?.function?.arguments === "string") cur.function.arguments += tc.function.arguments;
+      }
+    }
     if (typeof d.reasoning === "string") reasoning += d.reasoning;
     if (Array.isArray(d.reasoning_details)) details.push(...d.reasoning_details);
     if (ch.finish_reason) j.choices[0].finish_reason = ch.finish_reason;
@@ -724,7 +736,7 @@ export async function readStream(
     abort?.();
   } else if (buf) handle(buf);
   if (idleMs && !stopped && !j.choices[0].finish_reason) throw new LlmStreamError("ended", "no finish reason");
-  j.choices[0].message = { role: "assistant", content, ...(reasoning ? { reasoning } : {}), ...(details.length ? { reasoning_details: details } : {}) };
+  j.choices[0].message = { role: "assistant", content, ...(reasoning ? { reasoning } : {}), ...(details.length ? { reasoning_details: details } : {}), ...(toolCalls.length ? { tool_calls: toolCalls.filter(Boolean) } : {}) };
   return { j, ttftMs, stopped };
 }
 
