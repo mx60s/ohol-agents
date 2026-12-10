@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { render, OLD, NEW, handleIn, randomState } from "./retrofit-fixtures.ts";
-import { brokenJoins, retrofitObservation, retrofitReply, retrofitTurn, splitEnding, readPage } from "./retrofit-turn.ts";
+import { babyLines, brokenJoins, lastYears, retrofitObservation, retrofitReply, retrofitTurn, selfShown, splitEnding, readPage } from "./retrofit-turn.ts";
 import { resolvePerson } from "../agent/people.ts";
 import { peopleShown } from "../agent/observe.ts";
 import { systemPromptFor } from "../agent/prompt.ts";
@@ -169,4 +169,51 @@ test("retrofit: a history target is named as it was at the time, and the choice 
   assert.ok(r.notes.some((n) => /#8 had no name yet at the time: written as "the girl with the red rose"/.test(n)), r.notes.join("; "));
   assert.ok(r.notes.some((n) => /shows no name for #8: written with today's "LIRA STONE"/.test(n)));
   assert.deepEqual(r.problems, []);
+});
+
+// --- the next pilot's page (9 Dec decisions): 5 thoughts and 10 actions, the baby lines, at most 2 past-year lines
+
+const PILOT = { ...CFG, founderLanguagesShared: true, resultHints: true, obsThoughts: 5, obsActions: 10, memoryYearLines: 2 };
+
+test("retrofit: a page recorded with PERSON_NAMES and OBS_COMPACT is taken as it is for the persons and trimmed to 5 different thoughts and 10 actions", () => {
+  const thoughts = ['- 9 turns ago: "I am safe."', '- 8 turns ago: "Pick her up." (×2)', '- 6 turns ago: "I am safe."', '- 5 turns ago: "one"', '- 4 turns ago: "two"', '- 3 turns ago: "three"', '- 2 turns ago: "four"', '- 1 turn ago: "Pick her up."'];
+  const actions = ["- 20 to 13 turns ago: wait 1 turn -> waited 1 turn (×8)", '- 12 turns ago: pick_up_baby "LILY GOESCH" -> nobody in view is "LILY GOESCH"; nobody is in view', "- 11 to 9 turns ago: drop -> nothing to drop (×3)", "- 8 turns ago: go (1, 2) -> arrived", "- 7 turns ago to just now: forage -> no food (×4)"];
+  const page = ["== YOU ==", "You: DYLANNE GOESCH (woman, 24), the first of the Goesch family.", "Age 24. At (-309, 453), grassland.", "Your babies: SOPHIE GOESCH on the ground at (-309, 453); LILY II GOESCH in your arms.", "", "== YOUR LAST ACTIONS ==", "Your recent thoughts:", ...thoughts, ...actions, "", "== YOUR PAST YEARS ==", "- Age 21-22: one", "- Age 22-23: two", "- Age 23-24: three", "", "Holding: baby LILY II GOESCH (baby girl, 1). Wearing: nothing.", "Food: 19 of 20 (fine)."].join("\n");
+  const r = retrofitObservation(page, PILOT);
+  assert.deepEqual(r.problems, []);
+  const out = r.text.split("\n");
+  assert.deepEqual(out.slice(out.indexOf("Your recent thoughts:") + 1, out.indexOf("== YOUR PAST YEARS ==") - 1), [
+    '- 5 turns ago: "one"', '- 4 turns ago: "two"', '- 3 turns ago: "three"', '- 2 turns ago: "four"', '- 1 turn ago: "Pick her up." (×3)',
+    // 9 actions fit whole; the tenth is the newest of the 8 waits, whose own time the page gives (one a turn)
+    "- 13 turns ago: wait 1 turn -> waited 1 turn",
+    '- 12 turns ago: pick_up_baby "LILY GOESCH" -> nobody in view is "LILY GOESCH"; nobody is in view', "- 11 to 9 turns ago: drop -> nothing to drop (×3)", "- 8 turns ago: go (1, 2) -> arrived", "- 7 turns ago to just now: forage -> no food (×4)",
+  ]);
+  assert.match(r.text, /^Your babies: SOPHIE GOESCH on the ground at \(-309, 453\) \(it cries "F" when hungry\); LILY II GOESCH in your arms \(its food doesn't drain while you hold it\)\.$/m);
+  assert.match(r.text, /== YOUR PAST YEARS ==\n- Age 22-23: two\n- Age 23-24: three\n\nHolding/);
+  // run again on its own output: nothing changes
+  assert.equal(retrofitObservation(r.text, PILOT).text, r.text);
+});
+
+test("retrofit: baby lines: only a woman of 14 to 40 gets the mother's line; a fed baby on the ground gets its time from the page's drain rate, a held or hungry one nothing", () => {
+  const notes: string[] = [];
+  const mother = (who: string) => `== YOU ==\n${who}\nYour babies: #9 on the ground at (1, 0).`;
+  assert.match(babyLines(mother("#1 MARA STONE (woman, 30), generation 2."), PILOT, notes), /\(it cries "F" when hungry\)\.$/);
+  for (const who of ["#1 MARA STONE (woman, 41), generation 2.", "#1 MARA STONE (girl, 12), generation 2."]) assert.equal(babyLines(mother(who), PILOT, notes), mother(who));
+  assert.equal(babyLines(mother("#1 MARA STONE (woman, 30), generation 2."), { ...PILOT, resultHints: false }, notes), mother("#1 MARA STONE (woman, 30), generation 2."));
+  assert.deepEqual(selfShown("== YOU ==\nYou: LENA LAGRO (baby girl, newborn), generation 2.\nAge: newborn. At (1, 1), grassland."), { sex: "baby girl", age: 0, named: true });
+  // the pilot's clock: a turn is 0.8 wall s; a pip every ~4 turns, 2 pips above the nursing level
+  const baby = (food: string, at = "At (1, 1), grassland.") => `== YOU ==\n#8 PIP STONE (baby girl, 1.2), generation 3.\nAge 1.2 of at most 60. ${at}\n${food}`;
+  assert.match(babyLines(baby("Food: 4/5. Drains 1 pip every ~4 turns (faster because you are cold)."), PILOT, notes), /cold\)\. On the ground you are fine for about 8 turns\.$/);
+  assert.equal(babyLines(baby("Food: 2/5, STARVING - say F so a woman picks you up. Drains 1 pip every ~4 turns."), PILOT, notes), baby("Food: 2/5, STARVING - say F so a woman picks you up. Drains 1 pip every ~4 turns."));
+  assert.equal(babyLines(baby("Food: 5/5. Your food doesn't drain while she holds you.", "At (1, 1), carried by #1 MARA STONE, grassland."), PILOT, notes), baby("Food: 5/5. Your food doesn't drain while she holds you.", "At (1, 1), carried by #1 MARA STONE, grassland."));
+  assert.deepEqual(notes, []);
+  // through the whole conversion the compact food line keeps it
+  const whole = retrofitObservation(baby("Food: 4/5. Drains 1 pip every ~4 turns."), PILOT);
+  assert.match(whole.text, /^Food: 4 of 5 \(fine\)\. On the ground you are fine for about 8 turns\.$/m);
+  // a page recorded with OBS_COMPACT has no drain rate: nothing added, and a note
+  const compact = "== YOU ==\nYou: LENA LAGRO (baby girl, 1), generation 2.\nAge 1. At (1, 1), grassland.\n\nHolding: nothing. Wearing: nothing.\nFood: 4 of 5 (full).";
+  const c = retrofitObservation(compact, PILOT);
+  assert.equal(c.text, compact);
+  assert.match(c.notes.join("\n"), /^baby: the food line has no drain rate/);
+  assert.equal(lastYears("== YOUR PAST YEARS ==\n- Age 1: a\n- Age 2: b\n- Age 3: c", 2), "== YOUR PAST YEARS ==\n- Age 2: b\n- Age 3: c");
 });

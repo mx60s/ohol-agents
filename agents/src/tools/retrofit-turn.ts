@@ -24,7 +24,16 @@
 // - person actions in the history ("give #12") and in replies ("person":12) -> the person's handle as PERSON_NAMES
 //   resolves it ("person":"LIRA II STONE", "the baby boy with the purple iris")
 // - "#N" in goals, notes, thoughts and the year lines, when the number resolves from the page (else a problem)
-// - the OBS_COMPACT edits (compact.ts compactObservation)
+// - the OBS_COMPACT edits (compact.ts compactObservation), with the history the pilot shows today: OBS_THOUGHTS
+//   different thoughts and the newest OBS_ACTIONS actions (a run of repeats cut short keeps its range only when the
+//   single times are known; else it shows its latest time and count)
+// - RESULT_HINTS baby lines the page holds the facts for: a mother's "Your babies" line (the food of a baby in her arms
+//   doesn't drain; one on the ground cries "F" when hungry; not the "full for about N turns" estimate, which needs the
+//   pick-ups before the page), and a fed baby's own "On the ground you are fine for about N turns" from the food line's
+//   drain rate (a rounded figure; a page recorded with OBS_COMPACT has no rate, so nothing is added: a note says so)
+// - YOUR PAST YEARS: at most the last MEMORY_YEAR_LINES lines, as recorded (single years; never written again as blocks)
+// A page recorded with PERSON_NAMES already (no "#N"; "You: NAME (...)") is taken as it is for the persons and gets
+// the rest.
 // Results of old actions keep their wording apart from the person references. Strict: what the page does not say (an
 // unnamed person's flower when they are not in PEOPLE, a number that appears only bare) is reported, not guessed.
 import path from "node:path";
@@ -37,7 +46,7 @@ import { peopleShown } from "../agent/observe.ts";
 import { compactContext, compactObservation, isFlowerLabel } from "../agent/compact.ts";
 import { systemPromptFor } from "../agent/prompt.ts";
 import { checkExclusiveAction } from "../agent/reply.ts";
-import { turnClock } from "../agent/turns.ts";
+import { turnClock, turnsTextWall } from "../agent/turns.ts";
 
 const SEX = "baby girl|baby boy|girl|boy|woman|man|person";
 const NAME = String.raw`[A-Z][A-Z'-]*(?: [A-Z][A-Z'-]*)*`;
@@ -151,6 +160,51 @@ export function readPage(text: string): PageModel {
 }
 
 const gd = new GameData();
+
+/** the character's sex and age from the YOU section, either format ("#1 MARA (woman, 30)...", "You: MARA (woman, 30)...", "Age: newborn.") */
+export function selfShown(page: string): { sex: string | null; age: number | null; named: boolean } {
+  const you = /^== YOU ==\n([\s\S]*?)(?:\n\n|$)/.exec(page)?.[1] ?? "";
+  const first = you.split("\n").find((l) => /^(#\d+ |You: |You are )/.test(l)) ?? "";
+  const m = new RegExp(String.raw`\b(${SEX}), (\d+(?:\.\d+)?|newborn)[,)]`).exec(first);
+  const a = /^Age (\d+(?:\.\d+)?)/m.exec(you);
+  return { sex: m?.[1] ?? null, age: a ? Number(a[1]) : /^Age: newborn\./m.test(you) ? 0 : m ? (m[2] === "newborn" ? 0 : Number(m[2])) : null, named: /^You: /.test(first) };
+}
+
+/** RESULT_HINTS: the baby lines today's page adds, where the old page holds the facts (see the header) */
+export function babyLines(page: string, cfg: Record<string, unknown>, notes: string[], whole = page): string {
+  if (cfg.resultHints === false) return page;
+  const me = selfShown(page);
+  let out = page;
+  // a mother who nurses (a woman of 14 to 40): her babies line
+  if (me.sex === "woman" && me.age != null && me.age >= 14 && me.age <= 40) {
+    out = out.replace(/^Your babies: (.*)\.$/m, (_all, list: string) => {
+      const parts = list.split("; ").map((b) => (/\)$/.test(b) && !/at \(-?\d+, -?\d+\)$/.test(b) ? b : / in your arms$/.test(b) ? `${b} (its food doesn't drain while you hold it)` : / on the ground at \(-?\d+, -?\d+\)$/.test(b) ? `${b} (it cries "F" when hungry)` : b));
+      return `Your babies: ${parts.join("; ")}.`;
+    });
+  }
+  // a fed baby on the ground: its own food line
+  if (me.age != null && me.age < 3) {
+    const clock = turnClock(cfg);
+    const perTurn = clock.cycleMs / 1000;
+    out = out.replace(/^Food: (\d+)\/(\d+)\. Drains (?:1 pip every (?:~(\d+) turns|1 turn)|(\d+) pips? per turn)([^.]*)\.$/m, (all, food: string, _cap: string, every: string | undefined, per: string | undefined) => {
+      if (Number(food) <= 2) return all;
+      const turns = per ? 1 / Number(per) : every ? Number(every) : 1;
+      return `${all} On the ground you are fine for ${turnsTextWall(turns * perTurn * (Number(food) - 2), clock)}.`;
+    });
+    // a page recorded with OBS_COMPACT: the food line (after the sections) has no rate
+    const compact = /^Food: (\d+) of \d+ \((?!starving)[^)]*\)\.$/m.exec(whole);
+    if (compact && Number(compact[1]) > 2 && !/carried by /.test(/^Age[^\n]*$/m.exec(out)?.[0] ?? "")) notes.push("baby: the food line has no drain rate (recorded with OBS_COMPACT): no \"On the ground you are fine for about N turns\"");
+  }
+  return out;
+}
+
+/** YOUR PAST YEARS: at most the last `shown` lines, as recorded */
+export function lastYears(page: string, shown: number): string {
+  return page.replace(/(^== YOUR PAST YEARS ==\n)((?:- [^\n]*(?:\n|$))+)/m, (_all, head: string, body: string) => {
+    const lines = body.replace(/\n$/, "").split("\n");
+    return head + lines.slice(-Math.max(1, shown)).join("\n") + (body.endsWith("\n") ? "\n" : "");
+  });
+}
 
 /** a world with the page's people, for PeopleView: who is in view where, their names, flowers, sex and age */
 export function pageWorld(m: PageModel): { w: World; pv: PeopleView } {
@@ -467,7 +521,9 @@ export function retrofitObservation(text: string, cfg: Record<string, unknown>):
   const notes: string[] = [];
   const { page, ending } = splitEnding(text);
   const model = readPage(page);
-  if (!model.self) problems.push("person: YOU: the character's own line (#N NAME (...)) was not found");
+  // a page recorded with PERSON_NAMES ("You: NAME (...)", no "#N") has no persons to convert
+  const named = !model.self && selfShown(page).named && !/#\d/.test(page);
+  if (!model.self && !named) problems.push("person: YOU: the character's own line (#N NAME (...)) was not found");
   let out = mapOldWordings(convertPersons(page, model, problems, notes), problems);
   out = lastYears(babyLines(out, cfg, notes, text), Math.max(1, Math.floor(Number(cfg.memoryYearLines ?? 2))));
   // OBS_THOUGHTS / OBS_ACTIONS: the history as the pilot shows it today (compact.ts collapseHistory)

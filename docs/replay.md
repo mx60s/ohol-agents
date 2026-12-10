@@ -66,7 +66,16 @@ NO_SPEC=1. The long-prefill flags (--long-prefill-token-threshold, --max-num-par
 
 `agents/src/tools/retrofit-turn.ts` converts turns recorded under the 9 Dec pilot format ("#N" numbers, the long page)
 to what the next pilot shows: PERSON_NAMES=1, OBS_COMPACT=1 and today's pilot system prompt (deploy/study/shared.env +
-pilot.env; adult, child or thinking-turn variant from the recorded prompt). From agents/:
+pilot.env; adult, child or thinking-turn variant from the recorded prompt). A page recorded with PERSON_NAMES and
+OBS_COMPACT already (the pilot-comfort-p100-r1 run) is accepted too: its persons stay as they are and it gets the rest.
+The rest follows the pilot's settings: YOUR LAST ACTIONS is cut to OBS_THOUGHTS different thoughts and the newest
+OBS_ACTIONS actions (a run of repeats cut short keeps a time range only when the single times are known, else its
+latest time and count); a nursing mother's "Your babies" line gets the RESULT_HINTS words the page can support (in her
+arms: the food doesn't drain; on the ground: it cries "F" when hungry; not the "full for about N turns" estimate); a
+fed baby on the ground gets "On the ground you are fine for about N turns." from the food line's drain rate (a page
+recorded with OBS_COMPACT has no rate: nothing is added, and a note says so); YOUR PAST YEARS keeps at most the last
+MEMORY_YEAR_LINES lines as recorded (single years; they are never written again as blocks, though the system prompt's
+sentence is today's). From agents/:
 
     npx tsx src/tools/retrofit-turn.ts [--founder-languages off] < turns.jsonl > retrofitted.jsonl
 
