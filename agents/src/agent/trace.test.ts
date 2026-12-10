@@ -1024,3 +1024,33 @@ test("a look in a dense place: the eight nearest kinds with their place, the res
   // a kind named only as farther off can be walked to by name
   assert.match(body(R, 2), new RegExp(`^You walked \\d+ tiles? to the ${kinds.at(-1)}( at \\(|\\. You are next to it)`));
 });
+
+test("TRACE_NATIVE_TOOL_CHOICE=required: the first request requires a call; refused, it is asked again with auto; ignored, the second ask follows", async () => {
+  const { traceNativeRequest } = await import("./trace.ts");
+  assert.deepEqual(traceNativeRequest([], "required"), { tools: [], tool_choice: "required", parallel_tool_calls: false });
+  const toolCall = (id: string, name: string, args = "{}") => ({ text: "", toolCalls: [{ id, type: "function", function: { name, arguments: args } }], finishReason: "tool_calls" });
+  // a provider that takes it, then ignores it once (words alone): the second ask, still within the same decision
+  const R = lena([toolCall("t1", "look"), { text: "All is well here.", finishReason: "stop" }, toolCall("t2", "drop"), toolCall("t3", "look")], { traceWire: "native", traceNativeToolChoice: "required", llmReasoningStyle: "openrouter" });
+  await R.until(() => R.calls.length >= 5, 30_000);
+  assert.deepEqual(R.calls.slice(0, 4).map((x) => (x.opts.extra as any).tool_choice), ["required", "required", "required", "required"]);
+  assert.equal(R.calls[2].turn, R.calls[1].turn);
+  assert.deepEqual((R.calls[2].opts.wire as any[]).slice(-2), [{ role: "assistant", content: "All is well here." }, { role: "user", content: "You act only by calling a tool. Call one tool now." }]);
+  assert.equal(R.lines.filter((l) => l.noCallRetry).length, 1);
+  assert.ok(!R.lines.some((l) => l.toolChoiceRefused));
+  // a provider that refuses it (Anthropic's answer for Claude Sonnet 5.5): the same request with auto, in the same
+  // round, and auto from then on; the turn is not lost
+  const refusal = new LlmHttpError(400, "tool_choice: type tool and any are not supported for this model");
+  const S = lena([{ text: "", fail: refusal }, toolCall("t1", "look"), { text: "Only words.", finishReason: "stop" }, toolCall("t2", "drop"), toolCall("t3", "look")], { traceWire: "native", traceNativeToolChoice: "required", llmReasoningStyle: "openrouter" });
+  await S.until(() => S.calls.length >= 6, 30_000);
+  assert.deepEqual(S.calls.slice(0, 5).map((x) => (x.opts.extra as any).tool_choice), ["required", "auto", "auto", "auto", "auto"]);
+  assert.equal(S.calls[1].turn, S.calls[0].turn);
+  assert.deepEqual(S.calls[1].opts.wire, S.calls[0].opts.wire, "the same messages");
+  const first = S.lines.find((l) => l.observation)!;
+  assert.match(first.toolChoiceRefused, /^HTTP 400: .*not supported for this model/);
+  assert.equal(first.canonicalReply, '<tool_call>\n{"name": "look", "arguments": {}}\n</tool_call>');
+  assert.equal(S.lines.filter((l) => l.error).length, 0, "no failed decision");
+  assert.equal(S.lines.filter((l) => l.toolChoiceRefused).length, 1);
+  // the second ask is still the fallback after the refusal
+  assert.equal(S.calls[3].turn, S.calls[2].turn);
+  assert.equal((S.calls[3].opts.wire as any[]).at(-1).content, "You act only by calling a tool. Call one tool now.");
+});

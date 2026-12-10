@@ -10,7 +10,7 @@ import { OBS_LEGACY, PEOPLE_RADIUS, type Config } from "../config.ts";
 import { nurses, trackBabyCare } from "./babycare.ts";
 import type { EventLog } from "../events.ts";
 import type { AgentView } from "../api-types.ts";
-import { contextLengthError, describeLlmError, lifeCauseError, Llm, LlmDeadlineError, LlmStreamError, llmLogFields, type ChatMessage, type ChatOptions, type LlmResult } from "./llm.ts";
+import { contextLengthError, describeLlmError, lifeCauseError, requestOnlyError, Llm, LlmDeadlineError, LlmStreamError, llmLogFields, type ChatMessage, type ChatOptions, type LlmResult } from "./llm.ts";
 import { ThinkCooldown, thinkCooldownPath, readThinkReply, thoughtExcerpt, THINK_PARTIAL_MIN_TOKENS, THINK_POINTER_CHARS, type ThinkGate, type ThinkOutcome } from "./thinkturn.ts";
 import { isLostModelError, type LifeRoute, type LifeRouteHandle } from "./router.ts";
 import { YearMemory, blocksShown, summaryMaxTokens, yearLinesPath, YEAR_LINE_REPLY_TOKENS, type YearLine } from "./memory.ts";
@@ -631,6 +631,8 @@ export class Agent implements TurnAgent<TurnPlan> {
   private traceGauge = new TokenGauge();
   /** TRACE_FORMAT: notices raised by an action's result, told with the next message */
   private traceNotices: Notice[] = [];
+  /** TRACE_NATIVE_TOOL_CHOICE=required: the provider refused a required tool call once; this agent asks with auto since */
+  private traceForcedRefused = false;
   /** whom this character knows by name (people.ts), saved per agent for the current life */
   readonly acq: Acquaintances;
   /** false while a login hasn't settled which life this is (nothing is learned into the wrong one) */
@@ -1929,7 +1931,9 @@ export class Agent implements TurnAgent<TurnPlan> {
     // the canonical text form, which is what is kept and logged
     const native = this.cfg.traceWire === "native";
     const cache = this.cfg.llmPromptCache ?? true;
-    const base: ChatOptions = native ? { maxTokens: this.cfg.llmReplyMaxTokens ?? 400, json: false, noFallback: true, extra: traceNativeRequest(tools) } : this.traceCallOptions(tools);
+    // TRACE_NATIVE_TOOL_CHOICE=required: the request requires a tool call, until the provider has refused that once
+    const forced = native && this.cfg.traceNativeToolChoice === "required" && !this.traceForcedRefused;
+    let base: ChatOptions = native ? { maxTokens: this.cfg.llmReplyMaxTokens ?? 400, json: false, noFallback: true, extra: traceNativeRequest(tools, forced ? "required" : "auto") } : this.traceCallOptions(tools);
     const withWire = (): ChatOptions => (native ? { ...base, wire: traceNativeMessages(system, tr, draft.text, { cache }) } : base);
     // the token budget: the window is cut ahead of time whenever this request plus its reply would not fit the model's
     // context (LLM_MAX_MODEL_LEN), so the server never has to refuse it or cut the reply short
@@ -1938,9 +1942,22 @@ export class Agent implements TurnAgent<TurnPlan> {
     let messages = traceMessages(system, tr, draft.text, wire);
     let res: LlmResult;
     let trimmedFor: string | null = null;
+    let forcedRefused: string | null = null;
     try {
       try {
-        res = await this.lifeLlm(route, deadline).chat(messages, opts);
+        try {
+          res = await this.lifeLlm(route, deadline).chat(messages, opts);
+        } catch (eF) {
+          // the provider refused the required call (Anthropic: "tool_choice: type tool and any are not supported for
+          // this model"): the same request goes out with tool_choice auto, within the same deadline, and this life
+          // asks with auto from now on. A reply without a call is then asked once more, as before
+          if (!forced || !requestOnlyError(eF) || contextLengthError(eF)) throw eF;
+          forcedRefused = describeLlmError(eF);
+          this.traceForcedRefused = true;
+          base = { ...base, extra: traceNativeRequest(tools, "auto") };
+          opts = withWire();
+          res = await this.lifeLlm(route, deadline).chat(messages, opts);
+        }
       } catch (e0) {
         if (!contextLengthError(e0)) throw e0;
         // the conversation plus the reply's budget is over the model's context after all (the token budget above should
@@ -1992,6 +2009,7 @@ export class Agent implements TurnAgent<TurnPlan> {
       // canonical text the vLLM route sends and keeps (the system prompt is in prompts/ by the line's systemSha)
       ...(native ? { canonical: messages.slice(1), ...(parsed.ok ? { canonicalReply: callText(parsed.call) } : {}) } : {}),
       ...(trimmedFor ? { contextTrimmed: trimmedFor } : {}),
+      ...(forcedRefused ? { toolChoiceRefused: forcedRefused } : {}),
     });
     const cutOff = res.finishReason === "length" || res.finishReason === "max_tokens";
     this.llm.replyHealth?.record("single", parsed.ok && !cutOff, parsed.ok ? "reply cut off (finish reason length)" : parsed.reason);

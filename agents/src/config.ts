@@ -618,6 +618,12 @@ export const config = {
    * conversation is kept, saved and logged in the same canonical text.
    */
   traceWire: (env.TRACE_WIRE ?? "").trim() || "qwen",
+  /**
+   * TRACE_NATIVE_TOOL_CHOICE (TRACE_WIRE=native only): auto (default; the model may answer with words and no call, and
+   * is then asked once more) | required (the first request requires a tool call, OpenAI-style tool_choice "required";
+   * a provider that refuses it is asked again with auto, and one that ignores it gets the second ask as before)
+   */
+  traceNativeToolChoice: (env.TRACE_NATIVE_TOOL_CHOICE ?? "").trim() || "auto",
   traceToolChoice: (env.TRACE_TOOL_CHOICE ?? "").trim() || "none",
   traceToolResponse: env.TRACE_TOOL_RESPONSE !== "0",
   traceThought: (env.TRACE_THOUGHT ?? "").trim() || "text",
@@ -823,6 +829,7 @@ export type Config = typeof config;
     if (!["none", "auto"].includes(config.traceToolChoice)) problems.push("TRACE_TOOL_CHOICE must be none or auto");
     if (!["text", "arg"].includes(config.traceThought)) problems.push("TRACE_THOUGHT must be text or arg");
     if (!["qwen", "native"].includes(config.traceWire)) problems.push("TRACE_WIRE must be qwen or native");
+    if (!["auto", "required"].includes(config.traceNativeToolChoice)) problems.push("TRACE_NATIVE_TOOL_CHOICE must be auto or required");
   }
   if (problems.length) throw new Error(`observation settings: ${problems.join("; ")}`);
 }

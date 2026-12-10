@@ -413,10 +413,11 @@ export function traceNativeMessages(system: string, t: TraceSaved, draft: string
  * TRACE_WIRE=native: the request fields beside the messages. The tools are the same list as native definitions. The
  * model may write a short thought as text and must then call one tool; a forced tool choice ("required") would allow
  * no text before the call (Anthropic prefills the call), so the choice is "auto" with parallel calls off, and a reply
- * without a call costs the turn like any unreadable reply.
+ * without a call costs the turn like any unreadable reply. TRACE_NATIVE_TOOL_CHOICE=required asks for a forced call
+ * all the same (OpenAI-style tool_choice "required"), for a model and provider that take it.
  */
-export function traceNativeRequest(tools: ToolDef[]): Record<string, unknown> {
-  return { tools, tool_choice: "auto", parallel_tool_calls: false };
+export function traceNativeRequest(tools: ToolDef[], toolChoice: "auto" | "required" = "auto"): Record<string, unknown> {
+  return { tools, tool_choice: toolChoice, parallel_tool_calls: false };
 }
 
 /** TRACE_WIRE=native: said once, within the same decision, to a model that answered with words and no tool call */

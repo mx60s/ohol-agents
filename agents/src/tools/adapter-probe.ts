@@ -133,7 +133,7 @@ export function resumedSettingsProblems(logDir: string, want: Record<string, unk
     if (!("obsCompact" in got)) got.obsCompact = false;
     // added with the trace format: a run recorded before played the page format
     if (!("traceFormat" in got)) got.traceFormat = false;
-    for (const [k, v] of Object.entries({ traceTurnsMax: 75, traceTurnsKeep: 50, traceOthersActions: false, traceToolChoice: "none", traceToolResponse: true, traceThought: "text", traceWire: "qwen" })) if (!(k in got)) got[k] = v;
+    for (const [k, v] of Object.entries({ traceTurnsMax: 75, traceTurnsKeep: 50, traceOthersActions: false, traceToolChoice: "none", traceToolResponse: true, traceThought: "text", traceWire: "qwen", traceNativeToolChoice: "auto" })) if (!(k in got)) got[k] = v;
     // Older runs used the model's configured reasoning settings for annual memory lines.
     if (!("memoryYearThinking" in got)) got.memoryYearThinking = true;
     // STUDY_GAME_START_S was read only by server/run.sh: the run's recorded environment says what it was

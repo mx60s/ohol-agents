@@ -578,7 +578,13 @@ in every request and after a cut. `tool_choice` is `auto` with `parallel_tool_ca
 text before the call, and Claude Sonnet 5.5 does not take one at all (Anthropic answers "tool_choice: type tool and
 any are not supported for this model"). So one call per turn is asked for, not guaranteed. In the first run Sonnet
 answered with words alone on 29% of decisions, mostly a short report after "Your goal is set." or on reaching what it
-had walked to, as if a task were done. Such a reply is now asked once more within the same decision, with its words
+had walked to, as if a task were done. `TRACE_NATIVE_TOOL_CHOICE=required` (off by default) makes the first request
+require a call: it goes out with `tool_choice: "required"`. A model that takes it writes no thought before the call.
+If the provider refuses the request (a 4xx that is not about its length), the same request is sent again at once with
+`auto`, the `llm.jsonl` line says so (`toolChoiceRefused`), and that agent asks with `auto` for the rest of the
+process; if the provider ignores it and words come back alone, the second ask below follows as before. The setting is
+untested against a real provider (no paid call was made for it), and the recovery probe always asks with `auto`.
+A reply with words and no call is asked once more within the same decision, with its words
 and one line added ("You act only by calling a tool. Call one tool now."); neither is kept in the conversation. If
 the second reply has no call either, the turn is lost like any unreadable reply. The system prompt and the last
 message carry a cache breakpoint (`cache_control: ephemeral`), so each request reads everything up to the previous
@@ -612,6 +618,7 @@ launch's mode probe does not cover this route.
   using a thing on another; the game has no verb of its own per pair.
 - The look does not say "where you left it" for a thing she put down, and shows a count for several things of one
   name ("2 Wild Onion, nearest 3 north-east.").
+| `TRACE_NATIVE_TOOL_CHOICE` | auto | `required`: with `TRACE_WIRE=native`, the first request requires a tool call; refused or ignored, the second ask is the fallback |
 - Things are shown under the names the game data gives. A few differ from the mock-up: the plant is "Wild Onion
   (plant)" where a food of the same name exists.
 - A birthday is told each year, and kept for recall as one line that the next birthday replaces. The lines for 1, 3,
