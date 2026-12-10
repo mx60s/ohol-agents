@@ -495,8 +495,12 @@ For Claude through OpenRouter (or any model with native tool calls) the same sys
 same conversation go out as native tool messages: each call an assistant message with one `tool_calls` entry and the
 thought as its content, each result a `tool` message. Call ids are the turn's number in the life (`call_17`), the same
 in every request and after a cut. `tool_choice` is `auto` with `parallel_tool_calls: false`: a forced choice allows no
-text before the call (and Sonnet 5.5 on OpenRouter answered `required` with a 400), so one call per turn is asked for,
-not guaranteed, and a reply without a call costs the turn like any unreadable reply. The system prompt and the last
+text before the call, and Claude Sonnet 5.5 does not take one at all (Anthropic answers "tool_choice: type tool and
+any are not supported for this model"). So one call per turn is asked for, not guaranteed. In the first run Sonnet
+answered with words alone on 29% of decisions, mostly a short report after "Your goal is set." or on reaching what it
+had walked to, as if a task were done. Such a reply is now asked once more within the same decision, with its words
+and one line added ("You act only by calling a tool. Call one tool now."); neither is kept in the conversation. If
+the second reply has no call either, the turn is lost like any unreadable reply. The system prompt and the last
 message carry a cache breakpoint (`cache_control: ephemeral`), so each request reads everything up to the previous
 turn from the provider's cache; checked live, the second request read 2,231 of 2,300 prompt tokens from cache. The
 reply is parsed into the same call, and what is kept, saved and logged is the canonical text of the vLLM route
