@@ -736,7 +736,7 @@ test("the Fly host layers set only paths, ports, key files and pause commands; t
   assert.deepEqual(diffArms(files.shared, files.mixed, files.control, `${pilot}:${fly}`).inconsistent, []);
   const lap = (effective([files.shared, files.control, pilot]) as any).config, onFly = (effective([files.shared, files.control, pilot, fly]) as any).config;
   for (const k of Object.keys(lap)) if (!["logDir", "port", "oholPort", "clockDir"].includes(k)) assert.deepEqual(onFly[k], lap[k], k);
-  assert.equal(onFly.logDir, "/data/pilot/logs");
+  assert.equal(onFly.logDir, "/data/pilot-comfort-p100-r1/logs");
   assert.equal(onFly.port, 8787);
   // the smoke test: the fake pod in the machine, its own run id and folder, never a pilot's
   const smoke = (effective([files.shared, files.control, pilot, fly, path.join(study, "fly-smoke.env")]) as any).config;
@@ -807,7 +807,7 @@ test("run-world.sh EXTRA_ENV_FILE: loaded last, recorded, ~/ paths expanded; a f
   assert.equal(r.status, 0, r.stderr);
   const last = (k: string) => r.stdout.split("\n").filter((l) => l.startsWith(`${k}=`)).at(-1);
   assert.equal(last("EXTRA_ENV_FILE"), `EXTRA_ENV_FILE=${path.join(study, "pilot.env")}`);
-  assert.equal(last("RUN_ID"), "RUN_ID=pilot-nudge");
+  assert.equal(last("RUN_ID"), "RUN_ID=pilot-comfort-p100-r1");
   assert.equal(last("LOG_DIR"), "LOG_DIR=/home/someone/ohol-pilot/data/logs");
   assert.equal(last("THINK_NUDGE_SHARE"), "THINK_NUDGE_SHARE=1.0");
   // several files, ":"-separated, loaded in order and recorded as given
@@ -816,8 +816,8 @@ test("run-world.sh EXTRA_ENV_FILE: loaded last, recorded, ~/ paths expanded; a f
   assert.equal(r2.status, 0, r2.stderr);
   const last2 = (k: string) => r2.stdout.split("\n").filter((l) => l.startsWith(`${k}=`)).at(-1);
   assert.equal(last2("EXTRA_ENV_FILE"), `EXTRA_ENV_FILE=${two}`);
-  assert.equal(last2("RUN_ID"), "RUN_ID=pilot-nudge");
-  assert.equal(last2("LOG_DIR"), "LOG_DIR=/data/pilot/logs");
+  assert.equal(last2("RUN_ID"), "RUN_ID=pilot-comfort-p100-r1");
+  assert.equal(last2("LOG_DIR"), "LOG_DIR=/data/pilot-comfort-p100-r1/logs");
   assert.equal(last2("LLM_API_KEY_FILE"), "LLM_API_KEY_FILE=<set>");
   assert.match(r2.stderr, /with pilot\.env \+ fly-pilot\.env on top of both/);
   const outside = mkdtempSync(path.join(tmpdir(), "extra-"));
