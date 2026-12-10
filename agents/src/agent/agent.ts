@@ -40,7 +40,7 @@ import { search, searchSection, searchSummary, type SearchResult } from "../game
 import { cleanText } from "../safety.ts";
 import type { TurnAgent, TurnLink, TurnStatus } from "../turnclock.ts";
 import { sameBirth } from "../lives.ts";
-import { callText, commitTurn, cutWindow, emptyTrace, parseTraceReply, readTrace, traceAction, traceMessages, traceRequest, traceTools, TRACE_SYSTEM, TRACE_SYSTEM_THOUGHT_ARG, yearsText, type ToolDef, type TraceCall, type TraceSaved } from "./trace.ts";
+import { callText, commitTurn, cutWindow, emptyTrace, parseTraceReply, readTrace, traceAction, traceMessages, traceNativeMessages, traceNativeRequest, traceRequest, traceTools, TRACE_SYSTEM, TRACE_SYSTEM_THOUGHT_ARG, yearsText, type ToolDef, type TraceCall, type TraceSaved } from "./trace.ts";
 import { shortRef, chooseThing, identityText, lookText, meanwhileText, nameMatch, nearbyNames, newInView, NOTICE, notePlaces, noticesDue, placeWhere, recallAll, recallTopic, refusal, rememberedPlace, resultText, snapText, statusLine, tellNotices, thingsAround, thingWhere, viewKeys, type Notice, type RecallCtx, type ResultCtx, type ViewCtx } from "./traceview.ts";
 import { speechLooksScrambled } from "./observe.ts";
 import { blocksShown as yearBlocksShown } from "./memory.ts";
@@ -1821,7 +1821,13 @@ export class Agent implements TurnAgent<TurnPlan> {
     const obsBuiltAt = Date.now();
     this.seen = seenSnapshot(world, world.now());
     const { tools, system, wire } = this.traceSetup(world);
-    const opts = this.traceCallOptions(tools);
+    // TRACE_WIRE=native: the same conversation as native tool messages (trace.ts traceNativeMessages); `messages` stays
+    // the canonical text form, which is what is kept and logged
+    const native = this.cfg.traceWire === "native";
+    const cache = this.cfg.llmPromptCache ?? true;
+    const base: ChatOptions = native ? { maxTokens: this.cfg.llmReplyMaxTokens ?? 400, json: false, noFallback: true, extra: traceNativeRequest(tools) } : this.traceCallOptions(tools);
+    const withWire = (): ChatOptions => (native ? { ...base, wire: traceNativeMessages(system, tr, draft.text, { cache }) } : base);
+    let opts = withWire();
     let messages = traceMessages(system, tr, draft.text, wire);
     let res: LlmResult;
     let trimmedFor: string | null = null;
@@ -1839,6 +1845,7 @@ export class Agent implements TurnAgent<TurnPlan> {
         const keep = Math.max(1, done > kept ? kept : Math.floor(done / 2));
         cutWindow(tr, { max: keep, keep, years: this.traceYears() });
         messages = traceMessages(system, tr, draft.text, wire);
+        opts = withWire();
         res = await this.lifeLlm(route, deadline).chat(messages, opts);
       }
     } catch (e) {
@@ -1859,6 +1866,9 @@ export class Agent implements TurnAgent<TurnPlan> {
       observation: draft.text, reply: res.text, ...(res.toolCalls ? { toolCalls: res.toolCalls } : {}), ...llmLogFields(res, this.log.dir ?? null), finishReason: res.finishReason,
       // without a wire record (a test's model) the messages are logged here, so the line always has the full list
       ...(res.sentMessages ? {} : { messages }),
+      // TRACE_WIRE=native: `messages` above is the native wire form; these are the same request and reply in the
+      // canonical text the vLLM route sends and keeps (the system prompt is in prompts/ by the line's systemSha)
+      ...(native ? { canonical: messages.slice(1), ...(parsed.ok ? { canonicalReply: callText(parsed.call) } : {}) } : {}),
       ...(trimmedFor ? { contextTrimmed: trimmedFor } : {}),
     });
     const cutOff = res.finishReason === "length" || res.finishReason === "max_tokens";
@@ -2572,8 +2582,10 @@ export class Agent implements TurnAgent<TurnPlan> {
       const { tools, system, wire } = this.traceSetup(w);
       observation = `You are thinking. Your body stands still.\n\n${recallAll(this.recallCtx(c))}\n\n${lookText(c)}\n\n${statusLine(c)}\n\n${repeatLine}${thinkSuffix(t)}`;
       messages = traceMessages(system, this.trace, observation, wire);
-      // the tools stay in the system block (the same prefix as her ordinary turns); no call is parsed or wanted
-      traceExtra = { tools, tool_choice: "none" };
+      // the tools stay in the system block (the same prefix as her ordinary turns); no call is parsed or wanted.
+      // TRACE_WIRE=native: the conversation goes as plain text without tools: a model's extended thinking does not
+      // mix with a history of native tool calls that carry no thinking of their own
+      traceExtra = this.cfg.traceWire === "native" ? {} : { tools, tool_choice: "none" };
     } else {
       observation = this.observation(w, this.pending.map((p) => p.reason), false);
       messages = [

@@ -611,6 +611,13 @@ export const config = {
   traceTurnsMax: Math.max(2, Math.floor(num("TRACE_TURNS_MAX", 75))),
   traceTurnsKeep: Math.max(1, Math.floor(num("TRACE_TURNS_KEEP", 50))),
   traceOthersActions: env.TRACE_OTHERS_ACTIONS === "1",
+  /**
+   * TRACE_WIRE: qwen (default; our vLLM server: tools rendered by the chat template, the call as text under a
+   * structural-tag grammar) | native (a model with tool calling of its own, such as Claude through OpenRouter: the same
+   * system prompt, tools and conversation as native tool messages, with prompt-cache breakpoints). Either way the
+   * conversation is kept, saved and logged in the same canonical text.
+   */
+  traceWire: (env.TRACE_WIRE ?? "").trim() || "qwen",
   traceToolChoice: (env.TRACE_TOOL_CHOICE ?? "").trim() || "none",
   traceToolResponse: env.TRACE_TOOL_RESPONSE !== "0",
   traceThought: (env.TRACE_THOUGHT ?? "").trim() || "text",
@@ -815,6 +822,7 @@ export type Config = typeof config;
     if (config.traceTurnsKeep >= config.traceTurnsMax) problems.push("TRACE_TURNS_KEEP must be less than TRACE_TURNS_MAX");
     if (!["none", "auto"].includes(config.traceToolChoice)) problems.push("TRACE_TOOL_CHOICE must be none or auto");
     if (!["text", "arg"].includes(config.traceThought)) problems.push("TRACE_THOUGHT must be text or arg");
+    if (!["qwen", "native"].includes(config.traceWire)) problems.push("TRACE_WIRE must be qwen or native");
   }
   if (problems.length) throw new Error(`observation settings: ${problems.join("; ")}`);
 }

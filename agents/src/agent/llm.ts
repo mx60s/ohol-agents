@@ -455,7 +455,7 @@ export class Llm {
     const stream = opts.stream ?? this.cfg.llmStream === true;
     const body: Record<string, unknown> = {
       model,
-      messages: wireMessages(messages, model, this.cfg.llmPromptCache ?? true),
+      messages: opts.wire ?? wireMessages(messages, model, this.cfg.llmPromptCache ?? true),
       max_tokens: opts.maxTokens ?? this.cfg.llmMaxTokens,
       temperature: 0.8,
       ...(opts.json === false ? {} : { response_format: { type: "json_object" } }),
@@ -791,6 +791,12 @@ export interface ChatOptions {
    * off; its outcome is counted in Llm.summaryHealth instead (/api/state stats.summaries)
    */
   accounting?: "summary";
+  /**
+   * The messages exactly as they go on the wire, in place of wireMessages(messages): for shapes ChatMessage does not
+   * have (assistant tool_calls, tool results, several cache breakpoints; agent/trace.ts traceNativeMessages). The
+   * `messages` argument is then only the caller's own record of the same conversation.
+   */
+  wire?: unknown[];
   /** a 400 is a failure: response_format and the extra fields are never dropped for a retry */
   noFallback?: boolean;
   /** called at the start of each attempt (retries included): state kept by onReasoning must start over */

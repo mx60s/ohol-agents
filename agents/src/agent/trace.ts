@@ -385,6 +385,38 @@ export function traceMessages(system: string, t: TraceSaved, draft: string, o: {
 }
 
 /**
+ * TRACE_WIRE=native: the same conversation as native tool messages, for a model served with tool calling of its own
+ * (Claude through OpenRouter): each call is an assistant message with one tool_calls entry (the thought as its
+ * content), each result a tool message. The call ids are the turns' numbers in the life, so a turn has the same id
+ * in every request and after a cut. cache: the system prompt and the last message carry a cache breakpoint
+ * (cache_control ephemeral, OpenRouter's format for Anthropic), so each request reads the conversation up to the
+ * previous turn from the provider's cache and writes only the new turn.
+ */
+export function traceNativeMessages(system: string, t: TraceSaved, draft: string, o: { cache: boolean }): unknown[] {
+  const mark = (text: string) => (o.cache ? [{ type: "text", text, cache_control: { type: "ephemeral" } }] : text);
+  const out: Record<string, unknown>[] = [{ role: "system", content: mark(system) }];
+  if (t.opening == null) return [...out, { role: "user", content: mark(draft) }];
+  out.push({ role: "user", content: t.opening });
+  t.turns.forEach((turn, i) => {
+    const id = `call_${t.dropped + i + 1}`;
+    out.push({ role: "assistant", content: turn.thought || null, tool_calls: [{ id, type: "function", function: { name: turn.name, arguments: JSON.stringify(turn.args) } }] });
+    const last = i === t.turns.length - 1;
+    out.push({ role: "tool", tool_call_id: id, content: last ? mark(turn.world ?? draft) : turn.world ?? draft });
+  });
+  return out;
+}
+
+/**
+ * TRACE_WIRE=native: the request fields beside the messages. The tools are the same list as native definitions. The
+ * model may write a short thought as text and must then call one tool; a forced tool choice ("required") would allow
+ * no text before the call (Anthropic prefills the call), so the choice is "auto" with parallel calls off, and a reply
+ * without a call costs the turn like any unreadable reply.
+ */
+export function traceNativeRequest(tools: ToolDef[]): Record<string, unknown> {
+  return { tools, tool_choice: "auto", parallel_tool_calls: false };
+}
+
+/**
  * The model answered `draft` with `call`: both join the conversation. Past `max` finished turns the oldest are dropped
  * in one step so `keep` remain, and the opening becomes `years` plus who she was and what she saw at the last dropped
  * turn (its snap). Returns how many turns were dropped (0 = none).

@@ -729,3 +729,55 @@ test("on the wire: the client sends the tools and the grammar, and reads a call 
     fake.close();
   }
 });
+
+// --- TRACE_WIRE=native: the same conversation for a model with tool calling of its own (Claude through OpenRouter)
+
+test("TRACE_WIRE=native: native tool messages with stable ids and cache breakpoints go on the wire; the canonical text is what is kept and logged", async () => {
+  const { traceNativeMessages, traceNativeRequest } = await import("./trace.ts");
+  const R = lena([
+    { text: "The Stone is right there.", toolCalls: [{ id: "toolu_1", type: "function", function: { name: "use", arguments: '{"target": "Stone"}' } }], finishReason: "tool_calls" },
+    { text: "", toolCalls: [{ id: "toolu_2", type: "function", function: { name: "drop", arguments: "{}" } }], finishReason: "tool_calls" },
+    { text: "I will just look around without calling anything.", finishReason: "stop" },
+    { text: "", toolCalls: [{ id: "toolu_3", type: "function", function: { name: "think", arguments: "{}" } }], finishReason: "tool_calls" },
+  ], { traceWire: "native", llmReasoningStyle: "openrouter" });
+  await R.until(() => R.calls.length >= 5 && R.thinkCalls.length >= 1, 30_000);
+  const o0 = R.calls[0].opts, o2 = R.calls[2].opts;
+  // the request: the same 14 tools as native definitions, one call, no grammar, no vLLM fields
+  assert.deepEqual([(o0.extra as any).tool_choice, (o0.extra as any).parallel_tool_calls, (o0.extra as any).response_format, (o0.extra as any).chat_template_kwargs], ["auto", false, undefined, undefined]);
+  assert.deepEqual((o0.extra as any).tools, traceTools({ age: 23, thinkTurns: 6 }));
+  assert.deepEqual([o0.json, o0.noFallback, o0.maxTokens], [false, true, 400]);
+  assert.deepEqual(traceNativeRequest([]), { tools: [], tool_choice: "auto", parallel_tool_calls: false });
+  // the first request: the system prompt and the opening, each with a cache breakpoint
+  const w0 = o0.wire as any[];
+  assert.deepEqual(w0.map((m) => m.role), ["system", "user"]);
+  assert.deepEqual(w0[0].content, [{ type: "text", text: TRACE_SYSTEM, cache_control: { type: "ephemeral" } }]);
+  assert.equal(w0[1].content[0].text, R.calls[0].messages[1].content);
+  // with history: assistant messages with one tool call each (the thought as content), tool messages with the results
+  const w2 = o2.wire as any[];
+  assert.deepEqual(w2.map((m) => m.role), ["system", "user", "assistant", "tool", "assistant", "tool"]);
+  assert.deepEqual(w2[2], { role: "assistant", content: "The Stone is right there.", tool_calls: [{ id: "call_1", type: "function", function: { name: "use", arguments: '{"target":"Stone"}' } }] });
+  assert.deepEqual([w2[3].role, w2[3].tool_call_id, w2[3].content], ["tool", "call_1", "You picked up the Stone.\n\nHands: Stone. Food: 13 of 20. Heat: very cold."]);
+  assert.deepEqual([w2[4].content, w2[4].tool_calls[0].id, w2[4].tool_calls[0].function.name], [null, "call_2", "drop"]);
+  // only the system prompt and the last message carry a breakpoint; what came before is the previous request, unchanged
+  assert.equal(JSON.stringify(w2).split("cache_control").length - 1, 2);
+  assert.match(w2[5].content[0].text, /^You put the Stone down at /);
+  assert.deepEqual(w2.slice(1, 3), [...(R.calls[1].opts.wire as any[]).slice(1, 3)]);
+  // the canonical conversation (what is kept, saved and logged) is the same text the vLLM route sends
+  assert.deepEqual(R.calls[2].messages.map((m) => m.role), ["system", "user", "assistant", "user", "assistant", "user"]);
+  assert.equal(R.calls[2].messages[2].content, 'The Stone is right there.\n<tool_call>\n{"name": "use", "arguments": {"target": "Stone"}}\n</tool_call>');
+  assert.match(R.calls[2].messages[3].content, /^<tool_response>\nYou picked up the Stone\./);
+  const line = R.lines.filter((l) => l.observation && l.trace)[1];
+  assert.deepEqual(line.canonical, R.calls[1].messages.slice(1));
+  assert.equal(line.canonicalReply, '<tool_call>\n{"name": "drop", "arguments": {}}\n</tool_call>');
+  // a reply with text and no call costs the turn, as any unreadable reply does
+  assert.match(String(R.calls[3].messages.at(-1)!.content), /Nothing happened: your reply could not be used \(it held no tool call\)\. Call one tool\./);
+  // after a cut the ids of the turns kept do not change
+  const t = emptyTrace();
+  for (let i = 0; i < 8; i++) commitTurn(t, `w${i}`, `s${i}`, { thought: "", name: "look", args: {} }, { max: 4, keep: 2, years: "" });
+  assert.deepEqual((traceNativeMessages("S", t, "d", { cache: false }) as any[]).filter((m) => m.role === "tool").map((m) => m.tool_call_id), t.turns.map((_, i) => `call_${t.dropped + i + 1}`));
+  assert.ok(t.dropped > 0 && t.dropped + t.turns.length === 8, "the last turn is the eighth of the life");
+  // the thinking turn: the canonical text conversation, no tools, the model's own extended thinking
+  const th = R.thinkCalls[0];
+  assert.deepEqual([(th.opts.extra as any).tools, (th.opts.extra as any).reasoning, th.opts.wire], [undefined, { max_tokens: 1400 }, undefined]);
+  assert.match(String(th.messages.at(-1)!.content), /You are thinking\. Your body stands still\./);
+});

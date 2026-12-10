@@ -467,6 +467,28 @@ The request must be tried once against the pod before a pilot. With `TRACE_FORMA
 (`agents/src/tools/mode-probe.ts`) does it: a trace decision on an opening message, one with history, and the thinking
 turn, each checked for one valid call, no reasoning and a normal finish.
 
+### A model with tool calling of its own (`TRACE_WIRE=native`)
+
+For Claude through OpenRouter (or any model with native tool calls) the same system prompt, the same tool list and the
+same conversation go out as native tool messages: each call an assistant message with one `tool_calls` entry and the
+thought as its content, each result a `tool` message. Call ids are the turn's number in the life (`call_17`), the same
+in every request and after a cut. `tool_choice` is `auto` with `parallel_tool_calls: false`: a forced choice allows no
+text before the call (and Sonnet 5.5 on OpenRouter answered `required` with a 400), so one call per turn is asked for,
+not guaranteed, and a reply without a call costs the turn like any unreadable reply. The system prompt and the last
+message carry a cache breakpoint (`cache_control: ephemeral`), so each request reads everything up to the previous
+turn from the provider's cache; checked live, the second request read 2,231 of 2,300 prompt tokens from cache. The
+reply is parsed into the same call, and what is kept, saved and logged is the canonical text of the vLLM route
+(`canonical` and `canonicalReply` on the `llm.jsonl` line, beside the native `messages`). The thinking turn sends the
+canonical text conversation without tools and asks for the model's extended thinking (`reasoning.max_tokens` =
+`THINK_TOKENS`); Sonnet 5.5 decides for itself how much to think and often thinks nothing on this question. The
+launch's mode probe does not cover this route.
+
+| setting | default | what it does |
+| --- | --- | --- |
+| `TRACE_WIRE` | qwen | `native`: the route above |
+| `MAX_PEOPLE` | 0 (off) | at most this many lives are ever started in the run; past it no slot logs in for a new life, so no more babies are born |
+| `MAX_WORLD_TURNS` | 0 (off) | the run halts once the turn clock has played this many turns |
+
 ## Records
 
 - `llm.jsonl`: each decision line has the full message list as sent (`messages`, with the system prompt by its
