@@ -138,13 +138,45 @@ export class Body {
     this.conn.send(cmd);
   }
 
-  /** Ack a forced position if the server demanded one. */
+  /**
+   * Ack a forced position if the server demanded one; and again, with where the walk ended, when the forced position
+   * came mid-walk (World.forceAgain: the server takes the ack only for the walk's end). A FORCE the server is not
+   * waiting for changes nothing there.
+   */
   syncForce() {
     const f = this.world.forcedPos;
     if (f) {
       this.send(`FORCE ${f[0]} ${f[1]}`);
       this.world.forcedPos = null;
     }
+    const again = this.world.forceAgain;
+    if (again) {
+      this.send(`FORCE ${again[0]} ${again[1]}`);
+      this.world.forceAgain = null;
+    }
+  }
+
+  /** why the last move() returned false */
+  private moveFail: "forced" | "timeout" | "gone" = "gone";
+
+  /** the walk result when the server cut a walk off or never confirmed it (stepFailed reads "stopped walking") */
+  private moveFailText(): string {
+    const me = this.world.self;
+    const p = this.pos;
+    if (this.moveFail === "gone" || !me || !p) return "movement interrupted";
+    const carrier = this.world.carrierOf(me);
+    if (carrier) return `stopped walking: ${this.person(carrier.id)} picked you up`;
+    const [x, y] = this.world.posOf(me);
+    return this.moveFail === "forced" ? `stopped walking at (${x},${y}): the walk was cut short. You can walk on from here` : `stopped walking at (${x},${y}): the walk did not go through. Try again`;
+  }
+
+  /** "X is carrying you: you can't walk..." while someone carries us (the server ignores a carried player's actions, and a MOVE sent then can leave it ignoring us afterwards: World.forceAgain); else null */
+  private carriedNoWalk(): string | null {
+    const me = this.world.self;
+    const carrier = me ? this.world.carrierOf(me) : null;
+    if (!me || !carrier) return null;
+    const stuck = this.world.currentAge(me) < 1 && me.ancestors[0] === carrier.id;
+    return `${this.person(carrier.id)} is carrying you: you can't walk or use things until you are put down${stuck ? "" : `. "jump" wriggles out of ${carrier.female ? "her" : "his"} arms`}`;
   }
 
   /** notes about the last action (e.g. walking past a dangerous animal); read with takeNotes() */
@@ -243,6 +275,8 @@ export class Body {
 
   /** Walk until standing on one of `goals`. Handles long trips in legs. */
   async walkTo(goals: Pos[], maxLegs = 8, target?: Pos): Promise<string> {
+    const carried = this.carriedNoWalk();
+    if (carried) return carried;
     const start = this.pos;
     if (start && goals.length && !goals.some((g) => g[0] === start[0] && g[1] === start[1])) {
       try {
@@ -294,7 +328,7 @@ export class Body {
         const q = this.pos ?? p;
         return `stopped walking at (${q[0]},${q[1]}): ${ok}`;
       }
-      if (!ok) return "movement interrupted";
+      if (!ok) return this.moveFailText();
     }
     const p = this.pos!;
     if (goals.some((g) => g[0] === p[0] && g[1] === p[1])) return "arrived";
@@ -334,9 +368,13 @@ export class Body {
       await sleep(100);
       // the connection dropped (or the agent stopped): the walk can't be followed any more, and with the world frozen
       // the deadline on the game-paced clock would take most of an hour to pass
-      if (this.world.dead || this.lost) return false;
+      if (this.world.dead || this.lost) {
+        this.moveFail = "gone";
+        return false;
+      }
       if (this.world.forcedPos) {
         this.syncForce();
+        this.moveFail = "forced";
         return false;
       }
       if (this.world.doneMovingSeq >= seq) return stopped ?? true;
@@ -357,11 +395,18 @@ export class Body {
       this.world.noteMoveSent(cur, next);
       deadline = this.world.now() + this.world.walkMs(2) * 3 + 3000;
     }
-    return stopped ?? false;
+    if (stopped) return stopped;
+    // never confirmed: if the server is waiting for an acknowledgement of where we are, this is it (harmless otherwise)
+    const at = this.pos;
+    if (at) this.send(`FORCE ${at[0]} ${at[1]}`);
+    this.moveFail = "timeout";
+    return false;
   }
 
   /** Get orthogonally adjacent to (or onto, if walkable) a target tile. */
   async approach(x: number, y: number): Promise<string> {
+    const carried = this.carriedNoWalk();
+    if (carried) return carried;
     const p = this.pos;
     if (!p) return "no body";
     if (isAdj4(p, [x, y]) || (p[0] === x && p[1] === y)) return "arrived";

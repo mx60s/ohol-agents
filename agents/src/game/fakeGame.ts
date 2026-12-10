@@ -46,6 +46,12 @@ export class FakeGame {
   /** MOVE commands sent while walkMsPerTile > 0 */
   readonly moves: string[] = [];
   private walking: ReturnType<typeof setTimeout> | undefined;
+  /**
+   * the server's wait for a FORCE acknowledgement (server.cpp waitingForForceResponse): while set, every command but
+   * SAY, EMOT and FORCE is ignored (kept in `ignored`); a FORCE with exactly these coordinates ends it
+   */
+  forceWait: [number, number] | null = null;
+  readonly ignored: string[] = [];
   constructor(private gd: GameData, readonly selfId = 1, private delayMs = 5, now?: () => number) {
     this.world = new World(gd, {}, now);
   }
@@ -124,6 +130,14 @@ export class FakeGame {
     const me = this.players.get(this.selfId)!;
     const [verb, ...a] = cmd.split(" ");
     const n = a.map(Number);
+    if (verb === "FORCE") {
+      if (this.forceWait && n[0] === this.forceWait[0] && n[1] === this.forceWait[1]) this.forceWait = null;
+      return;
+    }
+    if (this.forceWait && verb !== "SAY" && verb !== "EMOT") {
+      this.ignored.push(cmd);
+      return;
+    }
     switch (verb) {
       case "MOVE": {
         const seq = Number(a[2].slice(1));

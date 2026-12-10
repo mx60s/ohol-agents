@@ -805,3 +805,70 @@ test("give a baby under PERSON_NAMES: a described baby takes no second \"the\"",
   const r2 = await new Body(g2.conn, g2.world, gd).give(2);
   assert.match(r2.text, /^put the baby #9 down next to #2 at /, r2.text);
 });
+
+// --- a child put down while it walks (pilot of 9 Dec: one child could not act for the rest of her life)
+
+/** a child of 4 (us, #2) and her mother (#1) */
+function childAndMother(carried: boolean) {
+  const g = new FakeGame(gd, 2);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 25, held: carried ? -2 : 0, female: true });
+  g.addPlayer({ id: 2, x: 0, y: 0, age: 4, held: 0, female: true, motherId: 1 });
+  g.start();
+  return { g, body: new Body(g.conn, g.world, gd) };
+}
+const selfPu = (g: FakeGame, over: Record<string, unknown>) => {
+  const me = g.world.self!;
+  g.world.handle({ type: "PU", updates: [{ id: 2, displayId: 19, facing: 0, action: false, actionTarget: [0, 0], held: { id: 0, contained: [] }, heldOriginValid: false, heldOrigin: [0, 0], heldTransitionSourceId: 0, heat: 0.5, doneMovingSeq: 0, forced: false, x: me.x, y: me.y, age: 4, ageRate: 60, moveSpeed: 3.75, clothing: Array.from({ length: 6 }, () => ({ id: 0, contained: [] })), justAte: false, lastAteId: 0, responsibleId: -1, heldYum: false, heldLearned: false, ...over }] } as never);
+};
+
+test("a carried child sends no MOVE and no USE: the result says who carries her and how to get down", async () => {
+  const { g, body } = childAndMother(true);
+  const want = `#1 is carrying you: you can't walk or use things until you are put down. "jump" wriggles out of her arms`;
+  assert.equal(await body.walkTo([[3, 0]]), want);
+  assert.equal(await body.approach(1, 0), want);
+  assert.deepEqual(g.sent, []);
+});
+
+test("a forced position that arrives mid-walk is acknowledged again where the walk ends, and the child can walk on", async () => {
+  const { g, body } = childAndMother(false);
+  // the server: her walk to (1, -1) was accepted in the step that put her down at (0, 0); the update gives the spot
+  // part-way with the forced flag, and the acknowledgement counts only for the walk's end
+  g.forceWait = [1, -1];
+  selfPu(g, { forced: true, doneMovingSeq: 0, x: 0, y: 0 });
+  body.syncForce();
+  assert.deepEqual(g.sent, ["FORCE 0 0"]);
+  assert.deepEqual(g.forceWait, [1, -1], "the server still waits");
+  // the walk ends: the update with done_moving gives where
+  selfPu(g, { doneMovingSeq: 9, x: 1, y: -1 });
+  assert.equal(await body.walkTo([[3, -1]]), "arrived");
+  assert.equal(g.sent[1], "FORCE 1 -1");
+  assert.equal(g.forceWait, null);
+  assert.deepEqual(g.ignored, []);
+});
+
+test("a walk the server never confirms: the position is acknowledged, the result says to try again, and the next walk arrives", async () => {
+  const { g, body } = childAndMother(false);
+  g.forceWait = [0, 0];
+  const r = await body.walkTo([[2, 0]]);
+  assert.equal(r, "stopped walking at (0,0): the walk did not go through. Try again");
+  assert.equal(g.ignored.length, 1);
+  assert.equal(g.sent.at(-1), "FORCE 0 0");
+  assert.equal(await body.walkTo([[2, 0]]), "arrived");
+});
+
+test("a walk cut off by being picked up, or by a forced position, says so", async () => {
+  const { g, body } = childAndMother(false);
+  g.walkMsPerTile = 400;
+  const walk = body.walkTo([[3, 0]]);
+  await new Promise((r) => setTimeout(r, 150));
+  // her mother picks her up: the mother's update shows it, and ours is forced to her tile
+  g.world.handle({ type: "PU", updates: [{ ...(g as unknown as { pu(p: unknown, o?: unknown): object }).pu(g.players.get(1)!, { held: { id: -2, contained: [] } }) }] } as never);
+  selfPu(g, { forced: true, doneMovingSeq: 3, x: 0, y: 0 });
+  assert.equal(await walk, "stopped walking: #1 picked you up");
+  const { g: g2, body: b2 } = childAndMother(false);
+  g2.walkMsPerTile = 400;
+  const w2 = b2.walkTo([[3, 0]]);
+  await new Promise((r) => setTimeout(r, 150));
+  selfPu(g2, { forced: true, doneMovingSeq: 3, x: 1, y: 0 });
+  assert.equal(await w2, "stopped walking at (1,0): the walk was cut short. You can walk on from here");
+});

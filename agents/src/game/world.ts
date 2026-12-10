@@ -428,6 +428,15 @@ export class World {
   /** set when server forced our position; must FORCE-ack before acting */
   forcedPos: [number, number] | null = null;
   /**
+   * A forced position that reached us while the server had us walking (done_moving 0): the update then gives the spot
+   * part-way, but the server takes the acknowledgement only for where that walk ends (server.cpp FORCE: m.x == xd), and
+   * until it has one it ignores everything we send but speech. So the acknowledgement is sent again from the update
+   * that ends the walk (forceAgain; Body.syncForce). Seen in the pilot of 9 Dec: a carried child's walk and her mother's
+   * put-down in the same server step left the child unable to act until she starved.
+   */
+  private forcedMidMove = false;
+  forceAgain: [number, number] | null = null;
+  /**
    * Home, as the official client tracks it: the Home Marker nearest the
    * centre of the first map chunk (within 16 tiles; a child born near its
    * family's marker inherits it), or a marker this character placed itself.
@@ -1274,7 +1283,14 @@ export class World {
       this.heldYum = u.heldYum;
       if (!this.birthPos) this.birthPos = [u.x, u.y];
       if (u.doneMovingSeq > 0) this.doneMovingSeq = u.doneMovingSeq;
-      if (u.forced) this.forcedPos = [u.x, u.y];
+      if (u.forced) {
+        this.forcedPos = [u.x, u.y];
+        this.forcedMidMove = u.doneMovingSeq === 0;
+        this.forceAgain = null;
+      } else if (this.forcedMidMove && u.doneMovingSeq > 0) {
+        this.forcedMidMove = false;
+        this.forceAgain = [u.x, u.y];
+      }
       this.ev.onSelfUpdate?.(u);
     }
     if (isNew && u.id !== this.selfId) {
