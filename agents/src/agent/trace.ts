@@ -434,11 +434,53 @@ export function commitTurn(t: TraceSaved, draft: string, snap: string, call: Tra
   return cutWindow(t, o);
 }
 
+// --- the token budget: the window is cut before a request would not fit the model's context
+
+/** the characters a request sends: its messages and its tool list */
+export function requestChars(messages: readonly { content: string }[], tools: readonly ToolDef[]): number {
+  return messages.reduce((n, m) => n + m.content.length + 12, 0) + JSON.stringify(tools).length;
+}
+
+/**
+ * Prompt tokens from characters, learned from what the server reports for each request (usage.prompt_tokens over the
+ * characters sent). Starts on the high side (0.32 tokens a character; Qwen3 measured 0.25 to 0.29 on these
+ * conversations) and adds a margin, so a request judged to fit does fit.
+ */
+export class TokenGauge {
+  ratio = 0.32;
+  observe(chars: number, promptTokens: number) {
+    if (chars > 0 && promptTokens > 0) this.ratio = Math.min(0.6, Math.max(0.15, promptTokens / chars));
+  }
+  estimate(chars: number): number {
+    return Math.ceil(chars * this.ratio * 1.03) + 64;
+  }
+}
+
+/**
+ * Cut the window until the request fits: `estimate()` is the prompt tokens of the request as it would go out now,
+ * `budget` the room its reply needs (400 for an ordinary turn, the full thinking budget for a thinking turn), `limit` the
+ * model's context (LLM_MAX_MODEL_LEN; 0 = unknown: nothing is cut here). Each cut drops the oldest third of the turns in
+ * one step, so cuts stay rare and the server's prefix cache is rebuilt once. Returns the turns dropped.
+ */
+export function fitWindow(t: TraceSaved, o: { limit: number; budget: number; estimate: () => number; years: string }): number {
+  if (!(o.limit > 0)) return 0;
+  let dropped = 0;
+  for (let i = 0; i < 12 && o.estimate() + o.budget > o.limit; i++) {
+    const done = t.turns.filter((x) => x.world != null).length;
+    if (done < 1) break;
+    const keep = Math.floor((done * 2) / 3);
+    const n = cutWindow(t, { max: keep, keep, years: o.years });
+    if (!n) break;
+    dropped += n;
+  }
+  return dropped;
+}
+
 /** Drop the oldest finished turns in one step when there are more than `max`; `keep` remain. Returns how many went. */
 export function cutWindow(t: TraceSaved, o: { max: number; keep: number; years: string }): number {
   const done = t.turns.filter((x) => x.world != null).length;
   if (done <= o.max) return 0;
-  const n = done - Math.max(1, Math.min(o.keep, o.max));
+  const n = done - Math.max(0, Math.min(o.keep, o.max));
   const gone = t.turns.splice(0, n);
   const snap = gone.at(-1)!.snap ?? gone.at(-1)!.world ?? "";
   t.opening = o.years ? `${o.years}\n\n${snap}` : snap;

@@ -7,9 +7,9 @@ import { Body } from "../game/body.ts";
 import { Agent } from "./agent.ts";
 import { TurnCoordinator } from "../turnclock.ts";
 import { ThinkGate } from "./thinkturn.ts";
-import { emptyTrace } from "./trace.ts";
+import { emptyTrace, requestChars, type ToolDef } from "./trace.ts";
 import { shortRef } from "./traceview.ts";
-import { LlmAbortedError, type ChatMessage, type ChatOptions, type Llm } from "./llm.ts";
+import { LlmAbortedError, LlmHttpError, type ChatMessage, type ChatOptions, type Llm } from "./llm.ts";
 import type { Config } from "../config.ts";
 import type { EventLog } from "../events.ts";
 
@@ -45,6 +45,9 @@ export interface TraceRig {
   events: { kind: string; text: string; data?: any }[];
   decisions: Step[];
   thinks: Step[];
+  /** requests the simulated server refused as too long (RigOptions.server), and the largest prompt it accepted */
+  refused: number;
+  largest: number;
   /** run until `cond` (or the timeout), then stop the clock */
   until(cond: () => boolean, ms?: number): Promise<void>;
   /** the last message of call i (the world message being answered) */
@@ -61,6 +64,11 @@ export interface RigOptions {
   thinks?: Step[];
   over?: Record<string, unknown>;
   hooks?: Record<string, unknown>;
+  /**
+   * a model server with a context limit: it counts `tokensPerChar` prompt tokens a character, reports them, and refuses
+   * a request whose prompt and reply budget do not fit `limit`, as vLLM does (the refusals are counted in `refused`)
+   */
+  server?: { limit: number; tokensPerChar: number };
   /** called once the game is set up, before the clock starts */
   setup?: (g: FakeGame) => void;
 }
@@ -82,7 +90,18 @@ export function traceRig(o: RigOptions): TraceRig {
   o.setup?.(g);
   g.start();
   const decisions = o.decisions, thinks = o.thinks ?? [];
-  const R = { coord, game: g, calls: [], thinkCalls: [], lines: [], events: [], decisions, thinks } as unknown as TraceRig;
+  const R = { coord, game: g, calls: [], thinkCalls: [], lines: [], events: [], decisions, thinks, refused: 0, largest: 0 } as unknown as TraceRig;
+  /** the simulated server's count of a request, or its refusal */
+  const counted = (m: ChatMessage[], opts: ChatOptions): number => {
+    if (!o.server) return 0;
+    const tokens = Math.round(requestChars(m, ((opts.extra as { tools?: ToolDef[] } | undefined)?.tools ?? [])) * o.server.tokensPerChar);
+    if (tokens + (opts.maxTokens ?? 400) > o.server.limit) {
+      R.refused++;
+      throw new LlmHttpError(400, tokens >= o.server.limit ? "max_tokens must be at least 1, got 0. (parameter=max_tokens, value=0)" : `This model's maximum context length is ${o.server.limit} tokens. However, your prompt contains at least ${tokens} input tokens`);
+    }
+    R.largest = Math.max(R.largest, tokens);
+    return tokens;
+  };
   const run = (s: Step, signal?: AbortSignal) => {
     const r = typeof s === "string" ? { text: s } : s;
     return new Promise<any>((resolve, reject) => {
@@ -101,10 +120,12 @@ export function traceRig(o: RigOptions): TraceRig {
       if (opts.accounting === "summary") return run("a year line");
       if (opts.isolated) {
         R.thinkCalls.push({ turn: coord.n, messages: m, opts });
-        return run(thinks.shift() ?? '{"thought":"...","goal":"keep going"}', opts.signal);
+        const tokens = counted(m, opts);
+        return run(thinks.shift() ?? '{"thought":"...","goal":"keep going"}', opts.signal).then((r) => ({ ...r, promptTokens: tokens }));
       }
       R.calls.push({ turn: coord.n, messages: m, opts });
-      return run(decisions.shift() ?? call("wait", { turns: 1 }));
+      const tokens = counted(m, opts);
+      return run(decisions.shift() ?? call("wait", { turns: 1 })).then((r) => ({ ...r, promptTokens: tokens }));
     },
   } as unknown as Llm;
   const log = {

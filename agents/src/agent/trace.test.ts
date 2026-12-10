@@ -591,8 +591,8 @@ test("a request refused as too long: the window is cut at once and the same mess
   const R = lena([call("wait", { turns: 1 }), call("wait", { turns: 1 }), call("wait", { turns: 1 }), call("wait", { turns: 1 }), { fail: tooLong, text: "" }, call("look")], { traceTurnsMax: 40, traceTurnsKeep: 2 });
   await R.until(() => R.calls.length >= 7, 30_000);
   assert.equal(R.calls[4].messages.length, 10);
-  // asked again within the same decision: TRACE_TURNS_KEEP (2) of its 3 finished turns kept, the same last message
-  assert.equal(R.calls[5].messages.length, 8);
+  // asked again within the same decision: half of its 3 finished turns kept (1), the same last message
+  assert.equal(R.calls[5].messages.length, 6);
   assert.equal(R.calls[5].messages.at(-1)!.content, R.calls[4].messages.at(-1)!.content);
   assert.equal(R.calls[5].turn, R.calls[4].turn);
   assert.ok(R.lines.some((l) => l.contextTrimmed && l.trace?.cuts === 1));
@@ -780,4 +780,47 @@ test("TRACE_WIRE=native: native tool messages with stable ids and cache breakpoi
   const th = R.thinkCalls[0];
   assert.deepEqual([(th.opts.extra as any).tools, (th.opts.extra as any).reasoning, th.opts.wire], [undefined, { max_tokens: 1400 }, undefined]);
   assert.match(String(th.messages.at(-1)!.content), /You are thinking\. Your body stands still\./);
+});
+
+// --- the token budget
+
+test("the token budget: the window is cut before a request would not fit the model's context; the server never refuses one, ordinary or thinking", async () => {
+  const { TokenGauge, fitWindow } = await import("./trace.ts");
+  const g = new TokenGauge();
+  assert.equal(g.estimate(10_000), Math.ceil(10_000 * 0.32 * 1.03) + 64);
+  g.observe(10_000, 2_700);
+  assert.equal(g.ratio, 0.27);
+  g.observe(0, 5);
+  assert.equal(g.ratio, 0.27, "nothing learned from a request without counts");
+  // fitWindow: nothing without a limit; with one, the oldest third goes at a time until the request fits
+  const t = emptyTrace();
+  for (let i = 0; i < 31; i++) commitTurn(t, `w${i}`, `s${i}`, { thought: "", name: "look", args: {} }, { max: 75, keep: 50, years: "" });
+  const size = () => 1000 + t.turns.length * 100;
+  assert.equal(fitWindow(t, { limit: 0, budget: 400, estimate: size, years: "" }), 0);
+  assert.equal(fitWindow(t, { limit: 5000, budget: 400, estimate: size, years: "" }), 0, "it fits: nothing is cut");
+  assert.equal(fitWindow(t, { limit: 3500, budget: 400, estimate: size, years: "" }), 10, "30 finished turns: 10 go at once, and then it fits");
+  assert.equal(t.turns.length, 21);
+  assert.equal(fitWindow(t, { limit: 3500, budget: 1900, estimate: size, years: "" }), 15, "a thinking turn needs more room: cut again, a third at a time, until it fits");
+  // in play: a server that holds 5,200 tokens and counts 0.27 tokens a character
+  const steps = Array.from({ length: 60 }, (_, i) => (i === 40 ? call("think") : i % 3 === 0 ? call("look") : i % 3 === 1 ? call("go", { x: (i % 5) - 2, y: (i % 7) - 3 }) : call("wait", { turns: 1 })));
+  const R = lena(steps, { llmMaxModelLen: 5200 }, { server: { limit: 5200, tokensPerChar: 0.27 } });
+  await R.until(() => R.calls.length >= 55, 60_000);
+  assert.equal(R.refused, 0, "no request was refused as too long");
+  assert.ok(R.largest + 400 <= 5200, `the largest prompt was ${R.largest}`);
+  assert.equal(R.thinkCalls.length, 1);
+  assert.equal(R.lines.find((l) => l.kind === "think")!.outcome, "kept");
+  // it was the budget that cut, well before TRACE_TURNS_MAX, several turns at a time
+  assert.ok(R.agent.trace!.cuts >= 2 && R.agent.trace!.dropped / R.agent.trace!.cuts >= 2, JSON.stringify([R.agent.trace!.cuts, R.agent.trace!.dropped]));
+  assert.ok(R.calls.every((c) => c.messages.length < 2 + 2 * 75), "never as long as TRACE_TURNS_MAX allows");
+  assert.ok(!R.lines.some((l) => l.error || l.contextTrimmed));
+});
+
+test("a thinking call refused as too long is made once more on a shorter window", async () => {
+  // the agent believes the model holds far more than the server does, so only the refusal can tell it
+  const R = lena([...Array.from({ length: 12 }, () => call("look")), call("think"), call("wait", { turns: 1 })], { llmMaxModelLen: 100_000 }, { server: { limit: 5400, tokensPerChar: 0.27 } });
+  await R.until(() => R.calls.length >= 14, 60_000);
+  assert.equal(R.thinkCalls.length, 2, "refused once, then asked again");
+  assert.ok(R.thinkCalls[1].messages.length < R.thinkCalls[0].messages.length);
+  assert.equal(R.lines.find((l) => l.kind === "think")!.outcome, "kept");
+  assert.match(String(R.calls.at(-1)!.messages.at(-1)!.content) + String(R.calls.at(-2)!.messages.at(-1)!.content), /You thought for 6 turns\./);
 });

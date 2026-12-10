@@ -40,7 +40,7 @@ import { search, searchSection, searchSummary, type SearchResult } from "../game
 import { cleanText } from "../safety.ts";
 import type { TurnAgent, TurnLink, TurnStatus } from "../turnclock.ts";
 import { sameBirth } from "../lives.ts";
-import { callText, commitTurn, cutWindow, emptyTrace, parseTraceReply, readTrace, traceAction, traceMessages, traceNativeMessages, traceNativeRequest, traceRequest, traceTools, TRACE_SYSTEM, TRACE_SYSTEM_THOUGHT_ARG, yearsText, type ToolDef, type TraceCall, type TraceSaved } from "./trace.ts";
+import { fitWindow, requestChars, TokenGauge, callText, commitTurn, cutWindow, emptyTrace, parseTraceReply, readTrace, traceAction, traceMessages, traceNativeMessages, traceNativeRequest, traceRequest, traceTools, TRACE_SYSTEM, TRACE_SYSTEM_THOUGHT_ARG, yearsText, type ToolDef, type TraceCall, type TraceSaved } from "./trace.ts";
 import { shortRef, chooseThing, identityText, lookText, meanwhileText, nameMatch, nearbyNames, newInView, NOTICE, notePlaces, noticesDue, placeWhere, recallAll, recallTopic, refusal, rememberedPlace, resultText, snapText, statusLine, tellNotices, thingsAround, thingWhere, viewKeys, type Notice, type RecallCtx, type ResultCtx, type ViewCtx } from "./traceview.ts";
 import { speechLooksScrambled } from "./observe.ts";
 import { blocksShown as yearBlocksShown } from "./memory.ts";
@@ -577,6 +577,8 @@ export class Agent implements TurnAgent<TurnPlan> {
   /** TRACE_FORMAT: the step whose result is being recorded, and a result worded by the trace layer itself (look, recall) */
   private traceStep: ResultCtx | null = null;
   private traceNative: string | undefined;
+  /** TRACE_FORMAT: prompt tokens per character, learned from the server's own counts (trace.ts TokenGauge) */
+  private traceGauge = new TokenGauge();
   /** TRACE_FORMAT: notices raised by an action's result, told with the next message */
   private traceNotices: Notice[] = [];
   /** whom this character knows by name (people.ts), saved per agent for the current life */
@@ -1827,6 +1829,9 @@ export class Agent implements TurnAgent<TurnPlan> {
     const cache = this.cfg.llmPromptCache ?? true;
     const base: ChatOptions = native ? { maxTokens: this.cfg.llmReplyMaxTokens ?? 400, json: false, noFallback: true, extra: traceNativeRequest(tools) } : this.traceCallOptions(tools);
     const withWire = (): ChatOptions => (native ? { ...base, wire: traceNativeMessages(system, tr, draft.text, { cache }) } : base);
+    // the token budget: the window is cut ahead of time whenever this request plus its reply would not fit the model's
+    // context (LLM_MAX_MODEL_LEN), so the server never has to refuse it or cut the reply short
+    fitWindow(tr, { limit: this.cfg.llmMaxModelLen ?? 0, budget: this.cfg.llmReplyMaxTokens ?? 400, years: this.traceYears(), estimate: () => this.traceGauge.estimate(requestChars(traceMessages(system, tr, draft.text, wire), tools)) });
     let opts = withWire();
     let messages = traceMessages(system, tr, draft.text, wire);
     let res: LlmResult;
@@ -1836,14 +1841,14 @@ export class Agent implements TurnAgent<TurnPlan> {
         res = await this.lifeLlm(route, deadline).chat(messages, opts);
       } catch (e0) {
         if (!contextLengthError(e0)) throw e0;
-        // the conversation plus the reply's budget is over the model's context: the window is cut at once to
-        // TRACE_TURNS_KEEP turns (if it holds no more than that, to half of what it holds) and the same message asked
-        // again, within the same deadline
+        // the conversation plus the reply's budget is over the model's context after all (the token budget above should
+        // prevent it): the window is cut to half at once and the same message asked again, within the same deadline
         trimmedFor = describeLlmError(e0);
         const done = tr.turns.filter((x) => x.world != null).length;
-        const kept = this.cfg.traceTurnsKeep ?? 50;
-        const keep = Math.max(1, done > kept ? kept : Math.floor(done / 2));
+        const keep = Math.floor(done / 2);
         cutWindow(tr, { max: keep, keep, years: this.traceYears() });
+        // the estimate was too low: count more tokens to a character from now on
+        this.traceGauge.ratio = Math.min(0.6, this.traceGauge.ratio * 1.1);
         messages = traceMessages(system, tr, draft.text, wire);
         opts = withWire();
         res = await this.lifeLlm(route, deadline).chat(messages, opts);
@@ -1856,6 +1861,7 @@ export class Agent implements TurnAgent<TurnPlan> {
       this.timedOut = e instanceof LlmDeadlineError || (e instanceof LlmStreamError && e.kind === "stalled") || describeLlmError(e) === "timed out";
       return null;
     }
+    this.traceGauge.observe(requestChars(messages, tools), res.promptTokens);
     const parsed = parseTraceReply(res.text, res.toolCalls);
     const acted = parsed.ok ? traceAction(parsed.call, tools.map((x) => x.function.name)) : null;
     // the messages as sent are in the replay fields (llmLogFields); `observation` is the new world message alone, and
@@ -2575,13 +2581,25 @@ export class Agent implements TurnAgent<TurnPlan> {
     let observation: string;
     let messages: ChatMessage[];
     let traceExtra: Record<string, unknown> = {};
+    let traceRetry: (() => ChatMessage[] | null) | null = null;
     if (this.cfg.traceFormat && this.trace) {
       // TRACE_FORMAT: the thinking call continues the conversation. Its message is the think tool's result so far: all
       // she remembers, one look, and the question. It is not kept; the conclusion is (finishThinking)
       const c = this.viewCtx(w);
       const { tools, system, wire } = this.traceSetup(w);
       observation = `You are thinking. Your body stands still.\n\n${recallAll(this.recallCtx(c))}\n\n${lookText(c)}\n\n${statusLine(c)}\n\n${repeatLine}${thinkSuffix(t)}`;
+      // the token budget: a thinking turn needs room for its whole thought and answer
+      const tr = this.trace;
+      fitWindow(tr, { limit: this.cfg.llmMaxModelLen ?? 0, budget: this.cfg.thinkTokens + this.cfg.thinkAnswerTokens, years: this.traceYears(), estimate: () => this.traceGauge.estimate(requestChars(traceMessages(system, tr, observation, wire), tools)) });
       messages = traceMessages(system, this.trace, observation, wire);
+      // refused as too long after all: the window is cut to half and the thinking call made once more
+      traceRetry = () => {
+        const done = tr.turns.filter((x) => x.world != null).length;
+        const keep = Math.floor(done / 2);
+        if (!cutWindow(tr, { max: keep, keep, years: this.traceYears() })) return null;
+        this.traceGauge.ratio = Math.min(0.6, this.traceGauge.ratio * 1.1);
+        return traceMessages(system, tr, observation, wire);
+      };
       // the tools stay in the system block (the same prefix as her ordinary turns); no call is parsed or wanted.
       // TRACE_WIRE=native: the conversation goes as plain text without tools: a model's extended thinking does not
       // mix with a history of native tool calls that carry no thinking of their own
@@ -2612,14 +2630,21 @@ export class Agent implements TurnAgent<TurnPlan> {
     // one streamed request, no cut; a timed-out attempt is never re-sent (the attempt timeout is the deadline), a 5xx or
     // network error is retried within the deadline; a 400 is a failure (noFallback: the budget is never stripped);
     // isolated: never touches the shared provider health
-    job.promise = this.llm
-      .chat(messages, {
+    const thinkOpts: ChatOptions = {
         ...thinkRequestOptions(this.cfg), ...(this.cfg.traceFormat ? { extra: { ...thinkRequestOptions(this.cfg).extra, ...traceExtra } } : {}), deadline: job.deadline, signal: job.abort.signal, ...routeOpt,
         // kept in case an urgent event interrupts it (interruptThinking)
         onProgress: (r, toks) => {
           job.partial = r;
           job.partialTokens = toks;
         },
+      };
+    job.promise = this.llm
+      .chat(messages, thinkOpts)
+      .catch((e) => {
+        // TRACE_FORMAT: refused as too long: once more on a shorter window (traceRetry), within the same deadline
+        const shorter = contextLengthError(e) && traceRetry ? traceRetry() : null;
+        if (!shorter) throw e;
+        return this.llm.chat(shorter, thinkOpts);
       })
       .then((r) => void (job.result = r), (e) => {
         job.error = e;
