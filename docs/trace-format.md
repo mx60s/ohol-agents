@@ -47,13 +47,13 @@ no coordinates.
 | tool | arguments | description |
 | --- | --- | --- |
 | `look` | none | See the people and things around you, and where you are. |
-| `recall` | `topic` (optional) | Bring to mind all of your memories: what you saved, what you have learned about yourself and the world, your goal and your earlier years. Give a topic to bring back only what you know about it: a person, a kind of place such as "water", or the name of a thing for how it is made and where you have seen one. |
+| `recall` | `topic` (optional) | Look up how a thing is made, and bring back what you know: give the name of a thing as the topic for how it is made and where you have seen one, or a person, or a kind of place such as "water". With no topic, bring to mind all of your memories: what you saved, what you have learned about yourself and the world, your goal and your earlier years. |
 | `remember` | `text` | Save one thing you have found out, in your own words, for the rest of your life: a lesson, a location, a promise. Saving something close to a note you already have replaces that note. Plans belong in your goal. |
 | `set_goal` | `text` | Set a goal in your own words. It can hold one goal or several, why they matter to you, and what success would look like. Set one when you have none, reach it, or decide it no longer fits. |
 | `think` | none | Spend this turn thinking, when you need a new goal or face a complicated situation. Your body stands still for 6 turns while the world goes on, and you can think far longer than usual. Urgent things pull you out at once. End by setting a goal; you can keep your current one if it still fits. |
 | `go` | `target`, or `x`, `y` | Walk to a thing or person by name, or to x,y. You can walk to places you cannot see yet. |
 | `use` | `target`, or `x`, `y` | Use what you hold, or your bare hands, on a thing: name it and the nearest one is used, or give x,y. You walk to it first. Empty hands pick up a small thing, or take the top item out of a container. |
-| `drop` | `target`, or `x`, `y` (all optional) | Put down what you hold next to you, or name a container or give x,y to put it there. On a tile that already holds a small thing, you swap with it. |
+| `drop` | `target`, or `x`, `y` (all optional) | Put down what you hold, next to you. Call it with no arguments for that. To put it somewhere else, give a target or x,y: the target is the container or place it goes to, not the thing you hold. On a tile that already holds a small thing, you swap with it. |
 | `eat` | `target` (optional) | Eat the food you hold. With no food in hand, pick and eat the nearest food, or the food you name. When you are full you only pick the food, and you need empty hands for that. |
 | `give` | `person` | Give what you hold to another person, by name or flower. A starving baby is fed. Anything else is set down beside them to pick up. |
 | `pick_up_baby` | `person` | Pick up and carry a baby or small child, by name or flower. |
@@ -136,7 +136,7 @@ Lena
 world
     You walked 7 tiles to (-297, 441) and struck the Stone on the Big Hard Rock. It became a Sharp Stone.
     Now in view: Milkweed 6 north.
-    Meanwhile: LENA III cried "F", 4 tiles south-west.
+    Meanwhile: Your baby LENA III is crying with hunger, 4 tiles south-west. Pick her up to feed her.
 
     Hands: Sharp Stone. Food: 19 of 20. Heat: very cold.
 
@@ -196,7 +196,8 @@ world
 
 None of this is in the system prompt. Each line arrives once, as part of that turn's message, and is saved to her
 memories automatically, so recall brings it back. The hunger lines are the exception: they come each time her food
-falls to that level again, and are not saved.
+falls to that level again, and are not saved. They are worded from her food at the moment of the message: if she has
+eaten since it fell (her own eat, or the reflex's meal), the line of the band she is in now is told, or none.
 
 | when | the line |
 | --- | --- |
@@ -216,7 +217,8 @@ falls to that level again, and are not saved.
 | Food falling to half (added after the first run on the real model, where nobody ate) | You are getting hungry: your food is down to 10 of 20. eat picks and eats the nearest food. |
 | Food falling to a quarter | You are very hungry: 5 of 20. Eat now. |
 | Food at the last pips | You are starving: 2 of 20. Eat now. (Then the reflex eats for her if food is in reach, and its result says so.) |
-| Speech cut at her age (added) | You are 14: you can say about 59 letters at a time for now. |
+| A baby's food dropping to 2 or lower (added after the second run, where both babies starved) | You are hungry: your food is down to 2 of 5. Cry F so someone feeds you. (At 1 or 0: You are starving: 1 of 5. Cry F so someone feeds you. A baby with more food than 2 is told nothing: a pick-up would not feed it.) |
+| Speech cut at her age (added; part of the result, every time) | You said: "IT'S GETTING VERY COLD. DO YOU KNOW HOW WE CAN FIND SHELTER". You can say about 59 letters at a time at your age. |
 | Saying a number | Numbers cannot be spoken. Your words came out as "MEET ME AT THE POND". Use landmarks. |
 | A foreign speaker | You could not understand her words. Spending time near her will teach you both. |
 | Making a weapon | see "Two notices checked against the game" |
@@ -332,6 +334,16 @@ out can come back under a clearer name. A name is resolved when the action runs,
 7. A name that fits nothing is refused, and the result says what is near instead:
    `Nothing happened: you see nothing called "Unicorn" here and remember none; close by: Stone 1 north, Big Hard Rock 5 south-east.`
 
+For drop, a target that names what she holds is not a place: it is a plain drop next to her. (In the second run on
+the real model 41 of 68 drops named the thing in hand, and the harness looked for a place called that.) The thing in
+her hands by its name, or the baby in her arms by name, by flower or as "your baby". Only when a container in view has
+a name the words also fit, and the words are not the full name of what she holds, is the container meant.
+
+Her own child can be named as the look calls her: "your baby", "my baby", "baby", "my daughter", "my son", "my child"
+work in pick_up_baby, give, go and drop. Her own child in view comes first; "baby" with none of her own in view is the
+one baby in view. If several fit, none is chosen and the result says which there are:
+`Nothing happened: "your baby" fits more than one person: ELIRA, your baby boy with the blue iris; say which.`
+
 The harness never guesses. A person is found as on the page (`PERSON_NAMES`), with one addition: a name given without
 the family name ("LENA III" for LENA III KRETZSCHMER) is that one person even when another name begins the same way.
 In the messages people of her own family are called by their own names, without the family name.
@@ -351,9 +363,51 @@ the closing line.
   ("3 Wild Onion, nearest 4 north-east."), then how many more kinds there are. A thing she put down herself is said
   when she comes back in sight of it ("Sharp Stone 4 north-east, where you left it."), not when she has just put it
   down. After a look nothing is new.
-- **Meanwhile** has the words she heard (with who and where), what her own children did, anything done to her, and
-  the other alerts the page shows under JUST HAPPENED (food falling low, a dangerous animal, a death nearby).
+- **Meanwhile** has the lines about hungry babies (below), the words she heard (with who and where), what her own
+  children did, anything done to her, and the other alerts the page shows under JUST HAPPENED (a dangerous animal, a
+  death nearby). A dangerous animal is told from where she stands when the message is built ("A wolf is 5 tiles away,
+  to the south-east."), or "A wolf came near and is out of sight now." A death in sight reads "Your baby ELIRA died.
+  She starved. A grave marks the spot, 4 tiles south-west."; the grave the game puts there is not told as something
+  the dead person put down.
 - **The closing line** is always `Hands: ... Food: N of M. Heat: ...`, built from the game state at that moment.
+
+### go
+
+- One go walks at most 20 tiles (`GO_MAX_TILES` in `agent.ts`), then reports: "You walked 20 tiles toward (0, -1).
+  464 tiles to go." In the first runs a walk covered 4 to 5 tiles a round, so that is about 4 rounds, the length of
+  the longest wait. (In the second run a founder sent `go {"x":0,"y":-1}`, apparently meaning one step, and walked 71
+  tiles in one call.)
+- Arriving at a thing that cannot be walked on is an arrival: "You walked 8 tiles to the Canada Goose Pond with Egg.
+  You are next to it, at (-311, 480)."
+- A walk cut short: "You walked 12 tiles toward (0, -1) and stopped. A wolf is 5 tiles away, to the south-east. 452
+  tiles to go." A dangerous animal within `DANGER_ALERT_TILES` (5) of where she is on her walk stops it, and again when
+  it is 2 tiles closer. Her place on a walk under way is reckoned from her walking speed; before, the distance was
+  taken from the end of the leg she was walking (up to 15 tiles ahead), so the warnings came for animals near that
+  point and gave its distance to them.
+- A wound on the way: "You walked 26 tiles toward (0, -1) and stopped. A Wolf wounded you (Bite Wound). 438 tiles to go."
+- An animal the way passed with no way around is one sentence: "Your way passed within 2 tiles of a Wolf."
+- A go to a person who walked on meanwhile: "You walked 8 tiles to where LENA II was, at (8, 0). She is now 7 tiles
+  north."
+
+### A hungry baby
+
+A baby under 3 is hungry when its food is 2 or lower: the level at which a woman of 14 to 40 feeds it by picking it up
+(the server's `babyFeedingLevel`, 2). Where that comes from, best first: the baby's own food as its own client was told
+it, when the baby is one of the minds in the same process (the hook `foodOf`; the game shows nobody another's food, so
+this is the harness speaking for the crying a mother would hear); else, for her own baby, her estimate from her last
+pick-up (`agents/src/agent/babycare.ts`); else a food cry heard from it ("F", "FE", "FEE", "FOOD").
+
+- Her own baby: told in Meanwhile when it becomes hungry, wherever she is, and again every 3 rounds while it stays
+  hungry within hearing (16 tiles): "Your baby ELIRA is crying with hunger, 3 tiles north. Pick her up to feed her."
+  Out of hearing the first telling reads "Your baby ELIRA is hungry, 20 tiles north. Pick her up to feed her."
+- Any other adult (14 or older) within hearing, every 5 rounds: "ELIRA is crying with hunger, 5 tiles east."
+- Any sound a hungry baby makes (a word, a face such as "ill") is told as that crying at once, to everyone who gets
+  these lines, and is not quoted.
+- When her estimate of how long her baby stays full on the ground runs out, once per time she sets it down: "ELIRA has
+  been on the ground for about 20 turns and will be getting hungry." (The estimate was never counted down in trace
+  mode before this: the look said "full for about 20 turns" for as long as the baby lay there.)
+- The look says "crying with hunger" for a hungry baby.
+- Naming: "You said "YOU ARE ELIRA". You named your baby ELIRA. She is on the ground 1 tile east, not in your arms."
 
 Urgent interruptions arrive the same way: a walk cut short says so in its result, and the reason is in Meanwhile. The
 starvation reflex's result reads "You were starving, so your body went for food at once. ...". The repeat and cycle
@@ -389,7 +443,11 @@ than `TRACE_TURNS_MAX` turns (75), the oldest are dropped in one step so that `T
 message is rebuilt: her earlier years (the year blocks, the last `MEMORY_YEAR_LINES` of them), who she is, and one
 look. The look and the closing line in the rebuilt opening are those of the moment the window now begins at (each
 world message is saved with a snapshot for this), not of the present, so the first kept turn follows from it. The
-cache is lost once per cut, every 25 turns (one game year) with the pilot's values, and when the tool list changes at ages 3 and 10.
+cache is lost once per cut, at most every 25 turns (one game year) with the pilot's values, and when the tool list
+changes at ages 3 and 10. In a dense world the token budget (below) cuts sooner, and a thinking turn in a nearly full
+window almost always forces a cut, because it needs room for 1,900 tokens of reply: there cuts come every 12 to 24
+turns. After any cut, for the turn cap or the budget, the kinds of thing she has been told of start again from the
+opening's look, so "Now in view" names them again.
 
 **The token budget is the real limit.** `TRACE_TURNS_MAX` and `TRACE_TURNS_KEEP` are upper bounds. Before every
 request the harness estimates its prompt tokens (from the characters it is about to send and the tokens the server
@@ -397,7 +455,9 @@ reported for the last request) and, if the prompt plus the reply's budget would 
 oldest third of the turns in one step, again if needed. The reply's budget is 400 tokens for an ordinary turn and the
 whole thinking budget (`THINK_TOKENS` + `THINK_ANSWER_TOKENS`, 1,900) for a thinking turn. A pod served at a higher
 limit simply holds more turns; with `LLM_MAX_MODEL_LEN=0` (unknown) only the turn bounds apply. If the server refuses a
-request as too long all the same, the window is cut to half and the same message asked again, for thinking turns too.
+request as too long all the same, the window is cut to half and the same message asked again, for thinking turns too,
+and the gauge's margin is widened by a tenth for the rest of the life (the ratio itself is set again by every reply).
+The gauge is saved with the conversation, so a restart goes on from it.
 
 **How big it gets.** The scripted life of `agents/src/tools/trace-demo.ts` gave 88 tokens for an ordinary turn, but
 its world is nearly empty. The first run on the real model (six founders, 165 turns, a forest) cost 201 tokens a
@@ -574,10 +634,14 @@ launch's mode probe does not cover this route.
   replies, name targeting, results as sentences, what is new in view, notices once, the window (also at 75 and 50),
   resume, thinking, nudges and the reflex, a founder's life from login to death on the fake game server, and the
   client on the wire against the fake model server.
+- `agents/src/agent/trace-fixes.test.ts`: the fixes after the second run on the real model and its review: a hungry
+  baby told to its mother and to the adults near it, her own child as "your baby", naming with empty arms, a drop
+  whose target is the thing in hand, the go cap, arrivals and stops, animals told from where she stands, speech cut by
+  age, a death and its grave, hunger notices worded from her food now, a go to a person who walked on, the token gauge.
 - `agents/src/tools/trace-demo.ts`: a scripted life printed as the model would be sent it, with the size of each part.
 - `agents/src/tools/mode-probe.ts` with the pilot's files against the fake model server (`fake-llm.ts --vllm`, which
   answers trace requests): the launch's probe in trace mode.
 - A local run on the native game server (the build in `.ohol-build`, turn clock, the pilot's settings, six agents, the
   fake model): 911 decisions with no failed call, founders named by the server, real map and speech, and the window
   cut at 76 turns as designed.
-- Not yet run: anything against the real model.
+- Two runs against the real model (Qwen3-32B, six founders, 165 and 212 turns); the fixes from each are above.

@@ -10,10 +10,11 @@ import { walkBack, search } from "../game/search.ts";
 import { BIOMES, conditionLine, thingName, THINKING_MARK } from "./observe.ts";
 import { heatWord, personAge } from "./compact.ts";
 import { sexWord, type PeopleView } from "./people.ts";
-import { fedSecondsLeft, nurses } from "./babycare.ts";
+import { BABY_FEEDING_LEVEL, fedSecondsLeft, nurses } from "./babycare.ts";
 import { isHungryBabyCry } from "./salience.ts";
 import { turnsTextWall, type TurnClock } from "./turns.ts";
 import { MAX_PEOPLE, PEOPLE_RADIUS, VIEW_RADIUS } from "../config.ts";
+import { SPEECH_RADIUS_TILES } from "./prompt.ts";
 import type { Action } from "./reply.ts";
 import { stepFailed } from "./steps.ts";
 import type { KeptEntry } from "./kept.ts";
@@ -70,6 +71,11 @@ export interface ViewCtx {
   flowerOf?: (id: number) => string | null;
   thinking?: (id: number) => boolean;
   resultHints?: boolean;
+  /**
+   * the food of another character whose mind runs in this same process, as its own client was told it (null: not one
+   * of ours, or not known). Used only to say that a baby is hungry: the game shows nobody another's food.
+   */
+  foodOf?: (id: number) => { food: number; cap: number } | null;
 }
 
 export interface Thing {
@@ -170,16 +176,181 @@ export function personText(c: ViewCtx, p: Player): string {
     bits.push(k ? (k.kind === "wound" ? "wounded" : k.kind === "sickness" ? "sick" : `holding ${withArticle(c.gd.name(p.held.id))}`) : `holding ${withArticle(c.gd.describeStack(p.held))}`);
   }
   if (p.dying && !c.gd.condition(p.held.id)) bits.push("dying");
-  // her own baby: what she knows of its food (agent/babycare.ts)
+  // a baby's food: hungry when its own client says so (or, for her own baby, when her estimate has run out)
+  const hungry = age < 3 ? babyHungry(c, p) : null;
   if (mine && age < 3 && c.resultHints && nurses(w, me)) {
     if (carrier?.id === me.id) bits.push("fed while you hold " + (p.female === false ? "him" : "her"));
     else if (!nurses(w, carrier)) {
       const left = fedSecondsLeft(w, p.id);
-      if (left != null) bits.push(left > 0 ? `full for ${turnsTextWall(left, c.clock)}` : "hungry");
+      if (hungry) bits.push("crying with hunger");
+      else if (left != null && left > 0) bits.push(`full for ${turnsTextWall(left, c.clock)}`);
+      else if (left != null && hungry == null) bits.push("getting hungry");
     }
-  }
+  } else if (hungry && !nurses(w, carrier)) bits.push("crying with hunger");
   const who = personName(c, p);
   return `${who}${who.endsWith(")") ? " " : ", "}${where}${bits.length ? `, ${bits.join(", ")}` : ""}.`;
+}
+
+/**
+ * Is this baby (under 3) hungry, that is, at the food where a nursing woman's pick-up feeds it (server
+ * babyFeedingLevel, 2 or lower)? From the baby's own food when its mind runs in this process (ViewCtx.foodOf); null =
+ * not known. (Her own estimate from her last pick-up, agent/babycare.ts, is told as an estimate: "will be getting
+ * hungry"; a food cry heard from a baby whose food is not known counts as hunger in babyLines.)
+ */
+export function babyHungry(c: ViewCtx, p: Player): boolean | null {
+  const w = c.w;
+  if (nurses(w, w.carrierOf(p))) return false;
+  const f = c.foodOf?.(p.id);
+  return f ? f.food <= BABY_FEEDING_LEVEL : null;
+}
+
+/** a sound a baby makes for food: "F", "FF", "FE", "FEE", "FEED", "FOOD" */
+export function isFoodCry(text: string): boolean {
+  return /^(F+E*D?|FOOD)[.!?]*$/i.test(text.trim());
+}
+
+const KIN = /^(?:(my|your|our|the|her|his) )?(?:(?:own|little|new|newborn|small) )*(baby|newborn|infant|child|kid|daughter|son|little one|girl|boy)(?: (girl|boy|daughter|son|child))?$/;
+
+export type KinChoice = { kind: "one"; id: number } | { kind: "several"; people: Player[] } | { kind: "none" };
+
+/**
+ * The person that words like "your baby", "my baby", "baby", "my daughter", "my son" or "my child" mean among `people`
+ * (those in view, nearest first): her own child first; "baby" with none of her own in view is the one baby in view.
+ * Several fit: none is chosen and they are returned, so the refusal can say which. Words that are not of this kind: none.
+ */
+export function kinTarget(c: ViewCtx, text: string, people: readonly Player[]): KinChoice {
+  const me = c.w.self;
+  const m = KIN.exec(text.toLowerCase().replace(/[^a-z]+/g, " ").trim());
+  if (!me || !m) return { kind: "none" };
+  const [, poss, word, extra] = m;
+  const own = poss === "my" || poss === "your" || poss === "our";
+  // "the girl" and "boy" are descriptions, not kin words
+  if ((word === "girl" || word === "boy") && !own) return { kind: "none" };
+  const sexed = [extra, word].find((x) => /^(daughter|girl|son|boy)$/.test(x ?? ""));
+  const sex = sexed ? /^(daughter|girl)$/.test(sexed) : null;
+  const baby = /^(baby|newborn|infant|little one)$/.test(word);
+  const fits = (p: Player) => sex == null || p.female == null || p.female === sex;
+  const youngest = (ps: Player[]) => {
+    const babies = ps.filter((p) => c.w.currentAge(p) < 3);
+    const small = ps.filter((p) => c.w.currentAge(p) < 5);
+    return baby ? (babies.length ? babies : small) : ps;
+  };
+  const pick = (ps: Player[]): KinChoice => (ps.length === 1 ? { kind: "one", id: ps[0].id } : ps.length ? { kind: "several", people: ps } : { kind: "none" });
+  const mine = youngest(people.filter((p) => p.ancestors[0] === me.id && fits(p)));
+  if (mine.length || own || !baby) return pick(mine);
+  return pick(people.filter((p) => c.w.currentAge(p) < 3 && fits(p)));
+}
+
+/** her own child in words that say which: "ELIRA", "your baby girl with the pink iris" */
+export function childRef(c: ViewCtx, p: Player): string {
+  const name = c.pv.knownName(p);
+  if (name) return familyShort(c, name);
+  const rel = relationWord(c.w, p, c.w.currentAge(p)) ?? "the child";
+  const flower = c.flowerOf?.(p.id) ?? null;
+  const sex = rel === "your baby" ? (p.female == null ? "" : p.female ? " girl" : " boy") : "";
+  return `${rel}${sex}${flower ? ` with the ${flower}` : ""}`;
+}
+
+/**
+ * What a naming phrase did, and where the child is: "You named your baby ELIRA. She is on the ground 1 tile east, not in
+ * your arms." (a mother who names with empty arms must not think she holds the child). null if the one named is gone.
+ */
+export function namedText(c: ViewCtx, ids: readonly number[]): string | null {
+  const w = c.w, me = w.self;
+  const p = ids.length ? w.players.get(ids[0]) : undefined;
+  if (!me || !p) return null;
+  const full = c.pv.knownName(p) ?? p.name ?? w.names.get(p.id) ?? null;
+  if (!full) return null;
+  const name = familyShort(c, full);
+  const age = w.currentAge(p);
+  const rel = p.ancestors[0] === me.id ? relationWord(w, p, age) : null;
+  const she = p.female === false ? "He" : "She";
+  const pos = w.posOf(me), at = w.posOf(p);
+  const d = dist(pos, at);
+  const spot = d === 0 ? "at your feet" : `${tiles(d)} ${compass(pos, at)}`;
+  const carrier = w.carrierOf(p);
+  const where = carrier?.id === me.id ? `${she} is in your arms.` : carrier ? `${she} is in the arms of ${shortRef(c, carrier.id)}, ${spot}.` : age < 3 ? `${she} is on the ground ${spot}, not in your arms.` : `${she} is ${spot}.`;
+  return `${rel ? `You named ${rel} ${name}.` : `This named ${name}.`} ${where}`;
+}
+
+/** what the harness has told her about babies' hunger (kept with the life): per baby, the round it was last told */
+export interface BabyTold {
+  /** baby id -> the round she was last told it is crying with hunger (absent: not hungry, or not told yet) */
+  cry: Record<string, number>;
+  /** baby id -> the moment (World.now) it was set down for which "will be getting hungry" was told */
+  ground: Record<string, number>;
+}
+
+/** rounds between two tellings of the same hungry baby: to its mother, and to another adult */
+export const CRY_EVERY_MOTHER = 3;
+export const CRY_EVERY_OTHER = 5;
+
+/**
+ * The lines about hungry babies due with this message (docs/trace-format.md "A hungry baby"), and the sounds they
+ * replace. A woman is told when her own baby under 3 becomes hungry, wherever she is, and again every CRY_EVERY_MOTHER
+ * rounds while it stays hungry within hearing; any other adult within hearing gets a shorter line every CRY_EVERY_OTHER
+ * rounds. A sound a hungry baby makes (a word, a face) is heard as that crying, at once, and is not quoted. When her
+ * estimate of how long her baby stays full on the ground runs out she is told once. Nothing is marked here: the caller
+ * keeps `cry` and `ground` once the message is answered.
+ */
+export function babyLines(c: ViewCtx, told: BabyTold, i: { heard: readonly Heard[]; seen: readonly SeenEvent[]; round: number }): { lines: string[]; heard: Set<Heard>; seen: Set<SeenEvent>; cry: Record<string, number>; ground: Record<string, number> } {
+  const w = c.w, me = w.self;
+  const out = { lines: [] as string[], heard: new Set<Heard>(), seen: new Set<SeenEvent>(), cry: { ...told.cry }, ground: { ...told.ground } };
+  if (!me) return out;
+  const myAge = w.currentAge(me);
+  const pos = w.posOf(me);
+  for (const k of Object.keys(out.cry)) if (!w.players.has(Number(k))) delete out.cry[k];
+  for (const k of Object.keys(out.ground)) if (!w.players.has(Number(k))) delete out.ground[k];
+  if (myAge < 3) return out;
+  for (const p of w.players.values()) {
+    if (p.id === me.id || w.currentAge(p) >= 3) continue;
+    const key = String(p.id);
+    const mine = p.ancestors[0] === me.id;
+    const at = w.posOf(p);
+    const d = dist(pos, at);
+    const hears = d <= SPEECH_RADIUS_TILES;
+    const carrier = w.carrierOf(p);
+    const said = i.heard.filter((h) => h.speakerId === p.id && !h.notice && !h.read);
+    const faces = i.seen.filter((e) => e.kind === "emote" && e.people[0]?.id === p.id);
+    const state = babyHungry(c, p);
+    const hungry = state === true || (state == null && !nurses(w, carrier) && said.some((h) => isFoodCry(h.text)));
+    const her = p.female === false ? "him" : "her";
+    const she = p.female === false ? "He" : "She";
+    if (!hungry) {
+      delete out.cry[key];
+      // her own baby on the ground: her estimate of how long it stays full has run out (told once per time set down)
+      const rec = w.babyCare.get(p.id);
+      const left = fedSecondsLeft(w, p.id);
+      if (mine && rec?.downAt != null && left != null && left <= 0 && out.ground[key] !== rec.downAt && nurses(w, me)) {
+        out.ground[key] = rec.downAt;
+        out.lines.push(`${cap(childRef(c, p))} has been on the ground for ${turnsTextWall((w.now() - rec.downAt) / 1000, c.clock)} and will be getting hungry.`);
+      }
+      continue;
+    }
+    if (!mine && myAge < 14) continue;
+    // what it said and the faces it made are the crying
+    for (const h of said) out.heard.add(h);
+    for (const e of faces) out.seen.add(e);
+    const last = out.cry[key];
+    const sound = hears && said.length + faces.length > 0;
+    const due = last == null ? mine || hears : hears && (sound ? i.round !== last : i.round - last >= (mine ? CRY_EVERY_MOTHER : CRY_EVERY_OTHER));
+    if (!due) continue;
+    out.cry[key] = i.round;
+    const rec = w.babyCare.get(p.id);
+    if (mine && rec?.downAt != null) out.ground[key] = rec.downAt;
+    const inArms = carrier?.id === me.id;
+    const where = inArms ? "in your arms" : carrier ? `in the arms of ${shortRef(c, carrier.id)}, ${personWhere(pos, at)}` : personWhere(pos, at);
+    if (!mine) {
+      out.lines.push(`${cap(shortRef(c, p.id))} is crying with hunger, ${where}.`);
+      continue;
+    }
+    const name = c.pv.knownName(p);
+    const who = name ? `Your baby ${familyShort(c, name)}` : "Your baby";
+    const first = `${who} is ${hears ? "crying with hunger" : "hungry"}, ${where}.`;
+    const next = !nurses(w, me) ? `You cannot nurse ${her}: a woman of 14 to 40 must pick ${her} up.` : inArms ? "" : carrier ? `${she} is not fed there. Only a woman of 14 to 40 feeds ${her} by picking ${her} up.` : `Pick ${her} up to feed ${her}.`;
+    out.lines.push(next ? `${first} ${next}` : first);
+  }
+  return out;
 }
 
 /** a description that begins a clause, not a sentence ("A woman, 23" -> "a woman, 23"); names keep their capitals */
@@ -311,8 +482,9 @@ export function newInView(c: ViewCtx, before: readonly string[] | null, told: re
   const pos = c.w.posOf(me);
   const people = peopleAround(c).filter((p) => me.held.id !== -p.id && !had.has(`p:${p.id}`) && !c.w.carrierOf(p));
   const fresh = thingsAround(c).filter((t) => !had.has(`${t.x},${t.y}:${t.name}`));
-  const own = fresh.filter((t) => c.w.cell(t.x, t.y)?.by === me.id);
-  const others = fresh.filter((t) => c.w.cell(t.x, t.y)?.by !== me.id && !known.has(t.name));
+  // (a tree she took a branch from was last changed by her too, but she did not leave it there)
+  const own = fresh.filter((t) => c.w.cell(t.x, t.y)?.by === me.id && !c.gd.get(t.id)?.permanent);
+  const others = fresh.filter((t) => !own.includes(t) && !known.has(t.name));
   const groups = new Map<string, { t: Thing; n: number }>();
   for (const t of others) {
     const g = groups.get(t.name);
@@ -375,6 +547,83 @@ export interface MeanwhileInput {
   othersActions: boolean;
   /** events already told another way in this message (the birth and carrying notices) */
   skip?: RegExp | null;
+  /** the lines about hungry babies (babyLines), and the sounds they stand for, which are not told again */
+  babies?: { lines: readonly string[]; heard: ReadonlySet<Heard>; seen: ReadonlySet<SeenEvent> } | null;
+  /** what this message's results already say: an alert worded there is not said twice */
+  told?: string;
+}
+
+/** a dangerous animal's alert (agent/salience.ts dangerEvents): its kind and the tile it was on */
+const DANGER_ALERT = /^an? (.+?) is (?:right here|\d+ tiles? away to the [a-z-]+), at \((-?\d+), (-?\d+)\)$/;
+const DEATH_ALERT = /^(.+) died (\d+) tiles away$/;
+const GRAVE_PUT = /^\{0\} put down an? [^{}]*\bGrave\b/;
+
+/**
+ * A dangerous animal's alert told from where she stands now: the alert was made at some moment of a walk, and its
+ * distance is stale by the time she reads it. The nearest animal of that kind in view now is the one told; if none is
+ * in view any more, that is said.
+ */
+export function dangerText(c: ViewCtx, reason: string): string | null {
+  const m = DANGER_ALERT.exec(reason);
+  const me = c.w.self;
+  if (!m || !me) return null;
+  const pos = c.w.posOf(me);
+  const kind = m[1].toLowerCase();
+  let best: Pos | null = null;
+  const R = 12;
+  for (let dy = -R; dy <= R; dy++)
+    for (let dx = -R; dx <= R; dx++) {
+      const at: Pos = [pos[0] + dx, pos[1] + dy];
+      const id = c.w.objAt(at[0], at[1]).id;
+      if (id > 0 && c.gd.name(id).toLowerCase() === kind && (!best || dist(pos, at) < dist(pos, best))) best = at;
+    }
+  const an = /^[aeiou]/.test(kind) ? "An" : "A";
+  if (!best) return `${an} ${kind} came near and is out of sight now.`;
+  const d = dist(pos, best);
+  return d === 0 ? `${an} ${kind} is right where you stand.` : `${an} ${kind} is ${tiles(d)} away, to the ${compass(pos, best)}.`;
+}
+
+/** "X died N tiles away" (agent/salience.ts deathEvent) as a sentence */
+function deathAlertText(reason: string): string | null {
+  const m = DEATH_ALERT.exec(reason);
+  if (!m) return null;
+  const d = Number(m[2]);
+  return `${cap(m[1])} died${d <= 1 ? " beside you" : `, ${tiles(d)} away`}.`;
+}
+
+/** an alert (the reason of a salient event) as the messages word it: places from where she stands, no shorthand */
+export function alertText(c: ViewCtx, reason: string): string {
+  // her baby's food cry, as the event that woke her words it (agent/salience.ts speechEvent)
+  const cry = /^(.+?) says "[^"]*"(?: in your arms)? \((?:hungry|you can't nurse|in .*? arms, but)/.exec(reason);
+  if (cry) return `${cap(cry[1].replace(/^your baby \((.*)\)$/, "your baby"))} is crying with hunger.`;
+  return dangerText(c, reason) ?? deathAlertText(reason) ?? sentence(reason.replace(/\((\d+)\/(\d+)\)/, "($1 of $2)").replace(/\bSTARVING\b/, "starving"));
+}
+
+/**
+ * A death she saw, told plainly: "Your baby ELIRA died. She starved. A grave marks the spot, 4 tiles south-west."
+ * (the game puts a grave where someone dies; it is not something the dead person did).
+ */
+export function deathText(c: ViewCtx, e: SeenEvent): string | null {
+  const me = c.w.self;
+  const m = /^\{0\} died at \((-?\d+), (-?\d+)\)(?:: (.*))?$/.exec(e.text);
+  const p = e.people[0] as Partial<Player> & { id: number } | undefined;
+  if (!me || !m || !p) return null;
+  const pos = c.w.posOf(me);
+  const at: Pos = [Number(m[1]), Number(m[2])];
+  const mine = (p.ancestors ?? c.w.lineage.get(p.id)?.ancestors ?? [])[0] === me.id;
+  const name = p.name ? familyShort(c, p.name) : null;
+  const age = typeof p.age === "number" ? p.age : 20;
+  const rel = mine ? (age < 3 ? "your baby" : p.female == null ? "your child" : p.female ? "your daughter" : "your son") : null;
+  // the dead are no longer among the players: told by the name she knew, else as they looked
+  const snap = "female" in p ? (p as Player) : null;
+  const known = snap ? c.pv.knownName(snap) : null;
+  const who = rel ? `${rel}${name ? ` ${name}` : ""}` : known ? familyShort(c, known) : snap ? c.pv.shortDescribe(snap).replace(/ at \(-?\d+, -?\d+\)$/, "") : shortRef(c, p.id);
+  const she = p.female == null ? "They" : p.female ? "She" : "He";
+  const cause = m[3] === "starved" ? `${she} starved.` : m[3] === "old age" ? `${she} died of old age.` : /^killed by /.test(m[3] ?? "") ? `${she} ${p.female == null ? "were" : "was"} ${m[3]}.` : "";
+  const d = dist(pos, at);
+  const grave = c.gd.name(c.w.objAt(at[0], at[1]).id);
+  const spot = /grave/i.test(grave) || d > VIEW_RADIUS ? ` A grave marks the spot, ${d <= 1 ? "beside you" : `${tiles(d)} ${compass(pos, at)}`}.` : ` It happened ${d <= 1 ? "beside you" : `${tiles(d)} ${compass(pos, at)}`}.`;
+  return `${cap(who)} died.${cause ? ` ${cause}` : ""}${spot}`;
 }
 
 /**
@@ -384,8 +633,9 @@ export interface MeanwhileInput {
 export function meanwhileText(c: ViewCtx, m: MeanwhileInput): string | null {
   const w = c.w, me = w.self;
   if (!me) return null;
-  const out: string[] = [];
+  const out: string[] = [...(m.babies?.lines ?? [])];
   for (const h of m.heard) {
+    if (m.babies?.heard.has(h)) continue;
     const t = heardText(c, h);
     if (t) out.push(t);
   }
@@ -393,7 +643,17 @@ export function meanwhileText(c: ViewCtx, m: MeanwhileInput): string | null {
   const KINDS = new Set(["did", "tried", "ate", "baby", "emote", "wiggle", "named", "born", "rocket", "flight", "war", "wounded"]);
   const latest = new Map<number, SeenEvent>();
   const seen: SeenEvent[] = [];
+  const deaths: string[] = [];
   for (const e of m.seen) {
+    // a death in sight is told plainly, once (its alert, below, would only repeat it)
+    if (e.kind === "died") {
+      const t = deathText(c, e);
+      if (t) deaths.push(t);
+      continue;
+    }
+    // the grave the game puts where someone died is not something that person did
+    if (e.kind === "did" && GRAVE_PUT.test(e.text)) continue;
+    if (m.babies?.seen.has(e)) continue;
     if (!KINDS.has(e.kind)) continue;
     const actor = e.people[0]?.id;
     if (actor === me.id) continue;
@@ -402,9 +662,12 @@ export function meanwhileText(c: ViewCtx, m: MeanwhileInput): string | null {
     else if (m.othersActions && actor != null) latest.set(actor, e);
   }
   for (const e of [...seen, ...latest.values()].sort((a, b) => a.t - b.t)) out.push(seenClause(c, e));
+  out.push(...deaths);
   for (const a of new Set(m.alerts)) {
     if (SPEECH_REASON.test(a) || m.skip?.test(a)) continue;
-    out.push(sentence(a.replace(/\((\d+)\/(\d+)\)/, "($1 of $2)").replace(/\bSTARVING\b/, "starving")));
+    if (deaths.length && DEATH_ALERT.test(a)) continue;
+    const t = alertText(c, a);
+    if (!m.told?.includes(t)) out.push(t);
   }
   const uniq = [...new Set(out.filter(Boolean))];
   return uniq.length ? `Meanwhile: ${uniq.join(" ")}` : null;
@@ -531,8 +794,14 @@ export interface ResultCtx {
   reached?: string | null;
   /** the thing the action was aimed at, by name (for a use that changed only what she holds) */
   targetName?: string | null;
-  /** false: the notice about the length of speech at her age goes out with this message, so the result does not repeat it */
-  speechTold?: boolean;
+  /** a go to a person who walked on meanwhile: where they are now ("She is now 7 tiles north.") */
+  reachedNow?: string | null;
+  /** the tile a go was aimed at */
+  goal?: Pos | null;
+  /** what a naming phrase did and where the child is (namedText) */
+  named?: string | null;
+  /** an alert that stopped a walk, worded from where she stands now (alertText) */
+  alert?: ((reason: string) => string) | null;
   /** false: the notice about numbers in speech goes out with this message, so the result does not repeat it */
   numbersTold?: boolean;
 }
@@ -680,10 +949,11 @@ function deed(raw: string, c: ResultCtx): string | null {
     let out = `said "${m[1]}"`;
     const rest = m[2];
     let r: RegExpExecArray | null;
-    if (/cut off: at your age you can only say \d+ letters/.test(rest) && c.speechTold !== false) out += ". Your words were cut short";
+    // cut by the game to the length it allows at her age: exactly what was said, and the limit, every time
+    if ((r = /cut off: at your age you can only say (\d+) letters/.exec(rest))) out = `said: "${m[1]}". You can say about ${r[1]} letters at a time at your age`;
     if (/numbers can't be spoken/.test(rest) && c.numbersTold !== false) out += ". The numbers were left out";
     if ((r = /; it was written on the ([^;(]*?)( with this spot \(([^)]*)\) marked)?(?: \(only "([^"]*)" fit\))?(?=;|:|$)/.exec(rest))) out += `. The words were written on the ${r[1].trim()}${r[2] ? `, and this spot (${r[3]}) is marked on it` : ""}${r[4] ? `. Only "${r[4]}" fit` : ""}`;
-    if ((r = /; this (named|exiled|redeemed) ([^;]*)/.exec(rest))) out += `. This ${r[1]} ${r[2]}`;
+    if ((r = /; this (named|exiled|redeemed) ([^;]*)/.exec(rest))) out += r[1] === "named" && c.named ? `. ${c.named.replace(/\.$/, "")}` : `. This ${r[1]} ${r[2]}`;
     if ((r = /; you now follow ([^;]*)/.exec(rest))) out += `. You now follow ${r[1]}`;
     if ((r = /: ((?:nobody was named|not named|the name)[\s\S]*)$/.exec(rest))) out += `. ${cap(fixCoords(r[1]))}`;
     return out;
@@ -740,19 +1010,50 @@ export function resultText(label: string, raw: string, c: ResultCtx = {}): strin
   }
   if (type === "go" || label.startsWith("go")) {
     let m: RegExpExecArray | null;
+    // the body's notes on animals the way passed: one short sentence, the closest
+    let passed = "";
+    const noteAt = raw.indexOf(" (your path passed ");
+    if (noteAt >= 0 && raw.endsWith(")")) {
+      let best: { how: string; what: string; d: number } | null = null;
+      for (const n of raw.slice(noteAt + 2, -1).matchAll(/your path passed (through|within (\d+) tiles? of) (an? [^;]*?) at \(-?\d+,-?\d+\)/g)) {
+        const d = n[1] === "through" ? 0 : Number(n[2]);
+        if (!best || d < best.d) best = { how: n[1], what: n[3], d };
+      }
+      if (best) passed = ` Your way passed ${best.how} ${best.what}.`;
+      raw = raw.slice(0, noteAt);
+    }
+    const n = c.from && c.to ? dist(c.from, c.to) : 0;
+    const aim = c.reached ?? (c.goal ? `(${c.goal[0]}, ${c.goal[1]})` : "the place");
+    const left = c.goal && c.to ? dist(c.to, c.goal) : 0;
+    const toGo = left > 0 ? ` ${cap(tiles(left))} to go.` : "";
+    // a walk that did not finish: how far she got toward what, then why, then how far is left
+    const partWay = c.carriedBy ? `${walk || "You were carried"}.` : n ? `You walked ${tiles(n)} toward ${aim} and stopped.` : "You stopped before you had walked a tile.";
+    const why = (reason: string) => (c.alert ? c.alert(reason) : sentence(fixCoords(reason)));
     if (raw === "arrived") {
       // a go by name says what was reached
-      if (c.reached && c.to && !c.carriedBy) return pre + (walk ? `${walk.replace(/ to \(-?\d+, -?\d+\)$/, "")} to ${c.reached} at (${c.to[0]}, ${c.to[1]}).` : `You are already at ${c.reached}.`);
-      return pre + (walk ? `${walk}.` : "You are already there.");
+      const now = c.reachedNow ? ` ${c.reachedNow}` : "";
+      if (c.reached && c.to && !c.carriedBy) return pre + (walk ? `${walk.replace(/ to \(-?\d+, -?\d+\)$/, "")} to ${c.reached}${c.reachedNow ? "," : ""} at (${c.to[0]}, ${c.to[1]}).` : `You are already at ${c.reached}.`) + now + passed;
+      return pre + (walk ? `${walk}.` : "You are already there.") + passed;
     }
-    if ((m = /^the ([\s\S]*?) at \((-?\d+),(-?\d+)\) blocks walking; you're next to it/.exec(raw))) return `${pre}${walk || "You stayed where you are"}. You stand next to the ${m[1]}: it cannot be walked on.`;
-    if ((m = /^stopped walking at \((-?\d+),(-?\d+)\): ([\s\S]*)$/.exec(raw))) return `${pre}${walk ? `${walk} and stopped` : "You stopped"}: ${fixCoords(m[3]).replace(/\.$/, "")}.`;
-    if ((m = /^still on the way/.exec(raw))) return `${pre}${walk || "You walked on"}. You are still on the way: the place is far. Call go again to walk on.`;
-    if (raw === "no path found") return `${pre}Nothing happened: there is no way to walk there from here.`;
+    // a thing that cannot be walked on: she arrives next to it
+    if ((m = /^the ([\s\S]*?) at \((-?\d+),(-?\d+)\) blocks walking; you're next to it/.exec(raw))) {
+      const thing = shownName(m[1]);
+      if (c.carriedBy) return `${pre}${walk || "You stayed where you are"}. You are next to the ${thing}.${passed}`;
+      return pre + (n && c.to ? `You walked ${tiles(n)} to the ${thing}. You are next to it, at (${c.to[0]}, ${c.to[1]}).` : `You are already next to the ${thing}.`) + passed;
+    }
+    // (she could not get next to such a thing: the reason that follows is told like any unfinished walk)
+    if ((m = /^the ([\s\S]*?) at \((-?\d+),(-?\d+)\) blocks walking, and you couldn't get next to it: ([\s\S]*)$/.exec(raw))) raw = m[4];
+    if ((m = /^stopped walking at \((-?\d+),(-?\d+)\): ([\s\S]*)$/.exec(raw))) return `${pre}${partWay} ${why(m[3])}${toGo}${passed}`;
+    if ((m = /^stopped: ([\s\S]*?) wounded you at \((-?\d+),(-?\d+)\) \(([\s\S]*?)\)$/.exec(raw))) return `${pre}${partWay} ${cap(m[1])} wounded you (${m[4]}).${toGo}`;
+    if ((m = /^still on the way/.exec(raw))) return `${pre}${c.carriedBy ? `${walk || "You were carried"}.` : `You walked ${tiles(n)} toward ${aim}.`}${toGo}${passed}`;
+    if (raw === "no path found" || /^target is surrounded/.test(raw)) return `${pre}${walk ? `${walk}. ` : ""}Nothing happened: there is no way to walk there from here.`;
   }
   const why = failureReason(raw);
   if (why != null) {
     const moved = walk ? `${walk}. ` : "";
+    // a walk to the thing that an alert cut short: the alert is worded from where she stands now
+    const cutShort = /stopped walking at \((-?\d+),(-?\d+)\): ([\s\S]*?)\)?$/.exec(why);
+    if (cutShort && c.alert && !/^the walk /.test(cutShort[3])) return `${pre}${moved}You stopped on the way, so the rest was not done. ${c.alert(cutShort[3])}`;
     const stopped = /^stopped walking at/.test(why) ? why.replace(/^stopped walking at \((-?\d+),(-?\d+)\): /, "you stopped on the way: ") : why;
     return pre + moved + refusal(stopped.replace(/^you could not reach \((-?\d+),(-?\d+)\): stopped walking at \((-?\d+),(-?\d+)\): /, "you stopped on the way: "));
   }
@@ -791,11 +1092,11 @@ export const NOTICE = {
   noLongerCold: "You are no longer cold.",
   noLongerHot: "You are no longer hot.",
   /** food falling to half and to a quarter of what she can hold, each time it crosses downward; and at the last pips */
-  hungry: (food: number, cap: number, baby: boolean) => `You are getting hungry: your food is down to ${food} of ${cap}.${baby ? "" : " eat picks and eats the nearest food."}`,
+  hungry: (food: number, cap: number, baby: boolean) => (baby ? `You are hungry: your food is down to ${food} of ${cap}. Cry F so someone feeds you.` : `You are getting hungry: your food is down to ${food} of ${cap}. eat picks and eats the nearest food.`),
   veryHungry: (food: number, cap: number, baby: boolean) => `You are very hungry: ${food} of ${cap}. ${baby ? "Cry F so someone feeds you." : "Eat now."}`,
   starving: (food: number, cap: number, baby: boolean) => `You are starving: ${food} of ${cap}. ${baby ? "Cry F so someone feeds you." : "Eat now."}`,
-  /** speech is cut to a length that grows with age (the game's limit); told once, when it first cuts her words */
-  speech: (age: number, letters: number) => `You are ${age < 1 ? "a newborn" : Math.floor(age)}: you can say about ${letters} letters at a time for now.`,
+  /** speech is cut to a length that grows with age (the game's limit). The result of a cut line says it each time; this is the line kept for recall */
+  speech: (age: number, letters: number) => `${age < 1 ? "As a newborn" : `At ${Math.floor(age)}`} you can say about ${letters} letters at a time. The length grows as you grow up.`,
   /** at 3 the notes and the goal of the baby years are cleared (LIFE_STAGES_CLEAR_NOTES, as on the page): said when it happens */
   babyYearsFade: "What you saved and the goal you set in your baby years have faded.",
   numbers: (said: string) => `Numbers cannot be spoken. Your words came out as "${said}". Use landmarks.`,
@@ -1000,9 +1301,14 @@ export interface TraceMemory {
   heat: number | null;
   /** children she has borne so far */
   births: number;
+  /** her food at her last message (a baby is told it is hungry each time its food drops); null = not seen yet */
+  food: number | null;
+  /** what she has been told about hungry babies (babyLines) */
+  cry: Record<string, number>;
+  ground: Record<string, number>;
 }
 
-export const emptyMemory = (): TraceMemory => ({ told: [], learned: [], places: {}, people: {}, held: [], lookups: {}, view: null, kinds: [], age: null, cap: null, heat: null, births: 0 });
+export const emptyMemory = (): TraceMemory => ({ told: [], learned: [], places: {}, people: {}, held: [], lookups: {}, view: null, kinds: [], age: null, cap: null, heat: null, births: 0, food: null, cry: {}, ground: {} });
 
 /** a saved memory read back (anything missing or of the wrong shape starts empty) */
 export function readMemory(v: unknown): TraceMemory {
@@ -1017,7 +1323,8 @@ export function readMemory(v: unknown): TraceMemory {
   if (o.lookups && typeof o.lookups === "object") m.lookups = o.lookups as Record<string, number>;
   if (Array.isArray(o.view)) m.view = o.view.filter((x): x is string => typeof x === "string");
   if (Array.isArray(o.kinds)) m.kinds = o.kinds.filter((x): x is string => typeof x === "string");
-  for (const k of ["age", "cap", "heat"] as const) if (typeof o[k] === "number") m[k] = o[k] as number;
+  for (const k of ["age", "cap", "heat", "food"] as const) if (typeof o[k] === "number") m[k] = o[k] as number;
+  for (const k of ["cry", "ground"] as const) if (o[k] && typeof o[k] === "object") m[k] = Object.fromEntries(Object.entries(o[k] as object).filter(([, v]) => typeof v === "number")) as Record<string, number>;
   if (typeof o.births === "number") m.births = o.births;
   return m;
 }
@@ -1051,7 +1358,7 @@ const FOOD_ALERT = /^(your food fell to half|your food fell to a quarter|you are
  * The notices due with this message (docs/trace-format.md section 4), from what changed since her last one. Nothing is
  * marked as told here: the caller does that (tellNotices) once the model has answered the message.
  */
-export function noticesDue(c: ViewCtx, mem: TraceMemory, i: NoticeInput): { notices: Notice[]; skip: RegExp | null; age: number; cap: number; heat: number; births: number } {
+export function noticesDue(c: ViewCtx, mem: TraceMemory, i: NoticeInput): { notices: Notice[]; skip: RegExp | null; age: number; cap: number; heat: number; births: number; food: number } {
   const w = c.w, me = w.self!;
   const out: Notice[] = [];
   const told = (k: string) => mem.told.includes(k);
@@ -1096,15 +1403,20 @@ export function noticesDue(c: ViewCtx, mem: TraceMemory, i: NoticeInput): { noti
       births++;
     }
   }
-  // hunger: told when it happens, in words that say what to do (the closing line has only the number)
-  let hungry = false;
-  for (const a of i.alerts) {
-    const m = FOOD_ALERT.exec(a);
-    if (!m) continue;
-    hungry = true;
-    const baby = w.currentAge(me) < 3;
-    const [food, cap] = [Number(m[2]), Number(m[3])];
-    out.push({ key: "", text: m[1].endsWith("half") ? NOTICE.hungry(food, cap, baby) : m[1].endsWith("quarter") ? NOTICE.veryHungry(food, cap, baby) : NOTICE.starving(food, cap, baby) });
+  // hunger: told when it happens, in words that say what to do (the closing line has only the number). The words are
+  // of her food as it is now: she may have eaten since the alert (her own eat, or the reflex's meal), and then a lower
+  // band, or none, is true
+  const hungry = i.alerts.some((a) => FOOD_ALERT.test(a));
+  const food = w.food, fcap = w.foodCapacity;
+  if (w.currentAge(me) < 3) {
+    // a baby cannot feed itself: told each time its food drops while a pick-up would feed it (2 or lower), and at the
+    // start of its life; a baby with more food than that is not told to cry
+    const dropped = mem.food == null ? i.newLife : food < mem.food;
+    if (dropped && fcap > 0 && food <= BABY_FEEDING_LEVEL && !nurses(w, w.carrierOf(me))) out.push({ key: "", text: food <= 1 ? NOTICE.starving(food, fcap, true) : NOTICE.hungry(food, fcap, true) });
+  } else if (hungry && fcap > 0) {
+    if (food <= 3) out.push({ key: "", text: NOTICE.starving(food, fcap, false) });
+    else if (food <= Math.floor(fcap * 0.25)) out.push({ key: "", text: NOTICE.veryHungry(food, fcap, false) });
+    else if (food <= Math.floor(fcap * 0.5)) out.push({ key: "", text: NOTICE.hungry(food, fcap, false) });
   }
   if (me.held.id < 0 && !told("carrying")) out.push({ key: "carrying", text: NOTICE.carrying(w.players.get(-me.held.id)?.female ?? null), learn: "carrying" });
   if (me.held.id > 0) {
@@ -1118,7 +1430,7 @@ export function noticesDue(c: ViewCtx, mem: TraceMemory, i: NoticeInput): { noti
     if (h) out.push({ key: "foreign", text: NOTICE.foreign(w.players.get(h.speakerId!)?.female ?? null), learn: "foreign" });
   }
   const skip = born && hungry ? new RegExp(`${BIRTH_ALERT.source}|${FOOD_ALERT.source}`) : born ? BIRTH_ALERT : hungry ? FOOD_ALERT : null;
-  return { notices: out, skip, age, cap: capNow, heat, births };
+  return { notices: out, skip, age, cap: capNow, heat, births, food };
 }
 
 /** These notices were delivered: mark them told and keep the ones recall returns. */

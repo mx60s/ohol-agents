@@ -122,7 +122,8 @@ export class Body {
   private babyName(id: number): string {
     if (!this.who) return `baby ${this.world.players.get(id)?.name ?? "#" + id}`;
     const r = this.who(id);
-    return /^(a|an|the) |^someone$/.test(r) ? r : `baby ${r}`;
+    // ("your baby", as the trace format calls her own unnamed child, already says what she is)
+    return /^(a|an|the|your) |^someone$/.test(r) ? r : `baby ${r}`;
   }
 
   private tile(x: number, y: number): string {
@@ -273,8 +274,25 @@ export class Body {
     return null;
   }
 
-  /** Walk until standing on one of `goals`. Handles long trips in legs. */
-  async walkTo(goals: Pos[], maxLegs = 8, target?: Pos): Promise<string> {
+  /** where a walk under way has got to by now, from the walking speed (null: not walking) */
+  private walking: { start: Pos; path: Pos[]; t0: number } | null = null;
+
+  /**
+   * Where we are on a walk under way, from the walking speed (as move() reckons it to stop early); null when standing.
+   * World.self's x,y is the end of the leg being walked until the server reports the arrival.
+   */
+  walkingAt(): Pos | null {
+    const m = this.walking;
+    if (!m) return null;
+    const k = Math.min(m.path.length, Math.floor((this.world.now() - m.t0) / Math.max(1, this.world.walkMs(1))));
+    return k <= 0 ? m.start : m.path[k - 1];
+  }
+
+  /**
+   * Walk until standing on one of `goals`. Handles long trips in legs. `maxTiles`: at most this many tiles are walked in
+   * this call (the trace format's go); past them the result is "still on the way".
+   */
+  async walkTo(goals: Pos[], maxLegs = 8, target?: Pos, maxTiles = Infinity): Promise<string> {
     const carried = this.carriedNoWalk();
     if (carried) return carried;
     const start = this.pos;
@@ -285,6 +303,7 @@ export class Body {
         // logging only
       }
     }
+    let walkedTiles = 0;
     for (let leg = 0; leg < maxLegs; leg++) {
       const p = this.pos;
       if (!p) return "can't move: no body";
@@ -307,6 +326,9 @@ export class Body {
         legPath.push(s);
       }
       if (!legPath.length) return "no path found";
+      if (legPath.length > maxTiles - walkedTiles) legPath.length = Math.max(0, maxTiles - walkedTiles);
+      if (!legPath.length) break;
+      walkedTiles += legPath.length;
       // no way around: say which animal the path passes
       // the closest the path comes to each animal, once per animal
       const danger = this.dangerZone(p);
@@ -352,6 +374,14 @@ export class Body {
    * of the old path, server.cpp "a new move interrupting a non-stationary object").
    */
   private async move(start: Pos, path: Pos[]): Promise<boolean | string> {
+    try {
+      return await this.moveLeg(start, path);
+    } finally {
+      this.walking = null;
+    }
+  }
+
+  private async moveLeg(start: Pos, path: Pos[]): Promise<boolean | string> {
     await this.actionWindow();
     this.syncForce();
     this.moveSeq = Math.max(this.moveSeq + 1, 2);
@@ -362,6 +392,7 @@ export class Body {
     // server-reported walking speed (follows TIME_SCALE); generous margin for babies, elders, loads
     // on the world's clock: with the turn clock a walk only progresses in act windows
     const t0 = this.world.now();
+    this.walking = { start, path, t0 };
     let deadline = t0 + this.world.walkMs(path.length) * 3 + 3000;
     let stopped: string | null = null;
     while (this.world.now() < deadline) {
@@ -404,7 +435,7 @@ export class Body {
   }
 
   /** Get orthogonally adjacent to (or onto, if walkable) a target tile. */
-  async approach(x: number, y: number): Promise<string> {
+  async approach(x: number, y: number, maxTiles = Infinity): Promise<string> {
     const carried = this.carriedNoWalk();
     if (carried) return carried;
     const p = this.pos;
@@ -413,7 +444,7 @@ export class Body {
     const goals: Pos[] = DIRS4.map(([dx, dy]) => [x + dx, y + dy] as Pos).filter(([gx, gy]) => this.world.walkable(gx, gy));
     if (this.world.walkable(x, y)) goals.push([x, y]);
     if (!goals.length) return "target is surrounded, can't reach it";
-    const r = await this.walkTo(goals, 8, [x, y]);
+    const r = await this.walkTo(goals, 8, [x, y], maxTiles);
     const q = this.pos!;
     return isAdj4(q, [x, y]) || (q[0] === x && q[1] === y) ? "arrived" : r;
   }
@@ -584,10 +615,10 @@ export class Body {
    * Walk to a tile; if something there blocks walking, walk next to it
    * instead and say so (rather than "no path found" after the fact).
    */
-  async go(x: number, y: number): Promise<string> {
-    if (this.world.walkable(x, y)) return this.walkTo([[x, y]]);
+  async go(x: number, y: number, maxTiles = Infinity): Promise<string> {
+    if (this.world.walkable(x, y)) return this.walkTo([[x, y]], 8, undefined, maxTiles);
     const what = this.gd.name(this.world.objAt(x, y).id);
-    const r = await this.approach(x, y);
+    const r = await this.approach(x, y, maxTiles);
     const p = this.pos;
     if (r !== "arrived" || !p) return `the ${what} at (${x},${y}) blocks walking, and you couldn't get next to it: ${r}`;
     return `the ${what} at (${x},${y}) blocks walking; you're next to it at (${p[0]},${p[1]})`;

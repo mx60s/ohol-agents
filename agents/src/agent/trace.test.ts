@@ -212,15 +212,14 @@ test("results read as plain sentences: the walk, what changed, and refusals as '
     "You walked 3 tiles to (-300, 438) and picked up LENA III. She was hungry and fed, and is full now. On the ground she stays full for about 6 turns. The pick-up cost you 1 food.");
   assert.equal(resultText("go (3, 4)", "arrived", { action: { type: "go" }, from: [0, 0], to: [3, 4] }), "You walked 4 tiles to (3, 4).");
   assert.equal(resultText("go (3, 4)", "arrived", { action: { type: "go" }, from: [3, 4], to: [3, 4] }), "You are already there.");
-  assert.equal(resultText("go", "stopped walking at (2,2): your baby LENA III says \"F\"", { action: { type: "go" }, from: [0, 0], to: [2, 2] }), 'You walked 2 tiles to (2, 2) and stopped: your baby LENA III says "F".');
+  assert.equal(resultText("go", "stopped walking at (2,2): your baby LENA III says \"F\"", { action: { type: "go" }, from: [0, 0], to: [2, 2], goal: [9, 2] }), 'You walked 2 tiles toward (9, 2) and stopped. Your baby LENA III says "F". 7 tiles to go.');
   assert.equal(resultText('say "HELLO"', 'said "HELLO"', { action: { type: "say" } }), 'You said "HELLO".');
   assert.equal(resultText("say", 'said "MEET ME AT THE POND" (numbers can\'t be spoken: they were left out)', { action: { type: "say" }, numbersTold: false }), 'You said "MEET ME AT THE POND".');
   assert.equal(resultText("say", 'said "MEET ME AT THE POND" (numbers can\'t be spoken: they were left out)', { action: { type: "say" }, numbersTold: true }), 'You said "MEET ME AT THE POND". The numbers were left out.');
-  // speech cut to the length her age allows: exactly what was said; the reason comes once as a notice, later a short sentence
+  // speech cut to the length her age allows: exactly what was said and the limit, every time
   const cutSay = 'said "ELARA, WOULD YOU LIKE TO COLLECT MORE CLAY OR EXPLORE THE F" (cut off: at your age you can only say 59 letters)';
-  assert.equal(resultText("say", cutSay, { action: { type: "say" }, speechTold: false }), 'You said "ELARA, WOULD YOU LIKE TO COLLECT MORE CLAY OR EXPLORE THE F".');
-  assert.equal(resultText("say", cutSay, { action: { type: "say" }, speechTold: true }), 'You said "ELARA, WOULD YOU LIKE TO COLLECT MORE CLAY OR EXPLORE THE F". Your words were cut short.');
-  assert.equal(NOTICE.speech(14.2, 59), "You are 14: you can say about 59 letters at a time for now.");
+  assert.equal(resultText("say", cutSay, { action: { type: "say" } }), 'You said: "ELARA, WOULD YOU LIKE TO COLLECT MORE CLAY OR EXPLORE THE F". You can say about 59 letters at a time at your age.');
+  assert.equal(NOTICE.speech(14.2, 59), "At 14 you can say about 59 letters at a time. The length grows as you grow up.");
   assert.equal(NOTICE.hungry(10, 20, false), "You are getting hungry: your food is down to 10 of 20. eat picks and eats the nearest food.");
   assert.equal(NOTICE.veryHungry(5, 20, false), "You are very hungry: 5 of 20. Eat now.");
   assert.equal(resultText("wait 2 turns", "waited 2 turns", { action: { type: "wait" } }), "You waited 2 turns.");
@@ -475,7 +474,7 @@ test("what is new in view is told once: what she walks to, what arrives, what ot
   assert.doesNotMatch(R.calls.at(-1)!.messages.map((m) => m.content).join("\n"), /Basket 3 west[\s\S]*Basket 3 west/);
   // go by name to a thing in view, then to a thing out of view that she has seen ("pond": the Canada Goose Pond)
   assert.equal(body(R, 5).split("\n")[0], "You walked 1 tile to the Milkweed at (13, -5).", "a go by name says what it reached");
-  assert.match(body(R, 6), /^You walked \d+ tiles to \(-?\d+, \d+\)\. You stand next to the Canada Goose Pond: it cannot be walked on\.\nNow in view: /);
+  assert.match(body(R, 6), /^You walked \d+ tiles to the Canada Goose Pond\. You are next to it, at \(-?\d+, \d+\)\.\nNow in view: /);
   assert.match(body(R, 6), /Now in view: LENA III \(your baby, 1, blue milkweed in hair\) on the ground /);
   assert.doesNotMatch(body(R, 6), /Now in view: .*Stone \d/, "a kind she was told of at the start is not listed again");
 });
@@ -564,7 +563,7 @@ test("nudges, an urgent interruption and the starvation reflex arrive as part of
   w.handle({ type: "PU", updates: [(g as any).pu(g.players.get(3)!)] });
   w.handle({ type: "PS", says: [{ id: 3, isCurse: false, text: "F" }] } as never);
   while (R.calls.length < 5 && Date.now() < end) await sleep(5);
-  assert.match(body(R, 4), /^You waited (4 turns|\d of 4 turns and were woken)\.\nMeanwhile: LENA III cried "F", 5 tiles east\.\n\nHands/);
+  assert.match(body(R, 4), /^You waited (4 turns|\d of 4 turns and were woken)\.\nMeanwhile: Your baby LENA III is crying with hunger, 5 tiles east\. Pick her up to feed her\.\n\nHands/);
   // starving: the reflex eats without a model call, and its result opens the next message
   g.food = 2;
   w.handle((g as any).fx());
@@ -933,8 +932,8 @@ test("go by name: a thing of that name before a person wearing that flower; the 
   assert.equal(body(R, 1).split("\n")[0], "You walked 6 tiles to the Milkweed at (6, 0).");
   assert.equal(body(R, 2).split("\n")[0], "You walked 6 tiles to LENA III at (0, 0).", "written as a flower, it is the person");
   assert.equal(body(R, 3).split("\n")[0], "You walked 8 tiles to LENA II at (8, 0).");
-  assert.match(body(R, 4), /^You walked \d+ tiles to \(-?\d, -?\d\)\. You stand next to the Maple Tree: it cannot be walked on\./);
-  assert.match(body(R, 5), /^You stayed where you are\. You stand next to the Maple Tree|^You are already at the Maple Tree/);
+  assert.match(body(R, 4), /^You walked \d+ tiles? to the Maple Tree\. You are next to it, at \(-?\d, -?\d\)\./);
+  assert.match(body(R, 5), /^You are already next to the Maple Tree\.|^You are already at the Maple Tree/);
 });
 
 test("the goal is in every opening message: after a cut she still reads it, without recall", async () => {
@@ -1023,5 +1022,5 @@ test("a look in a dense place: the eight nearest kinds with their place, the res
   assert.equal(far.replace(/^Farther off: |\.$/g, "").split(", ").length, kinds.length - 8, far);
   assert.doesNotMatch(look, /standing still/);
   // a kind named only as farther off can be walked to by name
-  assert.match(body(R, 2), new RegExp(`^You walked \\d+ tiles? to (the ${kinds.at(-1)} at \\(|\\(\\d, \\d\\)\\. You stand next to the ${kinds.at(-1)})`));
+  assert.match(body(R, 2), new RegExp(`^You walked \\d+ tiles? to the ${kinds.at(-1)}( at \\(|\\. You are next to it)`));
 });

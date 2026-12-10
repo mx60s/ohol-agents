@@ -7,6 +7,7 @@ import { World, GraveBook, EMOTE_WORDS, homesickNotice, type Heard, type Player,
 import { Body } from "../game/body.ts";
 import type { GameData } from "../game/gameData.ts";
 import { OBS_LEGACY, PEOPLE_RADIUS, type Config } from "../config.ts";
+import { trackBabyCare } from "./babycare.ts";
 import type { EventLog } from "../events.ts";
 import type { AgentView } from "../api-types.ts";
 import { contextLengthError, describeLlmError, lifeCauseError, Llm, LlmDeadlineError, LlmStreamError, llmLogFields, type ChatMessage, type ChatOptions, type LlmResult } from "./llm.ts";
@@ -41,7 +42,7 @@ import { cleanText } from "../safety.ts";
 import type { TurnAgent, TurnLink, TurnStatus } from "../turnclock.ts";
 import { sameBirth } from "../lives.ts";
 import { TRACE_CALL_REMINDER, fitWindow, requestChars, TokenGauge, callText, commitTurn, cutWindow, emptyTrace, parseTraceReply, readTrace, traceAction, traceMessages, traceNativeMessages, traceNativeRequest, traceRequest, traceTools, TRACE_SYSTEM, TRACE_SYSTEM_THOUGHT_ARG, yearsText, type ToolDef, type TraceCall, type TraceSaved } from "./trace.ts";
-import { kindsInView, shortRef, chooseThing, identityText, lookText, meanwhileText, nameMatch, nearbyNames, newInView, NOTICE, notePlaces, noticesDue, placeWhere, recallAll, recallTopic, refusal, rememberedPlace, resultText, snapText, statusLine, tellNotices, thingsAround, thingWhere, viewKeys, type Notice, type RecallCtx, type ResultCtx, type ViewCtx } from "./traceview.ts";
+import { alertText, babyLines, compass, kinTarget, childRef, namedText, kindsInView, shortRef, chooseThing, identityText, lookText, meanwhileText, nameMatch, nearbyNames, newInView, NOTICE, notePlaces, noticesDue, placeWhere, recallAll, recallTopic, refusal, rememberedPlace, resultText, snapText, statusLine, tellNotices, thingsAround, thingWhere, viewKeys, type Notice, type RecallCtx, type ResultCtx, type ViewCtx } from "./traceview.ts";
 import { speechLooksScrambled } from "./observe.ts";
 import { blocksShown as yearBlocksShown } from "./memory.ts";
 import { loadResumeState, recordedScaleAt, restoreTimestamp, resumeStatePath, saveResumeState, shiftResumeTimes, type ResumeState } from "./resumestate.ts";
@@ -55,6 +56,13 @@ const shortResult = (r: string) => (r.length > 100 ? `${r.slice(0, 97).trimEnd()
 const FOLLOW_WAIT_MS = 1500;
 /** salient events kept for the next decision (JUST HAPPENED): the latest this many */
 const PENDING_MAX = 12;
+/**
+ * TRACE_FORMAT: the most tiles one go walks before it reports back with how far is left. In the first runs a walk
+ * covered 4 to 5 tiles a round (the act window, with the waits for the server between legs), so 20 tiles is about 4
+ * rounds, the length of the longest wait; it is also a little more than one MOVE leg (15 tiles), so anything in view is
+ * reached in one go even around an obstacle.
+ */
+export const GO_MAX_TILES = 20;
 /** steps whose try-that-did-nothing others nearby see (go, say, search, wait, remember and the craft macro are not) */
 const RELAYED_TRIES = new Set(["use", "pick_up", "drop", "swap", "take_out", "give", "feed", "use_on_person"]);
 
@@ -115,6 +123,11 @@ export interface AgentHooks {
   rollbackCleanup?(agent: Agent, running: boolean): void;
   /** label of the flower a player wears ("blue daisy"), shown in observations */
   flowerOf?: (playerId: number) => string | null;
+  /**
+   * TRACE_FORMAT: the food of another character whose mind runs in this process, as its own client was told it (null:
+   * not one of ours). Used only to tell people that a baby is hungry (traceview.ts babyHungry).
+   */
+  foodOf?: (playerId: number) => { food: number; cap: number } | null;
   /**
    * After login: is this body our still-open life again (the server resumed it
    * for our email, e.g. after an agents-service restart or an outage pause)?
@@ -601,6 +614,12 @@ export class Agent implements TurnAgent<TurnPlan> {
   private traceNative: string | undefined;
   /** TRACE_FORMAT: what the go by name now running resolved to ("the Milkweed", "LENA II") */
   private traceReached: string | null = null;
+  /** TRACE_FORMAT: the person a go by name walks to (checked at arrival: they may have walked on) */
+  private traceReachedId: number | null = null;
+  /** TRACE_FORMAT: who the naming phrase just said named, for its result */
+  private traceNamed: number[] | null = null;
+  /** TRACE_FORMAT: the window was cut for the token budget since the last answered message (what she was told is new again) */
+  private traceBudgetCut = false;
   /** TRACE_FORMAT: prompt tokens per character, learned from the server's own counts (trace.ts TokenGauge) */
   private traceGauge = new TokenGauge();
   /** TRACE_FORMAT: notices raised by an action's result, told with the next message */
@@ -817,6 +836,8 @@ export class Agent implements TurnAgent<TurnPlan> {
       this.trace = readTrace(st?.trace) ?? emptyTrace();
       this.traceNew = false;
       this.traceNotices = [];
+      // the token gauge goes on from what the server last reported (a fresh one would cut a full window once for nothing)
+      if (this.trace.gauge) Object.assign(this.traceGauge, this.trace.gauge);
     }
     if (!st) return { st: null, stepsCut: 0 };
     if (st.gameTime != null && st.timeScale == null) st.timeScale = recordedScaleAt(this.cfg.logDir, this.cfg.runId, st.savedAt);
@@ -1330,7 +1351,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     }
     const radius = this.cfg.dangerAlertTiles ?? 5;
     if (radius > 0) {
-      for (const e of dangerEvents(w, this.gd, this.dangerAlerts, this.round(), { radius, cooldownRounds: this.cfg.dangerAlertCooldownRounds ?? 5, thinking: this.thinkingNow })) this.noteSalient(e);
+      for (const e of dangerEvents(w, this.gd, this.dangerAlerts, this.round(), { radius, cooldownRounds: this.cfg.dangerAlertCooldownRounds ?? 5, thinking: this.thinkingNow, ...(this.cfg.traceFormat ? { from: this.body?.walkingAt() ?? null } : {}) })) this.noteSalient(e);
     }
     for (const e of othersWoundEvents(w, this.gd, this.woundsSeen, PEOPLE_RADIUS, Date.now(), this.refIn(w))) this.noteSalient(e);
   }
@@ -1739,7 +1760,7 @@ export class Agent implements TurnAgent<TurnPlan> {
 
   /** the character's world as the trace layer's view functions take it */
   private viewCtx(world: World): ViewCtx {
-    return { w: world, gd: this.gd, pv: this.people(world)!, clock: this.clock, flowerOf: this.hooks.flowerOf, thinking: this.hooks.thinkingNow, resultHints: !!this.cfg.resultHints };
+    return { w: world, gd: this.gd, pv: this.people(world)!, clock: this.clock, flowerOf: this.hooks.flowerOf, thinking: this.hooks.thinkingNow, resultHints: !!this.cfg.resultHints, foodOf: this.hooks.foodOf };
   }
 
   /** "Your earlier years:" for the opening (the blocks the page would show) or for recall (all of them) */
@@ -1775,6 +1796,8 @@ export class Agent implements TurnAgent<TurnPlan> {
     const me = world.self!;
     const mem = tr.mem;
     notePlaces(c, mem.places, mem.people);
+    // what she knows of her babies' food: kept current here (on the page the observation does it)
+    if (this.cfg.resultHints) trackBabyCare(world);
     if (me.held.id > 0 && !this.gd.condition(me.held.id)) {
       const n = this.gd.name(me.held.id);
       if (!mem.held.includes(n)) mem.held.push(n);
@@ -1797,11 +1820,12 @@ export class Agent implements TurnAgent<TurnPlan> {
     for (const n of notices) L.push(n.text);
     const nv = first ? { text: null, kinds: kindsInView(c) } : newInView(c, mem.view, mem.kinds);
     if (nv.text) L.push(nv.text);
-    const mw = meanwhileText(c, { heard, seen: first ? [] : seen, alerts, othersActions: !!this.cfg.traceOthersActions, skip: due.skip });
+    const babies = babyLines(c, mem, { heard, seen, round: this.round() });
+    const mw = meanwhileText(c, { heard, seen: first ? [] : seen, alerts, othersActions: !!this.cfg.traceOthersActions, skip: due.skip, babies, told: tr.results.join("\n") });
     if (mw) L.push(mw);
     if (hint) L.push(hint);
     const body = L.join("\n");
-    return { text: `${body}${body ? "\n\n" : ""}${statusLine(c)}`, snap: snapText(c, goalLine), keys: viewKeys(c), kinds: nv.kinds, notices, due, heard, seen };
+    return { text: `${body}${body ? "\n\n" : ""}${statusLine(c)}`, snap: snapText(c, goalLine), keys: viewKeys(c), kinds: nv.kinds, notices, due, heard, seen, babies };
   }
 
   /** "Your goal, set at 22: ..." for an opening message (the goal is not shown each turn); null without a goal */
@@ -1822,9 +1846,12 @@ export class Agent implements TurnAgent<TurnPlan> {
     // the year-line writer's transcript has what she was told
     for (const n of d.notices) this.mem.notice(n.text);
     this.traceNotices = [];
-    Object.assign(tr.mem, { view: d.keys, age: d.due.age, cap: d.due.cap, heat: d.due.heat, births: d.due.births });
-    // the kinds of thing she has now been told of; after a cut the window starts again from its opening's look
-    tr.mem.kinds = cut ? d.kinds : [...new Set([...tr.mem.kinds, ...d.kinds])].slice(-400);
+    Object.assign(tr.mem, { view: d.keys, age: d.due.age, cap: d.due.cap, heat: d.due.heat, births: d.due.births, food: d.due.food, cry: d.babies.cry, ground: d.babies.ground });
+    // the kinds of thing she has now been told of; after a cut (for the turn cap or for the token budget) the window
+    // starts again from its opening's look
+    tr.mem.kinds = cut || this.traceBudgetCut ? d.kinds : [...new Set([...tr.mem.kinds, ...d.kinds])].slice(-400);
+    this.traceBudgetCut = false;
+    tr.gauge = { ratio: this.traceGauge.ratio, margin: this.traceGauge.margin };
     for (const h of d.heard) this.traceTold.add(h);
     for (const e of d.seen) this.traceTold.add(e);
     this.traceNew = false;
@@ -1867,7 +1894,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     const withWire = (): ChatOptions => (native ? { ...base, wire: traceNativeMessages(system, tr, draft.text, { cache }) } : base);
     // the token budget: the window is cut ahead of time whenever this request plus its reply would not fit the model's
     // context (LLM_MAX_MODEL_LEN), so the server never has to refuse it or cut the reply short
-    fitWindow(tr, { limit: this.cfg.llmMaxModelLen ?? 0, budget: this.cfg.llmReplyMaxTokens ?? 400, years: this.traceYears(), estimate: () => this.traceGauge.estimate(requestChars(traceMessages(system, tr, draft.text, wire), tools)) });
+    if (fitWindow(tr, { limit: this.cfg.llmMaxModelLen ?? 0, budget: this.cfg.llmReplyMaxTokens ?? 400, years: this.traceYears(), estimate: () => this.traceGauge.estimate(requestChars(traceMessages(system, tr, draft.text, wire), tools)) })) this.traceBudgetCut = true;
     let opts = withWire();
     let messages = traceMessages(system, tr, draft.text, wire);
     let res: LlmResult;
@@ -1882,9 +1909,9 @@ export class Agent implements TurnAgent<TurnPlan> {
         trimmedFor = describeLlmError(e0);
         const done = tr.turns.filter((x) => x.world != null).length;
         const keep = Math.floor(done / 2);
-        cutWindow(tr, { max: keep, keep, years: this.traceYears() });
-        // the estimate was too low: count more tokens to a character from now on
-        this.traceGauge.ratio = Math.min(0.6, this.traceGauge.ratio * 1.1);
+        if (cutWindow(tr, { max: keep, keep, years: this.traceYears() })) this.traceBudgetCut = true;
+        // the estimate was too low: a wider margin from now on (kept when the next reply reports its tokens)
+        this.traceGauge.refused();
         messages = traceMessages(system, tr, draft.text, wire);
         opts = withWire();
         res = await this.lifeLlm(route, deadline).chat(messages, opts);
@@ -2013,7 +2040,10 @@ export class Agent implements TurnAgent<TurnPlan> {
     };
     const things = thingsAround(c);
     const go = kind === "go";
-    const reach = (what: string) => void (this.traceReached = go ? what : null);
+    const reach = (what: string, personId: number | null = null) => {
+      this.traceReached = go ? what : null;
+      this.traceReachedId = go ? personId : null;
+    };
     // 1. the nearest thing in view with exactly that name
     const exact = things.find((t) => nameMatch(q, t.name) === 2);
     if (exact) return reach(`the ${exact.name}`), set(exact.x, exact.y);
@@ -2026,7 +2056,10 @@ export class Agent implements TurnAgent<TurnPlan> {
         const parts = key(pv.knownName(p) ?? "").split(" ");
         return parts.join(" ") === key(q) || (parts.length > 1 && parts.slice(0, -1).join(" ") === key(q));
       });
-      if (named.length === 1) return reach(shortRef(c, named[0].id)), set(...w.posOf(named[0]));
+      if (named.length === 1) return reach(shortRef(c, named[0].id), named[0].id), set(...w.posOf(named[0]));
+      // "my baby", "my daughter": her own child in view
+      const kin = kinTarget(c, q, peopleShown(w).filter((p) => p.id !== me.id));
+      if (kin.kind === "one") return reach(shortRef(c, kin.id), kin.id), set(...w.posOf(w.players.get(kin.id)!));
     }
     // 3. the nearest thing whose name holds the words, if they fit things of one name only
     const ch = chooseThing(q, things);
@@ -2041,7 +2074,7 @@ export class Agent implements TurnAgent<TurnPlan> {
       // 5. a person in view by any other words (a flower, a description), 6. the place she last saw someone she knows
       const who = this.targetPerson({ type: "go", who: q }, false, 0, 0);
       const p = typeof who === "number" ? w.players.get(who) : undefined;
-      if (p) return reach(shortRef(c, p.id)), set(...w.posOf(p));
+      if (p) return reach(shortRef(c, p.id), p.id), set(...w.posOf(p));
       if (typeof who === "string" && / fits more than one person: /.test(who)) return who;
       const known = knownByName(this.people(w)!, q);
       const last = known ? mem.people[String(known.id)] ?? w.lastInView.get(known.id) : undefined;
@@ -2106,6 +2139,12 @@ export class Agent implements TurnAgent<TurnPlan> {
         return null;
       }
       case "drop": {
+        // the target names what she holds (the model often puts it there): a plain drop next to her
+        if (a.target && this.namesHeld(a.target)) {
+          delete a.target;
+          delete a.x;
+          delete a.y;
+        }
         if (!hasXY() && a.target) {
           const r = this.traceTarget(a, "drop");
           if (r) return r;
@@ -2149,6 +2188,30 @@ export class Agent implements TurnAgent<TurnPlan> {
       default:
         return null;
     }
+  }
+
+  /**
+   * TRACE_FORMAT, drop: does `target` name what she holds, not a place to put it? The thing in her hands by its name
+   * (unless a container of exactly that name is in view to put it into), or the baby in her arms by name, by flower or
+   * as "your baby".
+   */
+  private namesHeld(target: string): boolean {
+    const w = this.world!, me = w.self!;
+    const c = this.viewCtx(w);
+    if (me.held.id > 0) {
+      const level = nameMatch(target, this.gd.name(me.held.id));
+      if (!level) return false;
+      // a container of that name in view could be meant ("Basket" while holding a Basket): only a full name of the held thing wins then
+      const box = thingsAround(c).some((t) => (this.gd.get(t.id)?.numSlots ?? 0) > 0 && nameMatch(target, t.name) > 0);
+      return level === 2 || !box;
+    }
+    if (me.held.id < 0) {
+      const baby = w.players.get(-me.held.id);
+      if (!baby) return false;
+      if (kinTarget(c, target, [baby]).kind === "one" || /^(the |my |your )?(baby|child|kid|her|him)$/i.test(target.trim())) return true;
+      return "id" in resolvePerson(this.people(w)!, target, [baby]);
+    }
+    return false;
   }
 
   /** Apply a decision only after validating the whole choice in the exclusive pilot. */
@@ -2369,11 +2432,30 @@ export class Agent implements TurnAgent<TurnPlan> {
         const baby = babyBefore ?? this.heldBaby();
         const at = Number.isFinite(action.x) && Number.isFinite(action.y) ? this.world!.objAt(Math.round(action.x!), Math.round(action.y!)).id : 0;
         const carrier = me ? this.world!.carrierOf(me) : undefined;
+        const vc = this.viewCtx(this.world!);
+        // a go to a person: they may have walked on while she walked. Reached only if they are within a tile now
+        let reached = this.traceReached, reachedNow: string | null = null;
+        const rp = this.traceReachedId != null ? this.world!.players.get(this.traceReachedId) : undefined;
+        if (reached && this.traceReachedId != null && me && result.startsWith("arrived")) {
+          const here = this.world!.posOf(me);
+          const there = rp ? this.world!.posOf(rp) : null;
+          const d = there ? Math.max(Math.abs(there[0] - here[0]), Math.abs(there[1] - here[1])) : Infinity;
+          if (d > 1) {
+            const she = rp?.female == null ? "They are" : rp.female ? "She is" : "He is";
+            reachedNow = there && d <= PEOPLE_RADIUS ? `${she} now ${d} tile${d === 1 ? "" : "s"} ${compass(here, there)}.` : `${she} out of view now.`;
+            reached = `where ${reached} was`;
+          }
+        }
         this.traceStep = {
           action, from: before.from, to: me ? this.world!.posOf(me) : null, heldBefore: before.heldBefore, pronoun: baby ? (baby.female === false ? "he" : "she") : null, targetName: at > 0 ? this.gd.name(at) : action.target ?? null,
-          carriedBy: carrier ? shortRef(this.viewCtx(this.world!), carrier.id) : null, reached: this.traceReached,
+          carriedBy: carrier ? shortRef(vc, carrier.id) : null, reached, reachedNow,
+          goal: action.type === "go" && Number.isFinite(action.x) && Number.isFinite(action.y) ? [Math.round(action.x!), Math.round(action.y!)] : null,
+          named: this.traceNamed ? namedText(vc, this.traceNamed) : null,
+          alert: (reason: string) => alertText(vc, reason),
         };
         this.traceReached = null;
+        this.traceReachedId = null;
+        this.traceNamed = null;
       }
       const native = this.traceNative;
       this.traceNative = undefined;
@@ -2465,7 +2547,8 @@ export class Agent implements TurnAgent<TurnPlan> {
       return;
     }
     const key = action.type === "wait" ? "wait" : desc;
-    const counts = action.type === "wait" || stepFailed(result) || !!this.body?.lastNoop;
+    // (TRACE_FORMAT: a go that walked its 20 tiles and has further to go did what it could: not a repeat that changed nothing)
+    const counts = action.type === "wait" || (stepFailed(result) && !(this.cfg.traceFormat && /still on the way/.test(result))) || !!this.body?.lastNoop;
     if (!counts) this.repeatRun = null;
     else if (this.repeatRun?.key === key) this.repeatRun.n++;
     else this.repeatRun = { key, desc: action.type === "wait" ? "waiting" : desc, n: 1 };
@@ -2674,14 +2757,15 @@ export class Agent implements TurnAgent<TurnPlan> {
       observation = `You are thinking. Your body stands still.\n\n${recallAll(this.recallCtx(c))}\n\n${lookText(c)}\n\n${statusLine(c)}\n\n${repeatLine}${thinkSuffix(t)}`;
       // the token budget: a thinking turn needs room for its whole thought and answer
       const tr = this.trace;
-      fitWindow(tr, { limit: this.cfg.llmMaxModelLen ?? 0, budget: this.cfg.thinkTokens + this.cfg.thinkAnswerTokens, years: this.traceYears(), estimate: () => this.traceGauge.estimate(requestChars(traceMessages(system, tr, observation, wire), tools)) });
+      if (fitWindow(tr, { limit: this.cfg.llmMaxModelLen ?? 0, budget: this.cfg.thinkTokens + this.cfg.thinkAnswerTokens, years: this.traceYears(), estimate: () => this.traceGauge.estimate(requestChars(traceMessages(system, tr, observation, wire), tools)) })) this.traceBudgetCut = true;
       messages = traceMessages(system, this.trace, observation, wire);
       // refused as too long after all: the window is cut to half and the thinking call made once more
       traceRetry = () => {
         const done = tr.turns.filter((x) => x.world != null).length;
         const keep = Math.floor(done / 2);
         if (!cutWindow(tr, { max: keep, keep, years: this.traceYears() })) return null;
-        this.traceGauge.ratio = Math.min(0.6, this.traceGauge.ratio * 1.1);
+        this.traceBudgetCut = true;
+        this.traceGauge.refused();
         return traceMessages(system, tr, observation, wire);
       };
       // the tools stay in the system block (the same prefix as her ordinary turns); no call is parsed or wanted.
@@ -3024,7 +3108,10 @@ export class Agent implements TurnAgent<TurnPlan> {
       return done.targets.length ? `; this ${verb} ${refs(done.targets)}` : `; nobody was ${verb} (no one it applies to was in reach)`;
     }
     if (kind === "order") return done.followers ? `; the order went to your ${done.followers === 1 ? "follower" : `${done.followers} followers`}` : "";
-    if (kind === "naming" && done.targets.length && done.targets[0] !== myId) return `; this named ${refs(done.targets)}`;
+    if (kind === "naming" && done.targets.length && done.targets[0] !== myId) {
+      if (this.cfg.traceFormat) this.traceNamed = [...done.targets];
+      return `; this named ${refs(done.targets)}`;
+    }
     return "";
   }
 
@@ -3189,12 +3276,12 @@ export class Agent implements TurnAgent<TurnPlan> {
       const told = this.trace.mem.told.includes("numbers") || this.traceNotices.some((n) => n.key === "numbers");
       const said = /^said "([^"]*)"/.exec(result);
       if (said && /numbers can't be spoken/.test(result) && !told) this.traceNotices.push({ key: "numbers", text: NOTICE.numbers(said[1]), learn: "numbers" });
-      // her words were cut to the length the game allows at her age: the reason is told once
-      const speechTold = this.trace.mem.told.includes("speech") || this.traceNotices.some((n) => n.key === "speech");
+      // her words were cut to the length the game allows at her age: the result says what was said and the limit, every
+      // time; the limit is also kept for recall (one line, replaced as it grows)
       const cutAt = /cut off: at your age you can only say (\d+) letters/.exec(result);
       const me = this.world?.self;
-      if (said && cutAt && !speechTold && me) this.traceNotices.push({ key: "speech", text: NOTICE.speech(this.world!.currentAge(me), Number(cutAt[1])), learn: "speech" });
-      this.trace.results.push(traceText ?? resultText(action, result, { ...(step ?? {}), numbersTold: told, speechTold }));
+      if (said && cutAt && me) tellNotices(this.trace.mem, [{ key: "", text: NOTICE.speech(this.world!.currentAge(me), Number(cutAt[1])), learn: "speech" }]);
+      this.trace.results.push(traceText ?? resultText(action, result, { ...(step ?? {}), numbersTold: told }));
     }
   }
 
@@ -3215,7 +3302,8 @@ export class Agent implements TurnAgent<TurnPlan> {
       switch (a.type) {
         case "go":
           if (!hasXY) return "need x,y";
-          return await b.go(x, y);
+          // TRACE_FORMAT: one go walks at most GO_MAX_TILES, then says how far is left
+          return await b.go(x, y, this.cfg.traceFormat ? GO_MAX_TILES : undefined);
         case "use":
         case "pick_up":
           if (!hasXY) return "need x,y";
@@ -3374,6 +3462,11 @@ export class Agent implements TurnAgent<TurnPlan> {
           return parts.length > 1 && parts.slice(0, -1).join(" ") === key(a.who!);
         });
         if (given.length === 1) return given[0].id;
+        // "your baby", "my baby", "baby", "my daughter": her own child first; several fit: she is told which
+        const vc = this.viewCtx(w);
+        const kin = kinTarget(vc, a.who, people);
+        if (kin.kind === "one") return kin.id;
+        if (kin.kind === "several") return `"${a.who}" fits more than one person: ${kin.people.slice(0, 6).map((p) => (p.ancestors[0] === me?.id ? childRef(vc, p) : shortRef(vc, p.id))).join(", ")}; say which`;
       }
       const r = resolvePerson(this.people(w)!, a.who, people);
       if ("id" in r) return r.id;

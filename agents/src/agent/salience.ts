@@ -226,12 +226,13 @@ export function deathEvent(w: World, p: Player, now = Date.now(), ref: PersonRef
 /** "baby #7" (or "baby LYRA") for someone known; a stranger's description already says "a baby girl" */
 function babyRef(ref: PersonRef, id: number): string {
   const r = ref(id);
-  return /^(a|an|the) |^someone$/.test(r) ? r : `baby ${r}`;
+  return /^(a|an|the|your) |^someone$/.test(r) ? r : `baby ${r}`;
 }
 
 /** "your baby #7"; without ids (PERSON_NAMES) "your baby LYRA", "your baby (the baby girl with the red poppy)" */
 function yourBaby(ref: PersonRef, id: number): string {
   const r = ref(id);
+  if (r === "your baby") return r;
   if (r.startsWith("#")) return `your baby #${id}`;
   return /^(a|an|the) |^someone$/.test(r) ? `your baby (${r})` : `your baby ${r}`;
 }
@@ -251,10 +252,11 @@ const COMPASS: Record<string, string> = { N: "north", S: "south", E: "east", W: 
  * or decision cycles of wall time), so it advances while the agent walks, waits or thinks. `alerts` is updated in
  * place. radius 0 = off.
  */
-export function dangerEvents(w: World, gd: GameData, alerts: DangerAlerts, round: number, o: { radius: number; cooldownRounds: number; thinking?: boolean }, now = Date.now()): Salient[] {
+export function dangerEvents(w: World, gd: GameData, alerts: DangerAlerts, round: number, o: { radius: number; cooldownRounds: number; thinking?: boolean; from?: [number, number] | null }, now = Date.now()): Salient[] {
   const me = w.self;
   if (!me || o.radius <= 0) return [];
-  const [mx, my] = w.posOf(me).map(Math.round) as [number, number];
+  // `from` (TRACE_FORMAT): where she is on a walk under way; World.self's x,y is the end of the leg until she arrives
+  const [mx, my] = (o.from ?? w.posOf(me)).map(Math.round) as [number, number];
   const nearest = new Map<string, { d: number; x: number; y: number; chase: boolean }>();
   for (let dy = -o.radius; dy <= o.radius; dy++)
     for (let dx = -o.radius; dx <= o.radius; dx++) {

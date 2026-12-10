@@ -523,6 +523,11 @@ export class Population implements SpeechSink {
         rollbackCleanup: (a: Agent, running: boolean) => this.logins.rollbackCleanup(a.id, running),
       } : {}),
       flowerOf: (pid: number) => this.extras.lives?.flowerLabel(pid) ?? null,
+      // TRACE_FORMAT: a baby's food as its own client has it, so the people near it can be told that it cries with hunger
+      foodOf: (pid: number) => {
+        const a = this.agents.find((x) => x.status === "alive" && x.world?.selfId === pid && !x.world.dead);
+        return a?.world && a.world.foodCapacity > 0 ? { food: a.world.food, cap: a.world.foodCapacity } : null;
+      },
       graves: this.graves,
       reconnect: (a: Agent, playerId: number, age: number, bornGame?: number | null) => {
         const lives = this.extras.lives;

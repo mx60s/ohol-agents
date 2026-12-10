@@ -61,7 +61,7 @@ export function traceTools(o: ToolOptions): ToolDef[] {
   });
   const out: ToolDef[] = [
     tool("look", "See the people and things around you, and where you are."),
-    tool("recall", 'Bring to mind all of your memories: what you saved, what you have learned about yourself and the world, your goal and your earlier years. Give a topic to bring back only what you know about it: a person, a kind of place such as "water", or the name of a thing for how it is made and where you have seen one.', { topic: str }),
+    tool("recall", 'Look up how a thing is made, and bring back what you know: give the name of a thing as the topic for how it is made and where you have seen one, or a person, or a kind of place such as "water". With no topic, bring to mind all of your memories: what you saved, what you have learned about yourself and the world, your goal and your earlier years.', { topic: str }),
     tool("remember", "Save one thing you have found out, in your own words, for the rest of your life: a lesson, a location, a promise. Saving something close to a note you already have replaces that note. Plans belong in your goal.", { text: str }, ["text"]),
     tool("set_goal", "Set a goal in your own words. It can hold one goal or several, why they matter to you, and what success would look like. Set one when you have none, reach it, or decide it no longer fits.", { text: str }, ["text"]),
   ];
@@ -71,7 +71,7 @@ export function traceTools(o: ToolOptions): ToolDef[] {
   out.push(
     tool("go", "Walk to a thing or person by name, or to x,y. You can walk to places you cannot see yet.", { target: str, x: int, y: int }),
     tool("use", "Use what you hold, or your bare hands, on a thing: name it and the nearest one is used, or give x,y. You walk to it first. Empty hands pick up a small thing, or take the top item out of a container.", { target: str, x: int, y: int }),
-    tool("drop", "Put down what you hold next to you, or name a container or give x,y to put it there. On a tile that already holds a small thing, you swap with it.", { target: str, x: int, y: int }),
+    tool("drop", "Put down what you hold, next to you. Call it with no arguments for that. To put it somewhere else, give a target or x,y: the target is the container or place it goes to, not the thing you hold. On a tile that already holds a small thing, you swap with it.", { target: str, x: int, y: int }),
     tool("eat", "Eat the food you hold. With no food in hand, pick and eat the nearest food, or the food you name. When you are full you only pick the food, and you need empty hands for that.", { target: str }),
     tool("give", "Give what you hold to another person, by name or flower. A starving baby is fed. Anything else is set down beside them to pick up.", { person: str }, ["person"]),
   );
@@ -343,6 +343,8 @@ export interface TraceSaved {
   results: string[];
   /** what she has seen and been told (traceview.ts) */
   mem: TraceMemory;
+  /** the token gauge as of her last answered message (TokenGauge), so a restart goes on from it */
+  gauge?: { ratio: number; margin: number };
 }
 
 export const emptyTrace = (): TraceSaved => ({ v: 1, opening: null, turns: [], dropped: 0, cuts: 0, results: [], mem: emptyMemory() });
@@ -358,7 +360,8 @@ export function readTrace(v: unknown): TraceSaved | null {
   // only the last turn may still wait for its world message
   if (turns.slice(0, -1).some((t) => t.world == null)) return null;
   const results = Array.isArray(v.results) ? v.results.filter((x): x is string => typeof x === "string") : [];
-  return { v: 1, opening: v.opening as string | null, turns, dropped: Number(v.dropped) || 0, cuts: Number(v.cuts) || 0, results, mem: readMemory(v.mem) };
+  const g = isObj(v.gauge) && Number(v.gauge.ratio) > 0 && Number(v.gauge.margin) > 0 ? { gauge: { ratio: Math.min(0.6, Math.max(0.15, Number(v.gauge.ratio))), margin: Math.min(1.5, Math.max(1.03, Number(v.gauge.margin))) } } : {};
+  return { v: 1, opening: v.opening as string | null, turns, dropped: Number(v.dropped) || 0, cuts: Number(v.cuts) || 0, results, mem: readMemory(v.mem), ...g };
 }
 
 /** "Your earlier years:" as the opening and recall show it ("" when there are none) */
@@ -451,11 +454,17 @@ export function requestChars(messages: readonly { content: string }[], tools: re
  */
 export class TokenGauge {
   ratio = 0.32;
+  /** the margin on top of the ratio: widened each time the server refuses a request the gauge judged to fit */
+  margin = 1.03;
   observe(chars: number, promptTokens: number) {
     if (chars > 0 && promptTokens > 0) this.ratio = Math.min(0.6, Math.max(0.15, promptTokens / chars));
   }
+  /** the server refused a request as too long: the estimate was too low. Kept when later replies set the ratio again */
+  refused() {
+    this.margin = Math.min(1.5, this.margin * 1.1);
+  }
   estimate(chars: number): number {
-    return Math.ceil(chars * this.ratio * 1.03) + 64;
+    return Math.ceil(chars * this.ratio * this.margin) + 64;
   }
 }
 
