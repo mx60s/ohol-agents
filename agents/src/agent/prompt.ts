@@ -112,7 +112,7 @@ export function thinkActionLine(t: ThinkPromptOptions): string {
   if (t.exclusiveActions) {
     return `${start}. On your next turn you see how far you got. You can end this turn by setting a new goal${t.rememberMax > 0 ? " and/or saving a memory" : ""}.`;
   }
-  return `${start}; then on your next turn you see how far you had got, if you had got anywhere. It is good to end it by setting a goal and/or remembering something for later. ${thinkFoodLine(t)}. At most once every ${plural(t.cooldownTurns, "turn")}, and not when your food is at a quarter or less, you are wounded or sick, your baby needs you, or it is not safe`;
+  return `${start}; then on your next turn you see how far you had got, if you had got anywhere. It is good to end it by setting a goal and/or remembering something for later. ${thinkFoodLine(t)}. ${t.cooldownTurns > 0 ? `At most once every ${plural(t.cooldownTurns, "turn")}, and not` : "Not"} when your food is at a quarter or less, you are wounded or sick, your baby needs you, or it is not safe`;
 }
 
 export const THINK_QUESTION = "What matters most to you now, and what do you want to accomplish?";

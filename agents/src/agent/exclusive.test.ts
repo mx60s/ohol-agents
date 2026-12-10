@@ -107,7 +107,7 @@ test("a malformed thinking reply or a second action invalidates the entire reply
 });
 
 const gd = new GameData();
-function rig(thinkReply?: string, thinkRememberMax = 0) {
+function rig(thinkReply?: string, thinkRememberMax = 0, thinkCooldownTurns = 25) {
   const game = new FakeGame(gd);
   game.addPlayer({ id: 1, x: 0, y: 0, age: 20, held: 0, female: true });
   game.setTile(1, 0, gd.idByName("Stone")!);
@@ -129,7 +129,7 @@ function rig(thinkReply?: string, thinkRememberMax = 0) {
   const cfg = {
     runId: "exclusive", llmModel: "fake", llmReasoningCap: false, llmDecisionMaxTokens: 800,
     decisionCycleMs: 300, memoryMode: "per-life", exclusiveActions: true, actionList: false, craftMacro: false,
-    turnClock: !!thinkReply, turnGameS: 2.4, timeScale: 1, thinkTurn: !!thinkReply, thinkTurns: 6, thinkCooldownTurns: 25,
+    turnClock: !!thinkReply, turnGameS: 2.4, timeScale: 1, thinkTurn: !!thinkReply, thinkTurns: 6, thinkCooldownTurns,
     thinkTokens: 1800, thinkAnswerTokens: 500, thinkModel: "route", thinkDeadlineMs: 5000, thinkRememberMax,
   } as unknown as Config;
   let round = 1;
@@ -311,6 +311,18 @@ test("thinking quietly remains available on the menu, and a blocked request is m
   assert.equal(r.calls.length, 4, "only one long call");
   for (const i of [0, 2, 3]) assert.doesNotMatch(r.calls[i], /Thinking at length|possible again in|You could spend this turn thinking/);
   assert.match(r.calls[3], /couldn't settle into thought again so soon/);
+});
+
+test("THINK_COOLDOWN_TURNS=0: a second think right after the first is not refused", async () => {
+  const r = rig('{"goal":"Look east for fruit trees."}', 0, 0);
+  await r.turn({ action: { type: "think" } });
+  await r.agent.awaitReturn();
+  await r.turn({ action: { type: "think" } });
+  await r.agent.awaitReturn();
+  await r.turn({ action: { type: "wait", turns: 1 } });
+  assert.equal(r.logged.filter((row) => row.kind === "think").length, 2, "both thinking turns ran");
+  assert.deepEqual(r.logged.filter((row) => row.kind == null).map((row) => row.thinkContext), ["open", "open", "open"]);
+  for (const c of r.calls) assert.doesNotMatch(c, /so soon|possible again in|not now: you thought deeply/);
 });
 
 test("people without a visible ID can be targeted by tile, and nesting the tile gives an actionable correction", () => {
