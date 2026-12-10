@@ -1,0 +1,817 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Turn log</title>
+<!--
+  The turn log reader: what each agent was sent and what it answered, turn by turn.
+  One static file, no build step. It reads /api/turns/agents, /api/turns and /api/turns/<seq> (agents/src/turnlog.ts)
+  from the host that serves it, or from ?api=<base url>. Served at /logs by the agents service and by the laptop tool
+  (agents/src/tools/logreader.ts). Everything from the log is put on the page as text, never as markup.
+-->
+<style>
+  :root {
+    --bg: #fbfaf8; --panel: #f2f0ec; --ink: #1d1c1a; --dim: #6b6862; --line: #dcd8d0; --sel: #e7e2d6;
+    --link: #1f5fa8; --new: #fff4c2; --newbar: #c79a00; --code: #f6f4ef;
+    --red: #b3261e; --amber: #8a5a00; --blue: #1f5fa8; --green: #2c6e2f; --violet: #6b3fa0; --grey: #6b6862;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #171716; --panel: #1f1f1d; --ink: #e8e6e1; --dim: #9a968e; --line: #34332f; --sel: #2c2b27;
+      --link: #8ab8f0; --new: #3d3510; --newbar: #d9b53a; --code: #1c1c1a;
+      --red: #f08a80; --amber: #e0b060; --blue: #8ab8f0; --green: #8fcf92; --violet: #c3a3ee; --grey: #9a968e;
+    }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; height: 100%; }
+  body { background: var(--bg); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; display: flex; flex-direction: column; }
+  a { color: var(--link); }
+  button, select, input { font: inherit; color: inherit; }
+  button { background: var(--panel); border: 1px solid var(--line); border-radius: 5px; padding: 3px 10px; cursor: pointer; }
+  button:hover:not(:disabled) { background: var(--sel); }
+  button:disabled { opacity: .45; cursor: default; }
+  header { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; padding: 8px 16px; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 15px; margin: 0; }
+  header select { background: var(--bg); border: 1px solid var(--line); border-radius: 5px; padding: 1px 4px; }
+  #status { color: var(--dim); font-size: 13px; }
+  #status.bad { color: var(--red); }
+  #wrap { flex: 1; display: flex; min-height: 0; }
+  aside { width: 290px; flex: none; border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+  aside input { margin: 8px; padding: 4px 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 5px; }
+  #agents { overflow-y: auto; flex: 1; }
+  .fam { padding: 8px 12px 2px; color: var(--dim); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+  .ag { display: block; width: 100%; text-align: left; border: 0; border-radius: 0; background: none; padding: 5px 12px; }
+  .ag.cur { background: var(--sel); }
+  .ag.dead .nm { color: var(--dim); text-decoration: line-through; text-decoration-thickness: 1px; }
+  .ag > div { padding-left: 18px; }
+  .ag > div:first-child { text-indent: -18px; }
+  .ag .sub { color: var(--dim); font-size: 12px; }
+  .ag .fresh { color: var(--green); }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; border: 1px solid var(--dim); margin-right: 7px; vertical-align: baseline; }
+  main { flex: 1; min-width: 0; overflow-y: auto; position: relative; }
+  #head { position: sticky; top: 0; z-index: 2; background: var(--bg); border-bottom: 1px solid var(--line); padding: 8px 16px; }
+  #who { font-weight: 600; }
+  #whosub { color: var(--dim); font-size: 13px; }
+  #bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; font-size: 13px; }
+  #bar label { color: var(--dim); margin-left: 6px; }
+  #turns { padding: 0 0 70px; }
+  .row { border-bottom: 1px solid var(--line); scroll-margin-top: 96px; }
+  .row > .line { display: flex; gap: 10px; padding: 4px 16px; cursor: pointer; align-items: baseline; }
+  .row > .line:hover { background: var(--panel); }
+  .row.sel > .line { background: var(--sel); position: sticky; top: var(--headh, 90px); z-index: 1; }
+  .row.bg > .line { color: var(--dim); }
+  body:not(.showbg) .row.bg { display: none; }
+  .n { width: 3.2em; text-align: right; color: var(--dim); flex: none; font-variant-numeric: tabular-nums; }
+  .age, .time { color: var(--dim); flex: none; font-variant-numeric: tabular-nums; font-size: 13px; }
+  .age { width: 4.2em; }
+  .what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .what .act { font-family: var(--mono); font-size: 12.5px; }
+  .what .res { color: var(--dim); }
+  .marks { flex: none; display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; max-width: 45%; }
+  .mark { font-size: 11px; line-height: 1.5; padding: 0 6px; border-radius: 8px; border: 1px solid currentColor; white-space: nowrap; }
+  .m-invalid, .m-failed, .m-error, .m-died { color: var(--red); }
+  .m-refused, .m-cut, .m-trimmed, .m-held { color: var(--amber); }
+  .m-think { color: var(--blue); }
+  .m-nudge, .m-repeat-nudge { color: var(--violet); }
+  .m-repeat { color: var(--grey); }
+  .m-said { color: var(--green); }
+  .detail { padding: 6px 16px 18px 16px; max-width: 1100px; }
+  .meta { color: var(--dim); font-size: 13px; display: flex; gap: 6px 14px; flex-wrap: wrap; align-items: baseline; margin: 4px 0 10px; }
+  .meta button { font-size: 12px; padding: 1px 8px; }
+  h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--dim); margin: 14px 0 4px; font-weight: 600; }
+  h3 .note { text-transform: none; letter-spacing: 0; font-weight: 400; }
+  pre { font: 12.5px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; background: var(--code); border: 1px solid var(--line); border-radius: 5px; padding: 8px 10px; margin: 0; }
+  pre.tall { max-height: 22em; overflow-y: auto; }
+  pre .new { background: var(--new); box-shadow: -3px 0 0 var(--newbar); }
+  pre .sech { font-weight: 700; }
+  .events { margin: 0; padding: 0; list-style: none; }
+  .events li { font: 12.5px/1.5 var(--mono); padding: 1px 0; overflow-wrap: anywhere; }
+  .events .k { color: var(--dim); display: inline-block; min-width: 4.5em; }
+  .bad { color: var(--red); }
+  details { margin-top: 10px; }
+  details > summary { cursor: pointer; color: var(--dim); font-size: 12px; text-transform: uppercase; letter-spacing: .05em; font-weight: 600; padding: 2px 0; }
+  details > summary .note { text-transform: none; letter-spacing: 0; font-weight: 400; }
+  details.sec { margin: 0; }
+  details.sec > summary { text-transform: none; letter-spacing: 0; font: 700 12.5px/1.6 var(--mono); color: var(--ink); }
+  details.sec > pre { border: 0; border-left: 2px solid var(--line); border-radius: 0; padding: 0 0 6px 10px; background: none; }
+  .page { background: var(--code); border: 1px solid var(--line); border-radius: 5px; padding: 6px 10px; }
+  .who { color: var(--link); text-decoration: underline; text-decoration-style: dotted; cursor: pointer; }
+  .empty { color: var(--dim); padding: 24px 16px; }
+  #more { position: sticky; bottom: 16px; height: 0; z-index: 3; }
+  #more button { position: absolute; bottom: 0; left: 50%; transform: translateX(-50%); white-space: nowrap; background: var(--ink); color: var(--bg); border-color: var(--ink); padding: 6px 16px; border-radius: 16px; box-shadow: 0 2px 8px rgba(0,0,0,.25); }
+  #more button:hover { background: var(--ink); opacity: .9; }
+  @media (max-width: 760px) {
+    #wrap { flex-direction: column; }
+    aside { width: auto; max-height: 34vh; border-right: 0; border-bottom: 1px solid var(--line); }
+    .time { display: none; }
+    .marks { max-width: 35%; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Turn log</h1>
+  <select id="run" hidden title="Run"></select>
+  <span id="status">Loading</span>
+</header>
+<div id="wrap">
+  <aside>
+    <input id="filter" type="search" placeholder="Find a person, flower or family" aria-label="Filter people">
+    <div id="agents"></div>
+  </aside>
+  <main id="main">
+    <div id="head" hidden>
+      <div><span id="who"></span> <span id="whosub"></span></div>
+      <div id="bar">
+        <button id="prev" title="Previous turn (left arrow)">&larr; Previous</button>
+        <button id="next" title="Next turn (right arrow)">Next &rarr;</button>
+        <button id="first" title="First recorded turn">First</button>
+        <button id="last" title="Newest loaded turn">Newest</button>
+        <label><input id="showbg" type="checkbox"> Year notes and other background lines</label>
+      </div>
+    </div>
+    <div id="turns"><div class="empty">Pick a person on the left.</div></div>
+    <div id="more" hidden><button id="morebtn"></button></div>
+  </main>
+</div>
+<script>
+"use strict";
+(() => {
+  const params = new URLSearchParams(location.search);
+  const API = (params.get("api") || "").replace(/\/+$/, "");
+  const POLL_MS = 10000;
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, cls, text) => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  };
+
+  const MARKS = {
+    invalid: "invalid reply", failed: "action failed", refused: "think refused", think: "think", nudge: "nudge shown",
+    "repeat-nudge": "repeat nudge shown", repeat: "same as last turn", cut: "reply cut off", trimmed: "page shortened",
+    error: "call failed", held: "turn held", said: "spoke", died: "died",
+  };
+
+  let run = params.get("run");
+  let agents = [];
+  let byKey = new Map();
+  let names = null; // the matcher for people named in text
+  /** the open person: key, turns (shown), pending (arrived, not shown), bySeq, sel */
+  let cur = null;
+  const fullCache = new Map();
+  let loadToken = 0;
+
+  async function api(path, q = {}) {
+    const u = new URLSearchParams();
+    for (const [k, v] of Object.entries(q)) if (v != null && v !== false) u.set(k, v === true ? "1" : String(v));
+    if (run) u.set("run", run);
+    const qs = u.toString();
+    const r = await fetch(`${API}${path}${qs ? "?" + qs : ""}`, { cache: "no-store" });
+    if (!r.ok) throw new Error(`${path}: ${r.status}`);
+    return r.json();
+  }
+
+  // ---- time and labels ------------------------------------------------------
+
+  const two = (n) => String(n).padStart(2, "0");
+  function clock(t) {
+    const d = new Date(t);
+    return `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
+  }
+  function dayClock(t) {
+    const d = new Date(t);
+    return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${clock(t)}`;
+  }
+  function ago(ms) {
+    const s = Math.max(0, Math.round(ms / 1000));
+    if (s < 90) return `${s} s ago`;
+    if (s < 5400) return `${Math.round(s / 60)} min ago`;
+    return `${(s / 3600).toFixed(1)} h ago`;
+  }
+  function ageText(a) {
+    return a == null ? "" : `age ${Number.isInteger(a) ? a : a.toFixed(1)}`;
+  }
+  function personLabel(a) {
+    const name = a.name || "(no name yet)";
+    return a.flower ? `${name}, ${a.flower} in hair` : name;
+  }
+  function sexWord(a) {
+    if (a.female == null) return null;
+    const adult = (a.age ?? 99) >= 14;
+    return a.female ? (adult ? "woman" : "girl") : adult ? "man" : "boy";
+  }
+
+  // ---- the list of people ---------------------------------------------------
+
+  function renderAgents() {
+    const box = $("agents");
+    const f = $("filter").value.trim().toLowerCase();
+    const top = box.scrollTop;
+    box.textContent = "";
+    const shown = agents.filter((a) => !f || `${a.name ?? ""} ${a.flower ?? ""} ${a.family ?? ""} ${a.agentId} ${a.alive ? "alive" : "dead"}`.toLowerCase().includes(f));
+    const fams = new Map();
+    for (const a of shown) {
+      const k = a.family || "No family name yet";
+      if (!fams.has(k)) fams.set(k, []);
+      fams.get(k).push(a);
+    }
+    const famOrder = [...fams.entries()].sort((x, y) => Math.min(...x[1].map((a) => a.bornAt ?? a.firstT ?? Infinity)) - Math.min(...y[1].map((a) => a.bornAt ?? a.firstT ?? Infinity)));
+    for (const [fam, list] of famOrder) {
+      box.append(el("div", "fam", fam));
+      list.sort((x, y) => (x.generation ?? 99) - (y.generation ?? 99) || (x.bornAt ?? x.firstT ?? 0) - (y.bornAt ?? y.firstT ?? 0));
+      for (const a of list) {
+        const b = el("button", `ag${a.alive ? "" : " dead"}${cur && cur.key === a.agent ? " cur" : ""}`);
+        const l1 = el("div");
+        const dot = el("span", "dot");
+        if (a.flowerHex) dot.style.background = a.flowerHex;
+        l1.append(dot, el("span", "nm", a.name || "(no name yet)"));
+        if (a.flower) l1.append(el("span", null, `, ${a.flower}`));
+        const bits = [];
+        const sex = sexWord(a);
+        if (sex || a.age != null) bits.push([sex, a.age != null ? Math.floor(a.age) : null].filter((x) => x != null).join(", "));
+        if (a.generation != null) bits.push(`gen ${a.generation}`);
+        bits.push(a.alive ? "alive" : a.deathReason ? `died (${a.deathReason})` : "dead");
+        bits.push(`${a.turns} turn${a.turns === 1 ? "" : "s"}`);
+        const sub = el("div", "sub", bits.join(" · "));
+        if (a.alive && a.lastT && Date.now() - a.lastT < 60000) sub.append(el("span", "fresh", " · now"));
+        b.append(l1, sub);
+        b.title = `${a.agentId}, life ${a.lifeIndex ?? "?"}${a.motherName ? `, mother ${a.motherName}` : ""}`;
+        b.onclick = () => go(a.agent, null, true);
+        box.append(b);
+      }
+    }
+    if (!shown.length) box.append(el("div", "empty", agents.length ? "Nobody matches." : "No one yet."));
+    box.scrollTop = top;
+  }
+
+  function buildNames() {
+    const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const full = new Map(), first = new Map(), flower = new Map(), pid = new Map();
+    const add = (m, k, a) => {
+      if (!k) return;
+      if (!m.has(k)) m.set(k, []);
+      m.get(k).push(a);
+    };
+    const cap = (s) => s.charAt(0) + s.slice(1).toLowerCase();
+    for (const a of agents) {
+      if (a.name) {
+        add(full, a.name, a);
+        const fn = a.name.split(/\s+/)[0];
+        if (fn.length >= 3) {
+          add(first, fn, a);
+          if (cap(fn) !== fn) add(first, cap(fn), a);
+        }
+      }
+      add(flower, a.flower, a);
+      if (a.playerId != null) add(pid, String(a.playerId), a);
+    }
+    const alt = (m) => [...m.keys()].sort((x, y) => y.length - x.length).map(esc).join("|");
+    const parts = ["#(\\d+)\\b"];
+    parts.push(flower.size ? `\\b(${alt(flower)})\\b` : "($^)");
+    parts.push(full.size ? `(?<![A-Za-z])(${alt(full)})(?![A-Za-z])` : "($^)");
+    parts.push(first.size ? `(?<![A-Za-z])(${alt(first)})(?![A-Za-z])` : "($^)");
+    names = { re: new RegExp(parts.join("|"), "g"), full, first, flower, pid };
+  }
+
+  /** of several lives that fit, the one living at t, else the nearest in time */
+  function pickLife(cands, t) {
+    if (!cands || !cands.length) return null;
+    let best = null, bestD = Infinity;
+    for (const a of cands) {
+      const from = a.bornAt ?? a.firstT ?? 0, to = a.diedAt ?? a.lostAt ?? (a.alive ? Infinity : a.lastT ?? Infinity);
+      const d = t < from ? from - t : t > to ? t - to : 0;
+      if (d < bestD) (best = a), (bestD = d);
+    }
+    return best;
+  }
+
+  /** text as nodes, with each person named in it a link to that person's log at time t */
+  function linked(text, t, selfKey) {
+    const frag = document.createDocumentFragment();
+    if (!names || !text) {
+      frag.append(text ?? "");
+      return frag;
+    }
+    // the page pairs a name with a flower ("LIRA (woman, 18, red rose in hair)"): that tells two LIRAs apart
+    const ctx = new Map();
+    for (const m of text.matchAll(/([A-Z][A-Z' -]{1,40}?) \([^()\n]*?,\s*([a-z][a-z -]+?) in hair\)/g)) if (names.flower.has(m[2])) ctx.set(m[1].trim(), m[2]);
+    let last = 0;
+    names.re.lastIndex = 0;
+    for (let m = names.re.exec(text); m; m = names.re.exec(text)) {
+      let a = null;
+      if (m[1] != null) a = pickLife(names.pid.get(m[1]), t);
+      else if (m[2] != null) a = pickLife(names.flower.get(m[2]), t);
+      else {
+        const word = m[3] ?? m[4];
+        const fl = ctx.get(word.toUpperCase());
+        a = (fl && pickLife(names.flower.get(fl), t)) || pickLife(m[3] != null ? names.full.get(word) : names.first.get(word), t);
+      }
+      if (!a || a.agent === selfKey) continue;
+      frag.append(text.slice(last, m.index));
+      const s = el("a", "who", m[0]);
+      s.href = `#${a.agent}/${t}`;
+      s.title = `Open ${personLabel(a)} at this time`;
+      s.onclick = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        go(a.agent, t, true);
+      };
+      frag.append(s);
+      last = m.index + m[0].length;
+    }
+    frag.append(text.slice(last));
+    return frag;
+  }
+
+  // ---- one person's turns ---------------------------------------------------
+
+  function setHash(key, t, push) {
+    const h = `#${key}${t != null ? "/" + t : ""}`;
+    if (location.hash === h) return;
+    if (push) history.pushState(null, "", h);
+    else history.replaceState(null, "", h);
+  }
+
+  /** open a person's log; t: the turn at or just before that time (none: the newest) */
+  async function go(key, t, push) {
+    setHash(key, t, push);
+    if (cur && cur.key === key) {
+      const s = nearest(cur.turns.concat(cur.pending), t);
+      if (s && !cur.bySeq.has(s.seq)) showPending();
+      if (s && s.seq !== cur.sel) select(s.seq, true, false);
+      return;
+    }
+    const token = ++loadToken;
+    cur = { key, turns: [], pending: [], bySeq: new Map(), sel: null };
+    renderAgents();
+    renderHead();
+    $("turns").textContent = "";
+    $("turns").append(el("div", "empty", "Loading turns"));
+    $("more").hidden = true;
+    try {
+      let after = null;
+      const all = [];
+      for (;;) {
+        const r = await api("/api/turns", { agent: key, after, limit: 2000, background: true });
+        if (token !== loadToken) return;
+        all.push(...r.turns);
+        if (!r.more || !r.turns.length) break;
+        after = r.turns[r.turns.length - 1].seq;
+      }
+      $("turns").textContent = "";
+      if (!all.length) $("turns").append(el("div", "empty", "No turns recorded for this person yet."));
+      for (const s of all) addRow(s);
+      const s = nearest(cur.turns, t);
+      if (s) select(s.seq, true, false);
+    } catch (e) {
+      if (token !== loadToken) return;
+      $("turns").textContent = "";
+      $("turns").append(el("div", "empty", `Could not load the turns (${e.message}).`));
+    }
+  }
+
+  const isTurn = (s) => s.n != null;
+  function visible(s) {
+    return isTurn(s) || document.body.classList.contains("showbg");
+  }
+  function nearest(list, t) {
+    const vis = list.filter(visible);
+    if (!vis.length) return null;
+    if (t == null) return vis[vis.length - 1];
+    let pick = vis[0];
+    for (const s of vis) if (s.t <= t) pick = s;
+    return pick;
+  }
+
+  function renderHead() {
+    const a = cur && byKey.get(cur.key);
+    $("head").hidden = !cur;
+    if (!cur) return;
+    $("who").textContent = a ? personLabel(a) : cur.key;
+    const bits = [];
+    if (a) {
+      const sex = sexWord(a);
+      if (sex || a.age != null) bits.push([sex, a.age != null ? Math.floor(a.age) : null].filter((x) => x != null).join(", "));
+      if (a.generation != null) bits.push(`generation ${a.generation}`);
+      if (a.family) bits.push(`${a.family} family`);
+      if (a.motherName) bits.push(`mother ${a.motherName}`);
+      bits.push(a.alive ? "alive" : a.ageAtDeath != null ? `died at ${a.ageAtDeath.toFixed(1)}${a.deathReason ? ` (${a.deathReason})` : ""}` : "dead");
+      bits.push(`${a.agentId}, life ${a.lifeIndex ?? "?"}`);
+      bits.push(`${a.turns} turns`);
+    }
+    $("whosub").textContent = bits.join(" · ");
+    document.documentElement.style.setProperty("--headh", `${$("head").offsetHeight}px`);
+  }
+
+  function fillLine(line, s) {
+    line.textContent = "";
+    line.append(el("span", "n", s.n != null ? String(s.n) : ""), el("span", "age", ageText(s.age)), el("span", "time", clock(s.t)));
+    const what = el("span", "what");
+    what.append(el("span", "act", s.action || (s.say ? `say "${s.say}"` : "(no action)")));
+    if (s.result) what.append(el("span", "res", `  →  ${s.result}`));
+    else if (s.thought) what.append(el("span", "res", `  ·  ${s.thought}`));
+    what.title = [s.action, s.result].filter(Boolean).join("  →  ");
+    const marks = el("span", "marks");
+    for (const m of s.marks) marks.append(el("span", `mark m-${m}`, MARKS[m] || m));
+    line.append(what, marks);
+  }
+
+  function addRow(s) {
+    const row = el("div", `row${isTurn(s) ? "" : " bg"}`);
+    row.dataset.seq = s.seq;
+    const line = el("div", "line");
+    fillLine(line, s);
+    line.onclick = () => (cur.sel === s.seq ? select(null) : select(s.seq, false, false));
+    row.append(line);
+    $("turns").append(row);
+    s.shown = true;
+    s.row = row;
+    cur.turns.push(s);
+    cur.bySeq.set(s.seq, s);
+  }
+
+  function showPending() {
+    if (!cur || !cur.pending.length) return;
+    const list = cur.pending;
+    cur.pending = [];
+    const empty = $("turns").querySelector(".empty");
+    if (empty) empty.remove();
+    for (const s of list) addRow(s);
+    renderMore();
+    updateButtons();
+  }
+
+  function renderMore() {
+    const n = cur ? cur.pending.filter(visible).length : 0;
+    $("more").hidden = !n;
+    $("morebtn").textContent = `${n} new turn${n === 1 ? "" : "s"}: show`;
+  }
+
+  function step(d) {
+    if (!cur) return;
+    const vis = cur.turns.filter(visible);
+    if (!vis.length) return;
+    let i = vis.findIndex((s) => s.seq === cur.sel);
+    if (i < 0) i = d > 0 ? -1 : vis.length;
+    const to = vis[Math.max(0, Math.min(vis.length - 1, i + d))];
+    if (to && to.seq !== cur.sel) select(to.seq, true, false);
+  }
+
+  function updateButtons() {
+    const vis = cur ? cur.turns.filter(visible) : [];
+    const i = cur ? vis.findIndex((s) => s.seq === cur.sel) : -1;
+    $("prev").disabled = !vis.length || i === 0;
+    $("next").disabled = !vis.length || i === vis.length - 1;
+    $("first").disabled = $("last").disabled = !vis.length;
+  }
+
+  /** open one turn in place (seq null: close). scroll: bring its line to the top of the view */
+  async function select(seq, scroll, push) {
+    if (!cur) return;
+    const old = cur.sel != null ? cur.bySeq.get(cur.sel) : null;
+    if (old && old.row) {
+      old.row.classList.remove("sel");
+      const d = old.row.querySelector(".detail");
+      if (d) d.remove();
+    }
+    cur.sel = seq;
+    updateButtons();
+    if (seq == null) return setHash(cur.key, null, false);
+    const s = cur.bySeq.get(seq);
+    if (!s || !s.row) return;
+    setHash(cur.key, s.t, push);
+    s.row.classList.add("sel");
+    const box = el("div", "detail");
+    box.append(el("div", "empty", "Loading"));
+    s.row.append(box);
+    if (scroll) s.row.scrollIntoView({ block: "start" });
+    const key = cur.key;
+    try {
+      // the page before this one, to show what changed: the latest earlier line of this person that has a page
+      const i = cur.turns.indexOf(s);
+      let before = null;
+      for (let j = i - 1; j >= 0 && !before; j--) if (cur.turns[j].kind === "decision" || cur.turns[j].kind === "think") before = cur.turns[j];
+      const [full, prev] = await Promise.all([getFull(seq), before ? getFull(before.seq).catch(() => null) : null]);
+      if (!cur || cur.key !== key || cur.sel !== seq) return;
+      box.textContent = "";
+      renderDetail(box, full, prev, s);
+    } catch (e) {
+      box.textContent = "";
+      box.append(el("div", "empty", `Could not load this turn (${e.message}).`));
+    }
+  }
+
+  async function getFull(seq, fresh) {
+    const k = `${run || ""}|${seq}`;
+    if (!fresh && fullCache.has(k)) return fullCache.get(k);
+    const f = await api(`/api/turns/${seq}`);
+    fullCache.set(k, f);
+    if (fullCache.size > 300) fullCache.delete(fullCache.keys().next().value);
+    return f;
+  }
+
+  // ---- one turn in full -----------------------------------------------------
+
+  /** a page as [{head, lines}]: the text before the first "== X ==" has head null */
+  function sections(text) {
+    const out = [{ head: null, lines: [] }];
+    for (const line of text.split("\n")) {
+      if (/^== .+ ==$/.test(line)) out.push({ head: line, lines: [] });
+      else out[out.length - 1].lines.push(line);
+    }
+    return out.filter((s) => s.head || s.lines.some((l) => l.trim()));
+  }
+  /** a line without what changes every turn by itself: "5 turns ago", "just now", "(×3)" */
+  function norm(line) {
+    return line.replace(/\b\d+ (?:to \d+ )?turns? ago\b|\bjust now\b|\bthis turn\b|\b\d+ years? ago\b|\bthis year\b/g, "~").replace(/\s*\((?:×|x)\d+\)|\s*\(\d+ times\)/g, "").trim();
+  }
+  function pageOf(full) {
+    const users = (full?.messages || []).filter((m) => m.role === "user");
+    return users.length ? users[users.length - 1].content : null;
+  }
+
+  function renderEvents(box, full) {
+    const h = el("h3", null, "Result");
+    box.append(h);
+    const evs = full.events || [];
+    if (!evs.length) {
+      const fresh = Date.now() - full.t < 60000;
+      box.append(el("div", "res", full.result ? full.result : fresh ? "Nothing recorded yet. It can take a few seconds." : "Nothing recorded after this line."));
+      return;
+    }
+    const ul = el("ul", "events");
+    for (const ev of evs) {
+      const li = el("li");
+      const bad = ev.kind === "death" || (ev.kind === "system" && (ev.data?.invalidAction || ev.data?.parseError));
+      li.append(el("span", "k", ev.kind === "system" ? "note" : ev.kind));
+      const body = el("span", bad ? "bad" : null);
+      if (ev.kind === "say") {
+        // heardBy: the agent slots whose characters heard it, shown as the people they were then
+        const heard = Array.isArray(ev.data?.heardBy) ? ev.data.heardBy : null;
+        body.append(`"${ev.text}"`);
+        if (heard) {
+          body.append(heard.length ? ", heard by " : ", heard by nobody");
+          heard.forEach((h, i) => {
+            const a = pickLife(agents.filter((x) => x.agentId === h), full.t);
+            if (i) body.append(", ");
+            if (!a) return void body.append(String(h));
+            const link = el("a", "who", a.name || a.flower || a.agent);
+            link.href = `#${a.agent}/${full.t}`;
+            link.onclick = (e) => {
+              e.preventDefault();
+              go(a.agent, full.t, true);
+            };
+            body.append(link);
+          });
+        }
+      } else body.append(linked(ev.text, full.t, full.agent));
+      li.append(body);
+      ul.append(li);
+    }
+    box.append(ul);
+  }
+
+  function renderDetail(box, full, prev, s) {
+    const meta = el("div", "meta");
+    const bits = [
+      full.n != null ? `turn ${full.n}` : full.kind,
+      full.round != null ? `round ${full.round}` : null,
+      ageText(full.age) || null,
+      dayClock(full.t),
+      full.latencyMs != null ? `${(full.latencyMs / 1000).toFixed(1)} s` : null,
+      full.promptTokens != null ? `${full.promptTokens} tokens in, ${full.completionTokens ?? 0} out${full.reasoningTokens ? ` (${full.reasoningTokens} thinking)` : ""}` : null,
+    ].filter(Boolean);
+    for (const b of bits) meta.append(el("span", null, b));
+    const copy = el("button", null, "Copy link");
+    copy.onclick = async () => {
+      const url = `${location.origin}${location.pathname}${location.search}#${full.agent}/${full.t}`;
+      try {
+        await navigator.clipboard.writeText(url);
+        copy.textContent = "Copied";
+      } catch {
+        prompt("Link to this turn", url);
+      }
+      setTimeout(() => (copy.textContent = "Copy link"), 1500);
+    };
+    meta.append(copy);
+    box.append(meta);
+
+    if (full.error) {
+      box.append(el("h3", null, full.kind === "held" ? "Turn held, no call made" : "The call failed"));
+      box.append(el("pre", null, full.error));
+    }
+    if (full.reasoning) {
+      const h = el("h3", null, "Thinking ");
+      h.append(el("span", "note", full.kind === "think" && full.reply == null ? "(cut short, what it had so far)" : ""));
+      const pre = el("pre", "tall");
+      pre.append(linked(full.reasoning.trim(), full.t, full.agent));
+      box.append(h, pre);
+    }
+    if (full.reply != null) {
+      const h = el("h3", null, "Reply ");
+      if (s.marks.includes("invalid")) h.append(el("span", "note bad", "(not valid)"));
+      const pre = el("pre");
+      pre.append(linked(full.reply, full.t, full.agent));
+      box.append(h, pre);
+    }
+    const resBox = el("div", "resbox");
+    renderEvents(resBox, full);
+    box.append(resBox);
+
+    const page = pageOf(full);
+    const prevPage = pageOf(prev);
+    if (page != null) {
+      const secs = sections(page);
+      const prevSecs = prevPage != null ? new Map(sections(prevPage).map((x) => [x.head, new Set(x.lines.map(norm))])) : null;
+      const isNew = (sec, line) => !!prevSecs && line.trim() !== "" && !(prevSecs.get(sec.head)?.has(norm(line)));
+      const pageLabel = full.kind === "note" ? "What the note-taker was sent" : "Page";
+
+      // what changed
+      if (full.kind !== "note") {
+        const h = el("h3", null, "New on the page ");
+        box.append(h);
+        if (!prevSecs) box.append(el("div", "res", "No earlier page of this person in the log to compare with. The full page is below."));
+        else {
+          const pre = el("pre");
+          let any = false;
+          for (const sec of secs) {
+            const fresh = sec.lines.filter((l) => isNew(sec, l));
+            if (!fresh.length) continue;
+            if (any) pre.append("\n");
+            any = true;
+            if (sec.head) pre.append(el("span", "sech", sec.head), "\n");
+            pre.append(linked(fresh.join("\n"), full.t, full.agent), "\n");
+          }
+          if (any) {
+            h.append(el("span", "note", `(lines that were not on the page at ${prev.n != null ? `turn ${prev.n}` : "the line before"})`));
+            box.append(pre);
+          } else box.append(el("div", "res", "Nothing: the page reads the same as the one before, apart from the turn counts."));
+        }
+      }
+
+      // the whole page, verbatim, section by section
+      const d = el("details");
+      const sum = el("summary", null, `${pageLabel} as sent `);
+      sum.append(el("span", "note", `(${page.length.toLocaleString()} characters, word for word${prevSecs ? "; new lines are marked" : ""})`));
+      d.append(sum);
+      const wrap = el("div", "page");
+      for (const sec of secs) {
+        const pre = el("pre");
+        sec.lines.forEach((line, i) => {
+          const node = isNew(sec, line) ? el("span", "new") : document.createDocumentFragment();
+          node.append(linked(line, full.t, full.agent));
+          pre.append(node);
+          if (i < sec.lines.length - 1) pre.append("\n");
+        });
+        if (!sec.head) {
+          pre.style.border = "0";
+          pre.style.padding = "0";
+          pre.style.background = "none";
+          wrap.append(pre);
+          continue;
+        }
+        const sd = el("details", "sec");
+        sd.open = true;
+        sd.append(el("summary", null, sec.head), pre);
+        wrap.append(sd);
+      }
+      d.append(wrap);
+      const others = (full.messages || []).filter((m) => m.content !== page);
+      for (const m of others) {
+        d.append(el("h3", null, `Earlier message (${m.role})`), el("pre", null, m.content));
+      }
+      box.append(d);
+    }
+
+    if (full.system) {
+      const d = el("details");
+      const sum = el("summary", null, "System prompt ");
+      const same = prev?.system?.sha ? (prev.system.sha === full.system.sha ? "the same as at the line before" : "changed since the line before") : null;
+      sum.append(el("span", "note", `(${full.system.text != null ? `${full.system.text.length.toLocaleString()} characters` : "text not available"}${same ? `, ${same}` : ""}, ${String(full.system.sha).slice(0, 8)})`));
+      d.append(sum, el("pre", null, full.system.text ?? "The file with this prompt has not been copied yet."));
+      box.append(d);
+    }
+
+    const d = el("details");
+    d.append(el("summary", null, "Call details"));
+    d.append(el("pre", null, JSON.stringify({ seq: full.seq, run: full.run, agent: full.agent, playerId: full.playerId, kind: full.kind, ...full.meta }, null, 1)));
+    box.append(d);
+  }
+
+  // ---- keeping up without moving the page -----------------------------------
+
+  function renderStatus(r, err) {
+    const st = $("status");
+    st.classList.toggle("bad", !!err || r?.sync?.ok === false);
+    if (err) return void (st.textContent = `Cannot reach the log service (${err.message}). Still trying.`);
+    const bits = [];
+    if (r.run) bits.push(r.run);
+    if (r.sync?.source) bits.push(r.sync.source);
+    if (r.sync?.message) bits.push(r.sync.message);
+    bits.push(r.lastT ? `newest line ${clock(r.lastT)} (${ago(Date.now() - r.lastT)})` : "no turns in the log yet");
+    st.textContent = bits.join(" · ");
+    const sel = $("run");
+    if ((r.runs || []).length > 1) {
+      sel.hidden = false;
+      if (sel.options.length !== r.runs.length) {
+        sel.textContent = "";
+        for (const id of r.runs) sel.append(new Option(id, id, false, id === r.run));
+      }
+    }
+  }
+
+  async function poll() {
+    try {
+      const r = await api("/api/turns/agents");
+      agents = r.agents;
+      byKey = new Map(agents.map((a) => [a.agent, a]));
+      buildNames();
+      renderAgents();
+      renderStatus(r);
+      if (cur) {
+        renderHead();
+        await pollTurns();
+      }
+    } catch (e) {
+      renderStatus(null, e);
+    }
+  }
+
+  /** new turns of the open person wait behind the button; the last few shown ones get their results filled in */
+  async function pollTurns() {
+    const key = cur.key, token = loadToken;
+    const known = cur.turns.concat(cur.pending);
+    const from = known.length > 4 ? known[known.length - 5].seq : null;
+    const r = await api("/api/turns", { agent: key, after: from, limit: 2000, background: true });
+    if (!cur || cur.key !== key || token !== loadToken) return;
+    for (const s of r.turns) {
+      const have = cur.bySeq.get(s.seq) || cur.pending.find((p) => p.seq === s.seq);
+      if (!have) {
+        cur.pending.push(s);
+        continue;
+      }
+      const changed = have.result !== s.result || have.marks.join() !== s.marks.join() || have.say !== s.say;
+      if (!changed) continue;
+      Object.assign(have, s);
+      if (!have.row) continue;
+      fillLine(have.row.querySelector(".line"), have);
+      // the open turn: only its result block is redrawn, so the text being read stays where it is
+      const resBox = cur.sel === s.seq ? have.row.querySelector(".resbox") : null;
+      if (resBox) {
+        const full = await getFull(s.seq, true).catch(() => null);
+        if (full && cur && cur.sel === s.seq) {
+          resBox.textContent = "";
+          renderEvents(resBox, full);
+        }
+      } else fullCache.delete(`${run || ""}|${s.seq}`);
+    }
+    renderMore();
+  }
+
+  function fromHash() {
+    const m = /^#([A-Za-z0-9_-]+\.\d+)(?:\/(\d+))?$/.exec(location.hash);
+    if (m) go(m[1], m[2] ? Number(m[2]) : null, false);
+  }
+
+  $("filter").oninput = renderAgents;
+  $("prev").onclick = () => step(-1);
+  $("next").onclick = () => step(1);
+  $("first").onclick = () => {
+    const s = cur && cur.turns.find(visible);
+    if (s) select(s.seq, true, false);
+  };
+  $("last").onclick = () => {
+    const s = cur && nearest(cur.turns, null);
+    if (s) select(s.seq, true, false);
+  };
+  $("morebtn").onclick = showPending;
+  $("showbg").onchange = () => {
+    document.body.classList.toggle("showbg", $("showbg").checked);
+    renderMore();
+    updateButtons();
+  };
+  $("run").onchange = () => {
+    const u = new URL(location.href);
+    u.searchParams.set("run", $("run").value);
+    u.hash = "";
+    location.href = u.toString();
+  };
+  addEventListener("keydown", (e) => {
+    if (e.target.closest && e.target.closest("input, select, textarea")) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === "ArrowLeft" || e.key === "k") (e.preventDefault(), step(-1));
+    else if (e.key === "ArrowRight" || e.key === "j") (e.preventDefault(), step(1));
+  });
+  addEventListener("hashchange", fromHash);
+
+  poll().then(fromHash);
+  setInterval(poll, POLL_MS);
+})();
+</script>
+</body>
+</html>

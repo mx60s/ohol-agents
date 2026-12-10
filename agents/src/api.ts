@@ -9,6 +9,7 @@ import type { RunController } from "./runs.ts";
 import type { GameData } from "./game/gameData.ts";
 import { handleResearchApi } from "./research-api.ts";
 import { handleAgentSpecApi } from "./agentspec.ts";
+import { TurnLog, handleTurnsApi, toTurnLife, type TurnLife } from "./turnlog.ts";
 import { FLOWER_COLORS, FLOWER_SHAPES } from "./flowers.ts";
 import type { FieldNotesResponse, FlowersResponse, InventionsResponse, LeadershipResponse } from "./api-types.ts";
 
@@ -26,6 +27,16 @@ function serveStatic(pathname: string, res: http.ServerResponse): boolean {
   if (!file.startsWith(VIEWER_DIST) || !existsSync(file) || statSync(file).isDirectory()) file = path.join(VIEWER_DIST, "index.html");
   res.setHeader("content-type", TYPES[path.extname(file)] ?? "application/octet-stream");
   if (file.includes(`${path.sep}assets${path.sep}`)) res.setHeader("cache-control", "public, max-age=31536000, immutable");
+  res.end(readFileSync(file));
+  return true;
+}
+
+/** The log reader page (viewer/public/logs.html, copied into the build as it is): one static file, no build step. */
+function serveLogReader(res: http.ServerResponse): boolean {
+  const file = [path.join(VIEWER_DIST, "logs.html"), path.resolve(VIEWER_DIST, "../public/logs.html")].find((f) => existsSync(f));
+  if (!file) return false;
+  res.setHeader("content-type", "text/html; charset=utf-8");
+  res.setHeader("cache-control", "no-cache");
   res.end(readFileSync(file));
   return true;
 }
@@ -64,6 +75,19 @@ export function startApi(port: number, runs: RunController, gd: GameData, cfgTok
   setInterval(() => broadcast(": ping\n\n"), 20000).unref();
 
   let namesCache: string | null = null;
+
+  // turn records (turnlog.ts): an index over the run dirs' llm.jsonl and events.jsonl, built when first asked for
+  let turnLog: TurnLog | null = null;
+  const turns = (): TurnLog | null => {
+    const dir = runs.log?.dir;
+    if (!dir) return null;
+    const logDir = path.dirname(dir);
+    if (!turnLog || turnLog.logDir !== logDir) {
+      turnLog = new TurnLog(logDir, (runId) =>
+        runs.lives.livesSince(0, Number.MAX_SAFE_INTEGER).lives.filter((l) => l.runId === runId).map((l) => toTurnLife(l)).filter((l): l is TurnLife => l != null));
+    }
+    return turnLog;
+  };
 
   const server = http.createServer((req, res) => {
     let url: URL;
@@ -149,6 +173,9 @@ export function startApi(port: number, runs: RunController, gd: GameData, cfgTok
           // research data: /api/lives*, /api/lineages, /api/deaths (research-api.ts)
           if (req.method === "GET" && handleResearchApi(url, res, runs.lives, (id) => runs.pop?.personalityOfLineage?.(id) ?? null)) return;
           // what agents are told and can do: /api/agent-spec (agentspec.ts)
+          // turn records, read-only: /api/turns/agents, /api/turns, /api/turns/<seq> (turnlog.ts), and their page
+          if (req.method === "GET" && handleTurnsApi(url, res, turns)) return;
+          if (req.method === "GET" && (url.pathname === "/logs" || url.pathname === "/logs/") && serveLogReader(res)) return;
           if (req.method === "GET" && handleAgentSpecApi(url, res, () => ({ dir: runs.log?.dir ?? null, runId: runs.runId ?? null }))) return;
           if (!url.pathname.startsWith("/api/") && req.method === "GET" && serveStatic(url.pathname, res)) return;
           res.statusCode = 404;

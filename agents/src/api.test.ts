@@ -3,7 +3,7 @@ import { test, before, after } from "node:test";
 import { legacyGenome } from "./test-helpers.ts";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type http from "node:http";
@@ -22,6 +22,7 @@ let dir: string;
 let server: http.Server;
 let base: string;
 const pauseCalls: [boolean, string][] = [];
+let turnsRunDir: string | undefined;
 
 before(async () => {
   dir = mkdtempSync(path.join(tmpdir(), "api-"));
@@ -49,7 +50,8 @@ before(async () => {
     lives,
     inventions,
     pop: { started: true, halted: false, setOwnerPause: (on: boolean, reason: string) => (pauseCalls.push([on, reason]), on ? "paused" : "running"), state: () => ({ run: { id: "run1", status: "running" }, agents: [], players: [] }), map: () => ({ cells: [], names: {} }), minimap: () => ({ block: 1, cells: [] }), leadership: () => ({ runId: "run1", at: 5, edges: [{ follower: 2, leader: 1 }], people: [] }), personalityOfLineage: (id: string) => (id === "run1:10" ? "sociable and sentimental" : null) },
-    log: { since: (n: number) => [{ seq: n + 1, kind: "system" }] },
+    // dir: the run dir the turn endpoints read (set by the test that writes one)
+    log: { since: (n: number) => [{ seq: n + 1, kind: "system" }], get dir() { return turnsRunDir; } },
     openControl: false,
     maxTotalCostUsd: 0,
     totalCost: 0,
@@ -271,4 +273,40 @@ test("GET /api/agent-spec is mounted (no run dir: no example)", async () => {
   assert.ok(r.body.systemPrompt.includes("You are a person in a world"));
   assert.ok(Array.isArray(r.body.actions) && r.body.actions.length > 5);
   assert.equal(r.body.example, null);
+});
+
+test("GET /api/turns* and /logs are mounted, read-only (no run dir: empty answers)", async () => {
+  const a = await get("/api/turns/agents");
+  assert.equal(a.status, 200);
+  assert.deepEqual(a.body.agents, []);
+  assert.deepEqual((await get("/api/turns?recent=1")).body.turns, []);
+  assert.equal((await get("/api/turns", { method: "POST" })).status, 404);
+  const page = await fetch(base + "/logs");
+  assert.equal(page.status, 200);
+  assert.match(page.headers.get("content-type") ?? "", /^text\/html/);
+  assert.match(await page.text(), /<title>Turn log<\/title>/);
+});
+
+test("GET /api/turns*: the service's own run dir and life records", async () => {
+  const runDir = path.join(dir, "run1-2026-12-10T04-31-09-032Z");
+  mkdirSync(runDir, { recursive: true });
+  const page = "== YOU ==\nYou: EVE ROSE (woman, 14), the first of the Rose family.\nAge 14. At (0, 0).";
+  const line = (t: number, x: number) => JSON.stringify({ t, agentId: "a01", playerId: 10, lifeIndex: 1, round: x, observation: page, reply: `{"thought":"on","action":{"type":"go","x":${x},"y":0}}`, messages: [{ role: "user", content: page }] });
+  writeFileSync(path.join(runDir, "llm.jsonl"), line(1000, 1) + "\n" + line(2000, 2) + "\n");
+  writeFileSync(path.join(runDir, "events.jsonl"), JSON.stringify({ seq: 1, t: 2001, kind: "action", agentId: "a01", playerId: 10, name: null, text: "go (2, 0) -> no path found" }) + "\n");
+  turnsRunDir = runDir;
+  try {
+    const a = await get("/api/turns/agents");
+    assert.equal(a.body.run, "run1");
+    const eve = a.body.agents.find((x: { agent: string }) => x.agent === "a01.1");
+    assert.equal(eve.lifeId, "run1:10");
+    assert.equal(eve.turns, 2);
+    assert.equal(typeof eve.flower, "string");
+    assert.equal(a.body.agents.some((x: { agent: string; turns: number }) => x.agent === "a02.1" && x.turns === 0), true, "a life with no turn yet is listed");
+    const l = await get("/api/turns?agent=a01.1");
+    assert.deepEqual(l.body.turns.map((t: { action: string; marks: string[] }) => [t.action, t.marks]), [["go (1, 0)", []], ["go (2, 0)", ["failed"]]]);
+    assert.equal((await get("/api/turns/1")).body.messages[0].content, page);
+  } finally {
+    turnsRunDir = undefined;
+  }
 });

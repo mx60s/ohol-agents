@@ -324,6 +324,7 @@ API (all GET, JSON, CORS `*`; types in `api-types.ts`):
 | `/api/lives?since=<ms>&limit=<n>` | `LivesResponse`: lives with `updatedAt > since`, oldest update first (limit default 1000, max 5000; `more: true` = page again from the last `updatedAt`) |
 | `/api/lives/<lifeId>` | `LifeRecord` (404 if unknown). URL-encode the id. |
 | `/api/lives/<lifeId>/log?before=<seq>&limit=<n>` | `LifeLogResponse`: the life's birth/death/thought/say/action/craft events, newest first (default 100, max 500; `nextBefore` for the next page) |
+| `/api/turns/agents`, `/api/turns?agent=<key>&after=<seq>&limit=<n>`, `/api/turns/<seq>` | Turn records, read-only: the lives with their turn counts; turns after a cursor (`recent=1` for the latest of everyone, `full=1` with the pages); one turn in full (system prompt and page as sent, raw reply, thinking, result). The reader page is at `/logs`. [docs/logreader.md](docs/logreader.md) |
 | `/api/lineages` | `LineagesResponse` |
 | `/api/deaths?limit=<n>` | `DeathsResponse`: recent observed deaths with cause, age and traits (default 50, max 500) |
 
