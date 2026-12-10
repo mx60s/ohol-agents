@@ -84,7 +84,7 @@ world
     People: LENA II (your daughter, 4, orange iris in hair) 8 tiles east, walking. LENA III (your baby, 1, blue milkweed in hair) on the ground beside you, full. A woman, 23, with a white poppy, 9 tiles west.
     Close by: Stone 1 north. Big Hard Rock 5 south-east. Wild Onion 4 north-east. Maple Tree with a branch 2 south. Tule Reeds 2 north-west.
     Water: Canada Goose Pond 2 north-west.
-    You are cold. You will get hungrier a little faster until you're not anymore.
+    You are cold. You will get hungrier a little faster until you're not anymore. You will remember this.
 
     Hands: empty. Food: 13 of 20. Heat: very cold.
 
@@ -195,7 +195,9 @@ world
 ## 4. Told when it happens
 
 None of this is in the system prompt. Each line arrives once, as part of that turn's message, and is saved to her
-memories automatically, so recall brings it back. The hunger lines are the exception: they come each time her food
+memories automatically, so recall brings it back. A line that is saved says so: it ends with "You will remember this."
+(added after the mock-up, at the owner's request; the rule is under "The world's message"). The table shows the lines
+without that sentence. The hunger lines are the exception: they come each time her food
 falls to that level again, and are not saved. They are worded from her food at the moment of the message: if she has
 eaten since it fell (her own eat, or the reflex's meal), the line of the band she is in now is told, or none.
 
@@ -210,6 +212,8 @@ eaten since it fell (her own eat, or the reflex's meal), the line of the band sh
 | Turning 14 (women) | You are now 14, and can give birth to children. |
 | Turning 40 (women) | You are now 40. You can no longer give birth or nurse a baby. (added after the mock-up, at the owner's request; the server's rule is 14 to 40) |
 | First birth | You gave birth to a baby girl. Name her by saying "YOU ARE" and one word while you hold her. Her food stops draining while you hold her. Once fed she can lie beside you while you work; on the ground her food drains again, and she cries F when hungry. |
+| A later birth (not saved) | You gave birth to a baby girl. Name her by saying "YOU ARE" and one word while you hold her. |
+| A baby that was born and died before she could be told (not saved) | You gave birth to a baby girl. She died straight away. |
 | Carrying a baby | Your arms are full while you carry her. Put her down to pick up or use anything else. |
 | Capacity changes | You can now hold 20 food, up from 19. |
 | Getting cold or hot | You are cold. You will get hungrier a little faster until you're not anymore. |
@@ -367,6 +371,22 @@ the closing line.
 - **What the action did** is the existing result (kept as it is in the life log and the events), reworded as a
   sentence. A walk comes first: "You walked 7 tiles to (-297, 441) and ...". A result that did nothing begins
   "Nothing happened:" and gives the reason. A result this layer has no wording for is passed on as a sentence.
+- **The notices due** follow, one line each. A notice that is kept for her recall (every line of section 4 except the
+  hunger lines, a later birth, a baby that died at once, "You are no longer cold." and the fading of the baby years)
+  ends with one more sentence, so she knows it was saved for her: "You are now 7. You will remember this." If several
+  kept lines come in one message the sentence is said once, after the last of them, as "You will remember these.":
+  "You are now 14, and can give birth to children." then "You can now hold 20 food, up from 19. You will remember
+  these." A kept line that replaces an earlier one (her age, her food capacity, the length of her speech) is treated
+  the same. The length of her speech is kept from the result of a say that was cut, so that result carries the
+  sentence, and counts among the kept lines of its message: `You said: "...". You can say about 59 letters at a time
+  at your age. You will remember this.` The sentence is not part of what recall gives back. The results of her own
+  remember and set_goal are unchanged.
+- **A birth** is told from the world, not from the game's event alone: only for a live baby of hers (under 3) that she
+  has not been told of. The children she knows of are saved with the conversation. After a restart or a reconnect the
+  game shows her every living child again, and in one run a mother of a six-year-old was told "You gave birth to a
+  baby girl." on the first message after a restart; no baby had been born. A baby that was born and died before her
+  next message is told as both ("You gave birth to a baby girl. She died straight away."), and the death follows in
+  Meanwhile with its cause and its grave when she saw it.
 - **Now in view** lists the people in view now who were not at her last message, and of the things newly in view the
   kinds she has not been told of in this window (by a look or an earlier Now in view), nearest first, at most five
   ("3 Wild Onion, nearest 4 north-east."), then how many more kinds there are. A thing she put down herself is said
@@ -598,6 +618,7 @@ launch's mode probe does not cover this route.
 | setting | default | what it does |
 | --- | --- | --- |
 | `TRACE_WIRE` | qwen | `native`: the route above |
+| `TRACE_NATIVE_TOOL_CHOICE` | auto | `required`: with `TRACE_WIRE=native`, the first request requires a tool call; refused or ignored, the second ask is the fallback |
 | `MAX_PEOPLE` | 0 (off) | at most this many lives are ever started in the run; past it no slot logs in for a new life, so no more babies are born |
 | `MAX_WORLD_TURNS` | 0 (off) | the run halts once the turn clock has played this many turns |
 
@@ -618,7 +639,6 @@ launch's mode probe does not cover this route.
   using a thing on another; the game has no verb of its own per pair.
 - The look does not say "where you left it" for a thing she put down, and shows a count for several things of one
   name ("2 Wild Onion, nearest 3 north-east.").
-| `TRACE_NATIVE_TOOL_CHOICE` | auto | `required`: with `TRACE_WIRE=native`, the first request requires a tool call; refused or ignored, the second ask is the fallback |
 - Things are shown under the names the game data gives. A few differ from the mock-up: the plant is "Wild Onion
   (plant)" where a food of the same name exists.
 - A birthday is told each year, and kept for recall as one line that the next birthday replaces. The lines for 1, 3,
@@ -629,7 +649,8 @@ launch's mode probe does not cover this route.
   row for them. The capacity notice covers 45.
 - recall "mother" asks the game where her mother is, as the removed command did. Leader, order and property are not
   offered.
-- A second and later birth is told as "You gave birth to a baby girl." without the naming lines.
+- A second and later birth is told as "You gave birth to a baby girl. Name her by saying "YOU ARE" and one word while
+  you hold her.": how to name the baby is said at every birth, the rest of the first-birth notice once.
 - The thought before a call is one line of at most 300 characters (the grammar's limit); the page kept up to 400.
 - People are listed as "walking" when they are; standing still is not said. A baby's "full" is said only when the
   harness knows it (after her own pick-up).

@@ -1092,7 +1092,10 @@ export const NOTICE = {
     const his = girl === false ? "His" : "Her";
     return `You gave birth to a baby ${girl === false ? "boy" : "girl"}. Name ${her} by saying "YOU ARE" and one word while you hold ${her}. ${his} food stops draining while you hold ${her}. Once fed ${she} can lie beside you while you work; on the ground ${his.toLowerCase()} food drains again, and ${she} cries F when hungry.`;
   },
-  birth: (girl: boolean | null) => `You gave birth to a baby ${girl === false ? "boy" : "girl"}.`,
+  /** a later birth: how to name the baby is said every time */
+  birth: (girl: boolean | null) => `You gave birth to a baby ${girl === false ? "boy" : "girl"}. Name ${girl === false ? "him" : "her"} by saying "YOU ARE" and one word while you hold ${girl === false ? "him" : "her"}.`,
+  /** a baby that was born and died before she could be told of the birth */
+  bornDead: (girl: boolean | null) => `You gave birth to a baby${girl == null ? "" : girl ? " girl" : " boy"}. ${girl == null ? "The baby" : girl ? "She" : "He"} died straight away.`,
   carrying: (girl: boolean | null) => `Your arms are full while you carry ${girl === false ? "him" : "her"}. Put ${girl === false ? "him" : "her"} down to pick up or use anything else.`,
   capacity: (now: number, was: number) => `You can now hold ${now} food, ${now > was ? "up" : "down"} from ${was}.`,
   cold: "You are cold. You will get hungrier a little faster until you're not anymore.",
@@ -1308,8 +1311,12 @@ export interface TraceMemory {
   age: number | null;
   cap: number | null;
   heat: number | null;
-  /** children she has borne so far */
+  /** live births she has been told of so far */
   births: number;
+  /** the ids of her children she knows of: a child in this list is never told as a birth again (after a restart or a
+   *  reconnect the game shows her every living child anew). null = not looked yet: her first message notes the children
+   *  she has then without telling them as births */
+  kids: number[] | null;
   /** her food at her last message (a baby is told it is hungry each time its food drops); null = not seen yet */
   food: number | null;
   /** what she has been told about hungry babies (babyLines) */
@@ -1317,7 +1324,7 @@ export interface TraceMemory {
   ground: Record<string, number>;
 }
 
-export const emptyMemory = (): TraceMemory => ({ told: [], learned: [], places: {}, people: {}, held: [], lookups: {}, view: null, kinds: [], age: null, cap: null, heat: null, births: 0, food: null, cry: {}, ground: {} });
+export const emptyMemory = (): TraceMemory => ({ told: [], learned: [], places: {}, people: {}, held: [], lookups: {}, view: null, kinds: [], age: null, cap: null, heat: null, births: 0, kids: null, food: null, cry: {}, ground: {} });
 
 /** a saved memory read back (anything missing or of the wrong shape starts empty) */
 export function readMemory(v: unknown): TraceMemory {
@@ -1335,6 +1342,7 @@ export function readMemory(v: unknown): TraceMemory {
   for (const k of ["age", "cap", "heat", "food"] as const) if (typeof o[k] === "number") m[k] = o[k] as number;
   for (const k of ["cry", "ground"] as const) if (o[k] && typeof o[k] === "object") m[k] = Object.fromEntries(Object.entries(o[k] as object).filter(([, v]) => typeof v === "number")) as Record<string, number>;
   if (typeof o.births === "number") m.births = o.births;
+  if (Array.isArray(o.kids)) m.kids = o.kids.filter((x): x is number => typeof x === "number");
   return m;
 }
 
@@ -1367,7 +1375,7 @@ const FOOD_ALERT = /^(your food fell to half|your food fell to a quarter|you are
  * The notices due with this message (docs/trace-format.md section 4), from what changed since her last one. Nothing is
  * marked as told here: the caller does that (tellNotices) once the model has answered the message.
  */
-export function noticesDue(c: ViewCtx, mem: TraceMemory, i: NoticeInput): { notices: Notice[]; skip: RegExp | null; age: number; cap: number; heat: number; births: number; food: number } {
+export function noticesDue(c: ViewCtx, mem: TraceMemory, i: NoticeInput): { notices: Notice[]; skip: RegExp | null; age: number; cap: number; heat: number; births: number; kids: number[]; food: number } {
   const w = c.w, me = w.self!;
   const out: Notice[] = [];
   const told = (k: string) => mem.told.includes(k);
@@ -1401,15 +1409,28 @@ export function noticesDue(c: ViewCtx, mem: TraceMemory, i: NoticeInput): { noti
     if (heat !== -1 && was === -1 && !told("noLongerCold")) out.push({ key: "noLongerCold", text: NOTICE.noLongerCold });
     if (heat !== 1 && was === 1 && !told("noLongerHot")) out.push({ key: "noLongerHot", text: NOTICE.noLongerHot });
   }
-  // births: the newest of her babies
+  // births, told from the world as it is now and never from the birth alert alone: after a restart or a reconnect the
+  // alert comes again for every living child of hers (agent.ts checkWorld), and in one run a mother of a six-year-old
+  // was told "You gave birth to a baby girl." A birth is told for a live baby of hers she does not know of yet; a baby
+  // that was born and has died already is told as both
   let births = mem.births;
-  const born = i.alerts.filter((a) => BIRTH_ALERT.test(a)).length;
-  if (born) {
-    const kids = [...w.players.values()].filter((p) => p.ancestors[0] === me.id).sort((a, b) => w.currentAge(a) - w.currentAge(b));
-    for (let k = 0; k < born; k++) {
-      const girl = kids[k]?.female ?? null;
-      out.push(births === 0 ? { key: "firstBirth", text: NOTICE.firstBirth(girl), learn: "firstBirth" } : { key: "", text: NOTICE.birth(girl) });
+  const mine = [...w.players.values()].filter((p) => p.ancestors[0] === me.id).sort((a, b) => a.id - b.id);
+  const lost = w.deaths.filter((d) => d.ancestors[0] === me.id);
+  const kids = mem.kids ? [...mem.kids] : [...mine, ...lost].map((p) => p.id);
+  if (mem.kids) {
+    for (const p of mine) {
+      if (kids.includes(p.id)) continue;
+      kids.push(p.id);
+      // an older child seen for the first time in this conversation is no birth
+      if (w.currentAge(p) >= 3) continue;
+      const first = births === 0 && !told("firstBirth");
+      out.push(first ? { key: "firstBirth", text: NOTICE.firstBirth(p.female ?? null), learn: "firstBirth" } : { key: "", text: NOTICE.birth(p.female ?? null) });
       births++;
+    }
+    for (const d of lost) {
+      if (kids.includes(d.id)) continue;
+      kids.push(d.id);
+      if (d.age < 3) out.push({ key: "", text: NOTICE.bornDead(d.female ?? null) });
     }
   }
   // hunger: told when it happens, in words that say what to do (the closing line has only the number). The words are
@@ -1440,8 +1461,26 @@ export function noticesDue(c: ViewCtx, mem: TraceMemory, i: NoticeInput): { noti
     const h = i.heard.find((x) => x.speakerId != null && x.speakerId !== me.id && !x.notice && i.foreign(x));
     if (h) out.push({ key: "foreign", text: NOTICE.foreign(w.players.get(h.speakerId!)?.female ?? null), learn: "foreign" });
   }
-  const skip = born && hungry ? new RegExp(`${BIRTH_ALERT.source}|${FOOD_ALERT.source}`) : born ? BIRTH_ALERT : hungry ? FOOD_ALERT : null;
-  return { notices: out, skip, age, cap: capNow, heat, births, food };
+  // the birth alert is never told in its own words: the notice above is the telling, and where there is none there was no birth
+  const skip = hungry ? new RegExp(`${BIRTH_ALERT.source}|${FOOD_ALERT.source}`) : BIRTH_ALERT;
+  return { notices: out, skip, age, cap: capNow, heat, births, kids, food };
+}
+
+/** said after a notice that is kept for recall, so she knows it was saved for her; after the last of several */
+export const REMEMBER_ONE = "You will remember this.";
+export const REMEMBER_SEVERAL = "You will remember these.";
+/** a result that carries a line kept for recall: the length of speech at her age (agent.ts record) */
+const KEPT_RESULT = /You can say about \d+ letters at a time at your age\.$/;
+
+/**
+ * The results and the notices of one message as its lines, with the kept ones marked: one kept line ends with "You will
+ * remember this."; of several only the last is marked, with "You will remember these." Lines that are not kept get nothing.
+ */
+export function keptMarked(results: readonly string[], notices: readonly Notice[]): string[] {
+  const lines = [...results.map((text) => ({ text, kept: KEPT_RESULT.test(text) })), ...notices.map((n) => ({ text: n.text, kept: !!n.learn }))];
+  const n = lines.filter((l) => l.kept).length;
+  const last = lines.map((l) => l.kept).lastIndexOf(true);
+  return lines.map((l, i) => (i === last ? `${l.text} ${n === 1 ? REMEMBER_ONE : REMEMBER_SEVERAL}` : l.text));
 }
 
 /** These notices were delivered: mark them told and keep the ones recall returns. */

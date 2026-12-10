@@ -382,7 +382,7 @@ test("a scripted life: the opening, each result, the closing line on every messa
     "People: LENA III (your baby, 1, blue milkweed in hair) on the ground beside you. LENA II (your daughter, 4, orange iris in hair) 8 tiles east. A woman, 23, with a white poppy, 9 tiles west.",
     "Close by: Stone 1 north. Maple Tree 2 south. Tule Reeds 2 north-west. Canada Goose Pond 3 north-west. 2 Wild Onion (plant), nearest 4 north-east. Big Hard Rock 5 south-east.",
     "Water: Canada Goose Pond 3 north-west.",
-    "You are cold. You will get hungrier a little faster until you're not anymore.",
+    "You are cold. You will get hungrier a little faster until you're not anymore. You will remember this.",
     "",
     "Hands: empty. Food: 13 of 20. Heat: very cold.",
   ].join("\n"));
@@ -403,7 +403,7 @@ test("a scripted life: the opening, each result, the closing line on every messa
   assert.match(body(R, 4), /^You put the Sharp Stone down at \(\d+, -\d+\)\.\n\nHands: empty\./);
   assert.doesNotMatch(body(R, 4), /Now in view/, "a thing she put down herself is not new in view");
   // the baby: picked up by her own name (LENA II's name begins the same way), the carrying notice once, then set down
-  assert.match(body(R, 5), /^You walked \d+ tiles to \(\d+, -?\d+\) and picked up LENA III\. She was hungry and fed, and is full now\..* The pick-up cost you 1 food\.\nYour arms are full while you carry her\. Put her down to pick up or use anything else\.\n(Now in view: .*\n)?\nHands: LENA III \(your baby\)\. Food: 16 of 20\./);
+  assert.match(body(R, 5), /^You walked \d+ tiles to \(\d+, -?\d+\) and picked up LENA III\. She was hungry and fed, and is full now\..* The pick-up cost you 1 food\.\nYour arms are full while you carry her\. Put her down to pick up or use anything else\. You will remember this\.\n(Now in view: .*\n)?\nHands: LENA III \(your baby\)\. Food: 16 of 20\./);
   assert.match(body(R, 6), /^You set LENA III down at \(\d+, -?\d+\)\.\n\nHands: empty\./);
   assert.equal(body(R, 7), "Nothing happened: your hands are already empty.\n\nHands: empty. Food: 16 of 20. Heat: very cold.");
   // look: the whole picture again, and nothing "new in view" after it
@@ -412,7 +412,7 @@ test("a scripted life: the opening, each result, the closing line on every messa
   assert.match(body(R, 9), /^Nothing happened: you see nothing called "Unicorn" here and remember none; close by: .+\.\n\nHands: empty\./);
   assert.doesNotMatch(body(R, 9), /Now in view/);
   // the numbers notice: once, with the words as they came out; the second time one short sentence
-  assert.equal(body(R, 10), 'You said "MEET ME AT BY THE POND".\nNumbers cannot be spoken. Your words came out as "MEET ME AT BY THE POND". Use landmarks.\n\nHands: empty. Food: 16 of 20. Heat: very cold.');
+  assert.equal(body(R, 10), 'You said "MEET ME AT BY THE POND".\nNumbers cannot be spoken. Your words came out as "MEET ME AT BY THE POND". Use landmarks. You will remember this.\n\nHands: empty. Food: 16 of 20. Heat: very cold.');
   assert.equal(body(R, 11), 'You said "COME AT". The numbers were left out.\n\nHands: empty. Food: 16 of 20. Heat: very cold.');
   assert.match(body(R, 12), /^Saved\.\n\nHands/);
   assert.match(body(R, 13), /^Your goal is set\.\n\nHands/);
@@ -514,11 +514,11 @@ test("birthdays, a change of food capacity and a baby's tools arrive when they h
   while (R.calls.length < 6 && Date.now() < end) await sleep(5);
   await R.coord.stop();
   // a new life that is born: the birth notice, and a baby's tool list (jump, no think, no pick_up_baby)
-  assert.match(body(R, 0), /^You are a baby girl, 2, of the Kretzschmer family\. You have no first name yet\.\nYou are at \(0, 0\) on grassland\.\n[\s\S]*\nYou were born to LENA of the Kretzschmer family, and you take its name\. You are a baby\. Until you are 3 you need someone to feed you\. Cry F when you are hungry\.\n\nHands: empty\. Food: 5 of 20\./);
+  assert.match(body(R, 0), /^You are a baby girl, 2, of the Kretzschmer family\. You have no first name yet\.\nYou are at \(0, 0\) on grassland\.\n[\s\S]*\nYou were born to LENA of the Kretzschmer family, and you take its name\. You are a baby\. Until you are 3 you need someone to feed you\. Cry F when you are hungry\. You will remember this\.\n\nHands: empty\. Food: 5 of 20\./);
   assert.deepEqual((R.calls[0].opts.extra as any).tools.map((t: any) => t.function.name), names(1));
   // the malformed reply: not in the conversation; the next message says the turn was lost, after the last real result
   assert.equal(R.calls[2].messages.length, R.calls[1].messages.length);
-  assert.match(body(R, 2), /^You waited 1 turn\.\nNothing happened: your reply could not be used \(it held no tool call\)\. Call one tool\.\nYou are now 3\. You can feed yourself\. You will walk slowly until you are 10\.\nYou can now hold 7 food, down from 20\.\n\nHands: empty\. Food: 5 of 7\./);
+  assert.match(body(R, 2), /^You waited 1 turn\.\nNothing happened: your reply could not be used \(it held no tool call\)\. Call one tool\.\nYou are now 3\. You can feed yourself\. You will walk slowly until you are 10\.\nYou can now hold 7 food, down from 20\. You will remember these\.\n\nHands: empty\. Food: 5 of 7\./);
   assert.ok(!R.calls.at(-1)!.messages.some((m) => m.content === "I would like to eat now."));
   assert.ok(R.events.some((e) => e.kind === "system" && e.data?.parseError));
   // at 3 the tool list changes (no jump, think is offered); the birthday is told once
@@ -682,7 +682,7 @@ test("end to end: a founder's whole short life in trace mode on the fake game se
     await until(() => calls.length >= 9, "nine decisions");
     const world = (i: number) => calls[i].messages.at(-1)!.content.replace(/^<tool_response>\n|\n<\/tool_response>$/g, "");
     // birth: who she is, a look, the founder's notice, the closing line
-    assert.match(world(0), /^You are a woman, 14, the first of your family\. You have no first name yet\.\nYou are at \(3, 0\) on grassland\.\nPeople: nobody in view\.\nClose by: nothing\.\nWater: none in view\.\nYou are the first of your family\. Name yourself and your family by saying "I AM" and two words: your first name, then a family name\.\n\nHands: empty\. Food: 20 of 20\. Heat: comfortable\.$/);
+    assert.match(world(0), /^You are a woman, 14, the first of your family\. You have no first name yet\.\nYou are at \(3, 0\) on grassland\.\nPeople: nobody in view\.\nClose by: nothing\.\nWater: none in view\.\nYou are the first of your family\. Name yourself and your family by saying "I AM" and two words: your first name, then a family name\. You will remember this\.\n\nHands: empty\. Food: 20 of 20\. Heat: comfortable\.$/);
     assert.match(world(1), /^You said "I AM LENA STONE"\./);
     assert.match(world(2), /^You are at \(3, 0\) on grassland\.\nPeople: nobody in view\./);
     assert.match(world(3), /^You walked 2 tiles to \(5, 2\)\.\n\nHands/);

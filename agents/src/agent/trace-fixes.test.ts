@@ -8,7 +8,7 @@ import { GameData } from "../game/gameData.ts";
 import type { Heard, SeenEvent, World } from "../game/world.ts";
 import { dangerEvents } from "./salience.ts";
 import { emptyTrace, readTrace, TokenGauge, traceTools } from "./trace.ts";
-import { heardText, NOTICE, newInView, alertText, babyLines, deathText, kinTarget, meanwhileText, namedText, noticesDue, personText, resultText, emptyMemory, type ViewCtx } from "./traceview.ts";
+import { heardText, NOTICE, newInView, alertText, babyLines, deathText, kinTarget, meanwhileText, namedText, noticesDue, personText, resultText, emptyMemory, keptMarked, tellNotices, type ViewCtx } from "./traceview.ts";
 import { call, sleep, traceRig, type TraceRig } from "./trace-rig.ts";
 
 const gd = new GameData();
@@ -251,7 +251,7 @@ test("a line cut by her age shows what was said and the limit each time, and the
   const long = "Elara, would you like to collect more clay or explore the forest with me today?";
   const R = lena([call("say", { text: long }), call("say", { text: long }), call("recall")], { players: [{ id: 1, x: 0, y: 0, age: 14.2, held: 0, female: true }] , names: [[1, "LENA KRETZSCHMER"]] });
   await R.until(() => R.calls.length >= 4, 30_000);
-  for (const i of [1, 2]) assert.match(body(R, i), /^You said: "ELARA, WOULD YOU LIKE TO COLLECT MORE CLAY OR EXPLORE THE F[A-Z ]*"\. You can say about \d+ letters at a time at your age\.\n/);
+  for (const i of [1, 2]) assert.match(body(R, i), /^You said: "ELARA, WOULD YOU LIKE TO COLLECT MORE CLAY OR EXPLORE THE F[A-Z ]*"\. You can say about \d+ letters at a time at your age\. You will remember this\.\n/);
   assert.doesNotMatch(body(R, 1) + body(R, 2), /cut short|for now/);
   assert.equal(body(R, 3).split("you can say about").length - 1, 1, "one line in what she has learned");
 });
@@ -477,4 +477,105 @@ test("after a use that does nothing she is pointed to recall, at most once every
   const told = all.map((t, i) => (/\nrecall "Big Hard Rock" shows/.test(t) ? rounds[i] : null)).filter((x): x is number => x != null);
   for (let i = 1; i < told.length; i++) assert.ok(told[i] - told[i - 1] >= 5, `pointers ${told.join(", ")} are at least five rounds apart`);
   assert.ok(told.length < 5, "not after every failure");
+});
+
+// --- births: told from the world, with the naming line every time
+
+const dueBirths = (R: TraceRig, mem: Partial<ReturnType<typeof emptyMemory>>, alerts: string[] = []) => {
+  const w = R.game.world;
+  (w as unknown as { foodCapacity: number }).foodCapacity = 20;
+  return noticesDue(ctx(R), { ...emptyMemory(), told: ["start", "carrying"], age: 23, cap: 20, heat: 0, ...mem }, { newLife: false, alerts, heard: [], foreign: () => false, assignedSurnames: true });
+};
+const BIRTH_ALERT_TEXT = 'you gave birth to LENA III: pick the baby up now, and name her or him while you hold the baby by saying "YOU ARE <FIRST NAME>"';
+
+test("every birth says how to name the baby; the first keeps its long notice", () => {
+  assert.equal(NOTICE.birth(true), 'You gave birth to a baby girl. Name her by saying "YOU ARE" and one word while you hold her.');
+  assert.equal(NOTICE.birth(false), 'You gave birth to a baby boy. Name him by saying "YOU ARE" and one word while you hold him.');
+  assert.equal(NOTICE.firstBirth(true), 'You gave birth to a baby girl. Name her by saying "YOU ARE" and one word while you hold her. Her food stops draining while you hold her. Once fed she can lie beside you while you work; on the ground her food drains again, and she cries F when hungry.');
+  const R = lena([]);
+  // she knows of her daughter (2); the baby (3) is new: a later birth
+  const later = dueBirths(R, { kids: [2], births: 1, told: ["start", "carrying", "firstBirth"] }, [BIRTH_ALERT_TEXT]);
+  assert.deepEqual(later.notices, [{ key: "", text: NOTICE.birth(true) }]);
+  assert.deepEqual([later.kids, later.births], [[2, 3], 2]);
+  R.game.world.players.get(3)!.female = false;
+  assert.deepEqual(dueBirths(R, { kids: [2], births: 1 }).notices.map((n) => n.text), [NOTICE.birth(false)]);
+  R.game.world.players.get(3)!.female = true;
+  // her first: the long notice, kept for recall; the older child she had not been told of is no birth
+  const first = dueBirths(R, { kids: [], births: 0 });
+  assert.deepEqual(first.notices, [{ key: "firstBirth", text: NOTICE.firstBirth(true), learn: "firstBirth" }]);
+  assert.deepEqual(first.kids, [2, 3]);
+});
+
+test("a birth is told only for a live baby she does not know of: not again after a restart, and a baby that died at once is told as both", () => {
+  const R = lena([]);
+  const w = R.game.world;
+  // after a restart the game shows her every living child anew and the birth alert fires for each (in the run this
+  // comes from, a mother of a six-year-old read "You gave birth to a baby girl."): she knows them, so nothing is told
+  const again = dueBirths(R, { kids: [2, 3], births: 2 }, [BIRTH_ALERT_TEXT, BIRTH_ALERT_TEXT.replace("LENA III", "LENA II")]);
+  assert.deepEqual(again.notices, []);
+  assert.deepEqual([again.kids, again.births], [[2, 3], 2]);
+  assert.equal(meanwhileText(ctx(R), { heard: [], seen: [], alerts: [BIRTH_ALERT_TEXT], othersActions: false, skip: again.skip }), null, "nor is the alert told in its own words");
+  // a conversation saved before the children were kept: they are noted, not told
+  const old = dueBirths(R, { kids: null, births: 0 }, [BIRTH_ALERT_TEXT]);
+  assert.deepEqual([old.notices, old.kids], [[], [2, 3]]);
+  // the alert alone, with no baby of hers in the world, tells nothing
+  const baby = w.players.get(3)!;
+  w.players.delete(3);
+  assert.deepEqual(dueBirths(R, { kids: [2], births: 1 }, [BIRTH_ALERT_TEXT]).notices, []);
+  // born and dead before her next message: both, plainly; her first live birth still gets the long notice later
+  w.deaths.push({ t: 0, id: 3, name: null, female: true, age: 0.1, x: 0, y: 0, ancestors: [1], eveId: baby.eveId });
+  const dead = dueBirths(R, { kids: [2], births: 0 }, [BIRTH_ALERT_TEXT]);
+  assert.deepEqual(dead.notices, [{ key: "", text: "You gave birth to a baby girl. She died straight away." }]);
+  assert.deepEqual([dead.kids, dead.births], [[2, 3], 0]);
+  assert.equal(NOTICE.bornDead(false), "You gave birth to a baby boy. He died straight away.");
+  // a child she knew who dies later is a death, not a birth
+  assert.deepEqual(dueBirths(R, { kids: [2, 3], births: 2 }).notices, []);
+});
+
+test("the first message of a conversation tells no birth for the children she already has; a baby born later is told once, and one that died at once as both", async () => {
+  const R = lena([]);
+  const run = R.until(() => R.calls.length >= 6, 30_000);
+  while (R.calls.length < 2) await sleep(5);
+  const w = R.game.world;
+  // she had a daughter and a baby when the conversation began (as after a restart): noted, not told
+  assert.doesNotMatch(String(R.calls[0].messages.at(-1)!.content), /gave birth/);
+  assert.doesNotMatch(body(R, 1), /gave birth/);
+  assert.deepEqual([...R.A.trace.mem.kids].sort(), [2, 3]);
+  // the game sends a newborn girl of hers, and a newborn boy who dies at once
+  const g = R.game as unknown as { addPlayer(p: object): void; pu(p: object): Record<string, unknown> };
+  const born = (id: number, female: boolean) => {
+    const p = { id, x: 0, y: 0, age: 0, held: 0, female, motherId: 1 };
+    g.addPlayer(p);
+    w.handle({ type: "LN", lineages: [{ id, ancestors: [1], eveId: 1 }] });
+    w.handle({ type: "PU", updates: [g.pu(p)] } as never);
+    return p;
+  };
+  born(9, true);
+  const boy = born(10, false);
+  w.handle({ type: "PU", updates: [{ ...g.pu(boy), x: null, y: null, deathReason: "reason_hunger" }] } as never);
+  await run;
+  const all = R.calls.at(-1)!.messages.map((m) => m.content).join("\n");
+  // her first live birth in this conversation: the long notice, kept; then the one that did not live
+  assert.match(all, /\nYou gave birth to a baby girl\. Name her by saying "YOU ARE" and one word while you hold her\. Her food stops draining[^\n]*cries F when hungry\. You will remember this\.\nYou gave birth to a baby boy\. He died straight away\.\n/);
+  assert.equal(all.split("You gave birth to").length - 1, 2, "each once in the conversation");
+  assert.deepEqual([...R.A.trace.mem.kids].sort((a: number, b: number) => a - b), [2, 3, 9, 10]);
+});
+
+// --- a line kept for her recall says so
+
+test("a notice that is kept for recall ends with 'You will remember this.'; several in one message say it once, after the last", () => {
+  const kept = (text: string) => ({ key: "", text, learn: "k" });
+  const plain = (text: string) => ({ key: "", text });
+  assert.deepEqual(keptMarked(["You picked up the Stone."], [kept("You are now 7.")]), ["You picked up the Stone.", "You are now 7. You will remember this."]);
+  assert.deepEqual(keptMarked([], [kept("You are now 14, and can give birth to children."), plain("You are no longer cold."), kept("You can now hold 20 food, up from 19."), plain(NOTICE.birth(true))]),
+    ["You are now 14, and can give birth to children.", "You are no longer cold.", "You can now hold 20 food, up from 19. You will remember these.", NOTICE.birth(true)]);
+  assert.deepEqual(keptMarked(["You walked 1 tile."], [plain("You are very hungry: 5 of 20. Eat now.")]), ["You walked 1 tile.", "You are very hungry: 5 of 20. Eat now."], "lines that are not kept get nothing");
+  // the length of her speech is kept from the result of a say that was cut
+  const cut = 'You said: "HELLO THERE". You can say about 59 letters at a time at your age.';
+  assert.deepEqual(keptMarked([cut], []), [`${cut} You will remember this.`]);
+  assert.deepEqual(keptMarked([cut], [kept("You are now 15.")]), [cut, "You are now 15. You will remember these."]);
+  // what recall gives back is the line itself
+  const mem = emptyMemory();
+  tellNotices(mem, [kept("You are now 7.")]);
+  assert.deepEqual(mem.learned, [{ key: "k", text: "You are now 7." }]);
 });
