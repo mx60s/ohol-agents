@@ -15,9 +15,9 @@ import { isLostModelError, type LifeRoute, type LifeRouteHandle } from "./router
 import { YearMemory, blocksShown, summaryMaxTokens, yearLinesPath, YEAR_LINE_REPLY_TOKENS, type YearLine } from "./memory.ts";
 import { KEPT_MAX, KeptMemory, keptMemoryPath } from "./kept.ts";
 import { compactContext, compactObservation } from "./compact.ts";
-import { buildObservation, peopleShown, locationSpeaker, seenText, thingName, THOUGHTS_KEPT, THOUGHTS_SHOWN } from "./observe.ts";
+import { buildObservation, direction, peopleShown, locationSpeaker, seenText, thingName, THOUGHTS_KEPT, THOUGHTS_SHOWN } from "./observe.ts";
 import { exileChanges, exileSnapshot, phraseKind, type PhraseKind, type PhraseRecord } from "./phrases.ts";
-import { Acquaintances, PeopleView, knownNamesPath, rememberedName, resolvePerson } from "./people.ts";
+import { Acquaintances, PeopleView, knownByName, knownNamesPath, rememberedName, resolvePerson } from "./people.ts";
 import { nudgeAssignment, NudgeSchedule, NUDGE_MIN_AGE, type NudgeAssignment } from "./thinknudge.ts";
 import { stageLine, stepsCrossed } from "./lifestages.ts";
 import { NUDGED_REPLY_FORMAT, REPEAT_TEXT } from "./thinknudge.ts";
@@ -34,7 +34,7 @@ import { parseIssue } from "./tester.ts";
 import { cutDecision, type CutHealth } from "./thinkcut.ts";
 import { stepFailed, stepLabel, seenSnapshot, staleness, type Seen } from "./steps.ts";
 import { dangerKeysNear, snapshot, bodyEvents, speechEvent, deathEvent, birthEvent, dangerEvents, posseEvent, fightNoticeEvent, othersWoundEvents, type DangerAlerts, type Salient, type BodySnapshot } from "./salience.ts";
-import { turnClock, realMs } from "./turns.ts";
+import { turnClock, realMs, turnsAgo } from "./turns.ts";
 import { CraftPlanner, craftBudgetMs, runCraft } from "../game/craft.ts";
 import { search, searchSection, searchSummary, type SearchResult } from "../game/search.ts";
 import { cleanText } from "../safety.ts";
@@ -2721,7 +2721,8 @@ export class Agent implements TurnAgent<TurnPlan> {
           }
           const r = search(this.gd, q, OBS_LEGACY ? "client" : "agent");
           this.lastSearch = r;
-          return searchSummary(this.gd, r);
+          // nothing is called that, but someone is: say so instead of "nothing is called ..."
+          return (r.kind === "none" ? this.searchedPerson(q) : null) ?? searchSummary(this.gd, r);
         }
         case "think":
           return await this.startThinking();
@@ -2793,11 +2794,41 @@ export class Agent implements TurnAgent<TurnPlan> {
       const shown = this.seen?.shown ?? peopleShown(w).map((p) => p.id);
       const people = shown.map((id) => w.players.get(id)).filter((p): p is Player => !!p && p.id !== w.selfId).sort((p, q) => d(p) - d(q));
       const r = resolvePerson(this.people(w)!, a.who, people);
-      return "id" in r ? r.id : r.error;
+      if ("id" in r) return r.id;
+      // someone known by name who is not in view: say that, and where they were last seen
+      const away = /^nobody in view is /.test(r.error) ? knownByName(this.people(w)!, a.who, new Set(shown)) : null;
+      return away ? `${away.name} is ${this.whereabouts(away.id)}` : r.error;
     }
     if (a.person) return Number(a.person);
     if (!hasXY) return `need "person":ID or "x","y" of where the person stands`;
     return personAt(this.world!, x, y, this.seen?.people) ?? `nobody at or next to (${x},${y})`;
+  }
+
+  /** "at (3, 4), 2 tiles N" for someone the observation shows, else "not in view" with where and when they left it, if they did */
+  private whereabouts(id: number): string {
+    const w = this.world!;
+    const me = w.self;
+    const p = w.players.get(id);
+    const shown = this.seen?.shown ?? peopleShown(w).map((q) => q.id);
+    if (p && me && shown.includes(id)) {
+      const at = w.posOf(p);
+      return `at (${at[0]}, ${at[1]}), ${direction(w.posOf(me), at)}`;
+    }
+    const last = w.lastInView.get(id);
+    return last ? `not in view; last seen at (${last.x}, ${last.y}), ${turnsAgo(last.t, w.now(), this.clock)}` : "not in view";
+  }
+
+  /** PERSON_NAMES: a search for a person's name (search looks up things): who that is and where, or null */
+  private searchedPerson(q: string): string | null {
+    const pv = this.cfg.personNames ? this.people() : undefined;
+    const w = this.world;
+    if (!pv || !w) return null;
+    const how = "search looks up how things are made";
+    const mine = w.self?.name ?? (w.selfId != null ? w.names.get(w.selfId) : null) ?? null;
+    const norm = (s: string) => s.trim().replace(/\s+/g, " ").toUpperCase();
+    if (mine && (norm(q) === norm(mine) || norm(q) === norm(mine).split(" ")[0])) return `"${q}" is you; ${how}`;
+    const k = knownByName(pv, q);
+    return k ? `"${q}" is a person (${this.whereabouts(k.id)}); ${how}` : null;
   }
 
   /** the salience/notes mention of a person by this character's name rules */

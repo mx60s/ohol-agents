@@ -471,6 +471,12 @@ export class World {
   seenMergeMs = turnClock(config).cycleMs;
   /** people within PEOPLE_RADIUS at the last check; null until our own first update */
   private inView: Set<number> | null = null;
+  /** where and when (World.now) each person was when they last went out of our view */
+  lastInView = new Map<number, { x: number; y: number; t: number }>();
+  private noteLeftView(p: Player, now = this.now()) {
+    const [x, y] = this.posOf(p, now);
+    this.lastInView.set(p.id, { x, y, t: now });
+  }
   /** others' held object before their last change, for what a map change was done with */
   private heldBefore = new Map<number, { id: number; t: number }>();
   /** a dangerous animal's coalescing key, by the cell it is on */
@@ -722,7 +728,10 @@ export class World {
         for (const id of m.ids) {
           if (id === this.selfId) continue;
           const p = this.players.get(id);
-          if (p && this.inView?.delete(id)) this.pushSeen("view", "{0} went out of view", [this.snap(p)], `view:${id}`);
+          if (p && this.inView?.delete(id)) {
+            this.noteLeftView(p);
+            this.pushSeen("view", "{0} went out of view", [this.snap(p)], `view:${id}`);
+          }
           this.players.delete(id);
         }
         break;
@@ -1379,6 +1388,7 @@ export class World {
         }
       } else if (!inR && view.has(p.id)) {
         view.delete(p.id);
+        this.noteLeftView(p, now);
         if (!seed) this.pushSeen("view", "{0} went out of view", [this.snap(p)], `view:${p.id}`);
       }
     }

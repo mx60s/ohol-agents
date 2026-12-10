@@ -76,6 +76,19 @@ is that year's line, with no call), so the open block grows a year at a time and
 last two blocks are shown, so the section stops growing. Block calls are `kind: "yearblock"` in `llm.jsonl`; the blocks
 are saved beside the year lines (`research/year-lines/<run>/<agent>.json`, `blocks`) and come back after a restart.
 
+**People by name (`PERSON_NAMES`).** A person-targeted action that names someone the character knows by name who is
+not in view answers "NAME is not in view; last seen at (x, y), N turns ago" (the place and time they left its view;
+just "NAME is not in view" if it never saw them), instead of "nobody in view is ...". A `search` for such a name, or
+its own, answers that it is a person and where, and that search looks up how things are made, instead of "nothing is
+called ...". In the 9 Dec run all 11 "nobody in view" refusals and most failed searches named a child who had walked
+out of view.
+
+**Walks.** A carried player sends no walk or use (the server ignores a carried player's actions): the result says who
+carries them and that "jump" wriggles out. A walk the server cut off or never confirmed says which ("picked you up",
+"the walk was cut short. You can walk on from here", "the walk did not go through. Try again") instead of "movement
+interrupted". Behind it is a fix for the server's forced-position handshake (agents/src/game/world.ts `forceAgain`):
+a child put down in the same server step as her own walk was left unable to act for the rest of her life.
+
 **Babies (`RESULT_HINTS`).** The server's rule (server.cpp, the BABY message and the food decrement): a woman of 14 to
 40 who picks up a baby under 3 fills its food only when it is at 2 or lower; above that the baby refuses; every
 pick-up costs her 1 food (from her bonus food first); in her arms the baby's food does not drain, on the ground it

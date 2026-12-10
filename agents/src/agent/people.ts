@@ -545,6 +545,29 @@ export function resolvePerson(view: PeopleView, text: string, people: readonly P
   return { error: `nobody in view is "${said}"; ${choices()}` };
 }
 
+/**
+ * PERSON_NAMES: someone this character knows by name (family, a name it heard or gave) whom `text` names, by the full
+ * name or a first name only one such person has, in view or not; `skip`: ids not to consider. For a result that says
+ * "X is not in view" where the name is known, and for a search that asks for a person.
+ */
+export function knownByName(view: PeopleView, text: string, skip: ReadonlySet<number> = new Set()): { id: number; name: string } | null {
+  const w = view.w;
+  const said = normWords(text).trim().replace(/^(the|a|an|my|your) /, "");
+  if (!said) return null;
+  const known = new Map<number, string>();
+  for (const [id, registered] of w.names) {
+    const name = view.acq ? view.visibleName(id, registered, w.players.get(id) ?? w.lineage.get(id)) : registered;
+    if (name) known.set(id, name);
+  }
+  for (const [id, k] of view.acq?.names ?? []) if (!known.has(id)) known.set(id, k.name);
+  const people = [...known].filter(([id]) => id !== w.selfId && !skip.has(id)).map(([id, name]) => ({ id, name, key: normWords(name).trim() }));
+  const full = people.filter((p) => p.key === said);
+  if (full.length === 1) return full[0];
+  if (full.length > 1) return null;
+  const first = people.filter((p) => p.key.split(" ")[0] === said);
+  return first.length === 1 ? first[0] : null;
+}
+
 /** a person text as quoted back in an error: short, no quotes or control characters */
 function cleanQuote(s: string): string {
   return s.replace(/["\\\u0000-\u001f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 60);

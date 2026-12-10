@@ -30,6 +30,7 @@ const FAIL: RegExp[] = [
   /hands are full/i,
   /^need /i,
   /^nobody at /i,
+  /is not in view/i,
   /^unknown action/i,
   /^error/i,
   /isn't nearby|person #\d+ left/i,

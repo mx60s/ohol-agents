@@ -266,7 +266,8 @@ function namesAgent(w: World, acq: Acquaintances, fo: (id: number) => string | n
   const A = a as unknown as Record<string, any>;
   A.world = w;
   A.acq = acq;
-  return (who: string): number | string => A.targetPerson({ type: "give", who }, false, 0, 0);
+  const target = (who: string): number | string => A.targetPerson({ type: "give", who }, false, 0, 0);
+  return Object.assign(target, { A });
 }
 
 test("PERSON_NAMES: a name resolves only among the people the observation shows (not a relative far away the client still tracks)", () => {
@@ -283,8 +284,9 @@ test("PERSON_NAMES: a name resolves only among the people the observation shows 
   assert.equal(target("LYRA"), 31, "the LYRA in view, not the sister 300 tiles away");
   const far = target("KESTREL STONE");
   assert.equal(typeof far, "string");
-  assert.match(far as string, /nobody in view is "KESTREL STONE"; people in view: /);
-  assert.doesNotMatch((far as string).split("people in view:")[1], /KESTREL|LYRA STONE/, "the list has only the people shown");
+  assert.equal(far, "KESTREL STONE is not in view", "a relative it knows by name but has not seen: no place is given");
+  assert.match(target("NOBODY HERE") as string, /nobody in view is "NOBODY HERE"; people in view: /);
+  assert.doesNotMatch((target("NOBODY HERE") as string).split("people in view:")[1], /KESTREL|LYRA STONE/, "the list has only the people shown");
   // my baby far away is on the "Your babies" line, so it can be named
   send({ type: "PU", updates: [pu(33, 200, 0, 1, false)] });
   send({ type: "LN", lineages: [{ id: 33, ancestors: [1, 100], eveId: 100 }] });
@@ -368,4 +370,43 @@ test("resolvePerson: two look-alikes on and next to a tile, two newborns, and th
   assert.match((r("my baby") as { error: string }).error, /fits more than one person: "your (first|second) newborn baby", "your (first|second) newborn baby"/);
   assert.deepEqual(r("STONE"), { id: 54 });
   assert.match((r("MARA STONE") as { error: string }).error, /^"MARA STONE" is you; /);
+});
+
+// --- the pilot of 9 Dec: mothers named a child who had walked out of view ("nobody in view is ...") and then searched
+// for the child's name ("nothing is called ...")
+
+test("a mother's named child reads the same everywhere on her page, and by that name she can pick it up", () => {
+  const { w, acq, send, now } = world();
+  send({ type: "NM", names: [{ id: 10, first: "PIP", last: "STONE" }] });
+  const o = buildObservation(w, gd, { recipeHints: false, history: [], pastLifeNotes: [], goal: null, now: now(), flowerOf, people: acq, personNames: true });
+  assert.match(o, /^- PIP STONE \(baby boy, 0\.4, purple iris\) \[your child\] at \(0, 1\)/m);
+  assert.match(o, /^Your babies: PIP STONE on the ground at \(0, 1\)\.$/m);
+  assert.doesNotMatch(o, /baby boy, 0\.4, with a purple iris|the baby boy with the purple iris/);
+  const target = namesAgent(w, acq);
+  for (const who of ["PIP STONE", "pip", "my baby PIP STONE", "purple iris"]) assert.equal(target(who), 10, who);
+});
+
+test("a person known by name who is not in view: the result says so, and where they were last seen; a search for a person says it is a person", async () => {
+  const { w, acq, send, now } = world();
+  // my daughter TESSA STONE (#40, 6) stands 3 tiles away, then walks out of view
+  send({ type: "PU", updates: [pu(40, 3, 0, 6, true)] });
+  send({ type: "LN", lineages: [{ id: 40, ancestors: [1, 100], eveId: 100 }] });
+  send({ type: "NM", names: [{ id: 40, first: "TESSA", last: "STONE" }] });
+  const target = namesAgent(w, acq);
+  assert.equal(target("TESSA STONE"), 40);
+  const search = (what: string) => target.A.execute({ type: "search", what }) as Promise<string>;
+  assert.equal(await search("TESSA STONE"), '"TESSA STONE" is a person (at (3, 0), 3 tiles E); search looks up how things are made');
+  send({ type: "PU", updates: [{ ...pu(40, 20, 0, 6, true), doneMovingSeq: 1 }] });
+  assert.equal(target("TESSA STONE"), "TESSA STONE is not in view; last seen at (20, 0), just now");
+  assert.equal(target("tessa"), "TESSA STONE is not in view; last seen at (20, 0), just now", "her first name too");
+  assert.equal(await search("TESSA STONE"), '"TESSA STONE" is a person (not in view; last seen at (20, 0), just now); search looks up how things are made');
+  // the server stops sending her (PO): still known, still the place she left our view at
+  send({ type: "PO", ids: [40] } as never);
+  assert.equal(target("TESSA STONE"), "TESSA STONE is not in view; last seen at (20, 0), just now");
+  // our own name; a stranger's name we never learned; a thing
+  assert.equal(await search("MARA STONE"), '"MARA STONE" is you; search looks up how things are made');
+  assert.equal(await search("WREN OAK"), 'nothing is called "WREN OAK"', "a name this character has not learned is not given away");
+  assert.match(await search("Sharp Stone"), /^MAKING SHARP STONE/);
+  // someone in view whose name is not known keeps the list of who is there
+  assert.match(target("WREN OAK") as string, /^nobody in view is "WREN OAK"; people in view: /);
 });
