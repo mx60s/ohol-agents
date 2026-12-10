@@ -195,6 +195,9 @@ test("collapseHistory with limits: N different thoughts, the newest M actions; a
     "- 3 turns ago: give \"LIRA\" -> not holding anything to give (×2)",
     "- 2 turns ago to just now: eat -> ate (×3)",
   ]);
+  // 0 thoughts: the block goes, heading and all, and so does a lone previous-thought line
+  assert.deepEqual(collapseHistory(page, { thoughts: 0 }), page.slice(4));
+  assert.deepEqual(collapseHistory(['Your previous thought: "Find berries."', "- just now: eat -> ate"], { thoughts: 0 }), ["- just now: eat -> ate"]);
   assert.deepEqual(collapseHistory(page, { actions: 9 })[4], "- 11 to 9 turns ago: wait 1 turn -> waited 1 turn (×3)");
   assert.deepEqual(collapseHistory(page, { actions: 2 }).slice(4), ["- 1 turn ago to just now: eat -> ate (×2)"]);
 });

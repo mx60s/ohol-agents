@@ -94,7 +94,7 @@ export function loopSwitchProblems(c: { waitWake?: string; obsLayout?: string; o
   if (c.waitWake !== undefined && c.waitWake !== "all" && c.waitWake !== "urgent") out.push(`WAIT_WAKE must be "all" or "urgent"; got "${c.waitWake}"`);
   if (c.obsLayout !== undefined && c.obsLayout !== "current" && c.obsLayout !== "v2") out.push(`OBS_LAYOUT must be "current" or "v2"; got "${c.obsLayout}"`);
   if (c.obsActions !== undefined && !(Number.isInteger(c.obsActions) && c.obsActions >= 10 && c.obsActions <= 30)) out.push(`OBS_ACTIONS must be a whole number from 10 to 30; got ${c.obsActions}`);
-  if (c.obsThoughts !== undefined && !(Number.isInteger(c.obsThoughts) && c.obsThoughts >= 1 && c.obsThoughts <= 10)) out.push(`OBS_THOUGHTS must be a whole number from 1 to 10; got ${c.obsThoughts}`);
+  if (c.obsThoughts !== undefined && !(Number.isInteger(c.obsThoughts) && c.obsThoughts >= 0 && c.obsThoughts <= 10)) out.push(`OBS_THOUGHTS must be a whole number from 0 to 10; got ${c.obsThoughts}`);
   if (c.memoryBlockYears !== undefined && !(Number.isInteger(c.memoryBlockYears) && c.memoryBlockYears >= 2 && c.memoryBlockYears <= 10)) out.push(`MEMORY_BLOCK_YEARS must be a whole number from 2 to 10; got ${c.memoryBlockYears}`);
   return out;
 }

@@ -489,7 +489,7 @@ export function buildObservation(w: World, gd: GameData, o: ObservationOptions):
 export function shortTermNote(yearLines: number, shown = HISTORY_SHOWN, v2 = false, thoughts = THOUGHTS_SHOWN, blocks = false): string {
   const years = yearLines <= 0 ? "" : blocks ? " Your earlier years are summed up under YOUR PAST YEARS." : ` A one-line summary of each past year of this life is kept; the last ${yearLines === 1 ? "one is" : `${yearLines} are`} shown under YOUR PAST YEARS.`;
   // v2: the window drops old actions ten at a time, so it shows between `shown` and `shown + 9`
-  return `(You see your last ${v2 ? `${shown} or more` : shown} actions and last ${thoughts} thoughts; older ones fade unless you chose to remember them.${years})`;
+  return `(You see your last ${v2 ? `${shown} or more` : shown} actions${thoughts > 0 ? ` and last ${thoughts} thoughts` : ""}; older ones fade unless you chose to remember them.${years})`;
 }
 
 /** One WHAT YOU SAW NEARBY line: {0}, {1}... become the people as labelled elsewhere ("you" for ourselves). */

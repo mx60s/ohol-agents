@@ -32,7 +32,7 @@ pilot overlay test in `agents/src/tools/study-config.test.ts` checks every one):
 | `THINK_NUDGE_EVERY_TURNS` | 25 | 50 | one scheduled reminder per game year for each eligible life |
 | `GOAL_AGE_REMINDER` | 0 | 0 | available for replaying the separate ten-turn goal-age trial |
 | `OBS_ACTIONS` | 10 | 30 | actions shown under YOUR LAST ACTIONS (the newest 10, repeats in a row still collapsed with a count) |
-| `OBS_THOUGHTS` | 5 | 10 | thoughts shown under YOUR LAST ACTIONS; with `OBS_COMPACT` they are 5 different thoughts out of the last 40: a repeated one is shown once, at its latest time, with its count |
+| `OBS_THOUGHTS` | 0 | 10 | thoughts shown under YOUR LAST ACTIONS (0 to 10). The pilot shows none: no "Your recent thoughts" block, and the system prompt's note speaks of actions only. From 1 up, with `OBS_COMPACT`, they are that many different thoughts out of the last 40: a repeated one is shown once, at its latest time, with its count |
 | `THINK_COOLDOWN_TURNS` | 0 | 25 | no wait between thinking turns: `think` right after a `think` runs |
 | `MEMORY_YEAR_BLOCKS`, `MEMORY_BLOCK_YEARS` | 1, 5 | 0, 5 | YOUR PAST YEARS shows blocks of 5 years (2 to 10), the last `MEMORY_YEAR_LINES` (2) of them, instead of single years |
 | `THINK_NUDGE_ON_REPEAT` | 5 (wording b) | 0 | after five repeats without progress, or six decisions going round a cycle of 2 or 3 different steps that ends where it began (pick up, drop, pick up, ...), offer `think` as one possible choice |

@@ -192,6 +192,10 @@ test("retrofit: a page recorded with PERSON_NAMES and OBS_COMPACT is taken as it
   assert.match(r.text, /== YOUR PAST YEARS ==\n- Age 22-23: two\n- Age 23-24: three\n\nHolding/);
   // run again on its own output: nothing changes
   assert.equal(retrofitObservation(r.text, PILOT).text, r.text);
+  // OBS_THOUGHTS=0 (the pilot now): no thoughts block; the actions as above
+  const none = retrofitObservation(page, { ...PILOT, obsThoughts: 0 }).text;
+  assert.doesNotMatch(none, /Your recent thoughts|"one"|Pick her up/);
+  assert.match(none, /== YOUR LAST ACTIONS ==\n- 13 turns ago: wait 1 turn -> waited 1 turn\n- 12 turns ago: pick_up_baby/);
 });
 
 test("retrofit: baby lines: only a woman of 14 to 40 gets the mother's line; a fed baby on the ground gets its time from the page's drain rate, a held or hungry one nothing", () => {

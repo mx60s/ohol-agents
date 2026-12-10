@@ -678,7 +678,7 @@ export const config = {
   obsLayout: (env.OBS_LAYOUT ?? "").trim() || "current",
   obsActions: env.OBS_ACTIONS ? Math.floor(Number(env.OBS_ACTIONS)) : 30,
   /**
-   * OBS_THOUGHTS: thoughts shown in YOUR LAST ACTIONS (1 to 10, default 10). With OBS_COMPACT=1 they are that many
+   * OBS_THOUGHTS: thoughts shown in YOUR LAST ACTIONS (0 to 10, default 10; 0 = no thoughts block). With OBS_COMPACT=1 they are that many
    * different thoughts: a repeated one is shown once, at its latest time, with a count (agent/compact.ts)
    */
   obsThoughts: env.OBS_THOUGHTS ? Math.floor(Number(env.OBS_THOUGHTS)) : 10,

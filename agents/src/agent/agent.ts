@@ -672,7 +672,7 @@ export class Agent implements TurnAgent<TurnPlan> {
 
   /** OBS_THOUGHTS */
   private get thoughtsShown(): number {
-    return Math.max(1, Math.min(THOUGHTS_SHOWN, Math.floor(this.cfg.obsThoughts ?? THOUGHTS_SHOWN)));
+    return Math.max(0, Math.min(THOUGHTS_SHOWN, Math.floor(this.cfg.obsThoughts ?? THOUGHTS_SHOWN)));
   }
 
   get email() {
@@ -1637,9 +1637,10 @@ export class Agent implements TurnAgent<TurnPlan> {
       ...(this.thoughtsShown !== THOUGHTS_SHOWN ? { thoughtsShown: this.thoughtsShown } : {}),
       goal: this.goal,
       goalSetAt: this.goalSetAt,
-      lastThought: this.lastThought,
+      // OBS_THOUGHTS=0: no thoughts on the page at all
+      lastThought: this.thoughtsShown > 0 ? this.lastThought : null,
       // OBS_COMPACT picks OBS_THOUGHTS different thoughts out of all that are kept (compact.ts); else the latest ones
-      recentThoughts: short ? this.recentThoughts.slice(-1) : this.cfg.obsCompact ? this.recentThoughts : this.recentThoughts.slice(-this.thoughtsShown),
+      recentThoughts: this.thoughtsShown <= 0 ? [] : short ? this.recentThoughts.slice(-1) : this.cfg.obsCompact ? this.recentThoughts : this.recentThoughts.slice(-this.thoughtsShown),
       foodSources: food,
       clock: this.clock,
       now: world.now(),
@@ -1662,7 +1663,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     // OBS_TRIMS: shorter wordings of repeated fixed text (agent/trims.ts); the recorded history is unchanged
     if (this.cfg.obsTrims) obs = trimObservation(obs);
     // OBS_COMPACT: a shorter, plainer page (agent/compact.ts), also a pass over the text
-    return this.cfg.obsCompact ? compactObservation(obs, { ...compactContext(this.clock, this.gd), age: world.currentAge(world.self!), thoughtsShown: short ? 1 : this.thoughtsShown }) : obs;
+    return this.cfg.obsCompact ? compactObservation(obs, { ...compactContext(this.clock, this.gd), age: world.currentAge(world.self!), thoughtsShown: short ? Math.min(1, this.thoughtsShown) : this.thoughtsShown }) : obs;
   }
 
   /** Apply a decision only after validating the whole choice in the exclusive pilot. */

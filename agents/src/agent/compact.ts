@@ -151,7 +151,7 @@ interface Run {
 }
 
 export interface HistoryLimits {
-  /** OBS_THOUGHTS: this many different thoughts, a repeated one once at its latest time with a count; absent = all, consecutive repeats collapsed */
+  /** OBS_THOUGHTS: this many different thoughts, a repeated one once at its latest time with a count (0 = none); absent = all, consecutive repeats collapsed */
   thoughts?: number;
   /** the newest this many actions (counted singly, before collapsing); absent = all given */
   actions?: number;
@@ -215,7 +215,9 @@ export function collapseHistory(lines: string[], limits: HistoryLimits = {}): st
     same.stamps = same.stamps && run.stamps ? [...same.stamps, ...run.stamps] : undefined;
     if (run.kind === "t" && same !== prev) thoughts.push(...thoughts.splice(thoughts.indexOf(same), 1));
   }
-  const shownThoughts = limits.thoughts != null ? thoughts.slice(-Math.max(0, limits.thoughts)) : thoughts;
+  // 0: no thoughts at all, and no "Your previous thought" line either
+  const shownThoughts = limits.thoughts == null ? thoughts : limits.thoughts > 0 ? thoughts.slice(-limits.thoughts) : [];
+  if (limits.thoughts === 0) for (const list of [head, between, tail]) for (let i = list.length - 1; i >= 0; i--) if (list[i].startsWith("Your previous thought: ")) list.splice(i, 1);
   let shownActions = actions;
   if (limits.actions != null) {
     shownActions = [];

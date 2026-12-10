@@ -905,3 +905,25 @@ test("OBS_THOUGHTS / OBS_ACTIONS with OBS_COMPACT: 5 different thoughts (a repea
   assert.equal(count, 10, acts.join("\n"));
   assert.match(acts[0], /wait 1 turn -> .* \(×6\)$/, "the newest 6 of the 8 waits, as one line");
 });
+
+test("OBS_THOUGHTS=0: no thoughts block, no previous-thought line, the note speaks of actions only; with or without OBS_COMPACT", async () => {
+  for (const obsCompact of [true, false]) {
+    let i = 0;
+    const { A, seen } = agent(
+      { memorySummary: false, obsCompact, obsThoughts: 0, obsActions: 10, turnClock: false },
+      async () => res(""),
+      () => JSON.stringify({ thought: `thinking of berries ${i++}`, action: { type: "wait", turns: 1 } }),
+    );
+    for (let k = 0; k < 4; k++) await A.turn();
+    const last = seen.at(-1)!;
+    assert.doesNotMatch(last, /Your recent thoughts|Your previous thought|thinking of berries|thoughts/, last);
+    assert.match(last, /== YOUR LAST ACTIONS ==\n\(You see your last 10 actions; older ones fade unless you chose to remember them\.\)\n- /);
+    assert.equal(A.recentThoughts.length, 4, "still kept (the stream and the logs have them)");
+  }
+  const { systemPromptFor } = await import("./prompt.ts");
+  const sys = systemPromptFor({ recipeHints: true, craftMacro: false, obsTrims: true, obsActions: 10, obsThoughts: 0 } as never);
+  assert.match(sys, /Under YOUR LAST ACTIONS you see your last 10 actions; older ones fade unless you chose to remember them\./);
+  const { loopSwitchProblems } = await import("./layout.ts");
+  assert.deepEqual(loopSwitchProblems({ obsThoughts: 0 }), []);
+  assert.match(loopSwitchProblems({ obsThoughts: 11 })[0], /OBS_THOUGHTS must be a whole number from 0 to 10/);
+});

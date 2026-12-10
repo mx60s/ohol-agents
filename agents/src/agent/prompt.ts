@@ -154,8 +154,10 @@ export const PROMPT_FACT_LINES = {
 
 /** OBS_TRIMS=1: the explanation of YOUR LAST ACTIONS (observe.ts shortTermNote), once in the system prompt */
 export function historyNoteLine(shown: number, yearLines: number, v2: boolean, thoughts = 10, blocks = false): string {
+  // OBS_THOUGHTS=0: no thoughts are shown, so none are mentioned
+  const and = thoughts > 0 ? ` and last ${thoughts} thoughts` : "";
   const years = yearLines <= 0 ? "" : blocks ? " Your earlier years are summed up under YOUR PAST YEARS." : ` A one-line summary of each past year of this life is kept; the last ${yearLines === 1 ? "one is" : `${yearLines} are`} shown under YOUR PAST YEARS.`;
-  return `Under YOUR LAST ACTIONS you see your last ${v2 ? `${shown} or more` : shown} actions and last ${thoughts} thoughts; older ones fade unless you chose to remember them.${years}`;
+  return `Under YOUR LAST ACTIONS you see your last ${v2 ? `${shown} or more` : shown} actions${and}; older ones fade unless you chose to remember them.${years}`;
 }
 
 /**
@@ -176,9 +178,9 @@ export const GOAL_FIELD = {
 /** REMEMBER_DEDUP=1 (off by default): result lines. A note too close to a kept one replaces it; an exact duplicate changes nothing */
 export const REMEMBER_TEXT = {
   already: "already remembered",
+  updated: "you already had a note like this; it was updated",
   droppedOldest: "kept; your oldest note was dropped",
 };
-  updated: "you already had a note like this; it was updated",
 
 /** Result lines in YOUR LAST ACTIONS ("think -> ...") and the "not now" lines in the observation. */
 export const THINK_TEXT = {
