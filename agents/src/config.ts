@@ -587,6 +587,26 @@ export const config = {
   /** Ordinary turns make one choice. A completed think can also set a goal and save a memory. */
   exclusiveActions: env.EXCLUSIVE_ACTIONS === "1",
   /**
+   * TRACE_FORMAT=1 (off by default; docs/trace-format.md, agent/trace.ts): the agent's life is one running conversation.
+   * A short system prompt, a tool list, then alternating messages: the agent's tool call, then what it did and what else
+   * happened, always ending with the line "Hands: ... Food: N of M. Heat: ...". Needs EXCLUSIVE_ACTIONS=1 and
+   * PERSON_NAMES=1. The conversation is append-only; past TRACE_TURNS_MAX turns (a call and its result) the oldest are
+   * dropped in one step so TRACE_TURNS_KEEP remain, and the opening message is rebuilt.
+   * TRACE_OTHERS_ACTIONS=1: "Meanwhile" also says what each other person in view just did.
+   * TRACE_TOOL_CHOICE: none (default; the server renders the tools and returns the call as text, no server flags
+   * needed) | auto (the server's hermes parser returns tool_calls; needs --enable-auto-tool-choice --tool-call-parser
+   * hermes). TRACE_TOOL_RESPONSE=0: results are sent as plain user messages instead of inside <tool_response> tags.
+   * TRACE_THOUGHT: text (default; a short thought as plain text before the call) | arg (a "thought" argument on every
+   * tool, with tool_choice "required": the fallback if free text before a guaranteed call does not work on a server)
+   */
+  traceFormat: env.TRACE_FORMAT === "1",
+  traceTurnsMax: Math.max(2, Math.floor(num("TRACE_TURNS_MAX", 75))),
+  traceTurnsKeep: Math.max(1, Math.floor(num("TRACE_TURNS_KEEP", 50))),
+  traceOthersActions: env.TRACE_OTHERS_ACTIONS === "1",
+  traceToolChoice: (env.TRACE_TOOL_CHOICE ?? "").trim() || "none",
+  traceToolResponse: env.TRACE_TOOL_RESPONSE !== "0",
+  traceThought: (env.TRACE_THOUGHT ?? "").trim() || "text",
+  /**
    * A dangerous animal (agent/salience.ts dangerEvents: wolf, bear, boar, snake, mosquito swarm, ...) within
    * DANGER_ALERT_TILES (default 5; 0 = off) is an urgent event: it cuts a walk short and ends the rest of an action
    * list. Per kind it is repeated after DANGER_ALERT_COOLDOWN_ROUNDS rounds of the run (default 5; act windows of the turn clock, or
@@ -780,6 +800,14 @@ export type Config = typeof config;
   const problems = loopSwitchProblems({ ...config, actionListRaw: env.ACTION_LIST });
   if (env.EXCLUSIVE_ACTIONS && !["0", "1"].includes(env.EXCLUSIVE_ACTIONS)) problems.push("EXCLUSIVE_ACTIONS must be 0 or 1");
   if (config.exclusiveActions && config.actionList) problems.push("EXCLUSIVE_ACTIONS=1 requires ACTION_LIST=0");
+  if (env.TRACE_FORMAT && !["0", "1"].includes(env.TRACE_FORMAT)) problems.push("TRACE_FORMAT must be 0 or 1");
+  if (config.traceFormat) {
+    if (!config.exclusiveActions) problems.push("TRACE_FORMAT=1 requires EXCLUSIVE_ACTIONS=1");
+    if (env.PERSON_NAMES !== "1") problems.push("TRACE_FORMAT=1 requires PERSON_NAMES=1");
+    if (config.traceTurnsKeep >= config.traceTurnsMax) problems.push("TRACE_TURNS_KEEP must be less than TRACE_TURNS_MAX");
+    if (!["none", "auto"].includes(config.traceToolChoice)) problems.push("TRACE_TOOL_CHOICE must be none or auto");
+    if (!["text", "arg"].includes(config.traceThought)) problems.push("TRACE_THOUGHT must be text or arg");
+  }
   if (problems.length) throw new Error(`observation settings: ${problems.join("; ")}`);
 }
 

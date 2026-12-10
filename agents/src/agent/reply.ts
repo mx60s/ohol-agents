@@ -26,6 +26,8 @@ export interface Action {
   name?: string;
   /** drop / take_out: the container worn in this clothing slot (0 hat .. 5 backpack) instead of a tile */
   worn?: number;
+  /** TRACE_FORMAT: a thing or person by name ("Stone", "LENA II"), resolved when the action runs (agent/trace.ts) */
+  target?: string;
 }
 
 /** clothing slots as the server numbers them (protocol.txt SELF/SREMV) */

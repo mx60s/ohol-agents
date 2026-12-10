@@ -47,6 +47,8 @@ export interface ResumeState {
   pending: Salient[];
   /** the steps of the action list not yet run when saved (descriptions); [] = none running */
   stepsLeft: string[];
+  /** TRACE_FORMAT: this life's conversation and what the harness keeps beside it (agent/trace.ts TraceSaved) */
+  trace?: unknown;
 }
 
 export function resumeStatePath(logDir: string, runId: string, agentId: string): string {
