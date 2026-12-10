@@ -64,7 +64,7 @@ const PENDING_MAX = 12;
  */
 export const GO_MAX_TILES = 20;
 /** TRACE_FORMAT: rounds between two pointers to recall after a use that did nothing */
-export const RECALL_POINTER_EVERY = 10;
+export const RECALL_POINTER_EVERY = 5;
 /** steps whose try-that-did-nothing others nearby see (go, say, search, wait, remember and the craft macro are not) */
 const RELAYED_TRIES = new Set(["use", "pick_up", "drop", "swap", "take_out", "give", "feed", "use_on_person"]);
 
@@ -2510,7 +2510,7 @@ export class Agent implements TurnAgent<TurnPlan> {
       const native = this.traceNative;
       this.traceNative = undefined;
       this.record(stepLabel(desc, i, n), result, true, native);
-      // TRACE_FORMAT: a use that does nothing on its target: where to look up what does, at most once every 10 rounds
+      // TRACE_FORMAT: a use that does nothing on its target: where to look up what does, at most once every 5 rounds
       if (this.cfg.traceFormat && this.trace && action.type === "use" && /\bdo(es)? nothing on /.test(result) && (this.recallPointerRound == null || this.round() - this.recallPointerRound >= RECALL_POINTER_EVERY)) {
         const about = this.traceStep0Target;
         if (about) {

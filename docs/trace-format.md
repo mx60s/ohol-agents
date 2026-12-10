@@ -344,7 +344,7 @@ a name the words also fit, and the words are not the full name of what she holds
 pick_up_baby with the name of a thing: `Nothing happened: pick_up_baby is only for a baby or a small child. The Sharp
 Stone is a thing: use picks up a thing.`
 
-After a use that does nothing on its target, one line follows the result, at most once every 10 rounds for each
+After a use that does nothing on its target, one line follows the result, at most once every 5 rounds for each
 person: `recall "Big Hard Rock" shows how a thing is made.` (the target's name). In the third run 347 of 487 uses
 failed that way and recall was called 3 times.
 

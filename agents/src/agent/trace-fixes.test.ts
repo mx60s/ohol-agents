@@ -467,7 +467,7 @@ test("drop on 'ground' or 'beside you' is a plain drop; pick_up_baby on a thing 
   assert.match(body(R, 6), /^Nothing happened: nobody in view is "Unicorn"/, "a name that is no thing keeps the ordinary refusal");
 });
 
-test("after a use that does nothing she is pointed to recall, at most once every ten rounds", async () => {
+test("after a use that does nothing she is pointed to recall, at most once every five rounds", async () => {
   const steps = Array.from({ length: 5 }, () => call("use", { target: "Big Hard Rock" }));
   const R = lena(steps);
   await R.until(() => R.calls.length >= 6, 40_000);
@@ -475,6 +475,6 @@ test("after a use that does nothing she is pointed to recall, at most once every
   assert.match(all[0], /^(You walked [^\n]*\. )?Nothing happened: bare hands do nothing on a Big Hard Rock[^\n]*\nrecall "Big Hard Rock" shows how a thing is made\.\n/);
   const rounds = R.calls.slice(1, 6).map((x) => x.turn);
   const told = all.map((t, i) => (/\nrecall "Big Hard Rock" shows/.test(t) ? rounds[i] : null)).filter((x): x is number => x != null);
-  for (let i = 1; i < told.length; i++) assert.ok(told[i] - told[i - 1] >= 10, `pointers ${told.join(", ")} are at least ten rounds apart`);
+  for (let i = 1; i < told.length; i++) assert.ok(told[i] - told[i - 1] >= 5, `pointers ${told.join(", ")} are at least five rounds apart`);
   assert.ok(told.length < 5, "not after every failure");
 });
