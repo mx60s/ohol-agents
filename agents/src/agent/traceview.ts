@@ -313,7 +313,11 @@ export function babyLines(c: ViewCtx, told: BabyTold, i: { heard: readonly Heard
     const said = i.heard.filter((h) => h.speakerId === p.id && !h.notice && !h.read);
     const faces = i.seen.filter((e) => e.kind === "emote" && e.people[0]?.id === p.id);
     const state = babyHungry(c, p);
-    const hungry = state === true || (state == null && !nurses(w, carrier) && said.some((h) => isFoodCry(h.text)));
+    // its food is known (its mind runs here): hunger is said from that food alone. Not known: a food cry is the only
+    // sign, and it is worded as a cry ("crying for food"), not as a fact
+    const byCry = state == null && !nurses(w, carrier) && said.some((h) => isFoodCry(h.text));
+    const hungry = state === true || byCry;
+    const crying = byCry ? "crying for food" : "crying with hunger";
     const her = p.female === false ? "him" : "her";
     const she = p.female === false ? "He" : "She";
     if (!hungry) {
@@ -341,12 +345,12 @@ export function babyLines(c: ViewCtx, told: BabyTold, i: { heard: readonly Heard
     const inArms = carrier?.id === me.id;
     const where = inArms ? "in your arms" : carrier ? `in the arms of ${shortRef(c, carrier.id)}, ${personWhere(pos, at)}` : personWhere(pos, at);
     if (!mine) {
-      out.lines.push(`${cap(shortRef(c, p.id))} is crying with hunger, ${where}.`);
+      out.lines.push(`${cap(shortRef(c, p.id))} is ${crying}, ${where}.`);
       continue;
     }
     const name = c.pv.knownName(p);
     const who = name ? `Your baby ${familyShort(c, name)}` : "Your baby";
-    const first = `${who} is ${hears ? "crying with hunger" : "hungry"}, ${where}.`;
+    const first = `${who} is ${hears ? crying : "hungry"}, ${where}.`;
     const next = !nurses(w, me) ? `You cannot nurse ${her}: a woman of 14 to 40 must pick ${her} up.` : inArms ? "" : carrier ? `${she} is not fed there. Only a woman of 14 to 40 feeds ${her} by picking ${her} up.` : `Pick ${her} up to feed ${her}.`;
     out.lines.push(next ? `${first} ${next}` : first);
   }
@@ -514,8 +518,12 @@ export function heardText(c: ViewCtx, h: Heard): string | null {
   if (h.speakerId == null) return sentence(`Words came from ${thingWhere(pos, [h.x, h.y])}: ${c.pv.quotedSpeech(h)}`);
   const who = shortRef(c, h.speakerId);
   const where = sp ? (me.held.id === -sp.id ? "in your arms" : w.carrierOf(me)?.id === sp.id ? "holding you" : personWhere(pos, w.posOf(sp))) : null;
-  const verb = h.read ? `read aloud${h.readFrom ? ` from the ${h.readFrom}` : ""}:` : sp && w.currentAge(sp) < 3 && isHungryBabyCry(h.text) ? "cried" : "said";
-  return `${cap(who)} ${verb} ${c.pv.quotedSpeech(h).replace(/ \[game: this named (.*)\]$/, " (this named $1)")}${where ? `, ${where}` : ""}.`;
+  // a baby's food cry: "cried", unless its food is known and it is fed. Then it is speech, and its mother is told she is not hungry
+  const cry = !h.read && !!sp && w.currentAge(sp) < 3 && isFoodCry(h.text);
+  const fed = cry && babyHungry(c, sp!) === false;
+  const verb = h.read ? `read aloud${h.readFrom ? ` from the ${h.readFrom}` : ""}:` : cry && !fed ? "cried" : "said";
+  const notHungry = fed && sp!.ancestors[0] === me.id ? ` ${sp!.female === false ? "He" : "She"} is not hungry.` : "";
+  return `${cap(who)} ${verb} ${c.pv.quotedSpeech(h).replace(/ \[game: this named (.*)\]$/, " (this named $1)")}${where ? `, ${where}` : ""}.${notHungry}`;
 }
 
 /** an event she saw, as one short clause, with places told from where she stands */
@@ -595,7 +603,7 @@ function deathAlertText(reason: string): string | null {
 export function alertText(c: ViewCtx, reason: string): string {
   // her baby's food cry, as the event that woke her words it (agent/salience.ts speechEvent)
   const cry = /^(.+?) says "[^"]*"(?: in your arms)? \((?:hungry|you can't nurse|in .*? arms, but)/.exec(reason);
-  if (cry) return `${cap(cry[1].replace(/^your baby \((.*)\)$/, "your baby"))} is crying with hunger.`;
+  if (cry) return `${cap(cry[1].replace(/^your baby \((.*)\)$/, "your baby"))} is crying for food.`;
   return dangerText(c, reason) ?? deathAlertText(reason) ?? sentence(reason.replace(/\((\d+)\/(\d+)\)/, "($1 of $2)").replace(/\bSTARVING\b/, "starving"));
 }
 
@@ -1093,6 +1101,7 @@ export const NOTICE = {
   noLongerHot: "You are no longer hot.",
   /** food falling to half and to a quarter of what she can hold, each time it crosses downward; and at the last pips */
   hungry: (food: number, cap: number, baby: boolean) => (baby ? `You are hungry: your food is down to ${food} of ${cap}. Cry F so someone feeds you.` : `You are getting hungry: your food is down to ${food} of ${cap}. eat picks and eats the nearest food.`),
+  babyFed: (food: number, cap: number) => `You were fed: your food is ${food} of ${cap}. You are not hungry now, and crying F will not get you more.`,
   veryHungry: (food: number, cap: number, baby: boolean) => `You are very hungry: ${food} of ${cap}. ${baby ? "Cry F so someone feeds you." : "Eat now."}`,
   starving: (food: number, cap: number, baby: boolean) => `You are starving: ${food} of ${cap}. ${baby ? "Cry F so someone feeds you." : "Eat now."}`,
   /** speech is cut to a length that grows with age (the game's limit). The result of a cut line says it each time; this is the line kept for recall */
@@ -1413,6 +1422,8 @@ export function noticesDue(c: ViewCtx, mem: TraceMemory, i: NoticeInput): { noti
     // start of its life; a baby with more food than that is not told to cry
     const dropped = mem.food == null ? i.newLife : food < mem.food;
     if (dropped && fcap > 0 && food <= BABY_FEEDING_LEVEL && !nurses(w, w.carrierOf(me))) out.push({ key: "", text: food <= 1 ? NOTICE.starving(food, fcap, true) : NOTICE.hungry(food, fcap, true) });
+    // fed: said once, so a baby that was told to cry F knows it can stop
+    if (mem.food != null && mem.food <= BABY_FEEDING_LEVEL && food > BABY_FEEDING_LEVEL) out.push({ key: "", text: NOTICE.babyFed(food, fcap) });
   } else if (hungry && fcap > 0) {
     if (food <= 3) out.push({ key: "", text: NOTICE.starving(food, fcap, false) });
     else if (food <= Math.floor(fcap * 0.25)) out.push({ key: "", text: NOTICE.veryHungry(food, fcap, false) });

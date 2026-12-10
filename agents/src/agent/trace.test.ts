@@ -563,7 +563,7 @@ test("nudges, an urgent interruption and the starvation reflex arrive as part of
   w.handle({ type: "PU", updates: [(g as any).pu(g.players.get(3)!)] });
   w.handle({ type: "PS", says: [{ id: 3, isCurse: false, text: "F" }] } as never);
   while (R.calls.length < 5 && Date.now() < end) await sleep(5);
-  assert.match(body(R, 4), /^You waited (4 turns|\d of 4 turns and were woken)\.\nMeanwhile: Your baby LENA III is crying with hunger, 5 tiles east\. Pick her up to feed her\.\n\nHands/);
+  assert.match(body(R, 4), /^You waited (4 turns|\d of 4 turns and were woken)\.\nMeanwhile: Your baby LENA III is crying for food, 5 tiles east\. Pick her up to feed her\.\n\nHands/);
   // starving: the reflex eats without a model call, and its result opens the next message
   g.food = 2;
   w.handle((g as any).fx());

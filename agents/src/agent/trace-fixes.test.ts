@@ -8,7 +8,7 @@ import { GameData } from "../game/gameData.ts";
 import type { Heard, SeenEvent, World } from "../game/world.ts";
 import { dangerEvents } from "./salience.ts";
 import { emptyTrace, readTrace, TokenGauge, traceTools } from "./trace.ts";
-import { newInView, alertText, babyLines, deathText, kinTarget, meanwhileText, namedText, noticesDue, personText, resultText, emptyMemory, type ViewCtx } from "./traceview.ts";
+import { heardText, NOTICE, newInView, alertText, babyLines, deathText, kinTarget, meanwhileText, namedText, noticesDue, personText, resultText, emptyMemory, type ViewCtx } from "./traceview.ts";
 import { call, sleep, traceRig, type TraceRig } from "./trace-rig.ts";
 
 const gd = new GameData();
@@ -97,7 +97,7 @@ test("any sound a hungry baby makes is told as hungry crying, not quoted; other 
   // a baby whose food nobody here knows: a food cry is the sign
   delete food[3];
   food[5] = 5;
-  assert.deepEqual(babyLines(c, { cry: {}, ground: {} }, { heard: [heard(3, "FEE")], seen: [], round: 11 }).lines, ["Your baby LENA III is crying with hunger, 2 tiles east. Pick her up to feed her."]);
+  assert.deepEqual(babyLines(c, { cry: {}, ground: {} }, { heard: [heard(3, "FEE")], seen: [], round: 11 }).lines, ["Your baby LENA III is crying for food, 2 tiles east. Pick her up to feed her."], "worded as a cry, not as a fact");
   assert.deepEqual(babyLines(c, { cry: {}, ground: {} }, { heard: [heard(3, "MAMA")], seen: [], round: 11 }).lines, []);
 });
 
@@ -242,7 +242,7 @@ test("a dangerous animal is told from where she stands, and a walk under way is 
   assert.equal(alertText(c, stale[0].reason), "A wolf came near and is out of sight now.");
   assert.equal(alertText(c, "your food fell to half (10/20)"), "Your food fell to half (10 of 20).");
   // a walk stopped by her baby's cry says it in the same words as Meanwhile
-  assert.equal(alertText(c, 'your baby LENA III says "F" (hungry; holding it nurses it)'), "Your baby LENA III is crying with hunger.");
+  assert.equal(alertText(c, 'your baby LENA III says "F" (hungry; holding it nurses it)'), "Your baby LENA III is crying for food.");
 });
 
 // --- 6. speech cut by age, every time
@@ -415,4 +415,66 @@ test("her baby becoming hungry ends a mother's wait early and stops her thinking
   assert.match(body(R, 4), /Meanwhile: Your baby LENA III is crying with hunger, 4 tiles east\. Pick her up to feed her\./);
   assert.doesNotMatch(body(R, 4), /^You thought for 6 turns/);
   assert.match(body(R, 4), /^(Interrupted|You were interrupted|Your thoughts)/i);
+});
+
+// --- after the third run on the real model (402 turns): a fed baby said "F" and its mother was told it was hungry
+
+test("a fed baby that cries F is not hungry: its mother is told so, nothing is urgent, and she is not sent to pick it up", async () => {
+  const food: Record<number, number> = { 3: 4 };
+  const R = lena([call("wait", { turns: 4 }), call("wait", { turns: 1 })], { hooks: { foodOf: (id: number) => (id in food ? { food: food[id], cap: 4 } : null) } });
+  const w = R.game.world, c = ctx(R);
+  place(w, 3, 2, 0);
+  const f = heard(3, "F");
+  // her real food is known and above the feeding level: no hunger line, and the cry is speech
+  const b = babyLines(c, { cry: {}, ground: {} }, { heard: [f], seen: [], round: 5 });
+  assert.deepEqual(b.lines, []);
+  assert.equal(heardText(c, f), 'LENA III said "F", 2 tiles east. She is not hungry.');
+  assert.equal(meanwhileText(c, { heard: [f], seen: [], alerts: [], othersActions: false, babies: b }), 'Meanwhile: LENA III said "F", 2 tiles east. She is not hungry.');
+  // in play: the cry is no event for her mother, so it ends no wait and stops no walk
+  const before = R.A.salientCount;
+  R.A.heardLine(w, f);
+  assert.equal(R.A.salientCount, before, "no event at all");
+  assert.equal(R.A.pending.some((p: { urgent: boolean }) => p.urgent), false);
+  // at 2 or lower the same cry is hunger, from her food
+  food[3] = 2;
+  assert.deepEqual(babyLines(c, { cry: {}, ground: {} }, { heard: [f], seen: [], round: 5 }).lines, ["Your baby LENA III is crying with hunger, 2 tiles east. Pick her up to feed her."]);
+  assert.equal(heardText(c, f), 'LENA III cried "F", 2 tiles east.');
+  R.A.heardLine(w, f);
+  assert.equal(R.A.pending.filter((p: { urgent: boolean }) => p.urgent).length, 1);
+  await R.coord.stop();
+});
+
+test("a baby that has been fed is told so once, and a full baby is never told to cry", () => {
+  const R = traceRig({ gd, players: [{ id: 1, x: 0, y: 0, age: 1.2, held: 0, female: true, motherId: 2 }, { id: 2, x: 3, y: 0, age: 25, held: 0, female: true }], food: 3, decisions: [] });
+  const w = R.game.world, c = ctx(R);
+  const due = (food: number, last: number | null) => {
+    (w as unknown as { food: number }).food = food;
+    (w as unknown as { foodCapacity: number }).foodCapacity = 4;
+    return noticesDue(c, { ...emptyMemory(), told: ["start"], food: last, age: 1, cap: 4, heat: 0 }, { newLife: false, alerts: [], heard: [], foreign: () => false, assignedSurnames: true }).notices.map((n) => n.text);
+  };
+  assert.deepEqual(due(4, 2), ["You were fed: your food is 4 of 4. You are not hungry now, and crying F will not get you more."]);
+  assert.deepEqual(due(4, 4), []);
+  assert.deepEqual(due(3, 4), [], "above the feeding level nothing nudges her to cry");
+  assert.doesNotMatch(NOTICE.babyFed(4, 4), /Cry F so/);
+});
+
+test("drop on 'ground' or 'beside you' is a plain drop; pick_up_baby on a thing says what it is for", async () => {
+  const R = lena([call("use", { target: "Stone" }), call("drop", { target: "ground" }), call("use", { target: "Stone" }), call("drop", { target: "beside you" }), call("pick_up_baby", { person: "Stone" }), call("pick_up_baby", { person: "Unicorn" })]);
+  await R.until(() => R.calls.length >= 7, 30_000);
+  assert.match(body(R, 2), /^You put the Stone down at /);
+  assert.match(body(R, 4), /^You put the Stone down at /);
+  assert.equal(body(R, 5).split("\n")[0], "Nothing happened: pick_up_baby is only for a baby or a small child. The Stone is a thing: use picks up a thing.");
+  assert.match(body(R, 6), /^Nothing happened: nobody in view is "Unicorn"/, "a name that is no thing keeps the ordinary refusal");
+});
+
+test("after a use that does nothing she is pointed to recall, at most once every ten rounds", async () => {
+  const steps = Array.from({ length: 5 }, () => call("use", { target: "Big Hard Rock" }));
+  const R = lena(steps);
+  await R.until(() => R.calls.length >= 6, 40_000);
+  const all = [1, 2, 3, 4, 5].map((i) => body(R, i));
+  assert.match(all[0], /^(You walked [^\n]*\. )?Nothing happened: bare hands do nothing on a Big Hard Rock[^\n]*\nrecall "Big Hard Rock" shows how a thing is made\.\n/);
+  const rounds = R.calls.slice(1, 6).map((x) => x.turn);
+  const told = all.map((t, i) => (/\nrecall "Big Hard Rock" shows/.test(t) ? rounds[i] : null)).filter((x): x is number => x != null);
+  for (let i = 1; i < told.length; i++) assert.ok(told[i] - told[i - 1] >= 10, `pointers ${told.join(", ")} are at least ten rounds apart`);
+  assert.ok(told.length < 5, "not after every failure");
 });

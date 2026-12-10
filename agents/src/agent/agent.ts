@@ -42,7 +42,7 @@ import { cleanText } from "../safety.ts";
 import type { TurnAgent, TurnLink, TurnStatus } from "../turnclock.ts";
 import { sameBirth } from "../lives.ts";
 import { TRACE_CALL_REMINDER, fitWindow, requestChars, TokenGauge, callText, commitTurn, cutWindow, emptyTrace, parseTraceReply, readTrace, traceAction, traceMessages, traceNativeMessages, traceNativeRequest, traceRequest, traceTools, TRACE_SYSTEM, TRACE_SYSTEM_THOUGHT_ARG, yearsText, type ToolDef, type TraceCall, type TraceSaved } from "./trace.ts";
-import { alertText, babyHungry, babyLines, compass, kinTarget, childRef, namedText, kindsInView, shortRef, chooseThing, identityText, lookText, meanwhileText, nameMatch, nearbyNames, newInView, NOTICE, notePlaces, noticesDue, placeWhere, recallAll, recallTopic, refusal, rememberedPlace, resultText, snapText, statusLine, tellNotices, thingsAround, thingWhere, viewKeys, type Notice, type RecallCtx, type ResultCtx, type ViewCtx } from "./traceview.ts";
+import { alertText, babyHungry, babyLines, shownName, compass, kinTarget, childRef, namedText, kindsInView, shortRef, chooseThing, identityText, lookText, meanwhileText, nameMatch, nearbyNames, newInView, NOTICE, notePlaces, noticesDue, placeWhere, recallAll, recallTopic, refusal, rememberedPlace, resultText, snapText, statusLine, tellNotices, thingsAround, thingWhere, viewKeys, type Notice, type RecallCtx, type ResultCtx, type ViewCtx } from "./traceview.ts";
 import { speechLooksScrambled } from "./observe.ts";
 import { blocksShown as yearBlocksShown } from "./memory.ts";
 import { loadResumeState, recordedScaleAt, restoreTimestamp, resumeStatePath, saveResumeState, shiftResumeTimes, type ResumeState } from "./resumestate.ts";
@@ -63,6 +63,8 @@ const PENDING_MAX = 12;
  * reached in one go even around an obstacle.
  */
 export const GO_MAX_TILES = 20;
+/** TRACE_FORMAT: rounds between two pointers to recall after a use that did nothing */
+export const RECALL_POINTER_EVERY = 10;
 /** steps whose try-that-did-nothing others nearby see (go, say, search, wait, remember and the craft macro are not) */
 const RELAYED_TRIES = new Set(["use", "pick_up", "drop", "swap", "take_out", "give", "feed", "use_on_person"]);
 
@@ -620,6 +622,9 @@ export class Agent implements TurnAgent<TurnPlan> {
   private traceNamed: number[] | null = null;
   /** TRACE_FORMAT: her babies whose present hungry spell has already pulled her out of a wait or a think (once per spell) */
   private cryAlerted = new Set<number>();
+  /** TRACE_FORMAT: the round of the last pointer to recall after a use that did nothing, and that use's target */
+  private recallPointerRound: number | null = null;
+  private traceStep0Target: string | null = null;
   /** TRACE_FORMAT: the window was cut for the token budget since the last answered message (what she was told is new again) */
   private traceBudgetCut = false;
   /** TRACE_FORMAT: prompt tokens per character, learned from the server's own counts (trace.ts TokenGauge) */
@@ -952,6 +957,7 @@ export class Agent implements TurnAgent<TurnPlan> {
       this.speech?.spoke(this, h.text, h.x, h.y);
     } else {
       if (h.speakerId != null) this.speech?.heard(this, h.speakerId, h.text);
+      const sp0 = h.speakerId != null ? world.players.get(h.speakerId) : undefined;
       // a game notice is what the game says; speech and writing are claims (kept apart in the summary)
       if (h.notice) this.mem.notice(`"${h.text}"`);
       else {
@@ -960,7 +966,9 @@ export class Agent implements TurnAgent<TurnPlan> {
         const who = h.speakerId != null ? (sp ? pv.label(sp) : pv.ref(h.speakerId)) : locationSpeaker(world, gd, h.x, h.y);
         this.mem.heard(`${who}${h.speakerId != null ? (h.read ? " read aloud" : " said") : ""}: ${pv.quotedSpeech(h)}`);
       }
-      this.noteSalient(speechEvent(world, h, Date.now(), this.refIn(world), !!this.cfg.resultHints));
+      // TRACE_FORMAT: a food cry from a baby whose food is known and who is fed is only speech: no event, nothing urgent
+      const fedCry = !!this.cfg.traceFormat && !!sp0 && world.currentAge(sp0) < 3 && babyHungry(this.viewCtx(world), sp0) === false;
+      if (!fedCry) this.noteSalient(speechEvent(world, h, Date.now(), this.refIn(world), !!this.cfg.resultHints));
       this.noteSalient(fightNoticeEvent(world, h));
     }
   }
@@ -1001,6 +1009,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.lastSnap = null;
     this.knownKids = new Set();
     this.cryAlerted.clear();
+    this.recallPointerRound = null;
     this.dangerAlerts = new Map();
     this.posseSeen = new Map();
     this.obsKeys = new Map();
@@ -2170,7 +2179,8 @@ export class Agent implements TurnAgent<TurnPlan> {
       }
       case "drop": {
         // the target names what she holds (the model often puts it there): a plain drop next to her
-        if (a.target && this.namesHeld(a.target)) {
+        // (or the ground beside her, in so many words)
+        if (a.target && (this.namesHeld(a.target) || /^(on |onto |to )?(the )?(ground|floor|grass|here|down|beside (me|you)|next to (me|you)|near (me|you)|at my feet|my feet)$/i.test(a.target.trim()))) {
           delete a.target;
           delete a.x;
           delete a.y;
@@ -2201,6 +2211,15 @@ export class Agent implements TurnAgent<TurnPlan> {
         if (ch.kind === "one") return await b.forage(ch.thing.x, ch.thing.y);
         const names = [...new Set(food.map((x) => `${this.gd.name(x.id)} ${thingWhere(pos, [x.x, x.y])}`))].slice(0, 4);
         return `nothing happened (you see no food called "${q}" here${names.length ? `; food you can pick by hand: ${names.join(", ")}` : `; no food you can pick by hand is near. ${b.noFoodNext()}`})`;
+      }
+      case "pick_up_baby": {
+        // a thing named where a baby belongs: said plainly, with the tool that picks things up
+        const who = a.who ? this.targetPerson(a, false, 0, 0) : 0;
+        if (typeof who !== "string" || !a.who) return null;
+        const thing = thingsAround(c).find((t) => nameMatch(a.who!, t.name) > 0);
+        const held = me.held.id > 0 && nameMatch(a.who, this.gd.name(me.held.id)) > 0 ? this.gd.name(me.held.id) : null;
+        const name = held ?? thing?.name ?? null;
+        return name ? `nothing happened (pick_up_baby is only for a baby or a small child. The ${name} is a thing${held ? ", and you already hold it" : ": use picks up a thing"})` : null;
       }
       case "give": {
         const who = this.targetPerson(a, false, 0, 0);
@@ -2476,6 +2495,7 @@ export class Agent implements TurnAgent<TurnPlan> {
             reached = `where ${reached} was`;
           }
         }
+        this.traceStep0Target = action.type === "use" ? (at > 0 ? shownName(this.gd.name(at)) : action.target ?? null) : null;
         this.traceStep = {
           action, from: before.from, to: me ? this.world!.posOf(me) : null, heldBefore: before.heldBefore, pronoun: baby ? (baby.female === false ? "he" : "she") : null, targetName: at > 0 ? this.gd.name(at) : action.target ?? null,
           carriedBy: carrier ? shortRef(vc, carrier.id) : null, reached, reachedNow,
@@ -2490,6 +2510,14 @@ export class Agent implements TurnAgent<TurnPlan> {
       const native = this.traceNative;
       this.traceNative = undefined;
       this.record(stepLabel(desc, i, n), result, true, native);
+      // TRACE_FORMAT: a use that does nothing on its target: where to look up what does, at most once every 10 rounds
+      if (this.cfg.traceFormat && this.trace && action.type === "use" && /\bdo(es)? nothing on /.test(result) && (this.recallPointerRound == null || this.round() - this.recallPointerRound >= RECALL_POINTER_EVERY)) {
+        const about = this.traceStep0Target;
+        if (about) {
+          this.recallPointerRound = this.round();
+          this.trace.results.push(`recall "${about}" shows how a thing is made.`);
+        }
+      }
       if (i === 0) this.noteRepeat(action, desc, result);
       const noop = this.body?.lastNoop;
       if (noop && RELAYED_TRIES.has(action.type)) this.hooks.triedNothing?.(this, noop);

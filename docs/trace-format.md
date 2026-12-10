@@ -339,6 +339,15 @@ the real model 41 of 68 drops named the thing in hand, and the harness looked fo
 her hands by its name, or the baby in her arms by name, by flower or as "your baby". Only when a container in view has
 a name the words also fit, and the words are not the full name of what she holds, is the container meant.
 
+"ground", "floor", "here", "down", "beside you", "beside me", "next to me" as a drop's target are a plain drop too.
+
+pick_up_baby with the name of a thing: `Nothing happened: pick_up_baby is only for a baby or a small child. The Sharp
+Stone is a thing: use picks up a thing.`
+
+After a use that does nothing on its target, one line follows the result, at most once every 10 rounds for each
+person: `recall "Big Hard Rock" shows how a thing is made.` (the target's name). In the third run 347 of 487 uses
+failed that way and recall was called 3 times.
+
 Her own child can be named as the look calls her: "your baby", "my baby", "baby", "my daughter", "my son", "my child"
 work in pick_up_baby, give, go and drop. Her own child in view comes first; "baby" with none of her own in view is the
 one baby in view. If several fit, none is chosen and the result says which there are:
@@ -400,6 +409,14 @@ pick-up (`agents/src/agent/babycare.ts`); else a food cry heard from it ("F", "F
 - For its mother the start of a hungry spell is an urgent event, as her baby crying out of her arms is on the page: it
   ends her wait early and pulls her out of a thinking turn, once per spell (a spell ends when the baby is fed or
   picked up by a woman who can nurse). The repeats below are lines only and interrupt nothing.
+- When the baby's food is known (its mind runs in the same process), hunger is said from that food alone. A fed baby
+  that says "F" is not hungry: its mother reads `LENA III said "F", 2 tiles east. She is not hungry.`, others read it
+  as speech, and it is no event (it ends no wait and stops no walk). Only when the food cannot be known does a food cry
+  count, worded as a cry: "Your baby ELIRA is crying for food, 2 tiles east. Pick her up to feed her." (In the third
+  run a fed baby said "F" every turn; her mother was told she was crying with hunger and picked her up three times
+  for "She is full and will not feed right now".)
+- A baby that has been fed is told once: "You were fed: your food is 4 of 4. You are not hungry now, and crying F will
+  not get you more."
 - Her own baby: told in Meanwhile when it becomes hungry, wherever she is, and again every 3 rounds while it stays
   hungry within hearing (16 tiles): "Your baby ELIRA is crying with hunger, 3 tiles north. Pick her up to feed her."
   Out of hearing the first telling reads "Your baby ELIRA is hungry, 20 tiles north. Pick her up to feed her."
