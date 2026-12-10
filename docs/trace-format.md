@@ -195,7 +195,8 @@ world
 ## 4. Told when it happens
 
 None of this is in the system prompt. Each line arrives once, as part of that turn's message, and is saved to her
-memories automatically, so recall brings it back.
+memories automatically, so recall brings it back. The hunger lines are the exception: they come each time her food
+falls to that level again, and are not saved.
 
 | when | the line |
 | --- | --- |
@@ -212,6 +213,10 @@ memories automatically, so recall brings it back.
 | Capacity changes | You can now hold 20 food, up from 19. |
 | Getting cold or hot | You are cold. You will get hungrier a little faster until you're not anymore. |
 | Back to normal | You are no longer cold. |
+| Food falling to half (added after the first run on the real model, where nobody ate) | You are getting hungry: your food is down to 10 of 20. eat picks and eats the nearest food. |
+| Food falling to a quarter | You are very hungry: 5 of 20. Eat now. |
+| Food at the last pips | You are starving: 2 of 20. Eat now. (Then the reflex eats for her if food is in reach, and its result says so.) |
+| Speech cut at her age (added) | You are 14: you can say about 59 letters at a time for now. |
 | Saying a number | Numbers cannot be spoken. Your words came out as "MEET ME AT THE POND". Use landmarks. |
 | A foreign speaker | You could not understand her words. Spending time near her will teach you both. |
 | Making a weapon | see "Two notices checked against the game" |

@@ -216,6 +216,13 @@ test("results read as plain sentences: the walk, what changed, and refusals as '
   assert.equal(resultText('say "HELLO"', 'said "HELLO"', { action: { type: "say" } }), 'You said "HELLO".');
   assert.equal(resultText("say", 'said "MEET ME AT THE POND" (numbers can\'t be spoken: they were left out)', { action: { type: "say" }, numbersTold: false }), 'You said "MEET ME AT THE POND".');
   assert.equal(resultText("say", 'said "MEET ME AT THE POND" (numbers can\'t be spoken: they were left out)', { action: { type: "say" }, numbersTold: true }), 'You said "MEET ME AT THE POND". The numbers were left out.');
+  // speech cut to the length her age allows: exactly what was said; the reason comes once as a notice, later a short sentence
+  const cutSay = 'said "ELARA, WOULD YOU LIKE TO COLLECT MORE CLAY OR EXPLORE THE F" (cut off: at your age you can only say 59 letters)';
+  assert.equal(resultText("say", cutSay, { action: { type: "say" }, speechTold: false }), 'You said "ELARA, WOULD YOU LIKE TO COLLECT MORE CLAY OR EXPLORE THE F".');
+  assert.equal(resultText("say", cutSay, { action: { type: "say" }, speechTold: true }), 'You said "ELARA, WOULD YOU LIKE TO COLLECT MORE CLAY OR EXPLORE THE F". Your words were cut short.');
+  assert.equal(NOTICE.speech(14.2, 59), "You are 14: you can say about 59 letters at a time for now.");
+  assert.equal(NOTICE.hungry(10, 20, false), "You are getting hungry: your food is down to 10 of 20. eat picks and eats the nearest food.");
+  assert.equal(NOTICE.veryHungry(5, 20, false), "You are very hungry: 5 of 20. Eat now.");
   assert.equal(resultText("wait 2 turns", "waited 2 turns", { action: { type: "wait" } }), "You waited 2 turns.");
   assert.equal(resultText("wait 3 turns", "waited 1 of 3 turns; woken: LENA II said your name", { action: { type: "wait" } }), "You waited 1 of 3 turns and were woken.");
   assert.equal(resultText("use (3, 4)", "use at (3,4): nothing happened (a Sharp Stone does nothing on a Maple Tree)", use), "Nothing happened: a Sharp Stone does nothing on a Maple Tree.");
@@ -836,4 +843,40 @@ test("use: a name sent with coordinates means the name, unless such a thing is a
   assert.deepEqual([R.events.find((e) => e.kind === "action")!.data.action.x, R.events.find((e) => e.kind === "action")!.data.action.y], [0, 1]);
   const third = R.events.filter((e) => e.kind === "action")[2];
   assert.deepEqual([third.data.action.x, third.data.action.y], [6, 6]);
+});
+
+test("hunger is told when it happens: at half and at a quarter of her food, each time it falls there; the reflex's meal is reported as it went", async () => {
+  const R = lena([call("wait", { turns: 1 }), call("wait", { turns: 1 }), call("wait", { turns: 1 }), call("eat"), call("wait", { turns: 1 }), call("wait", { turns: 1 }), call("wait", { turns: 1 })]);
+  const g = R.game, w = g.world;
+  // (the rig has no connection: the agent's check after each server message is called by hand)
+  const food = (n: number) => {
+    g.food = n;
+    w.handle((g as any).fx());
+    R.A.checkWorld(w);
+  };
+  R.A.checkWorld(w);
+  R.coord.start();
+  const upTo = async (n: number) => {
+    const end = Date.now() + 15_000;
+    while (R.calls.length < n && Date.now() < end) await sleep(5);
+  };
+  await upTo(1);
+  food(10);
+  await upTo(2);
+  assert.match(body(R, 1), /^You waited 1 turn\.\nYou are getting hungry: your food is down to 10 of 20\. eat picks and eats the nearest food\.\n\nHands: empty\. Food: 10 of 20\./);
+  assert.doesNotMatch(body(R, 1), /Meanwhile|fell to half/);
+  food(5);
+  await upTo(3);
+  assert.match(body(R, 2), /^(You waited 1 turn\.|Nothing happened: you did not wait: something had just happened\.)\nYou are very hungry: 5 of 20\. Eat now\.\n\nHands: empty\. Food: 5 of 20\./);
+  await upTo(4);
+  assert.doesNotMatch(body(R, 3), /hungry/, "told when it happens, not every turn");
+  // she eats, goes above half, and falls to half again: told again
+  await upTo(5);
+  assert.match(body(R, 4), /ate a Wild Onion/);
+  food(20);
+  await upTo(6);
+  food(9);
+  await upTo(7);
+  assert.match(R.calls.slice(5, 7).map((_, k) => body(R, 5 + k)).join("\n"), /You are getting hungry: your food is down to 9 of 20\./);
+  await R.coord.stop();
 });

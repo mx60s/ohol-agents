@@ -494,6 +494,8 @@ export interface ResultCtx {
   heldBefore?: string | null;
   /** the thing the action was aimed at, by name (for a use that changed only what she holds) */
   targetName?: string | null;
+  /** false: the notice about the length of speech at her age goes out with this message, so the result does not repeat it */
+  speechTold?: boolean;
   /** false: the notice about numbers in speech goes out with this message, so the result does not repeat it */
   numbersTold?: boolean;
 }
@@ -619,7 +621,7 @@ function deed(raw: string, c: ResultCtx): string | null {
     let out = `said "${m[1]}"`;
     const rest = m[2];
     let r: RegExpExecArray | null;
-    if ((r = /cut off: at your age you can only say (\d+) letters/.exec(rest))) out += `. Your words were cut short: at your age you can say ${r[1]} letters at most`;
+    if (/cut off: at your age you can only say \d+ letters/.test(rest) && c.speechTold !== false) out += ". Your words were cut short";
     if (/numbers can't be spoken/.test(rest) && c.numbersTold !== false) out += ". The numbers were left out";
     if ((r = /; it was written on the ([^;(]*?)( with this spot \(([^)]*)\) marked)?(?: \(only "([^"]*)" fit\))?(?=;|:|$)/.exec(rest))) out += `. The words were written on the ${r[1].trim()}${r[2] ? `, and this spot (${r[3]}) is marked on it` : ""}${r[4] ? `. Only "${r[4]}" fit` : ""}`;
     if ((r = /; this (named|exiled|redeemed) ([^;]*)/.exec(rest))) out += `. This ${r[1]} ${r[2]}`;
@@ -724,6 +726,12 @@ export const NOTICE = {
   hot: "You are hot. You will get hungrier a little faster until you're not anymore.",
   noLongerCold: "You are no longer cold.",
   noLongerHot: "You are no longer hot.",
+  /** food falling to half and to a quarter of what she can hold, each time it crosses downward; and at the last pips */
+  hungry: (food: number, cap: number, baby: boolean) => `You are getting hungry: your food is down to ${food} of ${cap}.${baby ? "" : " eat picks and eats the nearest food."}`,
+  veryHungry: (food: number, cap: number, baby: boolean) => `You are very hungry: ${food} of ${cap}. ${baby ? "Cry F so someone feeds you." : "Eat now."}`,
+  starving: (food: number, cap: number, baby: boolean) => `You are starving: ${food} of ${cap}. ${baby ? "Cry F so someone feeds you." : "Eat now."}`,
+  /** speech is cut to a length that grows with age (the game's limit); told once, when it first cuts her words */
+  speech: (age: number, letters: number) => `You are ${age < 1 ? "a newborn" : Math.floor(age)}: you can say about ${letters} letters at a time for now.`,
   numbers: (said: string) => `Numbers cannot be spoken. Your words came out as "${said}". Use landmarks.`,
   foreign: (female: boolean | null) => `You could not understand ${female === false ? "his" : female ? "her" : "their"} words. Spending time near ${female === false ? "him" : female ? "her" : "them"} will teach you both.`,
   /**
@@ -967,6 +975,8 @@ export interface NoticeInput {
 
 const heatBand = (heat: number) => (heat < 0.35 ? -1 : heat > 0.65 ? 1 : 0);
 const BIRTH_ALERT = /^you gave birth to /;
+/** the food alerts of agent/salience.ts bodyEvents (fired each time food crosses a band downward) */
+const FOOD_ALERT = /^(your food fell to half|your food fell to a quarter|you are STARVING) \((-?\d+)\/(\d+)\)$/;
 
 /**
  * The notices due with this message (docs/trace-format.md section 4), from what changed since her last one. Nothing is
@@ -1017,6 +1027,16 @@ export function noticesDue(c: ViewCtx, mem: TraceMemory, i: NoticeInput): { noti
       births++;
     }
   }
+  // hunger: told when it happens, in words that say what to do (the closing line has only the number)
+  let hungry = false;
+  for (const a of i.alerts) {
+    const m = FOOD_ALERT.exec(a);
+    if (!m) continue;
+    hungry = true;
+    const baby = w.currentAge(me) < 3;
+    const [food, cap] = [Number(m[2]), Number(m[3])];
+    out.push({ key: "", text: m[1].endsWith("half") ? NOTICE.hungry(food, cap, baby) : m[1].endsWith("quarter") ? NOTICE.veryHungry(food, cap, baby) : NOTICE.starving(food, cap, baby) });
+  }
   if (me.held.id < 0 && !told("carrying")) out.push({ key: "carrying", text: NOTICE.carrying(w.players.get(-me.held.id)?.female ?? null), learn: "carrying" });
   if (me.held.id > 0) {
     const o = c.gd.get(me.held.id);
@@ -1027,7 +1047,8 @@ export function noticesDue(c: ViewCtx, mem: TraceMemory, i: NoticeInput): { noti
     const h = i.heard.find((x) => x.speakerId != null && x.speakerId !== me.id && !x.notice && i.foreign(x));
     if (h) out.push({ key: "foreign", text: NOTICE.foreign(w.players.get(h.speakerId!)?.female ?? null), learn: "foreign" });
   }
-  return { notices: out, skip: born ? BIRTH_ALERT : null, age, cap: capNow, heat, births };
+  const skip = born && hungry ? new RegExp(`${BIRTH_ALERT.source}|${FOOD_ALERT.source}`) : born ? BIRTH_ALERT : hungry ? FOOD_ALERT : null;
+  return { notices: out, skip, age, cap: capNow, heat, births };
 }
 
 /** These notices were delivered: mark them told and keep the ones recall returns. */

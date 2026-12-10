@@ -3114,7 +3114,12 @@ export class Agent implements TurnAgent<TurnPlan> {
       const told = this.trace.mem.told.includes("numbers") || this.traceNotices.some((n) => n.key === "numbers");
       const said = /^said "([^"]*)"/.exec(result);
       if (said && /numbers can't be spoken/.test(result) && !told) this.traceNotices.push({ key: "numbers", text: NOTICE.numbers(said[1]), learn: "numbers" });
-      this.trace.results.push(traceText ?? resultText(action, result, { ...(step ?? {}), numbersTold: told }));
+      // her words were cut to the length the game allows at her age: the reason is told once
+      const speechTold = this.trace.mem.told.includes("speech") || this.traceNotices.some((n) => n.key === "speech");
+      const cutAt = /cut off: at your age you can only say (\d+) letters/.exec(result);
+      const me = this.world?.self;
+      if (said && cutAt && !speechTold && me) this.traceNotices.push({ key: "speech", text: NOTICE.speech(this.world!.currentAge(me), Number(cutAt[1])), learn: "speech" });
+      this.trace.results.push(traceText ?? resultText(action, result, { ...(step ?? {}), numbersTold: told, speechTold }));
     }
   }
 
