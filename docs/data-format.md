@@ -230,6 +230,17 @@ Size: per call the replay fields add the user message (about the observation,
 64-char sha. The system prompt (~6 KB) is not repeated: one file per distinct
 prompt per run dir.
 
+**Trace format (`TRACE_FORMAT=1`, [trace-format.md](trace-format.md)).** A decision line has the same fields, with
+these differences: `messages` is the whole conversation as sent (the system prompt by its sha, then the opening and
+every call and result in the window), so the request can be rebuilt exactly from the line and `prompts/`;
+`observation` is the new world message alone (the last of `messages` without its `<tool_response>` tags); `reply` is
+the raw reply, a short thought and one `<tool_call>` block (`toolCalls` too when the server parsed it); `request` has
+the `tools` and the `response_format` grammar; `trace` is `{turns, dropped, cuts}`: turns in the window when the
+request was made, turns dropped from it so far in this life, and how many times it was cut. A `kind: "think"` line's
+`observation` is the thinking call's last message. Events are unchanged; an action event's `data.action` may have
+`target` (the name the agent gave) beside the `x`, `y` it resolved to, and its types include `look` and `recall`.
+The conversation itself is saved with the life in `research/agent-state/<run>-<agent>.json` (`trace`).
+
 ### prompts/<sha256>.txt
 
 The exact system prompt text for `systemSha` in `llm.jsonl` (no trailing

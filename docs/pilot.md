@@ -46,6 +46,10 @@ pilot overlay test in `agents/src/tools/study-config.test.ts` checks every one):
 | `PERSON_NAMES` | 1 | 0 | no "#N" numbers: people by name, the unnamed and strangers by their flower; actions take `"person":"<name or flower>"` |
 | `OBS_COMPACT` | 1 | 0 | a shorter, plainer page: consecutive identical actions and thoughts collapsed with a count (×N), the Holding and Food lines at the very end, words for heat ("very cold" ... "very hot"), food ("Food: 20 of 20 (full)."), ages ("Age 20.", "newborn", whole years) and the goal's age ("set 7 years ago, when you were 13"), flowers as "pink milkweed in hair", no plant timers, Craving or yum lines, and no "said your name" alert when HEARD shows the words |
 | `BABY_CRY_WHEN_NURSED` | 0 | 1 | a nursed baby's bare hunger cry is not uttered |
+| `TRACE_FORMAT` | 1 | 0 | each life is one running conversation of tool calls and their results instead of a page built each turn ([the trace format](trace-format.md)). The page settings in this table still shape the life log and the year lines, and the page itself is one switch away |
+| `TRACE_TURNS_MAX`, `TRACE_TURNS_KEEP` | 75, 50 | 75, 50 | the conversation holds 50 to 75 turns: at 76 the oldest 26 are dropped in one step and the opening message is rebuilt (every 25 turns, one game year) |
+| `TRACE_OTHERS_ACTIONS` | 0 | 0 | 1: "Meanwhile" also says what each other person in view just did |
+| `MEMORY_MAX_ENTRIES` | 100 | 25 | notes kept; in the trace format the limit is not stated to the agent |
 | `WAIT_WAKE` | urgent | all | a wait ends early only for urgent things and speech meant for the agent |
 
 Ordinary turns and annual memories run with model reasoning disabled. The annual writer gets the year’s transcript and up to 200 output tokens to write one line of up to 240 characters. The pilot uses `OBS_LAYOUT=current` and the study’s six founder tiles.

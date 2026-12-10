@@ -1,0 +1,517 @@
+# The trace format
+
+`TRACE_FORMAT=1` turns an agent's life into one running conversation. Today each turn the agent gets a freshly built
+page of about 4,500 tokens and replies with one JSON action. In the trace format it gets a short system prompt and a
+tool list once, and then alternating messages: its own tool call, then a message from the world saying what the call
+did and what else happened. The switch is off by default (`shared.env`) and on in the pilot (`pilot.env`). With it off
+the page format is unchanged, byte for byte.
+
+Why: replaying 457 recorded turns showed that plain Qwen3-32B drops with empty hands and repeats itself far less when
+its recent history arrives as real conversation turns instead of a summary on a page (empty-handed drops 11% to 3-4%,
+exact repeats 14% to 4%). Two things carry that gain and must not be lost: the latest message always ends with a line
+stating hands, food and heat, and each result says plainly what changed.
+
+This document is the specification. Sections 1 to 4 are the owner's design of 9 December 2026 (the mock-up "Lena's
+turns as a running conversation"), word for word where text is quoted. The sections after them say how this build
+carries it out and where it departs.
+
+The code: `agents/src/agent/trace.ts` (system prompt, tools, request, reply parser, the conversation and its window),
+`agents/src/agent/traceview.ts` (the look, the closing line, results as sentences, names, notices, recall) and the
+`trace*` methods of `agents/src/agent/agent.ts` (the decision, the tools that are not page actions). The game client
+is the same: every tool runs the existing action code (`game/body.ts`), and the life log keeps its raw results.
+
+## 1. System prompt
+
+Sent once and identical every turn, so the model server reads it from its cache. This is the whole of it. Everything
+that the page's system prompt said and this one does not arrives when it happens (section 4) or sits in a tool
+description.
+
+```
+You are a person in a world. Everyone else is an independent mind like you. How you spend your life is up to you.
+
+You hold one thing at a time. The world goes on far past what you can see; walking there reveals it. Everything else about this world is yours to discover.
+
+Each turn you take one action by calling one tool. You may write one short thought before the call. After each action you are told what it did and anything else that happened around you, including anything new that has come into view, then what is in your hands, your food and the heat.
+
+Call look to see everything around you again. look and recall each take your turn.
+
+Over many years, you'll begin to forget things. If something can be useful for years to come, save it with remember. Call recall to bring to mind all of your memories.
+```
+
+## 2. Tool list
+
+Qwen's own chat template adds the tool block to the end of the system prompt. The framing sentences belong to the
+template; the tool names and descriptions are ours. An adult woman sees 14 tools. Things are named, so most calls need
+no coordinates.
+
+| tool | arguments | description |
+| --- | --- | --- |
+| `look` | none | See the people and things around you, and where you are. |
+| `recall` | `topic` (optional) | Bring to mind all of your memories: what you saved, what you have learned about yourself and the world, your goal and your earlier years. Give a topic to bring back only what you know about it: a person, a kind of place such as "water", or the name of a thing for how it is made and where you have seen one. |
+| `remember` | `text` | Save one thing you have found out, in your own words, for the rest of your life: a lesson, a location, a promise. Saving something close to a note you already have replaces that note. Plans belong in your goal. |
+| `set_goal` | `text` | Set a goal in your own words. It can hold one goal or several, why they matter to you, and what success would look like. Set one when you have none, reach it, or decide it no longer fits. |
+| `think` | none | Spend this turn thinking, when you need a new goal or face a complicated situation. Your body stands still for 6 turns while the world goes on, and you can think far longer than usual. Urgent things pull you out at once. End by setting a goal; you can keep your current one if it still fits. |
+| `go` | `target`, or `x`, `y` | Walk to a thing or person by name, or to x,y. You can walk to places you cannot see yet. |
+| `use` | `target`, or `x`, `y`; `item` (optional) | Use what you hold, or your bare hands, on a thing: name it and the nearest one is used, or give x,y. You walk to it first. Empty hands pick up a small thing, or take the top item out of a container; name an item to take that one. |
+| `drop` | `target`, or `x`, `y` (all optional) | Put down what you hold next to you, or name a container or give x,y to put it there. On a tile that already holds a small thing, you swap with it. |
+| `eat` | `target` (optional) | Eat the food you hold. With no food in hand, pick and eat the nearest food, or the food you name. When you are full you only pick the food, and you need empty hands for that. |
+| `give` | `person` | Give what you hold to another person, by name or flower. A starving baby is fed. Anything else is set down beside them to pick up. |
+| `pick_up_baby` | `person` | Pick up and carry a baby or small child, by name or flower. |
+| `say` | `text` | Say these words aloud. People within 16 tiles hear you. |
+| `emote` | `name` | Show a face or gesture to people near you: happy, mad, angry, sad, devious, joy, blush, hubba, ill, yoohoo, hmph, love, oreally, shock, point, wait, wave, here, upyours. |
+| `wait` | `turns` | Do nothing for 1 to 4 turns. You are woken early if something important happens. After you speak to someone, waiting gives them a turn to answer. |
+
+Two tools appear and disappear with age: `jump` ("Wriggle out of the arms of the person carrying you.") is listed
+only for babies under 3, and `pick_up_baby` only from age 10. `think` is listed from age 3, because a younger child's
+think is always refused (as on the page, where a child under 3 is not offered it), and only when thinking turns are
+on. The number of turns in the `think` description is `THINK_TURNS`, and the distance in `say` the server's speech
+radius.
+
+## 3. The conversation
+
+The first message opens the window: it stands in for all the turns that have faded. Then each of the agent's messages
+is an optional short thought and one tool call, and each of the world's messages says what the call did, what is new
+in view, what happened meanwhile, and closes with hands, food and heat. An example, adapted from one life:
+
+```
+world
+    Your earlier years:
+    - Ages 14 to 18: You founded the Kretzschmer family near the Canada Goose Pond, named yourself LENA, learned to make a Sharp Stone, and lived on Wild Onion and Gooseberry.
+    - Ages 18 to 23: You had a daughter, LENA II, and a baby, LENA III. You set out to make a Stone Hatchet and got as far as the Sharp Stone twice.
+
+    You are LENA KRETZSCHMER, 23, the first of the Kretzschmer family. You wear a purple lily in your hair.
+    You are at (-300, 438) on grassland.
+    People: LENA II (your daughter, 4, orange iris in hair) 8 tiles east, walking. LENA III (your baby, 1, blue milkweed in hair) on the ground beside you, full. A woman, 23, with a white poppy, 9 tiles west.
+    Close by: Stone 1 north. Big Hard Rock 5 south-east. Wild Onion 4 north-east. Maple Tree with a branch 2 south. Tule Reeds 2 north-west.
+    Water: Canada Goose Pond 2 north-west.
+    You are cold. You will get hungrier a little faster until you're not anymore.
+
+    Hands: empty. Food: 13 of 20. Heat: very cold.
+
+Lena
+    The Stone is right there. I will pick it up.
+    use {"target": "Stone"}
+
+world
+    You walked 1 tile and picked up the Stone.
+
+    Hands: Stone. Food: 13 of 20. Heat: very cold.
+
+Lena
+    I am getting hungry. The Wild Onion is close.
+    eat {"target": "Wild Onion"}
+
+world
+    You walked 4 tiles to (-298, 435) and ate a Wild Onion. You set the Stone down to eat and picked it back up.
+    Now in view: Wild Onion 3 north-east. Gooseberry 5 south-east.
+    Meanwhile: the woman with the white poppy put a Basket down 6 tiles west.
+
+    Hands: Stone. Food: 19 of 20. Heat: very cold.
+
+Lena
+    What do I still need for the hatchet, and where was that rock?
+    recall {"topic": "Stone Hatchet"}
+
+world
+    Stone Hatchet. You have not made one.
+    How it is made (you looked this up at 22):
+    - Stone on Big Hard Rock: you get Sharp Stone
+    - bare hands on Maple Tree (with branch): you get Straight Branch
+    - Sharp Stone on Straight Branch: it becomes Long Straight Shaft
+    - Sharp Stone on Long Straight Shaft: it becomes Short Shaft
+    - bare hands on Milkweed: you get Milkweed Stalk
+    - Milkweed Stalk on another Milkweed Stalk: it becomes Thread
+    - Thread on another Thread: it becomes Rope
+    - Rope on Short Shaft: it becomes Tied Short Shaft
+    - Sharp Stone on Tied Short Shaft: it becomes Stone Hatchet
+    Your notes: 2. A Sharp Stone does nothing on a Maple Tree with a branch. Bare hands get the branch.
+    Where you have seen the parts: Big Hard Rock at (-297, 442). Maple Tree with a branch at (-300, 436). Milkweed at (-300, 447).
+
+    Hands: Stone. Food: 19 of 20. Heat: very cold.
+
+Lena
+    Stone on the Big Hard Rock first.
+    use {"target": "Big Hard Rock"}
+
+world
+    You walked 7 tiles to (-297, 441) and struck the Stone on the Big Hard Rock. It became a Sharp Stone.
+    Now in view: Milkweed 6 north.
+    Meanwhile: LENA III cried "F", 4 tiles south-west.
+
+    Hands: Sharp Stone. Food: 19 of 20. Heat: very cold.
+
+Lena
+    She is hungry. I will leave the Sharp Stone here and go to her.
+    drop {}
+
+world
+    You put the Sharp Stone down at (-297, 440).
+
+    Hands: empty. Food: 19 of 20. Heat: very cold.
+
+Lena
+    pick_up_baby {"person": "LENA III"}
+
+world
+    You walked 4 tiles to (-300, 438) and picked up LENA III. She was hungry and fed, and is full now. On the ground she stays full for about 6 turns. The pick-up cost you 1 food.
+
+    Hands: LENA III (your baby). Food: 18 of 20. Heat: very cold.
+
+Lena
+    She is fed. I will set her down and go back for the Sharp Stone.
+    drop {}
+
+world
+    You set LENA III down at (-300, 438).
+
+    Hands: empty. Food: 18 of 20. Heat: very cold.
+
+Lena
+    Before I walk off, who is near her?
+    look {}
+
+world
+    You are at (-300, 438) on grassland.
+    People: LENA III (your baby, 1) on the ground beside you, full for about 6 turns. LENA II (your daughter, 4) 6 tiles east, standing still. A woman, 23, with a white poppy, 10 tiles west, carrying a girl, 3, with an orange tulip.
+    Close by: Sharp Stone 4 north-east, where you left it. Big Hard Rock 5 north-east. Maple Tree with a branch 2 south. Tule Reeds 2 north-west. Wild Onion 6 north-east.
+    Water: Canada Goose Pond 2 north-west.
+
+    Hands: empty. Food: 18 of 20. Heat: very cold.
+```
+
+A refused action reads as a plain sentence:
+
+```
+Lena
+    I need to set my daughter down to free my hands.
+    drop {}
+
+world
+    Nothing happened: your hands are already empty.
+
+    Hands: empty. Food: 18 of 20. Heat: very cold.
+```
+
+## 4. Told when it happens
+
+None of this is in the system prompt. Each line arrives once, as part of that turn's message, and is saved to her
+memories automatically, so recall brings it back.
+
+| when | the line |
+| --- | --- |
+| At birth | You were born to LENA of the Kretzschmer family, and you take its name. You are a baby. Until you are 3 you need someone to feed you. Cry F when you are hungry. |
+| A founder's start | You are the first of the Kretzschmer family. Choose your first name by saying "I AM" and one word. |
+| Every birthday | You are now 7. |
+| Turning 1 | You are now 1. You can wriggle out of someone's arms. |
+| Turning 3 | You are now 3. You can feed yourself. You will walk slowly until you are 10. |
+| Turning 10 | You are now 10. You walk at full speed, and you can carry a baby. |
+| Turning 14 (women) | You are now 14, and can give birth to children. |
+| First birth | You gave birth to a baby girl. Name her by saying "YOU ARE" and one word while you hold her. Her food stops draining while you hold her. Once fed she can lie beside you while you work; on the ground her food drains again, and she cries F when hungry. |
+| Carrying a baby | Your arms are full while you carry her. Put her down to pick up or use anything else. |
+| Capacity changes | You can now hold 20 food, up from 19. |
+| Getting cold or hot | You are cold. You will get hungrier a little faster until you're not anymore. |
+| Back to normal | You are no longer cold. |
+| Saying a number | Numbers cannot be spoken. Your words came out as "MEET ME AT THE POND". Use landmarks. |
+| A foreign speaker | You could not understand her words. Spending time near her will teach you both. |
+| Making a weapon | see "Two notices checked against the game" |
+| Something to write on | see "Two notices checked against the game" |
+
+### Two notices checked against the game
+
+The mock-up's writing and weapon lines were drafts to be checked. Both were partly wrong, and the notices are worded
+to be true of this server (the Phex build in `.ohol-build`, with our patches; none of the patches touches either).
+
+**Writing.** Draft: "This can be written on. What you say while holding it is written on it, and whoever picks it up
+reads it aloud." What the server does (`server.cpp`, the SAY handler for a held object marked `&writable`, and
+`forcePlayerToRead`): only three held things are writable, Blank Paper with Charcoal, Blank Map with Charcoal and a
+camera (which takes a photo, not words). No separate writing tool is needed at the moment of writing: the paper is
+writable because a Charcoal Pencil was already used on Blank Paper to make it. The first thing said while holding it
+is stored on it, and the paper becomes Written Paper, which takes no more writing. Whoever later picks it up, unless
+they already hold a written or writable thing, is made to say the words aloud. So "what you say is written on it" is
+true once only. The notice:
+
+> This can be written on. The next thing you say while holding it is written on it, once. Whoever picks it up later reads it aloud.
+
+**Weapons.** Draft: "You hold a weapon. Saying "YOU'RE DEAD" attacks the nearest person." What the server does
+(`settings/youKillPhrases.ini`, `tryToStartKill`, `addKillState`): the weapons a person can hold are the Knife, the Bow
+and Arrow and the War Sword (objects with `deadlyDistance` above 0). Said while holding one, "YOU'RE DEAD" picks the
+nearest other person within 20 tiles and starts an attack on them. It is not a blow. The blow lands only after 12
+game seconds (5 turns), and only if the attacker is then within the weapon's reach with a clear line, and enough
+people have joined: two thirds of the people aged 9 or more within 30 tiles of the target, or one if the target has
+more enemies than allies or killed someone in the last minute. The target is warned and can walk away; the attack
+ends if the attacker stops holding the weapon. Joining an attack is one of the things left out (below), so the notice
+says what decides it without teaching the phrase:
+
+> You hold a weapon. Saying "YOU'RE DEAD" starts an attack on the nearest person. The blow lands after about 5 turns, if you are still within reach of them and most of the people near them are on your side. They can run, and the attack ends if you put the weapon down.
+
+## Left out for now
+
+Following, orders, exile and redeeming, trust and distrust, peace and war, joining a chase, sharing a gate. Agents are
+not told about any of them. The game still honours the phrases, so someone who happens to say "I FOLLOW YOU" would
+still gain a leader, and nothing in the harness blocks them.
+
+Renaming rules, and "nobody can take a thing out of someone's hands". These become the refusal an agent gets when it
+tries.
+
+"Trees, bushes, big rocks and deposits stay in place", "you walk next to a target automatically", "using one thing on
+another can change either or both". The first is the refusal when she tries to pick one up. The other two are in the
+use description and visible in every result.
+
+The flower rule. look shows each stranger's flower, and the tools say "by name or flower".
+
+## Tools removed, and where each went
+
+- forage and eat are one tool, eat. It eats what she holds, or picks and eats food nearby.
+- swap is part of drop. Dropping onto a tile that holds a small thing swaps with it.
+- take_out is part of use. Empty hands on a container take the top item, or the one she names.
+- feed is part of give. Giving food to a starving baby feeds it. This loses one thing: feeding a hungry adult
+  directly. The food is set beside them instead.
+- forget is gone. With more room for memories and near-repeats replaced automatically, there is little reason to
+  delete one.
+- search is part of recall. Recalling a thing gives how it is made, her notes on it and where she has seen the parts.
+- command is gone. Where her mother is comes back through recall ("mother"). Leaving a leader would need a spoken
+  phrase; that is not designed yet.
+- undress and wearing clothes are left out for now. Nobody in either pilot has worn anything.
+
+## Design choices
+
+- Things are named, not pointed at. use, eat, drop and go take the name of a thing and act on the nearest one.
+  Coordinates still work, and recall gives them for places further off.
+- New things in view are reported whenever they appear, whether she walked or someone else brought them. Only what is
+  new is listed; look gives the full picture again.
+- Hands are on the closing line with food and heat, because acting with empty hands was the most common mistake.
+- look and recall each take the turn. That keeps one model call per round.
+- Memories have no stated limit. A ceiling of 100 sits behind it (`MEMORY_MAX_ENTRIES=100` in `pilot.env`); a note
+  close to an existing one replaces it (`REMEMBER_DEDUP=1`).
+- The goal is not shown each turn. It comes back with recall.
+- "Meanwhile" is limited to speech she can hear, her own children, and anything done to her.
+
+# How this build carries it out
+
+## Settings
+
+| setting | default | pilot | what it does |
+| --- | --- | --- | --- |
+| `TRACE_FORMAT` | 0 | 1 | the trace format instead of the page. Needs `EXCLUSIVE_ACTIONS=1` and `PERSON_NAMES=1` |
+| `TRACE_TURNS_MAX` | 75 | 75 | turns (a call and its result) the conversation may hold |
+| `TRACE_TURNS_KEEP` | 50 | 50 | turns left after the oldest are dropped |
+| `TRACE_OTHERS_ACTIONS` | 0 | 0 | "Meanwhile" also says what each other person in view just did, one clause each |
+| `TRACE_TOOL_CHOICE` | none | none | `none`: the call comes back as text and is read here; `auto`: the server's hermes parser returns `tool_calls` |
+| `TRACE_TOOL_RESPONSE` | 1 | 1 | results are sent inside `<tool_response>` tags; 0 = as plain user messages |
+| `TRACE_THOUGHT` | text | text | `text`: the thought is plain text before the call; `arg`: a `thought` argument on every tool |
+| `MEMORY_MAX_ENTRIES` | 25 | 100 | the ceiling behind "no stated limit" |
+
+All of them are in the resume check: a run recorded with one value is not resumed with another.
+
+## Names
+
+use, eat, drop and go take `target`, a name, or `x`, `y`. If both are given the coordinates are used. A name is
+resolved when the action runs, against what is in view then:
+
+1. The nearest thing in view whose name it is. Case, a leading "the" or "a", a plural "s" and a bracketed part are
+   ignored: "stone" is a Stone, "Maple Tree" is a Maple Tree (with branch).
+2. For go only: a person in view by that name or flower.
+3. Otherwise the nearest thing whose name contains all the words, if those things share one name: "rock" finds the
+   Big Hard Rock when it is the only kind of rock in view.
+4. If the words fit things of different names, nothing is chosen and the result lists them:
+   `Nothing happened: "stone" could be Sharp Stone 2 north or Stone Hatchet 4 east; use the full name.`
+5. For go only: the nearest place she has seen such a thing, then the place she last saw a person she knows by that
+   name. This is how she walks to places out of view.
+6. For use and drop, a thing she has seen but that is not in view is refused with its place:
+   `Nothing happened: no Milkweed is in view; you last saw one at (-300, 447), 9 tiles south; walk there with go.`
+7. A name that fits nothing is refused, and the result says what is near instead:
+   `Nothing happened: you see nothing called "Unicorn" here and remember none; close by: Stone 1 north, Big Hard Rock 5 south-east.`
+
+The harness never guesses. A person is found as on the page (`PERSON_NAMES`), with one addition: a name given without
+the family name ("LENA III" for LENA III KRETZSCHMER) is that one person even when another name begins the same way.
+In the messages people of her own family are called by their own names, without the family name.
+
+eat with a `target` looks among the food she can pick by hand, then says why not if the thing named is no food.
+
+## The world's message
+
+In order: what her action did; the notices due; `Now in view:`; `Meanwhile:`; a nudge if one is due; a blank line;
+the closing line.
+
+- **What the action did** is the existing result (kept as it is in the life log and the events), reworded as a
+  sentence. A walk comes first: "You walked 7 tiles to (-297, 441) and ...". A result that did nothing begins
+  "Nothing happened:" and gives the reason. A result this layer has no wording for is passed on as a sentence.
+- **Now in view** lists people and things in view now that were not in view at her last message, nearest first, one
+  line per kind of thing ("3 Wild Onion, nearest 4 north-east."), at most ten kinds. A thing she put down herself is
+  not listed. After a look nothing is new.
+- **Meanwhile** has the words she heard (with who and where), what her own children did, anything done to her, and
+  the other alerts the page shows under JUST HAPPENED (food falling low, a dangerous animal, a death nearby).
+- **The closing line** is always `Hands: ... Food: N of M. Heat: ...`, built from the game state at that moment.
+
+Urgent interruptions arrive the same way: a walk cut short says so in its result, and the reason is in Meanwhile. The
+starvation reflex's result reads "You were starving, so your body went for food at once. ...". The repeat and cycle
+nudges and the yearly thinking nudge are one line before the closing line. A turn the world went on without her is
+told as before, as a sentence.
+
+## look and recall
+
+look gives where she is, the people, the things close by and the nearest water (and warmth, if any), as in section 3.
+recall without a topic gives her notes, numbered; what she has learned (the notices of section 4); her goal; and all
+her earlier years. With a topic it gives, for a person, who they are and where she last saw them; for "water", "food"
+or "warmth", the nearest such places she has seen; for a thing, how it is made (the game's hint search), her notes
+that mention it and where she has seen the thing and its parts. A recipe longer than 14 steps shows its last 12 and
+says how many came before. "mother" also asks the game where her mother is. A topic that fits nothing says so.
+
+For recall the harness keeps, per life, the places of things she has seen (up to 6 per name, dropped when she sees
+the tile again without the thing) and where she last saw each person. They are saved with the conversation.
+
+## Memory, goal, thinking
+
+remember keeps one note; a note close to an existing one replaces it; the limit is not stated. There is no forget.
+set_goal sets the goal, which is not shown each turn. think keeps its mechanics: the body stands still for
+`THINK_TURNS` rounds while one long call with thinking on runs, and the pilot has no wait between thinks. The thinking
+call continues the same conversation: its last message holds everything she remembers, one look and the question, and
+asks for a JSON object with a goal and a short thought, as on the page. That message is not kept. Its conclusion is:
+the result of the think call reads "You thought for 6 turns. (her thought) Your goal is now: (her goal)".
+
+## The window
+
+The conversation is append-only, so the model server's prefix cache is reused from turn to turn. When it holds more
+than `TRACE_TURNS_MAX` turns (75), the oldest are dropped in one step so that `TRACE_TURNS_KEEP` (50) remain, and the opening
+message is rebuilt: her earlier years (the year blocks, the last `MEMORY_YEAR_LINES` of them), who she is, and one
+look. The look and the closing line in the rebuilt opening are those of the moment the window now begins at (each
+world message is saved with a snapshot for this), not of the present, so the first kept turn follows from it. The
+cache is lost once per cut, every 25 turns (one game year) with the pilot's values, and when the tool list changes at ages 3 and 10.
+
+If the model server refuses a request as too long, the window is cut at once to `TRACE_TURNS_KEEP` turns (or, if it
+holds no more than that, to half of what it holds) and the same message is asked again, within the same decision.
+
+**How big it gets.** Measured on the scripted life of `agents/src/tools/trace-demo.ts` (20 turns) with Qwen3-32B's
+own tokenizer and chat template:
+
+| part | tokens |
+| --- | --- |
+| system prompt with the tool block | 1,507 |
+| opening message (two year blocks, who she is, one look) | 317 |
+| an ordinary turn: the call and its result | 88 on average (63 to 186) |
+| a look | about 190 (182, 200) |
+| a recall | about 235 (227, 246) |
+| the whole prompt after those 20 turns | 4,096 |
+
+From these, with one look and one recall in every ten turns, the prompt is about 7,500 tokens at 50 turns, 10,300 at
+75 and 13,100 at 100; with ordinary turns only, 6,200, 8,400 and 10,600. A reply adds at most 400. Qwen3-32B takes
+32,768 tokens natively (its model card; `max_position_embeddings` in its config is 40,960), and our pods are started
+with `--max-model-len 16384` (`serving/launch/serve.sh`; `LLM_MAX_MODEL_LEN=16384` in `shared.env`, which the launch
+checks against the pod). So 75 turns should fit with room, and 100 only just. The scripted world is sparse: a real
+one has more in view and more happening, so these are low estimates, and the limit should be set from a real run
+(`llm.jsonl` has `promptTokens` and `trace.turns` on every decision line).
+
+The whole conversation is saved with the life each turn. A cut is one array splice and one string built.
+
+## Talking to the model
+
+We serve Qwen3-32B with vLLM 0.34.0. What follows was read in the v0.34.0 source. The grammar below, exactly as the
+agents send it with all 14 tools, was compiled with xgrammar 0.2.8 (the version vLLM 0.34.0 pins) and the Qwen3-32B
+tokenizer and tried on sample replies: a call alone, a thought and a call, and every agent turn of the scripted life as
+we send it back are accepted; a thought with no call, two calls, text after the call, an unknown tool, a missing
+required argument, a wrong type and the page's JSON are rejected. None of it has yet been run against a live server.
+A pod on the older driver route serves vLLM 0.32.0, which was not read: the launch's mode probe sends these requests
+and will say whether they work there.
+
+**What the chat template does.** With `tools` in the request, Qwen3's template appends the tool block of section 2
+to the system message. An assistant tool call is written as the content, a newline, then
+`<tool_call>\n{"name": "use", "arguments": {"target": "Stone"}}\n</tool_call>`. A tool result is written inside a
+user turn as `<tool_response>\n...\n</tool_response>`. `enable_thinking: false` only adds an empty think block to the
+generation prompt, so an append-only history renders to the same tokens each turn.
+
+**What the server's own tool choice can and cannot do** (`vllm/parser/abstract_parser.py`,
+`vllm/tool_parsers/structural_tag_registry.py`): `tool_choice: "required"` with the hermes parser forces a
+`<tool_call>` block but allows no text before it, and needs `--enable-auto-tool-choice --tool-call-parser hermes`
+(the parser for Qwen3; `qwen3_json` is an alias of it). `tool_choice: "auto"` allows text but does not force a call.
+Neither gives "an optional thought, then exactly one call".
+
+**What we send.** The same guarantee we have today for a JSON object, by structured output, with a grammar of our
+own (`trace.ts` `traceResponseFormat`):
+
+```json
+{
+  "model": "base", "max_tokens": 400, "temperature": 0.8,
+  "chat_template_kwargs": {"enable_thinking": false},
+  "messages": [{"role": "system", "content": "..."}, {"role": "user", "content": "..."}, {"role": "assistant", "content": "The Stone is right there.\n<tool_call>\n{\"name\": \"use\", \"arguments\": {\"target\": \"Stone\"}}\n</tool_call>"}, {"role": "user", "content": "<tool_response>\nYou walked 1 tile and picked up the Stone.\n\nHands: Stone. Food: 13 of 20. Heat: very cold.\n</tool_response>"}],
+  "tools": [{"type": "function", "function": {"name": "look", "description": "...", "parameters": {"type": "object", "properties": {}}}}],
+  "tool_choice": "none", "parallel_tool_calls": false,
+  "response_format": {"type": "structural_tag", "format": {"type": "sequence", "elements": [
+    {"type": "regex", "pattern": "([^<\\n]{1,300}\\n)?"},
+    {"type": "tags_with_separator", "separator": "", "at_least_one": true, "stop_after_first": true, "tags": [
+      {"type": "tag", "begin": "<tool_call>\n{\"name\": \"look\", \"arguments\": ", "content": {"type": "json_schema", "json_schema": {"type": "object", "properties": {}}}, "end": "}\n</tool_call>"}
+    ]}
+  ]}}
+}
+```
+
+One tag per tool. The grammar allows one line of thought of up to 300 characters, then exactly one call whose name is
+one of the tools and whose arguments fit that tool's schema, then the end of the turn. With thinking off the grammar
+applies from the first token.
+
+- `tool_choice: "none"` (the default, `TRACE_TOOL_CHOICE=none`): the server still renders the tools into the prompt
+  (`--exclude-tools-when-tool-choice-none` is off by default) but neither constrains nor parses calls, so the reply's
+  content is the thought and the call as text, and `parseTraceReply` reads it. **This needs no server flags.**
+- `tool_choice: "auto"` (`TRACE_TOOL_CHOICE=auto`): the same grammar, and the hermes parser splits the reply into
+  `content` and `tool_calls`. It needs the two server flags, which `serving/scripts/bringup.sh` adds with
+  `TOOL_CALLS=1` (branch `trace-serving` of the serving repository). The parser reads both shapes.
+- If a server will not take the structural tag, `TRACE_THOUGHT=arg` falls back to the server's own guarantee:
+  `tool_choice: "required"`, `parallel_tool_calls: false`, `strict: true` on every tool and a `thought` string as the
+  first argument of every tool, because no free text can come before a forced call. This needs the server flags.
+
+History is sent as plain `user` and `assistant` messages whose text is exactly what the template would write (the
+call rebuilt from the parsed reply, results inside `<tool_response>` tags), so it does not depend on how a server
+handles `tool` messages. A 400 from the server is a failure, never a retry without the grammar.
+
+The request must be tried once against the pod before a pilot. With `TRACE_FORMAT=1` the launch's mode probe
+(`agents/src/tools/mode-probe.ts`) does it: a trace decision on an opening message, one with history, and the thinking
+turn, each checked for one valid call, no reasoning and a normal finish.
+
+## Records
+
+- `llm.jsonl`: each decision line has the full message list as sent (`messages`, with the system prompt by its
+  sha as before), the request (`request`, with the tools and the grammar), the raw reply (`reply`, `content`), and
+  `observation`, which holds the new world message alone. `trace` gives the turns in the window, the turns dropped so
+  far and the number of cuts. A thinking turn's line (`kind: "think"`) has its messages the same way.
+- The life log and the events keep their shapes: `thought` events carry the thought, `action` events
+  `<action> -> <raw result>` with the action in `data.action` (for a named target, `target` and the tile it resolved
+  to in `x`, `y`). The stream shows the thought and the action as before.
+- The year lines and blocks are written as before, from the raw results and what she heard, saw and was told.
+
+## Where this build departs from the mock-up
+
+- "struck the Stone on the Big Hard Rock" reads "used the Stone on the Big Hard Rock". The layer has one verb for
+  using a thing on another; the game has no verb of its own per pair.
+- The look does not say "where you left it" for a thing she put down, and shows a count for several things of one
+  name ("2 Wild Onion, nearest 3 north-east.").
+- Things are shown under the names the game data gives. A few differ from the mock-up: the plant is "Wild Onion
+  (plant)" where a food of the same name exists.
+- A birthday is told each year, and kept for recall as one line that the next birthday replaces. The lines for 1, 3,
+  10 and 14 are kept.
+- "You are cold" and "You are no longer cold" are each told once in a life; after that the closing line's heat word
+  carries it.
+- The page's lines at ages 5, 40 and 45 (nobody can carry you; no more babies or nursing; the stomach shrinks) are not
+  told, because section 4 has no row for them. The capacity notice covers 45. Nothing tells a woman of 40 that she can
+  no longer nurse.
+- recall "mother" asks the game where her mother is, as the removed command did. Leader, order and property are not
+  offered.
+- A second and later birth is told as "You gave birth to a baby girl." without the naming lines.
+- The thought before a call is one line of at most 300 characters (the grammar's limit); the page kept up to 400.
+- People are listed with "standing still" or "walking" whenever they are on their feet, and a baby's "full" is said
+  only when the harness knows it (after her own pick-up).
+- Results the body words for the page are reworded here, not rewritten at the source. The common ones have their own
+  sentence; an unusual one is passed on as a sentence in the body's words, so a few still read like the page's.
+- Ordinary turns always go out with thinking off in this format.
+
+## Checks that were run
+
+- `agents/src/agent/trace.test.ts`: the fixed text against this document, the request, the reply parser with malformed
+  replies, name targeting, results as sentences, what is new in view, notices once, the window (also at 75 and 50),
+  resume, thinking, nudges and the reflex, a founder's life from login to death on the fake game server, and the
+  client on the wire against the fake model server.
+- `agents/src/tools/trace-demo.ts`: a scripted life printed as the model would be sent it, with the size of each part.
+- `agents/src/tools/mode-probe.ts` with the pilot's files against the fake model server (`fake-llm.ts --vllm`, which
+  answers trace requests): the launch's probe in trace mode.
+- A local run on the native game server (the build in `.ohol-build`, turn clock, the pilot's settings, six agents, the
+  fake model): 911 decisions with no failed call, founders named by the server, real map and speech, and the window
+  cut at 76 turns as designed.
+- Not yet run: anything against the real model.
