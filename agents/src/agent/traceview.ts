@@ -162,8 +162,8 @@ export function personText(c: ViewCtx, p: Player): string {
   const bits: string[] = [];
   if (!carrier && age >= 3) bits.push(c.thinking?.(p.id) ? THINKING_MARK : w.isWalking(p) ? "walking" : "standing still");
   if (p.held.id < 0) {
-    const b = w.players.get(-p.held.id);
-    bits.push(`carrying ${b ? lower(personName(c, b)) : "a baby"}`);
+    // the one carried is named in a few words (and is "you" when it is her); a carried person has no line of their own
+    bits.push(`carrying ${-p.held.id === me.id ? "you" : w.players.has(-p.held.id) ? shortRef(c, -p.held.id) : "a baby"}`);
   } else if (p.held.id > 0) {
     const k = c.gd.condition(p.held.id);
     bits.push(k ? (k.kind === "wound" ? "wounded" : k.kind === "sickness" ? "sick" : `holding ${withArticle(c.gd.name(p.held.id))}`) : `holding ${withArticle(c.gd.describeStack(p.held))}`);
@@ -196,7 +196,7 @@ export function thingsText(pos: Pos, things: readonly Thing[], maxKinds = 60): s
   }
   const all = [...groups.values()];
   const out = all.slice(0, maxKinds).map((g) => (g.n > 1 ? `${g.n} ${g.t.name}, nearest ${thingWhere(pos, [g.t.x, g.t.y])}.` : `${g.t.name} ${thingWhere(pos, [g.t.x, g.t.y])}.`));
-  if (all.length > maxKinds) out.push(`And ${all.length - maxKinds} more kinds of thing: look shows them all.`);
+  if (all.length > maxKinds) out.push(`And ${all.length - maxKinds} more kind${all.length - maxKinds === 1 ? "" : "s"} of thing: look shows them all.`);
   return out.join(" ");
 }
 
@@ -217,7 +217,11 @@ export function lookText(c: ViewCtx): string {
   const cond = conditionLine(w, c.gd, me, c.clock);
   if (cond) L.push(cond);
   if (w.homesick) L.push("You feel homesick: you are outside your family's homeland.");
-  const people = peopleAround(c);
+  // someone in another person's arms is told on that person's line ("carrying LENA III"), not twice
+  const people = peopleAround(c).filter((p) => {
+    const by = w.carrierOf(p);
+    return !by || by.id === me.id;
+  });
   L.push(people.length ? `People: ${people.slice(0, MAX_PEOPLE).map((p) => personText(c, p)).join(" ")}${people.length > MAX_PEOPLE ? ` And ${people.length - MAX_PEOPLE} more.` : ""}` : "People: nobody in view.");
   const things = thingsAround(c);
   L.push(things.length ? `Close by: ${thingsText(pos, things)}` : "Close by: nothing.");
@@ -269,9 +273,9 @@ export function identityText(c: ViewCtx): string {
   return `${who}${flower ? ` You wear ${withArticle(flower)} in your hair.` : ""}`;
 }
 
-/** who she is and one look, with the closing line: the body of an opening message */
-export function snapText(c: ViewCtx): string {
-  return `${identityText(c)}\n${lookText(c)}\n\n${statusLine(c)}`;
+/** who she is, her goal if she has one, and one look, with the closing line: the body of an opening message */
+export function snapText(c: ViewCtx, goalLine: string | null = null): string {
+  return `${identityText(c)}\n${goalLine ? `${goalLine}\n` : ""}${lookText(c)}\n\n${statusLine(c)}`;
 }
 
 // --- what is new in view
@@ -281,20 +285,41 @@ export function viewKeys(c: ViewCtx): string[] {
   return [...thingsAround(c).map((t) => `${t.x},${t.y}:${t.name}`), ...peopleAround(c).map((p) => `p:${p.id}`)];
 }
 
+/** the names of the kinds of thing in view now (what a look tells her) */
+export function kindsInView(c: ViewCtx): string[] {
+  return [...new Set(thingsAround(c).map((t) => t.name))];
+}
+
 /**
- * "Now in view: ...": the people and things in view now that were not at her last message, whether she moved or they
- * arrived or were put down. null: nothing new (or no earlier message to compare with).
+ * "Now in view: ...": the people in view now who were not at her last message, and of the things newly in view (she
+ * moved, or they arrived or were put down) the kinds she has not been told of in this window, at most `maxKinds`,
+ * nearest first, then how many more kinds there are. A thing she put down herself is said when she comes back to it
+ * ("where you left it"), not when she has just put it down. `told`: the kinds she has been told of. Returns the line
+ * (null: nothing to say) and the kinds it named.
  */
-export function newInView(c: ViewCtx, before: readonly string[] | null, maxKinds = 10): string | null {
+export function newInView(c: ViewCtx, before: readonly string[] | null, told: readonly string[] = [], maxKinds = 5): { text: string | null; kinds: string[] } {
   const me = c.w.self;
-  if (!me || !before) return null;
-  const had = new Set(before);
+  if (!me || !before) return { text: null, kinds: [] };
+  const had = new Set(before), known = new Set(told);
   const pos = c.w.posOf(me);
-  const people = peopleAround(c).filter((p) => me.held.id !== -p.id && !had.has(`p:${p.id}`));
-  // a thing she put there herself is not news
-  const things = thingsAround(c).filter((t) => !had.has(`${t.x},${t.y}:${t.name}`) && c.w.cell(t.x, t.y)?.by !== me.id);
-  if (!people.length && !things.length) return null;
-  return `Now in view: ${[...people.slice(0, 6).map((p) => personText(c, p)), thingsText(pos, things, maxKinds)].filter(Boolean).join(" ")}`;
+  const people = peopleAround(c).filter((p) => me.held.id !== -p.id && !had.has(`p:${p.id}`) && !c.w.carrierOf(p));
+  const fresh = thingsAround(c).filter((t) => !had.has(`${t.x},${t.y}:${t.name}`));
+  const own = fresh.filter((t) => c.w.cell(t.x, t.y)?.by === me.id);
+  const others = fresh.filter((t) => c.w.cell(t.x, t.y)?.by !== me.id && !known.has(t.name));
+  const groups = new Map<string, { t: Thing; n: number }>();
+  for (const t of others) {
+    const g = groups.get(t.name);
+    if (g) g.n++;
+    else groups.set(t.name, { t, n: 1 });
+  }
+  const all = [...groups.values()];
+  const out: string[] = people.slice(0, 6).map((p) => personText(c, p));
+  // her own things, when she is back in sight of them (not the thing she has just put down beside her)
+  for (const t of own.filter((x) => x.d > 1).slice(0, 3)) out.push(`${t.name} ${thingWhere(pos, [t.x, t.y])}, where you left it.`);
+  for (const g of all.slice(0, maxKinds)) out.push(g.n > 1 ? `${g.n} ${g.t.name}, nearest ${thingWhere(pos, [g.t.x, g.t.y])}.` : `${g.t.name} ${thingWhere(pos, [g.t.x, g.t.y])}.`);
+  const more = all.length - maxKinds;
+  if (more > 0) out.push(`And ${more} more kind${more === 1 ? "" : "s"} of thing: look shows them all.`);
+  return { text: out.length ? `Now in view: ${out.join(" ")}` : null, kinds: all.slice(0, maxKinds).map((g) => g.t.name) };
 }
 
 // --- meanwhile
@@ -326,7 +351,7 @@ export function seenClause(c: ViewCtx, e: SeenEvent): string {
     const at: Pos = [Number(x), Number(y)];
     return dist(pos, at) <= 1 ? " beside you" : ` ${tiles(dist(pos, at))} ${compass(pos, at)}`;
   });
-  return sentence(placed.replace(/: it became (.*)$/, ". It became $1").replace(/: nothing happened$/, ", and nothing happened"));
+  return sentence(placed.replace(/\bpicked up you\b/, "picked you up").replace(/\bput down you\b/, "put you down").replace(/: it became (.*)$/, ". It became $1").replace(/: nothing happened$/, ", and nothing happened"));
 }
 
 /** the salient events' reasons that only repeat a heard line (the words themselves are in the message) */
@@ -383,7 +408,8 @@ export function meanwhileText(c: ViewCtx, m: MeanwhileInput): string | null {
 const norm = (s: string) => s.toLowerCase().replace(/\(.*?\)/g, " ").replace(/[^a-z0-9]+/g, " ").replace(/^(the|a|an|my|some|nearest|closest|that|this) /, "").replace(/\s+/g, " ").trim();
 const normFull = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").replace(/^(the|a|an|my|some|nearest|closest|that|this) /, "").replace(/\s+/g, " ").trim();
 const single = (s: string) => s.split(" ").map((w) => (w.length > 3 ? w.replace(/(ies)$/, "y").replace(/([^s])s$/, "$1") : w)).join(" ");
-const bare = (name: string) => name.replace(/ containing .*$/, "").replace(/ \(owned by .*\)$/, "").replace(/ of .*$/, "");
+/** a thing's own name: without what it holds, who owns it, or whose grave it is ("Basket of Soil" is its own name) */
+const bare = (name: string) => name.replace(/ containing .*$/, "").replace(/ \(owned by .*\)$/, "").replace(/^(.*\bGrave\b.*?) of .*$/, "$1");
 
 /** how well `query` names a thing called `name`: 2 = it is its name, 1 = its words are all in the name, 0 = no */
 export function nameMatch(query: string, name: string): 0 | 1 | 2 {
@@ -492,6 +518,10 @@ export interface ResultCtx {
   pronoun?: "she" | "he" | null;
   /** what she held before the action (a name; "nothing" for empty hands) */
   heldBefore?: string | null;
+  /** who carries her, in a few words: a move while carried is told as being carried, not as walking */
+  carriedBy?: string | null;
+  /** what a go by name reached: "the Milkweed", "LENA II" */
+  reached?: string | null;
   /** the thing the action was aimed at, by name (for a use that changed only what she holds) */
   targetName?: string | null;
   /** false: the notice about the length of speech at her age goes out with this message, so the result does not repeat it */
@@ -506,8 +536,27 @@ const a = (name: string) => (/^(a|an|the|your) /i.test(name) || /^[A-Z0-9 ]+$/.t
 const sameKind = (x: string, y: string) => x.replace(/ \(.*?\)/g, "") === y.replace(/ \(.*?\)/g, "");
 
 /** a refusal: "Nothing happened: your hands are already empty." */
+/** "; what works on it: A (...); B (...); C (...)" cut to its first two entries, without the notes on where things come from */
+function shortHints(s: string): string {
+  const at = s.indexOf("; what works on it: ");
+  if (at < 0) return s;
+  const parts: string[] = [];
+  let depth = 0, cur = "";
+  for (const ch of s.slice(at + 20)) {
+    if (ch === "(") depth++;
+    if (ch === ")") depth--;
+    if (ch === ";" && depth === 0) {
+      parts.push(cur.trim());
+      cur = "";
+    } else cur += ch;
+  }
+  if (cur.trim()) parts.push(cur.trim());
+  const clean = parts.slice(0, 2).map((p) => p.replace(/\(not found in the wild: it is made; /, "(").replace(/ \(not found in the wild: it is made\)/, "").replace(/ \(\d+\/\d+ left\)/g, ""));
+  return `${s.slice(0, at)}. What works on it: ${clean.join("; ")}`;
+}
+
 export function refusal(reason: string): string {
-  const r = fixCoords(reason.trim()).replace(/[.;:,\s]+$/, "")
+  const r = fixCoords(shortHints(reason.trim())).replace(/[.;:,\s]+$/, "")
     .replace(/drop without x,y/g, "drop with no target").replace(/"use" it with empty hands/g, "use it with empty hands")
     .replace(/\byou're\b/g, "you are").replace(/\bcan't\b/g, "cannot").replace(/\bisn't\b/g, "is not").replace(/\bdoesn't\b/g, "does not").replace(/\bwasn't\b/g, "was not")
     .replace(/ \(food \d+\/\d+\), so you cannot eat; to pick food to carry, empty your hands and forage or use bare hands on the plant/, ", so you cannot eat. To pick food to carry, empty your hands first")
@@ -526,7 +575,7 @@ function failureReason(raw: string): string | null {
   if ((m = /^tried to pick up [\s\S]*?: ([\s\S]*)$/.exec(raw))) return m[1];
   if ((m = /^can't[^:]*: ([\s\S]*)$/.exec(raw))) return m[1];
   if (/^didn't wait: /.test(raw)) return "you did not wait: something had just happened";
-  if ((m = /^waited (\d+) of (\d+) turns? before play was interrupted$/.exec(raw))) return null;
+
   if ((m = /^the ([\s\S]*?) at \((-?\d+),(-?\d+)\) (changed since you looked: it is now [\s\S]*?|is gone since you looked); you did nothing$/.exec(raw))) return `the ${m[1]} at (${m[2]}, ${m[3]}) ${m[4].replace("since you looked", "by the time you acted")}`;
   if (/^(not holding anything|no food you can pick|no empty spot|no path found|need |nobody |unknown |error|you're a baby|you're full \(|the .* is not food|nothing at \(|person .* isn't nearby|you aren't being held|said nothing|not said)/.test(raw) || / is not in view/.test(raw)) return raw;
   return null;
@@ -537,6 +586,8 @@ function walked(c: ResultCtx): string {
   if (!c.from || !c.to) return "";
   const n = dist(c.from, c.to);
   if (!n) return "";
+  // in someone's arms she did not walk: she was carried
+  if (c.carriedBy) return `${cap(c.carriedBy)} carried you ${tiles(n)} to (${c.to[0]}, ${c.to[1]})`;
   return `You walked ${tiles(n)}${n > 1 ? ` to (${c.to[0]}, ${c.to[1]})` : ""}`;
 }
 
@@ -553,7 +604,8 @@ function deed(raw: string, c: ResultCtx): string | null {
   const type = c.action?.type;
   const they = c.pronoun ?? "she";
   const them = they === "he" ? "him" : "her";
-  if ((m = /^(use|take out|use on self): ([\s\S]*?)( \([\s\S]*\))?$/.exec(raw))) {
+  // (the whole of it is the change: a name may itself end in a bracket, "Maple Tree (with branch)")
+  if ((m = /^(use|take out|use on self): ([\s\S]*)$/.exec(raw))) {
     const ch = changes(m[2]);
     const [tb, ta] = ch.tile ?? ["", ""];
     const [hb, ha] = ch.held ?? ["", ""];
@@ -632,6 +684,7 @@ function deed(raw: string, c: ResultCtx): string | null {
   if ((m = /^waited (\d+) turns?$/.exec(raw))) return `waited ${turnsN(Number(m[1]))}`;
   if ((m = /^waited (\d+) of (\d+) turns?; woken/.exec(raw))) return `waited ${m[1]} of ${turnsN(Number(m[2]))} and were woken`;
   if ((m = /^waited (\d+) turns? \(/.exec(raw))) return `waited ${turnsN(Number(m[1]))}`;
+  if ((m = /^waited (\d+) of (\d+) turns? before play was interrupted$/.exec(raw))) return `waited ${m[1]} of ${turnsN(Number(m[2]))}`;
   if ((m = /^you made the "(\w+)" emote/.exec(raw))) return `showed "${m[1]}" to the people near you`;
   if (raw === "wiggled out of their arms") return "wriggled out of their arms";
   if (/^wiggled, but/.test(raw)) return "wriggled, but a baby under 1 cannot get out of someone's arms";
@@ -675,12 +728,16 @@ export function resultText(label: string, raw: string, c: ResultCtx = {}): strin
   }
   if (label.startsWith('goal "')) return raw === "goal set" ? "Your goal is set." : "That is already your goal.";
   if (label === "think") {
-    if (/^(you thought for|interrupted after|your thoughts did not come together)/.test(raw)) return pre + sentence(fixCoords(raw).replace(/; you had got this far: /, ". You had got this far: ").replace(/; nothing was kept/, ". Nothing was kept"));
+    if (/^(you thought for|interrupted after|your thoughts did not come together)/.test(raw)) return pre + sentence(fixCoords(raw).replace(/; you had got this far: /, ". You had got this far: ").replace(/ \((expected|the reply|no |not )[^)]*\)/, "").replace(/; nothing was kept/, ". Nothing was kept"));
     return refusal(raw);
   }
   if (type === "go" || label.startsWith("go")) {
     let m: RegExpExecArray | null;
-    if (raw === "arrived") return pre + (walk ? `${walk}.` : "You are already there.");
+    if (raw === "arrived") {
+      // a go by name says what was reached
+      if (c.reached && c.to && !c.carriedBy) return pre + (walk ? `${walk.replace(/ to \(-?\d+, -?\d+\)$/, "")} to ${c.reached} at (${c.to[0]}, ${c.to[1]}).` : `You are already at ${c.reached}.`);
+      return pre + (walk ? `${walk}.` : "You are already there.");
+    }
     if ((m = /^the ([\s\S]*?) at \((-?\d+),(-?\d+)\) blocks walking; you're next to it/.exec(raw))) return `${pre}${walk || "You stayed where you are"}. You stand next to the ${m[1]}: it cannot be walked on.`;
     if ((m = /^stopped walking at \((-?\d+),(-?\d+)\): ([\s\S]*)$/.exec(raw))) return `${pre}${walk ? `${walk} and stopped` : "You stopped"}: ${fixCoords(m[3]).replace(/\.$/, "")}.`;
     if ((m = /^still on the way/.exec(raw))) return `${pre}${walk || "You walked on"}. You are still on the way: the place is far. Call go again to walk on.`;
@@ -693,7 +750,7 @@ export function resultText(label: string, raw: string, c: ResultCtx = {}): strin
     return pre + moved + refusal(stopped.replace(/^you could not reach \((-?\d+),(-?\d+)\): stopped walking at \((-?\d+),(-?\d+)\): /, "you stopped on the way: "));
   }
   const did = deed(raw, c);
-  if (did) return `${pre}${walk ? `${walk} and ${did}` : `You ${did}`}.`.replace(/\.\.$/, ".");
+  if (did) return `${pre}${walk ? (c.carriedBy ? `${walk}. You ${did}` : `${walk} and ${did}`) : `You ${did}`}.`.replace(/\.\.$/, ".");
   // anything else: the result as it is, made a sentence (a refusal if it did not do what it was meant to)
   return pre + (walk ? `${walk}. ` : "") + (stepFailed(raw) || / fits more than one person: |^"person" is empty/.test(raw) ? refusal(raw) : sentence(fixCoords(raw)));
 }
@@ -732,6 +789,8 @@ export const NOTICE = {
   starving: (food: number, cap: number, baby: boolean) => `You are starving: ${food} of ${cap}. ${baby ? "Cry F so someone feeds you." : "Eat now."}`,
   /** speech is cut to a length that grows with age (the game's limit); told once, when it first cuts her words */
   speech: (age: number, letters: number) => `You are ${age < 1 ? "a newborn" : Math.floor(age)}: you can say about ${letters} letters at a time for now.`,
+  /** at 3 the notes and the goal of the baby years are cleared (LIFE_STAGES_CLEAR_NOTES, as on the page): said when it happens */
+  babyYearsFade: "What you saved and the goal you set in your baby years have faded.",
   numbers: (said: string) => `Numbers cannot be spoken. Your words came out as "${said}". Use landmarks.`,
   foreign: (female: boolean | null) => `You could not understand ${female === false ? "his" : female ? "her" : "their"} words. Spending time near ${female === false ? "him" : female ? "her" : "them"} will teach you both.`,
   /**
@@ -926,6 +985,8 @@ export interface TraceMemory {
   lookups: Record<string, number>;
   /** what was in view at her last message (viewKeys); null = nothing to compare with yet */
   view: string[] | null;
+  /** the kinds of thing she has been told of in this window (a look, or "Now in view"): not told as new again */
+  kinds: string[];
   /** her whole years, food capacity and heat band (-1 cold, 0, 1 hot) at her last message; null = not seen yet */
   age: number | null;
   cap: number | null;
@@ -934,7 +995,7 @@ export interface TraceMemory {
   births: number;
 }
 
-export const emptyMemory = (): TraceMemory => ({ told: [], learned: [], places: {}, people: {}, held: [], lookups: {}, view: null, age: null, cap: null, heat: null, births: 0 });
+export const emptyMemory = (): TraceMemory => ({ told: [], learned: [], places: {}, people: {}, held: [], lookups: {}, view: null, kinds: [], age: null, cap: null, heat: null, births: 0 });
 
 /** a saved memory read back (anything missing or of the wrong shape starts empty) */
 export function readMemory(v: unknown): TraceMemory {
@@ -948,6 +1009,7 @@ export function readMemory(v: unknown): TraceMemory {
   if (Array.isArray(o.held)) m.held = o.held.filter((x): x is string => typeof x === "string");
   if (o.lookups && typeof o.lookups === "object") m.lookups = o.lookups as Record<string, number>;
   if (Array.isArray(o.view)) m.view = o.view.filter((x): x is string => typeof x === "string");
+  if (Array.isArray(o.kinds)) m.kinds = o.kinds.filter((x): x is string => typeof x === "string");
   for (const k of ["age", "cap", "heat"] as const) if (typeof o[k] === "number") m[k] = o[k] as number;
   if (typeof o.births === "number") m.births = o.births;
   return m;
@@ -1040,7 +1102,8 @@ export function noticesDue(c: ViewCtx, mem: TraceMemory, i: NoticeInput): { noti
   if (me.held.id < 0 && !told("carrying")) out.push({ key: "carrying", text: NOTICE.carrying(w.players.get(-me.held.id)?.female ?? null), learn: "carrying" });
   if (me.held.id > 0) {
     const o = c.gd.get(me.held.id);
-    if (o && o.deadlyDistance > 0 && !told("weapon")) out.push({ key: "weapon", text: NOTICE.weapon, learn: "weapon" });
+    // a real weapon: deadly, and not a thing that only stings at once (a Snowball is "+noWait")
+    if (o && o.deadlyDistance > 0 && !/\+noWait/i.test(o.name) && !told("weapon")) out.push({ key: "weapon", text: NOTICE.weapon, learn: "weapon" });
     if (o?.writable && !told("writable")) out.push({ key: "writable", text: NOTICE.writable, learn: "writable" });
   }
   if (!told("foreign")) {

@@ -41,7 +41,7 @@ import { cleanText } from "../safety.ts";
 import type { TurnAgent, TurnLink, TurnStatus } from "../turnclock.ts";
 import { sameBirth } from "../lives.ts";
 import { fitWindow, requestChars, TokenGauge, callText, commitTurn, cutWindow, emptyTrace, parseTraceReply, readTrace, traceAction, traceMessages, traceNativeMessages, traceNativeRequest, traceRequest, traceTools, TRACE_SYSTEM, TRACE_SYSTEM_THOUGHT_ARG, yearsText, type ToolDef, type TraceCall, type TraceSaved } from "./trace.ts";
-import { shortRef, chooseThing, identityText, lookText, meanwhileText, nameMatch, nearbyNames, newInView, NOTICE, notePlaces, noticesDue, placeWhere, recallAll, recallTopic, refusal, rememberedPlace, resultText, snapText, statusLine, tellNotices, thingsAround, thingWhere, viewKeys, type Notice, type RecallCtx, type ResultCtx, type ViewCtx } from "./traceview.ts";
+import { kindsInView, shortRef, chooseThing, identityText, lookText, meanwhileText, nameMatch, nearbyNames, newInView, NOTICE, notePlaces, noticesDue, placeWhere, recallAll, recallTopic, refusal, rememberedPlace, resultText, snapText, statusLine, tellNotices, thingsAround, thingWhere, viewKeys, type Notice, type RecallCtx, type ResultCtx, type ViewCtx } from "./traceview.ts";
 import { speechLooksScrambled } from "./observe.ts";
 import { blocksShown as yearBlocksShown } from "./memory.ts";
 import { loadResumeState, recordedScaleAt, restoreTimestamp, resumeStatePath, saveResumeState, shiftResumeTimes, type ResumeState } from "./resumestate.ts";
@@ -407,6 +407,28 @@ export function traceCallOptions(cfg: Partial<Pick<Config, "llmReplyMaxTokens" |
   return { maxTokens: cfg.llmReplyMaxTokens ?? 400, json: false, noFallback: true, extra: { ...(cfg.llmReasoningStyle === "vllm" ? { chat_template_kwargs: { enable_thinking: false } } : {}), ...req } };
 }
 
+/**
+ * TRACE_FORMAT: one trace decision for a check that the model's replies work (the replies pause's recovery probe):
+ * `sample`, the latest real conversation in its canonical text, or a small one; sent as the agents send theirs, on
+ * either wire; valid = one call to a tool of the trace format with arguments that fit.
+ */
+export function traceProbeRequest(cfg: Partial<Pick<Config, "llmReplyMaxTokens" | "llmReasoningStyle" | "traceToolChoice" | "traceThought" | "traceWire" | "thinkTurn" | "thinkTurns" | "turnClock">>, sample?: ChatMessage[] | null): { messages: ChatMessage[]; opts: ChatOptions; valid: (r: LlmResult) => boolean } {
+  const think = cfg.thinkTurn && cfg.turnClock ? cfg.thinkTurns ?? 6 : null;
+  // every tool a life is ever offered: a saved conversation may be a baby's or an adult's
+  const adult = traceTools({ age: 23, thinkTurns: think, thoughtArg: cfg.traceThought === "arg" });
+  const tools = [...adult, ...traceTools({ age: 1, thinkTurns: think, thoughtArg: cfg.traceThought === "arg" }).filter((t) => !adult.some((a) => a.function.name === t.function.name))];
+  const messages: ChatMessage[] = sample?.length && sample[0].content.startsWith(TRACE_SYSTEM.slice(0, 40)) ? sample : [
+    { role: "system", content: TRACE_SYSTEM },
+    { role: "user", content: "You are a woman, 20.\nYou are at (0, 0) on grassland.\nPeople: nobody in view.\nClose by: Wild Gooseberry Bush 2 north.\nWater: none in view.\n\nHands: empty. Food: 6 of 20. Heat: comfortable." },
+  ];
+  const opts: ChatOptions = cfg.traceWire === "native" ? { maxTokens: cfg.llmReplyMaxTokens ?? 400, json: false, noFallback: true, extra: traceNativeRequest(tools) } : traceCallOptions(cfg, tools);
+  const names = tools.map((t) => t.function.name);
+  return { messages, opts, valid: (r) => {
+    const p = parseTraceReply(r.text, r.toolCalls);
+    return p.ok && "action" in traceAction(p.call, names);
+  } };
+}
+
 /** The request options of an ordinary decision with LLM_ORDINARY_THINKING=off. */
 export function ordinaryNoThinkingOptions(cfg: Partial<Pick<Config, "llmReplyMaxTokens">>): ChatOptions {
   return { maxTokens: cfg.llmReplyMaxTokens ?? 400, extra: { chat_template_kwargs: { enable_thinking: false } }, noFallback: true };
@@ -577,6 +599,8 @@ export class Agent implements TurnAgent<TurnPlan> {
   /** TRACE_FORMAT: the step whose result is being recorded, and a result worded by the trace layer itself (look, recall) */
   private traceStep: ResultCtx | null = null;
   private traceNative: string | undefined;
+  /** TRACE_FORMAT: what the go by name now running resolved to ("the Milkweed", "LENA II") */
+  private traceReached: string | null = null;
   /** TRACE_FORMAT: prompt tokens per character, learned from the server's own counts (trace.ts TokenGauge) */
   private traceGauge = new TokenGauge();
   /** TRACE_FORMAT: notices raised by an action's result, told with the next message */
@@ -1763,20 +1787,30 @@ export class Agent implements TurnAgent<TurnPlan> {
     const due = noticesDue(c, mem, { newLife: this.traceNew, alerts, heard, assignedSurnames: this.founderNamingMode(world), foreign: (h) => this.foreignSpeech(world, h) });
     const notices = [...this.traceNotices, ...due.notices];
     const L: string[] = [];
+    const goalLine = this.traceGoalLine(world);
     if (first) {
       const years = this.traceYears();
       if (years) L.push(years, "");
-      L.push(identityText(c), lookText(c));
+      L.push(identityText(c), ...(goalLine ? [goalLine] : []), lookText(c));
     }
     L.push(...tr.results);
     for (const n of notices) L.push(n.text);
-    const nv = first ? null : newInView(c, mem.view);
-    if (nv) L.push(nv);
+    const nv = first ? { text: null, kinds: kindsInView(c) } : newInView(c, mem.view, mem.kinds);
+    if (nv.text) L.push(nv.text);
     const mw = meanwhileText(c, { heard, seen: first ? [] : seen, alerts, othersActions: !!this.cfg.traceOthersActions, skip: due.skip });
     if (mw) L.push(mw);
     if (hint) L.push(hint);
     const body = L.join("\n");
-    return { text: `${body}${body ? "\n\n" : ""}${statusLine(c)}`, snap: snapText(c), keys: viewKeys(c), notices, due, heard, seen };
+    return { text: `${body}${body ? "\n\n" : ""}${statusLine(c)}`, snap: snapText(c, goalLine), keys: viewKeys(c), kinds: nv.kinds, notices, due, heard, seen };
+  }
+
+  /** "Your goal, set at 22: ..." for an opening message (the goal is not shown each turn); null without a goal */
+  private traceGoalLine(world: World): string | null {
+    const me = world.self;
+    if (!this.goal || !me) return null;
+    const years = this.goalSetAt != null ? Math.max(0, (world.now() - this.goalSetAt) / (this.clock.cycleMs * 25)) : 0;
+    const then = Math.floor(world.currentAge(me) - years + 1e-9);
+    return `Your goal, set at ${Math.max(0, then)}: ${this.goal}`;
   }
 
   /** The model answered the draft with a call: both join the conversation, and what the draft told is now told. */
@@ -1789,6 +1823,8 @@ export class Agent implements TurnAgent<TurnPlan> {
     for (const n of d.notices) this.mem.notice(n.text);
     this.traceNotices = [];
     Object.assign(tr.mem, { view: d.keys, age: d.due.age, cap: d.due.cap, heat: d.due.heat, births: d.due.births });
+    // the kinds of thing she has now been told of; after a cut the window starts again from its opening's look
+    tr.mem.kinds = cut ? d.kinds : [...new Set([...tr.mem.kinds, ...d.kinds])].slice(-400);
     for (const h of d.heard) this.traceTold.add(h);
     for (const e of d.seen) this.traceTold.add(e);
     this.traceNew = false;
@@ -1944,10 +1980,11 @@ export class Agent implements TurnAgent<TurnPlan> {
 
   /**
    * Resolve a named target to a tile (docs/trace-format.md "Names"): sets a.x, a.y and returns null, or returns why not,
-   * as a result that did nothing. In order: the nearest thing in view with exactly that name; for go, a person in view;
-   * the nearest thing whose name holds the words, if they fit things of one name only (several names: none is chosen and
-   * they are listed); for go, a place she has seen such a thing, or where she last saw that person. Otherwise the result
-   * says what is near instead. Nothing is guessed.
+   * as a result that did nothing. In order: the nearest thing in view with exactly that name; for go, a person in view
+   * by the name she knows them by; the nearest thing whose name holds the words, if they fit things of one name only
+   * (several names: none is chosen and they are listed); a place she has seen such a thing (go walks there); for go, a
+   * person by any other words (a flower), then where she last saw someone she knows. Otherwise the result says what is
+   * near instead. Nothing is guessed. A go that resolves notes what it reached (traceReached) for its result.
    */
   private traceTarget(a: Action, kind: "go" | "use" | "drop"): string | null {
     const w = this.world!, me = w.self!;
@@ -1961,26 +1998,42 @@ export class Agent implements TurnAgent<TurnPlan> {
       return null;
     };
     const things = thingsAround(c);
+    const go = kind === "go";
+    const reach = (what: string) => void (this.traceReached = go ? what : null);
+    // 1. the nearest thing in view with exactly that name
     const exact = things.find((t) => nameMatch(q, t.name) === 2);
-    if (exact) return set(exact.x, exact.y);
-    if (kind === "go") {
-      const who = this.targetPerson({ type: "go", who: q }, false, 0, 0);
-      const p = typeof who === "number" ? w.players.get(who) : undefined;
-      if (p) return set(...w.posOf(p));
-      if (typeof who === "string" && / fits more than one person: /.test(who)) return who;
+    if (exact) return reach(`the ${exact.name}`), set(exact.x, exact.y);
+    // 2. go: a person in view by the name she knows them by (never by a flower word: a thing of that name comes first)
+    if (go) {
+      const key = (x: string) => x.trim().replace(/\s+/g, " ").toUpperCase();
+      const pv = this.people(w)!;
+      const named = peopleShown(w).filter((p) => {
+        if (p.id === me.id) return false;
+        const parts = key(pv.knownName(p) ?? "").split(" ");
+        return parts.join(" ") === key(q) || (parts.length > 1 && parts.slice(0, -1).join(" ") === key(q));
+      });
+      if (named.length === 1) return reach(shortRef(c, named[0].id)), set(...w.posOf(named[0]));
     }
+    // 3. the nearest thing whose name holds the words, if they fit things of one name only
     const ch = chooseThing(q, things);
-    if (ch.kind === "one") return set(ch.thing.x, ch.thing.y);
+    if (ch.kind === "one") return reach(`the ${ch.thing.name}`), set(ch.thing.x, ch.thing.y);
     if (ch.kind === "several") return `nothing happened ("${q}" could be ${ch.things.slice(0, 4).map((t) => `${t.name} ${thingWhere(pos, [t.x, t.y])}`).join(" or ")}; use the full name)`;
+    // 4. a thing she has seen: go walks there; use and drop say where it was
     const mem = this.trace!.mem;
     const place = rememberedPlace(q, mem.places, pos);
-    if (kind === "go") {
-      if (place) return set(place.at[0], place.at[1]);
+    if (place && go) return reach(`where you saw ${/^[aeiou]/i.test(place.name) ? "an" : "a"} ${place.name}`), set(place.at[0], place.at[1]);
+    if (place) return `nothing happened (no ${place.name} is in view; you last saw one ${placeWhere(pos, place.at)}; walk there with go)`;
+    if (go) {
+      // 5. a person in view by any other words (a flower, a description), 6. the place she last saw someone she knows
+      const who = this.targetPerson({ type: "go", who: q }, false, 0, 0);
+      const p = typeof who === "number" ? w.players.get(who) : undefined;
+      if (p) return reach(shortRef(c, p.id)), set(...w.posOf(p));
+      if (typeof who === "string" && / fits more than one person: /.test(who)) return who;
       const known = knownByName(this.people(w)!, q);
       const last = known ? mem.people[String(known.id)] ?? w.lastInView.get(known.id) : undefined;
-      if (last) return set(last.x, last.y);
+      if (known && last) return reach(`where you last saw ${shortRef(c, known.id, known.name)}`), set(last.x, last.y);
       if (known) return `nothing happened (${known.name} is not in view, and you have not seen where they went)`;
-    } else if (place) return `nothing happened (no ${place.name} is in view; you last saw one ${placeWhere(pos, place.at)}; walk there with go)`;
+    }
     const near = nearbyNames(pos, things);
     return `nothing happened (you see nothing called "${q}" here${kind === "go" ? " and remember none" : ""}${near ? `; close by: ${near}` : ""})`;
   }
@@ -2009,6 +2062,7 @@ export class Agent implements TurnAgent<TurnPlan> {
         this.traceNative = lookText(c);
         // the look showed everything: nothing in view now is new at her next message
         tr.mem.view = viewKeys(c);
+        tr.mem.kinds = [...new Set([...tr.mem.kinds, ...kindsInView(c)])].slice(-400);
         return "looked around";
       case "recall": {
         notePlaces(c, tr.mem.places, tr.mem.people);
@@ -2300,7 +2354,12 @@ export class Agent implements TurnAgent<TurnPlan> {
         const me = this.world?.self;
         const baby = babyBefore ?? this.heldBaby();
         const at = Number.isFinite(action.x) && Number.isFinite(action.y) ? this.world!.objAt(Math.round(action.x!), Math.round(action.y!)).id : 0;
-        this.traceStep = { action, from: before.from, to: me ? this.world!.posOf(me) : null, heldBefore: before.heldBefore, pronoun: baby ? (baby.female === false ? "he" : "she") : null, targetName: at > 0 ? this.gd.name(at) : action.target ?? null };
+        const carrier = me ? this.world!.carrierOf(me) : undefined;
+        this.traceStep = {
+          action, from: before.from, to: me ? this.world!.posOf(me) : null, heldBefore: before.heldBefore, pronoun: baby ? (baby.female === false ? "he" : "she") : null, targetName: at > 0 ? this.gd.name(at) : action.target ?? null,
+          carriedBy: carrier ? shortRef(this.viewCtx(this.world!), carrier.id) : null, reached: this.traceReached,
+        };
+        this.traceReached = null;
       }
       const native = this.traceNative;
       this.traceNative = undefined;
@@ -2361,7 +2420,9 @@ export class Agent implements TurnAgent<TurnPlan> {
         this.lastThought = null;
         if (this.cfg.lifeStagesClearNotes !== false) cleared.notes = this.kept.clearBefore(world.now());
       }
-      // TRACE_FORMAT: the birthday notices say it (traceview.ts NOTICE.birthday); the clearing at 3 is as before
+      // TRACE_FORMAT: the birthday notices say it (traceview.ts NOTICE.birthday); the clearing at 3 is as before, and
+      // she is told of it (on the page the notes and the goal simply stop being shown)
+      if (this.cfg.traceFormat && (cleared.goal || cleared.notes)) this.traceNotices.push({ key: "", text: NOTICE.babyYearsFade });
       if (line && !this.cfg.traceFormat) {
         this.noteSalient({ reason: line, urgent: false, t: Date.now() });
         this.mem.notice(line);

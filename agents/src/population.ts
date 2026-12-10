@@ -4,7 +4,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync
 import path from "node:path";
 import { Agent, type AgentHooks, type SpeechSink } from "./agent/agent.ts";
 import { describeLlmError, HOST_SUSPEND_MIN_MS, Llm, type LlmHealth, type SpendGate } from "./agent/llm.ts";
-import { decisionCall } from "./agent/agent.ts";
+import { decisionCall, traceProbeRequest } from "./agent/agent.ts";
 import { FileMailer } from "./monitor/mailer.ts";
 import { parseReply, checkActions, parseExclusiveReply, checkExclusiveAction } from "./agent/reply.ts";
 import { decisionQuestion, systemPromptFor } from "./agent/prompt.ts";
@@ -1560,10 +1560,15 @@ export class Population implements SpeechSink {
       const route = this.router?.registeredRoute() ?? this.controlRoute();
       if (this.cfg.studyArm === "mixed" && !route) throw new Error("no registered adapter to probe with");
       const deadline = Date.now() + (this.cfg.llmCallDeadlineMs || 120_000);
-      const r = await decisionCall({ chat: (m, x = {}) => this.llm.chat(m, { ...x, deadline, ...(route ? { route } : {}) }) }, messages, this.cfg, undefined, undefined, this.llm.cutHealth);
+      // TRACE_FORMAT: the probe is a trace decision (the latest real conversation, or a small one), judged as one:
+      // a reply with one valid tool call
+      const trace = this.cfg.traceFormat ? traceProbeRequest(this.cfg, sample) : null;
+      const r = trace
+        ? await this.llm.chat(trace.messages, { ...trace.opts, deadline, ...(route ? { route } : {}) })
+        : await decisionCall({ chat: (m, x = {}) => this.llm.chat(m, { ...x, deadline, ...(route ? { route } : {}) }) }, messages, this.cfg, undefined, undefined, this.llm.cutHealth);
       const p = this.cfg.exclusiveActions ? parseExclusiveReply(r.text) : parseReply(r.text);
       // A saved prompt may belong to a baby. Its action menu omits thinking even in a world with thinking enabled.
-      const valid = p.ok && !("error" in (this.cfg.exclusiveActions
+      const valid = trace ? trace.valid(r) : p.ok && !("error" in (this.cfg.exclusiveActions
         ? checkExclusiveAction(p.value, this.cfg.craftMacro, messages[0]?.content.includes('{"type":"think"}'), !!this.cfg.testerGoals?.length, !!this.cfg.personNames)
         : checkActions(p.value, this.cfg.craftMacro, this.cfg.actionListMax ?? 4, false, this.cfg.actionList === false, !!this.cfg.personNames)));
       const end = r.thinkCut?.end ?? null;

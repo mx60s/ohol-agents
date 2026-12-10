@@ -474,9 +474,10 @@ test("what is new in view is told once: what she walks to, what arrives, what ot
   assert.doesNotMatch(body(R, 4), /Now in view/, "told once");
   assert.doesNotMatch(R.calls.at(-1)!.messages.map((m) => m.content).join("\n"), /Basket 3 west[\s\S]*Basket 3 west/);
   // go by name to a thing in view, then to a thing out of view that she has seen ("pond": the Canada Goose Pond)
-  assert.match(body(R, 5), /^You walked 1 tile\.\n\nHands/);
+  assert.equal(body(R, 5).split("\n")[0], "You walked 1 tile to the Milkweed at (13, -5).", "a go by name says what it reached");
   assert.match(body(R, 6), /^You walked \d+ tiles to \(-?\d+, \d+\)\. You stand next to the Canada Goose Pond: it cannot be walked on\.\nNow in view: /);
-  assert.match(body(R, 6), /Now in view: .*Stone \d+ [a-z-]+\./);
+  assert.match(body(R, 6), /Now in view: LENA III \(your baby, 1, blue milkweed in hair\) on the ground /);
+  assert.doesNotMatch(body(R, 6), /Now in view: .*Stone \d/, "a kind she was told of at the start is not listed again");
 });
 
 test("TRACE_OTHERS_ACTIONS: off, a stranger's doings are not told; on, one short clause each", async () => {
@@ -867,7 +868,7 @@ test("hunger is told when it happens: at half and at a quarter of her food, each
   assert.doesNotMatch(body(R, 1), /Meanwhile|fell to half/);
   food(5);
   await upTo(3);
-  assert.match(body(R, 2), /^(You waited 1 turn\.|Nothing happened: you did not wait: something had just happened\.)\nYou are very hungry: 5 of 20\. Eat now\.\n\nHands: empty\. Food: 5 of 20\./);
+  assert.match(body(R, 2), /^(You waited 1 turn\.|You waited 0 of 1 turn and were woken\.|Nothing happened: you did not wait: something had just happened\.)\nYou are very hungry: 5 of 20\. Eat now\.\n\nHands: empty\. Food: 5 of 20\./);
   await upTo(4);
   assert.doesNotMatch(body(R, 3), /hungry/, "told when it happens, not every turn");
   // she eats, goes above half, and falls to half again: told again
@@ -879,4 +880,120 @@ test("hunger is told when it happens: at half and at a quarter of her food, each
   await upTo(7);
   assert.match(R.calls.slice(5, 7).map((_, k) => body(R, 5 + k)).join("\n"), /You are getting hungry: your food is down to 9 of 20\./);
   await R.coord.stop();
+});
+
+// --- from the review of 58f97af
+
+test("a carried baby reads that she is carried: her mother is 'carrying you', and a move in her arms is not 'You walked'", async () => {
+  const R = traceRig({
+    gd, players: [{ id: 1, x: 0, y: 0, age: 1.5, held: 0, female: true, motherId: 2 }, { id: 2, x: 0, y: 0, age: 25, held: -1, female: true }],
+    food: 5, decisions: [call("wait", { turns: 1 }), call("look"), call("wait", { turns: 1 })],
+  });
+  const g = R.game, w = g.world;
+  w.players.get(2)!.name = "LENA KRETZSCHMER";
+  w.names.set(2, "LENA KRETZSCHMER");
+  R.A.acq.sync(w);
+  R.coord.start();
+  const upTo = async (n: number) => {
+    const end = Date.now() + 15_000;
+    while (R.calls.length < n && Date.now() < end) await sleep(5);
+  };
+  await upTo(1);
+  assert.match(body(R, 0), /\nYou are at \(0, 0\) on grassland, in the arms of LENA\.\nPeople: LENA \(your mother, 25\) beside you, standing still, carrying you\.\n/);
+  assert.doesNotMatch(body(R, 0), /sister|carrying a baby|carrying LENA/);
+  await upTo(3);
+  await R.coord.stop();
+  void g;
+  // the look lists nobody twice
+  assert.equal(body(R, 2).split("LENA (your mother").length - 1, 1);
+  // a move while in her arms (her mother walked during the baby's own turn) is being carried, not walking
+  assert.equal(resultText('say "F"', 'said "F"', { action: { type: "say" }, from: [0, 0], to: [6, 0], carriedBy: "LENA" }), 'LENA carried you 6 tiles to (6, 0). You said "F".');
+  assert.equal(resultText("wait 2 turns", "waited 2 turns", { action: { type: "wait" }, from: [0, 0], to: [6, 0], carriedBy: "the woman with the white poppy" }), "The woman with the white poppy carried you 6 tiles to (6, 0). You waited 2 turns.");
+  assert.equal(resultText("wait 2 turns", "waited 2 turns", { action: { type: "wait" }, from: [0, 0], to: [0, 0], carriedBy: "LENA" }), "You waited 2 turns.");
+});
+
+test("go by name: a thing of that name before a person wearing that flower; the result says what was reached", async () => {
+  // LENA III wears a blue milkweed and lies on her tile; a Milkweed grows 6 tiles east
+  const R = lena([call("go", { target: "Milkweed" }), call("go", { target: "blue milkweed" }), call("go", { target: "LENA II" }), call("go", { target: "Maple Tree" }), call("go", { target: "Maple Tree" }), call("wait", { turns: 1 })], {}, { tiles: [[6, 0, "Milkweed"], [0, -2, "Maple Tree"], [0, 1, "Stone"]] });
+  await R.until(() => R.calls.length >= 6, 30_000);
+  assert.equal(body(R, 1).split("\n")[0], "You walked 6 tiles to the Milkweed at (6, 0).");
+  assert.equal(body(R, 2).split("\n")[0], "You walked 6 tiles to LENA III at (0, 0).", "written as a flower, it is the person");
+  assert.equal(body(R, 3).split("\n")[0], "You walked 8 tiles to LENA II at (8, 0).");
+  assert.match(body(R, 4), /^You walked \d+ tiles to \(-?\d, -?\d\)\. You stand next to the Maple Tree: it cannot be walked on\./);
+  assert.match(body(R, 5), /^You stayed where you are\. You stand next to the Maple Tree|^You are already at the Maple Tree/);
+});
+
+test("the goal is in every opening message: after a cut she still reads it, without recall", async () => {
+  const steps = [call("set_goal", { text: "Make a Stone Hatchet." }), ...Array.from({ length: 9 }, () => call("wait", { turns: 1 }))];
+  const R = lena(steps, { traceTurnsMax: 4, traceTurnsKeep: 2 });
+  await R.until(() => R.calls.length >= 9, 30_000);
+  const cutCall = R.calls.find((c, i) => i > 0 && c.messages.length < R.calls[i - 1].messages.length)!;
+  assert.match(cutCall.messages[1].content, /^You are LENA KRETZSCHMER, 23, the first of the Kretzschmer family\. You wear a purple lily in your hair\.\nYour goal, set at 23: Make a Stone Hatchet\.\nYou are at /);
+  // not every turn: the goal text is in the opening and nowhere else once the set_goal call has left the window
+  assert.equal(cutCall.messages.map((m) => m.content).join("\n").split("Make a Stone Hatchet.").length - 1, 1);
+  assert.doesNotMatch(R.calls[0].messages[1].content, /Your goal/, "no goal yet: no line");
+});
+
+test("review wordings: who was picked up, kinds of thing, names ending in a bracket, long hints, notes fading at 3, baskets, the weapon notice", async () => {
+  const { seenClause, noticesDue, emptyMemory, thingsText } = await import("./traceview.ts");
+  // a change whose new name ends in a bracket is still read as a change (no raw arrows)
+  assert.equal(resultText("use", "use: tile (3,4) Sapling -> Maple Tree (with branch)", { action: { type: "use" }, heldBefore: "Bowl of Water" }), "You used the Bowl of Water on the Sapling. It became a Maple Tree (with branch).");
+  assert.doesNotMatch(resultText("use", "use: tile (3,4) Sapling -> Maple Tree (with branch); holding Shovel -> Shovel (2/3 left)", { action: { type: "use" } }), /->|tile \(/);
+  assert.equal(resultText("wait 3 turns", "waited 1 of 3 turns before play was interrupted", { action: { type: "wait" } }), "You waited 1 of 3 turns.");
+  assert.equal(resultText("think", "your thoughts did not come together (expected one complete JSON object); nothing was kept"), "Your thoughts did not come together. Nothing was kept.");
+  // the hint after a use that did nothing: the first two things that work, without the long notes
+  assert.equal(resultText("use", "use at (0,-2): nothing happened (a Leaf does nothing on a Maple Tree; what works on it: bare hands (you get Leaf); a Steel Axe (not found in the wild: it is made; you get Steel Axe (4/5 left), it becomes Chopped Tree - Hungry Work); a Shears (not found in the wild: it is made; you get Shears with Maple Cutting))", { action: { type: "use" } }),
+    "Nothing happened: a Leaf does nothing on a Maple Tree. What works on it: bare hands (you get Leaf); a Steel Axe (you get Steel Axe, it becomes Chopped Tree - Hungry Work).");
+  assert.match(thingsText([0, 0], [thing("A", 1, 0), thing("B", 2, 0)], 1), /And 1 more kind of thing: look shows them all\.$/);
+  assert.match(thingsText([0, 0], [thing("A", 1, 0), thing("B", 2, 0), thing("C", 3, 0)], 1), /And 2 more kinds of thing/);
+  // "Basket" is a Basket, not a Basket of Soil; a grave is still found by its kind
+  assert.deepEqual(chooseThing("Basket", [thing("Basket of Soil", 1, 0), thing("Basket", 3, 0)]), { kind: "one", thing: thing("Basket", 3, 0) });
+  assert.equal(nameMatch("Basket", "Basket of Soil"), 1);
+  assert.equal(nameMatch("Fresh Grave", "Fresh Grave of LENA STONE - your mother"), 2);
+  assert.equal(NOTICE.babyYearsFade, "What you saved and the goal you set in your baby years have faded.");
+  // in play: a mother picks her up (told as "picked you up"); a Snowball is no weapon, a Knife is
+  const R = traceRig({ gd, players: [{ id: 1, x: 0, y: 0, age: 20, held: 0, female: true }, { id: 2, x: 1, y: 0, age: 30, held: 0, female: true }], tiles: [[0, 1, "Snowball"], [1, 1, "Knife"]], decisions: [] });
+  const c = R.A.viewCtx(R.game.world);
+  assert.equal(seenClause(c, { t: 0, kind: "baby", text: "{0} picked up {1}", people: [{ id: 2 }, { id: 1 }] }), "The woman beside you picked you up.");
+  assert.equal(seenClause(c, { t: 0, kind: "baby", text: "{0} put down {1}", people: [{ id: 2 }, { id: 1 }] }), "The woman beside you put you down.");
+  const due = (held: string) => {
+    R.game.world.self!.held = { id: gd.idByName(held)!, contained: [] };
+    return noticesDue(c, emptyMemory(), { newLife: false, alerts: [], heard: [], foreign: () => false, assignedSurnames: false }).notices.map((n) => n.key);
+  };
+  assert.deepEqual(due("Snowball"), []);
+  assert.deepEqual(due("Knife"), ["weapon"]);
+});
+
+test("Now in view stays short: kinds she has not been told of, a few of them, and her own things when she comes back to them", async () => {
+  const names = ["Stone", "Sharp Stone", "Basket", "Flint", "Wild Onion", "Milkweed", "Sapling", "Burdock", "Clay", "Round Stone"];
+  const far: [number, number, string][] = names.filter((n) => gd.idByName(n)).map((n, i) => [18 + (i % 4), -2 + Math.floor(i / 4), n]);
+  const R = lena([call("use", { target: "Stone" }), call("go", { x: 3, y: 0 }), call("drop"), call("go", { x: 16, y: 0 }), call("go", { x: 3, y: 2 }), call("go", { x: 16, y: 0 }), call("wait", { turns: 1 })], {}, { tiles: [[0, 1, "Stone"], ...far] });
+  await R.until(() => R.calls.length >= 7, 30_000);
+  assert.doesNotMatch(body(R, 3), /Now in view: .*Stone .*where you left it/, "just put down: not news");
+  // walking east: many kinds at once, five named and the rest counted
+  const east = body(R, 4).split("\n").find((l) => l.startsWith("Now in view:"))!;
+  assert.ok(east, body(R, 4));
+  assert.equal(east.split(". ").filter((x) => /\d+ (north|south|east|west)/.test(x)).length, 5, east);
+  assert.match(east, /And \d more kinds? of thing: look shows them all\.$/);
+  // back to where she left the Stone: said, as hers
+  assert.match(body(R, 5), /Now in view: .*Stone \d [a-z-]+, where you left it\./);
+  // east again: the kinds she was told of are not listed a second time
+  const again = body(R, 6).split("\n").find((l) => l.startsWith("Now in view:")) ?? "";
+  for (const k of east.match(/[A-Z][A-Za-z ]+(?= \d)/g) ?? []) assert.ok(!again.includes(`${k} `) || /where you left it/.test(again), `${k} told twice: ${again}`);
+});
+
+test("the recovery probe in trace mode is a trace decision, valid when the reply is one tool call", async () => {
+  const { traceProbeRequest } = await import("./agent.ts");
+  const p = traceProbeRequest({ ...traceCfg } as never);
+  assert.equal(p.messages[0].content, TRACE_SYSTEM);
+  assert.equal((p.opts.extra as any).response_format.type, "structural_tag");
+  assert.ok((p.opts.extra as any).tools.some((t: any) => t.function.name === "jump") && (p.opts.extra as any).tools.some((t: any) => t.function.name === "pick_up_baby"));
+  const res = (text: string) => ({ text, promptTokens: 0, completionTokens: 0, costUsd: 0, latencyMs: 1, model: "m", finishReason: "stop" });
+  assert.equal(p.valid(res(call("eat", {}, "I am hungry."))), true);
+  assert.equal(p.valid(res('{"thought":"x","action":{"type":"forage"}}')), false, "the page's JSON is not a trace reply");
+  assert.equal(p.valid(res(call("fly"))), false);
+  // the latest real conversation is used when there is one; the native wire sends native tool definitions
+  const sample: ChatMessage[] = [{ role: "system", content: TRACE_SYSTEM }, { role: "user", content: "opening" }];
+  assert.equal(traceProbeRequest({ ...traceCfg } as never, sample).messages, sample);
+  assert.deepEqual([(traceProbeRequest({ ...traceCfg, traceWire: "native" } as never).opts.extra as any).tool_choice, (traceProbeRequest({ ...traceCfg, traceWire: "native" } as never).opts.extra as any).response_format], ["auto", undefined]);
 });
