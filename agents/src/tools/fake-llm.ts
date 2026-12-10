@@ -17,6 +17,11 @@
 // study world can start on it (deploy/study/fly-smoke.env, a host smoke test): no reasoning when the request sends
 // chat_template_kwargs.enable_thinking false (ordinary turns), reasoning plus a thinking reply when thinking is on,
 // plain text without response_format (life summaries, year lines), no `provider`. The pilot requires a goal on return.
+//
+// A request that carries `tools` is a trace-format decision (TRACE_FORMAT=1; agent/trace.ts): the reply is a short
+// thought and one <tool_call> block naming one of the request's tools (eat, wait, look or say; with --mixed also go),
+// as content with tool_choice "none" and as message.tool_calls with "auto". Its thinking call (tools with
+// response_format json_object) gets the JSON reply with a goal.
 
 import http from "node:http";
 import { THINK_QUESTION } from "../agent/prompt.ts";
@@ -24,7 +29,7 @@ import { NUDGED_REPLY_FORMAT } from "../agent/thinknudge.ts";
 
 export const FAKE_PROVIDER = "FakeHost";
 
-type FakeReply = { thought: string; say?: string; action?: Record<string, unknown>; goal?: string };
+type FakeReply = { thought: string; say?: string; action?: Record<string, unknown>; goal?: string; call?: { name: string; arguments: Record<string, unknown> } };
 
 export interface FakeLlmOptions {
   port?: number;
@@ -108,8 +113,29 @@ export function startFakeLlm(o: FakeLlmOptions = {}) {
           reply.action = action;
           if (o.vllm && thinking) reply.goal = "fake model: find food";
         }
+        // a trace-format decision: one of the request's tools, called as the constrained model would write it
+        const traceTools: string[] | null = Array.isArray(body.tools) && body.response_format?.type !== "json_object" ? body.tools.map((t: any) => String(t?.function?.name)) : null;
+        let toolCalls: unknown[] | undefined;
+        let traceText: string | null = null;
+        if (traceTools) {
+          const last = String(body.messages?.at(-1)?.content ?? "");
+          const at = last.match(/You (?:are at|walked \d+ tiles? to) \((-?\d+), (-?\d+)\)/);
+          const d = () => (rnd() < 0.5 ? -1 : 1) * (6 + Math.floor(rnd() * 5));
+          let c: { name: string; arguments: Record<string, unknown> } = r < 0.5 ? { name: "eat", arguments: {} } : r < 0.7 ? { name: "wait", arguments: { turns: 1 } } : r < 0.85 ? { name: "look", arguments: {} } : { name: "say", arguments: { text: "HELLO" } };
+          if (o.mixed) c = r < 0.34 ? { name: "say", arguments: { text: `HI C${calls}` } } : r < 0.67 && at ? { name: "go", arguments: { x: Number(at[1]) + d(), y: Number(at[2]) + d() } } : { name: "eat", arguments: {} };
+          if (!traceTools.includes(c.name)) c = { name: traceTools.includes("wait") ? "wait" : traceTools[0], arguments: traceTools.includes("wait") ? { turns: 1 } : {} };
+          reply.call = c;
+          delete reply.action;
+          delete reply.say;
+          delete reply.goal;
+          const block = `<tool_call>\n{"name": "${c.name}", "arguments": ${JSON.stringify(c.arguments)}}\n</tool_call>`;
+          if (body.tool_choice === "auto" || body.tool_choice === "required") {
+            toolCalls = [{ id: `call-${calls}`, type: "function", function: { name: c.name, arguments: JSON.stringify(body.tool_choice === "required" ? { thought: reply.thought, ...c.arguments } : c.arguments) } }];
+            traceText = body.tool_choice === "required" ? "" : `${reply.thought}\n`;
+          } else traceText = `${reply.thought}\n${block}`;
+        }
         o.onCall?.(calls, body, reply);
-        const content = plainText ? "Age 20-21: (fake model) I picked berries and stayed near my family."
+        const content = traceText != null ? (rnd() < (o.jsonErrorRate ?? 0) ? "I would like to eat now." : traceText) : plainText ? "Age 20-21: (fake model) I picked berries and stayed near my family."
           : rnd() < (o.jsonErrorRate ?? 0) ? "I would like to forage now." : JSON.stringify(reply);
         const reasoning = thinking ? "Fake reasoning: food is low, so forage." : undefined;
         const usage = {
@@ -122,7 +148,7 @@ export function startFakeLlm(o: FakeLlmOptions = {}) {
         if (!body.stream) {
           setTimeout(() => {
             res.setHeader("content-type", "application/json");
-            res.end(JSON.stringify({ model, ...provider, choices: [{ message: { role: "assistant", content, ...(reasoning ? { reasoning } : {}) }, finish_reason: "stop" }], usage }));
+            res.end(JSON.stringify({ model, ...provider, choices: [{ message: { role: "assistant", content, ...(reasoning ? { reasoning } : {}), ...(toolCalls ? { tool_calls: toolCalls } : {}) }, finish_reason: toolCalls ? "tool_calls" : "stop" }], usage }));
           }, rest);
           return;
         }

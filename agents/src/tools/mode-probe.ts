@@ -19,7 +19,10 @@
 
 import { readFileSync } from "node:fs";
 import { Llm, type ChatMessage, type LlmResult } from "../agent/llm.ts";
-import { decisionCall, summaryCallOptions, thinkRequestOptions } from "../agent/agent.ts";
+import { decisionCall, summaryCallOptions, thinkRequestOptions, traceCallOptions } from "../agent/agent.ts";
+import { callText, parseTraceReply, traceAction, traceTools, TRACE_SYSTEM, TRACE_SYSTEM_THOUGHT_ARG, type ToolDef } from "../agent/trace.ts";
+import { identityText, lookText, statusLine } from "../agent/traceview.ts";
+import { PeopleView } from "../agent/people.ts";
 import { parseReply, checkActions, parseExclusiveReply, checkExclusiveAction } from "../agent/reply.ts";
 import { decisionQuestion, systemPromptFor, thinkPromptOptions, thinkSuffix } from "../agent/prompt.ts";
 import { readThinkReply } from "../agent/thinkturn.ts";
@@ -79,6 +82,50 @@ export function summaryProblems(r: LlmResult, annualReasoningOff = false): strin
   if (!r.text.trim()) return ["the life summary came back empty"];
   if (isJsonReply(r.text)) return [`the life summary begins with "{": ${JSON.stringify(r.text.slice(0, 120))}`];
   return [];
+}
+
+/** TRACE_FORMAT=1: the checks on one trace decision (a thought and one valid tool call, no reasoning); [] = fine */
+export function traceProblems(r: LlmResult, c: Pick<Config, "llmReplyMaxTokens">, tools: ToolDef[]): string[] {
+  const out: string[] = [];
+  const p = parseTraceReply(r.text, r.toolCalls);
+  if (!p.ok) out.push(`the reply is not a tool call (${p.reason}): ${JSON.stringify(r.text.slice(0, 160))}`);
+  else {
+    const a = traceAction(p.call, tools.map((t) => t.function.name));
+    if ("error" in a) out.push(`the reply's call is not valid (${a.error}): ${JSON.stringify(r.text.slice(0, 160))}`);
+    if (p.extra) out.push(`the reply holds ${p.extra + 1} calls, not one`);
+  }
+  if ((r.reasoningText ?? "").trim() || (r.reasoningTokens ?? 0) > 0) out.push(`thinking is off but reasoning came back (${r.reasoningTokens ?? 0} tokens): ${JSON.stringify((r.reasoningText ?? "").slice(0, 120))}`);
+  if (r.finishReason !== "stop" && r.finishReason !== "tool_calls") out.push(`finish reason ${r.finishReason}, not stop`);
+  if (r.completionTokens > c.llmReplyMaxTokens / 2) out.push(`${r.completionTokens} completion tokens: more than half of LLM_REPLY_MAX_TOKENS ${c.llmReplyMaxTokens}`);
+  return out;
+}
+
+/**
+ * TRACE_FORMAT=1: the agents' requests for a small real situation, as agent.ts sends them: the opening message alone,
+ * and a second turn (the opening, a call, its result), so both the first request and one with history are tried.
+ */
+export function traceProbe(cfg: Config): { tools: ToolDef[]; system: string; first: ChatMessage[]; second: ChatMessage[]; opening: string } {
+  const gd = new GameData();
+  const g = new FakeGame(gd, 1, 0);
+  g.addPlayer({ id: 1, x: 0, y: 0, age: 21, held: 0, female: true });
+  g.addPlayer({ id: 2, x: 1, y: 0, age: 0.5, held: 0, female: false, motherId: 1 });
+  for (const [x, y, name] of [[2, 1, "Wild Gooseberry Bush"], [-1, 3, "Big Hard Rock"], [0, 1, "Stone"]] as const) {
+    const id = gd.idByName(name);
+    if (id) g.setTile(x, y, id);
+  }
+  g.food = 9;
+  g.start();
+  const w = g.world;
+  const c = { w, gd, pv: new PeopleView(w, gd, null, undefined, false, true), clock: turnClock(cfg) };
+  const t = thinkPromptOptions(cfg);
+  const thoughtArg = cfg.traceThought === "arg";
+  const tools = traceTools({ age: 21, thinkTurns: t ? t.turns : null, thoughtArg });
+  const system = thoughtArg ? TRACE_SYSTEM_THOUGHT_ARG : TRACE_SYSTEM;
+  const opening = `${identityText(c)}\n${lookText(c)}\n\n${statusLine(c)}`;
+  const result = "You picked up the Stone.\n\nHands: Stone. Food: 9 of 20. Heat: comfortable.";
+  const first: ChatMessage[] = [{ role: "system", content: system }, { role: "user", content: opening }];
+  const second: ChatMessage[] = [...first, { role: "assistant", content: callText({ thought: "The Stone is right there. I will pick it up.", name: "use", args: { target: "Stone" } }, thoughtArg) }, { role: "user", content: cfg.traceToolResponse === false ? result : `<tool_response>\n${result}\n</tool_response>` }];
+  return { tools, system, first, second, opening };
 }
 
 /** the agents' prompt for a small real situation: their system prompt and an observation built by observe.ts */
@@ -185,8 +232,19 @@ async function main() {
           tally.failOn(`${base} ${what}: ${String(e).slice(0, 200)}`, e);
         }
       };
-      await run("ordinary decision", (llm, deadline) => decisionCall({ chat: (m, o = {}) => llm.chat(m, { ...o, deadline }) }, messages, { ...cfg, llmModel: model }, { uncapped: new Set(), strikes: new Map() }), (r) => ordinaryProblems(r, cfg));
-      if (t) {
+      const tp = cfg.traceFormat ? traceProbe(cfg) : null;
+      if (tp) {
+        // TRACE_FORMAT=1: the calls the agents make are tool calls under a grammar (docs/trace-format.md "Talking to the model")
+        await run("trace decision (opening)", (llm, deadline) => llm.chat(tp.first, { ...traceCallOptions(cfg, tp.tools), deadline }), (r) => traceProblems(r, cfg, tp.tools));
+        await run("trace decision (with history)", (llm, deadline) => llm.chat(tp.second, { ...traceCallOptions(cfg, tp.tools), deadline }), (r) => traceProblems(r, cfg, tp.tools));
+        if (t) {
+          const ask = `You are thinking. Your body stands still.\n\nYou have saved nothing yet.\n\nYou have no goal.\n\n${tp.opening}\n\n${thinkSuffix(t)}`;
+          const think: ChatMessage[] = [...tp.first, { role: "assistant", content: callText({ thought: "I need a plan.", name: "think", args: {} }, cfg.traceThought === "arg") }, { role: "user", content: cfg.traceToolResponse === false ? ask : `<tool_response>\n${ask}\n</tool_response>` }];
+          const o = thinkRequestOptions(cfg);
+          await run("thinking turn", (llm, deadline) => llm.chat(think, { ...o, extra: { ...o.extra, tools: tp.tools, tool_choice: "none" }, deadline }), (r) => thinkingProblems(r, cfg));
+        }
+      } else await run("ordinary decision", (llm, deadline) => decisionCall({ chat: (m, o = {}) => llm.chat(m, { ...o, deadline }) }, messages, { ...cfg, llmModel: model }, { uncapped: new Set(), strikes: new Map() }), (r) => ordinaryProblems(r, cfg));
+      if (t && !tp) {
         const observation = messages[1].content.slice(0, -decisionQuestion(cfg.exclusiveActions).length);
         const think: ChatMessage[] = [
           { role: "system", content: systemPromptFor(cfg, null, { thinking: true }) },
