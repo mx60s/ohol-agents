@@ -451,6 +451,20 @@ pick-up (`agents/src/agent/babycare.ts`); else a food cry heard from it ("F", "F
 - The look says "crying with hunger" for a hungry baby.
 - Naming: "You said "YOU ARE ELIRA". You named your baby ELIRA. She is on the ground 1 tile east, not in your arms."
 
+### The same words again
+
+A say whose words are those of her previous say, with case, spacing and the punctuation at its end ignored, reads
+`You said "HELLO, ALINA." again.` (a line cut at her age: `You said: "..." again. You can say about 59 letters at a
+time at your age.`). Her previous say is the last say call in her conversation, whatever she did between. A line that
+named, exiled or redeemed someone, gained her a leader or was written on something is not told as "again".
+
+Such a say also counts for the repeat nudge (`THINK_NUDGE_ON_REPEAT`) as a step that changed nothing. Before, the
+nudge counted only waits, failed steps and steps that did nothing, and a say always works: in the pilot on a
+fine-tuned model five adults said one sentence for about 180 turns each and no nudge was raised. When the two says
+came in a row the first is counted with the second, so with the pilot's value the line `You have done the same thing
+(say "...") 5 times in a row and nothing has changed. You could stop and think it over ("think").` comes with the
+result of the fifth identical say. A different line, or any other action that works, ends the count.
+
 Urgent interruptions arrive the same way: a walk cut short says so in its result, and the reason is in Meanwhile. The
 starvation reflex's result reads "You were starving, so your body went for food at once. ...". The repeat and cycle
 nudges and the yearly thinking nudge are one line before the closing line. A turn the world went on without her is
@@ -473,7 +487,14 @@ the tile again without the thing) and where she last saw each person. They are s
 
 remember keeps one note; a note close to an existing one replaces it; the limit is not stated. There is no forget.
 set_goal sets the goal, which is not shown each turn. think keeps its mechanics: the body stands still for
-`THINK_TURNS` rounds while one long call with thinking on runs, and the pilot has no wait between thinks. The thinking
+`THINK_TURNS` rounds while one long call with thinking on runs, and the pilot has no wait between thinks
+(`THINK_COOLDOWN_TURNS=0`). One rule holds whatever the cooldown: a think called straight after a thinking turn is
+refused at once, and no turns are spent: `Nothing happened: you have just thought; act on what you concluded before
+you think again.` (In the pilot on a fine-tuned model one adult called think ten times in a row, each a stand-still
+of six turns.) "Straight after" means that every call since a thinking turn that ran was itself a think, so a second
+and a third try are refused too; any other call opens the way again. A think that was refused for another reason
+(hunger, danger) is not a thought, and the scheduled nudge is not shown on the decision straight after a thinking
+turn (it waits for the next). The thinking
 call continues the same conversation: its last message holds everything she remembers, one look and the question, and
 asks for a JSON object with a goal and a short thought, as on the page. That message is not kept. Its conclusion is:
 the result of the think call reads "You thought for 6 turns. (her thought) Your goal is now: (her goal)".
@@ -700,6 +721,9 @@ launch's mode probe does not cover this route.
   baby told to its mother and to the adults near it, her own child as "your baby", naming with empty arms, a drop
   whose target is the thing in hand, the go cap, arrivals and stops, animals told from where she stands, speech cut by
   age, a death and its grave, hunger notices worded from her food now, a go to a person who walked on, the token gauge.
+- `agents/src/agent/trace-pilot-fixes.test.ts`: the fixes after the pilot on a fine-tuned model (`pilot-trace-sft-r1`):
+  the required thought, repeated speech told as "again" and counted as a repeat, no think straight after a think, a
+  founder's naming that did not register, the model of the side calls, and the smaller things listed with them.
 - `agents/src/tools/trace-demo.ts`: a scripted life printed as the model would be sent it, with the size of each part.
 - `agents/src/tools/mode-probe.ts` with the pilot's files against the fake model server (`fake-llm.ts --vllm`, which
   answers trace requests): the launch's probe in trace mode.

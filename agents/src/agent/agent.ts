@@ -41,7 +41,7 @@ import { search, searchSection, searchSummary, type SearchResult } from "../game
 import { cleanText } from "../safety.ts";
 import type { TurnAgent, TurnLink, TurnStatus } from "../turnclock.ts";
 import { sameBirth } from "../lives.ts";
-import { TRACE_CALL_REMINDER, TRACE_NO_THOUGHT, fitWindow, requestChars, TokenGauge, callText, commitTurn, cutWindow, emptyTrace, parseTraceReply, readTrace, traceAction, traceMessages, traceNativeMessages, traceNativeRequest, traceRequest, traceTools, TRACE_SYSTEM, TRACE_SYSTEM_THOUGHT_ARG, yearsText, type ToolDef, type TraceCall, type TraceSaved } from "./trace.ts";
+import { TRACE_CALL_REMINDER, TRACE_NO_THOUGHT, THINK_AFTER_THINK, saidAgain, sayKey, thoughtJustNow, fitWindow, requestChars, TokenGauge, callText, commitTurn, cutWindow, emptyTrace, parseTraceReply, readTrace, traceAction, traceMessages, traceNativeMessages, traceNativeRequest, traceRequest, traceTools, TRACE_SYSTEM, TRACE_SYSTEM_THOUGHT_ARG, yearsText, type ToolDef, type TraceCall, type TraceSaved } from "./trace.ts";
 import { alertText, babyHungry, babyLines, shownName, compass, kinTarget, childRef, namedText, kindsInView, shortRef, chooseThing, identityText, lookText, meanwhileText, nameMatch, nearbyNames, newInView, NOTICE, notePlaces, noticesDue, keptMarked, speechLetters, placeWhere, recallAll, recallTopic, refusal, rememberedPlace, resultText, snapText, statusLine, tellNotices, thingsAround, thingWhere, viewKeys, type Notice, type RecallCtx, type ResultCtx, type ViewCtx } from "./traceview.ts";
 import { speechLooksScrambled } from "./observe.ts";
 import { blocksShown as yearBlocksShown } from "./memory.ts";
@@ -2500,6 +2500,9 @@ export class Agent implements TurnAgent<TurnPlan> {
         this.thinkStartedNow = false;
         break;
       }
+      // TRACE_FORMAT: a say with the words of her previous say, that did nothing but be heard: told as "again", and counted
+      // as a step that changed nothing (noteRepeat)
+      const sameSay = this.cfg.traceFormat && this.trace && action.type === "say" && /^said "/.test(result) && !/; this (named|exiled|redeemed) |; you now follow |; it was written on /.test(result) ? saidAgain(this.trace, action.text) : null;
       if (this.cfg.traceFormat) {
         const me = this.world?.self;
         const baby = babyBefore ?? this.heldBaby();
@@ -2525,6 +2528,7 @@ export class Agent implements TurnAgent<TurnPlan> {
           carriedBy: carrier ? shortRef(vc, carrier.id) : null, reached, reachedNow,
           goal: action.type === "go" && Number.isFinite(action.x) && Number.isFinite(action.y) ? [Math.round(action.x!), Math.round(action.y!)] : null,
           named: this.traceNamed ? namedText(vc, this.traceNamed) : null,
+          saidAgain: !!sameSay?.again,
           alert: (reason: string) => alertText(vc, reason),
         };
         this.traceReached = null;
@@ -2542,7 +2546,7 @@ export class Agent implements TurnAgent<TurnPlan> {
           this.trace.results.push(`recall "${about}" shows how a thing is made.`);
         }
       }
-      if (i === 0) this.noteRepeat(action, desc, result);
+      if (i === 0) this.noteRepeat(action, desc, result, sameSay?.again ? sameSay : null);
       const noop = this.body?.lastNoop;
       if (noop && RELAYED_TRIES.has(action.type)) this.hooks.triedNothing?.(this, noop);
       // turnMs (calibration): observation built -> the reply's first action dispatched
@@ -2616,8 +2620,11 @@ export class Agent implements TurnAgent<TurnPlan> {
    * or one that did nothing (steps.ts stepFailed, Body.lastNoop), or a wait. One count per decision (a wait of several
    * turns counts once: the line says "times", not turns). Productive repeats (a forage or pick that worked, legs of one
    * walk) reset the count; so do a thinking turn and a new life. Nothing is counted under 3.
+   * TRACE_FORMAT, `sameSay`: a say with the words of her previous say (case and closing punctuation aside) counts as a
+   * step that changed nothing; when the two came in a row the first is counted with it, so N identical lines in a row
+   * are N repeats.
    */
-  private noteRepeat(action: Action, desc: string, result: string) {
+  private noteRepeat(action: Action, desc: string, result: string, sameSay: { adjacent: boolean } | null = null) {
     if (!((this.cfg.thinkNudgeOnRepeat ?? 0) > 0)) return;
     const w = this.world;
     const me = w?.self;
@@ -2628,12 +2635,12 @@ export class Agent implements TurnAgent<TurnPlan> {
       this.cycleTrail = [];
       return;
     }
-    const key = action.type === "wait" ? "wait" : desc;
+    const key = action.type === "wait" ? "wait" : sameSay ? `say:${sayKey(action.text)}` : desc;
     // (TRACE_FORMAT: a go that walked its 20 tiles and has further to go did what it could: not a repeat that changed nothing)
-    const counts = action.type === "wait" || (stepFailed(result) && !(this.cfg.traceFormat && /still on the way/.test(result))) || !!this.body?.lastNoop;
+    const counts = action.type === "wait" || (stepFailed(result) && !(this.cfg.traceFormat && /still on the way/.test(result))) || !!this.body?.lastNoop || !!sameSay;
     if (!counts) this.repeatRun = null;
     else if (this.repeatRun?.key === key) this.repeatRun.n++;
-    else this.repeatRun = { key, desc: action.type === "wait" ? "waiting" : desc, n: 1 };
+    else this.repeatRun = { key, desc: action.type === "wait" ? "waiting" : desc, n: sameSay?.adjacent ? 2 : 1 };
     // short cycles: every first step counts, whether it worked or not; the state after it decides (cycleOf)
     const at = action.type === "forage" && !(Number.isFinite(action.x) && Number.isFinite(action.y)) ? this.body?.lastForageAt : null;
     this.cycleTrail.push({ key, desc: action.type === "wait" ? "wait" : desc, sig: stateSig(w, action, at), food: w.food });
@@ -2782,7 +2789,9 @@ export class Agent implements TurnAgent<TurnPlan> {
     if (!n?.schedule) return null;
     const age = w.currentAge(me);
     const round = Math.round(this.gameTimeNow() / this.cfg.turnGameS);
-    const r = n.schedule.check(round, age, age >= NUDGE_MIN_AGE && this.thinkAvailable());
+    // TRACE_FORMAT: not on the decision straight after a thinking turn (a think called then is refused): the nudge waits
+    const justThought = !!this.cfg.traceFormat && !!this.trace && thoughtJustNow(this.trace, false);
+    const r = n.schedule.check(round, age, age >= NUDGE_MIN_AGE && this.thinkAvailable() && !justThought);
     for (const dueRound of r.skipped) {
       this.hooks.thinkGate?.nudge("skipped");
       this.log.write("llm.jsonl", { t: Date.now(), kind: "nudge", outcome: "skipped", agentId: this.id, playerId: me.id, lifeIndex: this.lifeIndex, ...this.roundField(), nudgeRound: round, dueRound, nudgeGroup: n.assignment.group });
@@ -2805,6 +2814,9 @@ export class Agent implements TurnAgent<TurnPlan> {
     const w = this.world!;
     const me = w.self!;
     if (w.currentAge(me) < BABY_AGE) return THINK_TEXT.refusedYoung;
+    // TRACE_FORMAT: no think straight after a thinking turn, whatever the cooldown (in the pilot one adult thought ten
+    // times in a row, each a stand-still of THINK_TURNS rounds). Refused at once: no turns are spent
+    if (this.cfg.traceFormat && this.trace && thoughtJustNow(this.trace, true)) return THINK_AFTER_THINK;
     // a repeat nudge may be taken inside the ordinary cooldown (its own gap is THINK_NUDGE_REPEAT_GAP)
     const repeat = this.repeatShown;
     const block = this.thinkBlock(this.obsUrgent, !!repeat);

@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { GameData } from "../game/gameData.ts";
 import { traceCallOptions, traceProbeRequest } from "./agent.ts";
-import { traceRequest, traceResponseFormat, traceTools, TRACE_NO_THOUGHT } from "./trace.ts";
+import { emptyTrace, saidAgain, sayKey, thoughtJustNow, traceRequest, traceResponseFormat, traceTools, TRACE_NO_THOUGHT } from "./trace.ts";
 import { resultText } from "./traceview.ts";
 import { traceProblems } from "../tools/mode-probe.ts";
 import type { LlmResult } from "./llm.ts";
@@ -89,4 +89,95 @@ test("TRACE_THOUGHT=required: the recovery probe and the launch's mode probe cou
   assert.match(traceProblems(bare, { llmReplyMaxTokens: 400, traceThought: "required" }, tools).join("\n"), /TRACE_THOUGHT=required but the reply has no thought before its call/);
   assert.deepEqual(traceProblems(full, { llmReplyMaxTokens: 400, traceThought: "required" }, tools), []);
   assert.deepEqual(traceProblems(bare, { llmReplyMaxTokens: 400, traceThought: "text" }, tools), []);
+});
+
+// --- 2. repeated speech counts as a repeat
+
+test("a say with the words of her previous say reads 'again' (case and closing punctuation aside)", async () => {
+  assert.deepEqual(["Hello, Alina.", "HELLO, ALINA", " hello,  alina!! ", "Hello, Alina?!", "Hello Alina."].map(sayKey), ["HELLO, ALINA", "HELLO, ALINA", "HELLO, ALINA", "HELLO, ALINA", "HELLO ALINA"]);
+  assert.equal(resultText('say "Hello, Alina."', 'said "HELLO, ALINA."', { action: { type: "say" }, saidAgain: true }), 'You said "HELLO, ALINA." again.');
+  assert.equal(resultText('say "Hello, Alina."', 'said "HELLO, ALINA."', { action: { type: "say" } }), 'You said "HELLO, ALINA.".');
+  assert.equal(resultText('say "x"', 'said "HELLO THERE" (cut off: at your age you can only say 11 letters)', { action: { type: "say" }, saidAgain: true }), 'You said: "HELLO THERE" again. You can say about 11 letters at a time at your age.');
+  // in the conversation: her previous say decides, whatever came between; a different line is not "again"
+  const t = emptyTrace();
+  t.opening = "o";
+  const push = (name: string, args: Record<string, unknown> = {}) => t.turns.push({ thought: "", name, args, world: null, snap: null });
+  push("say", { text: "Hello, Alina." });
+  assert.deepEqual(saidAgain(t, "Hello, Alina."), { again: false, adjacent: false }, "her first say");
+  push("say", { text: "HELLO, ALINA" });
+  assert.deepEqual(saidAgain(t, "HELLO, ALINA"), { again: true, adjacent: true });
+  push("look");
+  push("say", { text: "hello, alina!" });
+  assert.deepEqual(saidAgain(t, "hello, alina!"), { again: true, adjacent: false });
+  push("say", { text: "Where is the pond?" });
+  assert.deepEqual(saidAgain(t, "Where is the pond?"), { again: false, adjacent: false });
+  // in play
+  const R = lena([call("say", { text: "Hello, Alina." }), call("say", { text: "HELLO, ALINA" }), call("say", { text: "I am cold." }), call("wait", { turns: 1 })]);
+  await R.until(() => R.calls.length >= 4, 30_000);
+  assert.match(body(R, 1), /^You said "HELLO, ALINA\."\.\n/);
+  assert.match(body(R, 2), /^You said "HELLO, ALINA" again\.\n/);
+  assert.match(body(R, 3), /^You said "I AM COLD\."\.\n/);
+});
+
+test("the same line said N times in a row raises the repeat nudge; a different line, or the same one with nothing said before, does not", async () => {
+  const line = { text: "I AM NARRA, FIRST OF THE SIRGO." };
+  const R = lena([call("say", line), call("say", line), call("say", { text: "I am Narra, first of the Sirgo" }), call("say", line), call("say", { text: "Good morning." }), call("wait", { turns: 1 })], { thinkNudgeOnRepeat: 3, thinkNudgeRepeatWording: "b", thinkNudgeRepeatGap: 15 });
+  await R.until(() => R.calls.length >= 6, 30_000);
+  assert.doesNotMatch(body(R, 1), /same thing/);
+  assert.doesNotMatch(body(R, 2), /same thing/, "two in a row: not yet");
+  assert.equal(body(R, 3).split("\n").slice(0, 2).join("\n"), 'You said "I AM NARRA, FIRST OF THE SIRGO" again.\nYou have done the same thing (say "I AM NARRA, FIRST OF THE SIRGO.") 3 times in a row and nothing has changed. You could stop and think it over ("think").');
+  assert.equal(R.lines.find((l) => /same thing/.test(l.observation ?? ""))!.repeatNudge, true);
+  // a new line ends the run
+  assert.match(body(R, 5), /^You said "GOOD MORNING\."\.\n/);
+  assert.equal(R.A.repeatRun, null);
+  // different lines never count
+  const T = lena(["One.", "Two.", "Three.", "Four.", "Five."].map((text) => call("say", { text })).concat(call("wait", { turns: 1 })), { thinkNudgeOnRepeat: 3, thinkNudgeRepeatWording: "b", thinkNudgeRepeatGap: 15 });
+  await T.until(() => T.calls.length >= 6, 30_000);
+  assert.ok(T.calls.every((_, i) => !/same thing|again\./.test(body(T, i))));
+});
+
+// --- 3. think cannot follow think
+
+test("a think straight after a thinking turn is refused at once, with no cooldown set; after another action she can think again", async () => {
+  const thinks = ['{"thought":"Water first","goal":"Find the pond."}', '{"thought":"Then the hatchet","goal":"Make a Stone Hatchet."}'];
+  const R = lena([call("think"), call("think"), call("think"), call("look"), call("think"), call("wait", { turns: 1 })], { thinkCooldownTurns: 0 }, { thinks });
+  await R.until(() => R.calls.length >= 6, 60_000);
+  assert.equal(R.calls[1].turn - R.calls[0].turn, 6, "the first think stood still for THINK_TURNS");
+  assert.match(body(R, 1), /^You thought for 6 turns\. Water first\. Your goal is now: Find the pond\.\n/);
+  // the second and the third are refused in the world's voice, and cost one turn each, not six
+  assert.match(body(R, 2), /^Nothing happened: you have just thought; act on what you concluded before you think again\.\n/);
+  assert.match(body(R, 3), /^Nothing happened: you have just thought; act on what you concluded before you think again\.\n/);
+  assert.deepEqual([R.calls[2].turn - R.calls[1].turn, R.calls[3].turn - R.calls[2].turn], [1, 1]);
+  assert.equal(R.thinkCalls.length, 2);
+  // after a look the think runs
+  assert.equal(R.calls[5].turn - R.calls[4].turn, 6);
+  assert.match(body(R, 5), /^You thought for 6 turns\. Then the hatchet\. Your goal is now: Make a Stone Hatchet\.\n/);
+});
+
+test("thoughtJustNow: a refused think is not a thought; a run of thinks that holds one that ran is", () => {
+  const t = emptyTrace();
+  t.opening = "o";
+  const push = (name: string, world: string | null) => t.turns.push({ thought: "", name, args: {}, world, snap: null });
+  push("think", "Nothing happened: you are too hungry to settle into thought (your food is at a quarter or less); eat first.\n\nHands: empty.");
+  push("think", null);
+  assert.equal(thoughtJustNow(t, true), false, "the think before was refused for hunger");
+  t.turns[0].world = "You thought for 6 turns. Water first.\n\nHands: empty.";
+  assert.equal(thoughtJustNow(t, true), true);
+  // a refusal between does not open the door again
+  t.turns[1].world = "Nothing happened: you have just thought; act on what you concluded before you think again.\n\nHands: empty.";
+  push("think", null);
+  assert.equal(thoughtJustNow(t, true), true);
+  // while a decision is prepared the last turn is her previous call, and its result is still waiting to be told
+  t.turns.length = 0;
+  push("look", "x");
+  push("think", null);
+  t.results = ["You thought for 6 turns. Water first."];
+  assert.deepEqual([thoughtJustNow(t, false), thoughtJustNow(t, true)], [true, false]);
+  t.results = [];
+  t.turns[1].world = "You thought for 6 turns. Water first.\n\nHands: empty.";
+  push("go", null);
+  assert.equal(thoughtJustNow(t, true), true, "the go is being run; the call before it was the think");
+  t.turns[2].world = "You walked 3 tiles.\n\nHands: empty.";
+  push("think", null);
+  assert.equal(thoughtJustNow(t, true), false, "an action came between");
 });

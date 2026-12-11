@@ -812,6 +812,8 @@ export interface ResultCtx {
   alert?: ((reason: string) => string) | null;
   /** false: the notice about numbers in speech goes out with this message, so the result does not repeat it */
   numbersTold?: boolean;
+  /** a say whose words are those of her previous say: the result says "again" */
+  saidAgain?: boolean;
 }
 
 const fixCoords = (s: string) => s.replace(/\((-?\d+),(-?\d+)\)/g, "($1, $2)");
@@ -954,11 +956,12 @@ function deed(raw: string, c: ResultCtx): string | null {
   if ((m = /^put ([\s\S]*?) down next to ([\s\S]*?) at \((-?\d+),(-?\d+)\); they can pick it up$/.exec(raw))) return `put ${m[1]} down beside ${m[2]} at (${m[3]}, ${m[4]}) for them to pick up`;
   if ((m = /^gave\/used ([\s\S]*?) on ([\s\S]*?); now holding ([\s\S]*)$/.exec(raw))) return `gave ${the(m[1])} to ${m[2]}${m[3] === "nothing" ? "" : `. You now hold ${a(m[3])}`}`;
   if ((m = /^said "([\s\S]*?)"([\s\S]*)$/.exec(raw))) {
-    let out = `said "${m[1]}"`;
+    const again = c.saidAgain ? " again" : "";
+    let out = `said "${m[1]}"${again}`;
     const rest = m[2];
     let r: RegExpExecArray | null;
     // cut by the game to the length it allows at her age: exactly what was said, and the limit, every time
-    if ((r = /cut off: at your age you can only say (\d+) letters/.exec(rest))) out = `said: "${m[1]}". You can say about ${r[1]} letters at a time at your age`;
+    if ((r = /cut off: at your age you can only say (\d+) letters/.exec(rest))) out = `said: "${m[1]}"${again}. You can say about ${r[1]} letters at a time at your age`;
     if (/numbers can't be spoken/.test(rest) && c.numbersTold !== false) out += ". The numbers were left out";
     if ((r = /; it was written on the ([^;(]*?)( with this spot \(([^)]*)\) marked)?(?: \(only "([^"]*)" fit\))?(?=;|:|$)/.exec(rest))) out += `. The words were written on the ${r[1].trim()}${r[2] ? `, and this spot (${r[3]}) is marked on it` : ""}${r[4] ? `. Only "${r[4]}" fit` : ""}`;
     if ((r = /; this (named|exiled|redeemed) ([^;]*)/.exec(rest))) out += r[1] === "named" && c.named ? `. ${c.named.replace(/\.$/, "")}` : `. This ${r[1]} ${r[2]}`;

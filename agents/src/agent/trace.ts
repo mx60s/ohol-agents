@@ -232,6 +232,44 @@ export function parseTraceReply(text: string, toolCalls?: unknown): { ok: true; 
   return finish(j.name, j.arguments ?? j.parameters ?? {}, thoughtOf(raw.slice(0, at)), extra);
 }
 
+/** a spoken line for comparing it with an earlier one: case, spacing and punctuation at its end are ignored */
+export function sayKey(text: unknown): string {
+  return typeof text === "string" ? text.toUpperCase().replace(/\s+/g, " ").trim().replace(/[\s.,!?;:'"\-]+$/, "") : "";
+}
+
+/**
+ * Is the say just called (the last turn of the conversation) the same line as her previous say? `adjacent`: that say
+ * was her call of the turn before, so the two came in a row.
+ */
+export function saidAgain(t: TraceSaved, text: unknown): { again: boolean; adjacent: boolean } {
+  const key = sayKey(text);
+  const isSay = (x: TraceTurn | undefined) => !!x && x.name.toLowerCase() === "say";
+  for (let i = t.turns.length - 2; key && i >= 0; i--) {
+    if (!isSay(t.turns[i])) continue;
+    return sayKey(t.turns[i].args.text) === key ? { again: true, adjacent: i === t.turns.length - 2 } : { again: false, adjacent: false };
+  }
+  return { again: false, adjacent: false };
+}
+
+/**
+ * Has she just thought? True when the unbroken run of think calls that ends the conversation holds a thinking turn that
+ * ran (its result is not a refusal). `current`: the last turn is the call being run now and is left out (when a
+ * decision is being prepared the last turn is her previous call, whose result is still in `results`).
+ */
+export function thoughtJustNow(t: TraceSaved, current: boolean): boolean {
+  const last = t.turns.length - 1;
+  for (let i = current ? last - 1 : last; i >= 0; i--) {
+    const x = t.turns[i];
+    if (x.name.toLowerCase() !== "think") return false;
+    const told = x.world ?? (i === last ? t.results[0] ?? null : null);
+    if (told != null && !/^Nothing happened/.test(told)) return true;
+  }
+  return false;
+}
+
+/** the result of a think called straight after a thinking turn (it is refused; no turns are spent) */
+export const THINK_AFTER_THINK = "you have just thought; act on what you concluded before you think again";
+
 /** JSON with a space after each comma and colon, as Qwen3's template (Python's json) writes a call's arguments */
 export function spacedJson(v: unknown): string {
   if (Array.isArray(v)) return `[${v.map(spacedJson).join(", ")}]`;
