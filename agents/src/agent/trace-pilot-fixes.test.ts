@@ -5,7 +5,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { GameData } from "../game/gameData.ts";
-import { sideModel, sideModelOptions, traceCallOptions, traceProbeRequest } from "./agent.ts";
+import { sideModel, sideModelOptions, traceCallOptions, traceProbeRequest, TRACE_NUDGE_MIN_TURNS } from "./agent.ts";
+import { controlReason } from "./router.ts";
 import { emptyTrace, saidAgain, sayKey, thoughtJustNow, traceRequest, traceResponseFormat, traceTools, TRACE_NO_THOUGHT } from "./trace.ts";
 import { resultText } from "./traceview.ts";
 import { founderNameIn, normalizeSpeech, reviewSpeech } from "./naming.ts";
@@ -286,4 +287,35 @@ test("LLM_SIDE_MODEL: the year lines and the thinking call go to that model on t
   assert.deepEqual(side.summary, { model: "base", baseUrl: "http://pod1/v1", pod: "pilot1" });
   const own = await play({});
   assert.deepEqual([own.decision, own.think, own.summary], [route, route, route]);
+});
+
+// --- 6. smaller things
+
+test("the scheduled thinking nudge is not shown before she has taken 10 turns in this life; it comes with the first one due after", async () => {
+  const text = 'You could choose "think" to reflect on your goals and what you have learned.';
+  const R = lena(Array.from({ length: 16 }, () => call("look")), { thinkNudge: true, thinkNudgeEveryTurns: 3, thinkNudgeShare: 1, thinkNudgeText: text });
+  await R.until(() => R.calls.length >= 15, 60_000);
+  const shown = R.calls.map((_, i) => body(R, i).includes(text));
+  assert.equal(TRACE_NUDGE_MIN_TURNS, 10);
+  assert.deepEqual(shown.slice(0, 10), Array(10).fill(false), "her first ten messages: no nudge, whatever the schedule");
+  assert.ok(shown.slice(10, 14).some(Boolean), "the first nudge due from her eleventh message on is shown");
+  // the same schedule without the trace format's rule would have shown one in the first ten (every 3 rounds)
+  assert.ok(R.lines.some((l) => l.kind === "nudge" && l.outcome === "skipped"), "the nudges that fell due too early are recorded as skipped");
+});
+
+test("go with a name and x,y: the name wins; a name that fits nothing is refused, and the line says the x and y were not used", async () => {
+  // the Stone is at (0, 1); the coordinates sent with it point 300 tiles away
+  const R = lena([call("go", { target: "Stone", x: 4, y: -300 }), call("go", { target: "ARIA", x: 4, y: -300 }), call("go", { target: "ARIA" }), call("go", { x: 2, y: 0 }), call("wait", { turns: 1 })]);
+  await R.until(() => R.calls.length >= 5, 60_000);
+  assert.match(body(R, 1), /^You walked 1 tile to the Stone/);
+  assert.match(body(R, 2), /^Nothing happened: you see nothing called "ARIA" here and remember none; close by: [^\n]*; the x and y sent with the name were not used: to walk to a place, give x and y alone\.\n/);
+  assert.match(body(R, 3), /^Nothing happened: you see nothing called "ARIA" here and remember none; close by: [^\n;]*\.\n/, "a name alone: the line as before");
+  assert.match(body(R, 4), /^You walked \d tiles? to \(2, 0\)/);
+  assert.deepEqual([R.game.world.self!.x, R.game.world.self!.y], [2, 0], "she never set out for (4, -300)");
+});
+
+test("adapters.jsonl: a control-arm life on a served model that is not 'base' is not recorded as plain base", () => {
+  assert.equal(controlReason(false, "base"), "control arm, no control adapter: plain base");
+  assert.equal(controlReason(false, "trace-p150"), 'control arm, no control adapter: LLM_MODEL=trace-p150, a served model other than "base"');
+  assert.equal(controlReason(true, "concise"), "control arm");
 });

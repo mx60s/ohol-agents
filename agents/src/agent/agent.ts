@@ -63,6 +63,8 @@ const PENDING_MAX = 12;
  * reached in one go even around an obstacle.
  */
 export const GO_MAX_TILES = 20;
+/** TRACE_FORMAT: the turns a life has taken before the scheduled thinking nudge (THINK_NUDGE) may be shown */
+export const TRACE_NUDGE_MIN_TURNS = 10;
 /** TRACE_FORMAT: rounds between two pointers to recall after a use that did nothing */
 export const RECALL_POINTER_EVERY = 5;
 /** steps whose try-that-did-nothing others nearby see (go, say, search, wait, remember and the craft macro are not) */
@@ -2178,12 +2180,14 @@ export class Agent implements TurnAgent<TurnPlan> {
     const pos = w.posOf(me);
     const hasXY = () => Number.isFinite(a.x) && Number.isFinite(a.y);
     // a name and coordinates together: the name wins, unless a thing of that name is at the coordinates
+    let xyDropped = false;
     if (a.target && hasXY() && (a.type === "go" || a.type === "use" || a.type === "drop")) {
       const x = Math.round(a.x!), y = Math.round(a.y!);
       const at = thingsAround(c, 24).find((t) => t.x === x && t.y === y);
       if (!(at && nameMatch(a.target, at.name) > 0)) {
         delete a.x;
         delete a.y;
+        xyDropped = true;
       }
     }
     switch (a.type) {
@@ -2206,8 +2210,12 @@ export class Agent implements TurnAgent<TurnPlan> {
         this.traceNative = text;
         return a.what ? `recalled "${a.what}"` : "recalled everything";
       }
-      case "go":
-        return hasXY() ? null : this.traceTarget(a, "go");
+      case "go": {
+        if (hasXY()) return null;
+        const r = this.traceTarget(a, "go");
+        // the name fitted nothing and the coordinates sent with it were not used: said, so she knows which of the two counted
+        return r && xyDropped && /^nothing happened \(you see nothing called /.test(r) ? `${r.slice(0, -1)}; the x and y sent with the name were not used: to walk to a place, give x and y alone)` : r;
+      }
       case "use": {
         if (!hasXY()) {
           const r = this.traceTarget(a, "use");
@@ -2815,7 +2823,10 @@ export class Agent implements TurnAgent<TurnPlan> {
     const round = Math.round(this.gameTimeNow() / this.cfg.turnGameS);
     // TRACE_FORMAT: not on the decision straight after a thinking turn (a think called then is refused): the nudge waits
     const justThought = !!this.cfg.traceFormat && !!this.trace && thoughtJustNow(this.trace, false);
-    const r = n.schedule.check(round, age, age >= NUDGE_MIN_AGE && this.thinkAvailable() && !justThought);
+    // TRACE_FORMAT: nor before she has taken TRACE_NUDGE_MIN_TURNS turns in this life (in the pilot a founder read it on
+    // her very first turn, beside the line on choosing her name): a nudge due then waits, as for any turn she cannot think
+    const tooEarly = !!this.cfg.traceFormat && (this.trace ? this.trace.dropped + this.trace.turns.length : 0) < TRACE_NUDGE_MIN_TURNS;
+    const r = n.schedule.check(round, age, age >= NUDGE_MIN_AGE && this.thinkAvailable() && !justThought && !tooEarly);
     for (const dueRound of r.skipped) {
       this.hooks.thinkGate?.nudge("skipped");
       this.log.write("llm.jsonl", { t: Date.now(), kind: "nudge", outcome: "skipped", agentId: this.id, playerId: me.id, lifeIndex: this.lifeIndex, ...this.roundField(), nudgeRound: round, dueRound, nudgeGroup: n.assignment.group });

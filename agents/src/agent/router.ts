@@ -47,6 +47,12 @@ import { fetchMixerHealth, mixedIdentityProblems, type MixedIdentity } from "./m
 import { scaleWeights, weightDifferences, type ScalingSpec } from "./scaling.ts";
 
 /** Where one life's model calls go. */
+/** adapters.jsonl: why a control-arm life plays on `model` ("base" is the base model's served name) */
+export function controlReason(fixedAdapter: boolean, model: string): string {
+  if (fixedAdapter) return "control arm";
+  return model === "base" ? "control arm, no control adapter: plain base" : `control arm, no control adapter: LLM_MODEL=${model}, a served model other than "base"`;
+}
+
 export interface LifeRoute {
   /** model name for every call of this life */
   model: string;
@@ -479,8 +485,9 @@ export class LifeRouter {
       const fixed = this.cfg.controlAdapter ?? null;
       const route: LifeRoute = { ...(fixed ? { ...this.routeOn(pod, fixed.name), adapter: fixed } : this.routeOn(pod, this.cfg.llmModel)), kind: "control" };
       this.deps.lives.setAdapter(e.lifeId, { arm, coefficients: {}, set: "", pod: route.pod, model: route.model, status: "base", routeKind: "control", ...(fixed ? { controlAdapter: fixed } : {}) });
-      // without CONTROL_ADAPTER the record says so: controlAdapter null (plain base)
-      this.log("base", e.lifeId, { pod: route.pod, model: route.model, reason: fixed ? "control arm" : "control arm, no control adapter: plain base", controlAdapter: fixed });
+      // without CONTROL_ADAPTER the record says so: controlAdapter null (plain base). LLM_MODEL may itself name an adapter
+      // the pod serves (the pilots do this): then the record does not call it plain base
+      this.log("base", e.lifeId, { pod: route.pod, model: route.model, reason: controlReason(!!fixed, route.model), controlAdapter: fixed });
       e.route = route;
       e.resolve(route);
       void this.genomeOf(e.lifeId);

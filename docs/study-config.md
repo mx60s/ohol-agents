@@ -464,7 +464,9 @@ Control without the concision adapter: leave `CONTROL_ADAPTER` and all its pins 
 `_EXPECT_SCALE`, `_ALLOW_CANDIDATE`) empty; the control arm runs plain `LLM_MODEL`. Leftover pins with an empty name stop
 the start (they would be recorded as if they meant something). launch-checks.sh then says the adapter probe was skipped
 and refuses to resume a run that was started with an adapter (`adapter-probe.ts --none`); `adapters.jsonl` ("control
-arm, no control adapter: plain base"), settings.json and serving.json carry `controlAdapter: null`.
+arm, no control adapter: plain base"), settings.json and serving.json carry `controlAdapter: null`. When `LLM_MODEL` is
+not `base` (a pilot that plays every life on an adapter the pod serves under another name), the reason reads "control
+arm, no control adapter: LLM_MODEL=<name>, a served model other than "base"".
 
 Before every start (run-world.sh passes the world's env files to launch-checks.sh as `STUDY_ENV_FILES`):
 - `study-config.ts resume-check`: the run a start would resume (not halted, `NEW_RUN` unset) must have been started with

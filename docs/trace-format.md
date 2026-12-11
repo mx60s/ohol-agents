@@ -320,7 +320,10 @@ All of them are in the resume check: a run recorded with one value is not resume
 
 use, eat, drop and go take `target`, a name, or `x`, `y`. If both are given the name wins, unless a thing of that name
 is at the coordinates (in the first run on the real model the coordinates sent with a name were usually her own
-tile). `use` no longer takes `item`: the mock-up had it for taking a named item out of a container, and the model put
+tile). For go, when the name then fits nothing, the refusal says that the coordinates were not used:
+`Nothing happened: you see nothing called "ARIA" here and remember none; close by: Stone 1 south; the x and y sent
+with the name were not used: to walk to a place, give x and y alone.` (In the pilot on a fine-tuned model a founder
+sent `go {"target": "ARIA", "x": 4, "y": -300}`.) `use` no longer takes `item`: the mock-up had it for taking a named item out of a container, and the model put
 the thing it held there instead (73 of 186 uses), which made the harness look for a container. Taking a named item
 out can come back under a clearer name. A name is resolved when the action runs, against what is in view then:
 
@@ -493,7 +496,11 @@ result of the fifth identical say. A different line, or any other action that wo
 
 Urgent interruptions arrive the same way: a walk cut short says so in its result, and the reason is in Meanwhile. The
 starvation reflex's result reads "You were starving, so your body went for food at once. ...". The repeat and cycle
-nudges and the yearly thinking nudge are one line before the closing line. A turn the world went on without her is
+nudges and the yearly thinking nudge are one line before the closing line. The yearly nudge (`THINK_NUDGE`) is not
+shown before she has taken 10 turns in this life (`TRACE_NUDGE_MIN_TURNS` in `agent.ts`): in the pilot on a fine-tuned
+model a founder read it on her very first turn, beside the line on choosing her name. A nudge that falls due earlier
+waits for her eleventh message, as it waits on any turn when she cannot think, and is recorded as skipped if that is
+more than half a period away. A turn the world went on without her is
 told as before, as a sentence.
 
 ## look and recall
@@ -665,7 +672,7 @@ The stream's director, story and field notes and the monitor call other models o
 write reaches an agent; the narrator is off in the pilot.
 
 In the pilot on a fine-tuned model (`pilot-trace-sft-r1`, `LLM_MODEL=trace-p150`, `THINK_MODEL=route`) all four went
-to the adapter: 1,178 decisions, 26 thinking calls, 47 year lines and 30 year blocks. The adapter was trained on
+to the adapter: 1,178 decisions, 25 thinking calls, 47 year lines and 30 year blocks. The adapter was trained on
 ordinary decisions only. One thinking call's reasoning spoke of "the user" playing a game, and the year lines it wrote
 are what an agent reads as her earlier years. `LLM_SIDE_MODEL=base` sends the thinking call, the year lines and the
 year blocks to the model named `base` on the same pod (the life's route with only the model name changed; without a
