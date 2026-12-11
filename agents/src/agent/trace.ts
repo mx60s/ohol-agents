@@ -95,16 +95,18 @@ export function toolStage(age: number): number {
 /**
  * The structural tag that constrains a reply to: an optional thought of one line, then exactly one
  * <tool_call> block naming one of the tools with arguments that fit its schema, then the end of the turn.
+ * thoughtRequired (TRACE_THOUGHT=required): the line of thought must be there, and must begin with something other
+ * than a space or a tab, so it cannot be blank.
  * vLLM 0.34.0 compiles it with xgrammar (response_format type "structural_tag"). The call's text is exactly what
  * Qwen3's chat template writes for an assistant tool call, so history re-renders to the same tokens.
  */
-export function traceResponseFormat(tools: ToolDef[]): Record<string, unknown> {
+export function traceResponseFormat(tools: ToolDef[], thoughtRequired = false): Record<string, unknown> {
   return {
     type: "structural_tag",
     format: {
       type: "sequence",
       elements: [
-        { type: "regex", pattern: `([^<\\n]{1,${TRACE_THOUGHT_CHARS}}\\n)?` },
+        { type: "regex", pattern: thoughtRequired ? `[^<\\n \\t][^<\\n]{0,${TRACE_THOUGHT_CHARS - 1}}\\n` : `([^<\\n]{1,${TRACE_THOUGHT_CHARS}}\\n)?` },
         {
           type: "tags_with_separator", separator: "", at_least_one: true, stop_after_first: true,
           tags: tools.map((t) => ({
@@ -124,18 +126,22 @@ export function traceResponseFormat(tools: ToolDef[]): Record<string, unknown> {
  * - text (default): tools are sent so the chat template renders them; tool_choice "none" (the server neither
  *   constrains nor parses: it needs no tool flags) or "auto" (the hermes parser splits the reply into content and
  *   tool_calls); the structural tag guarantees the single call and allows the thought before it.
+ * - required (TRACE_THOUGHT=required): as text, but the grammar requires the line of thought before every call.
  * - arg (TRACE_THOUGHT=arg): the server's own guarantee, tool_choice "required" with one call; no free text can come
  *   before the call, so the thought is the first argument of every tool. Needs the server's tool flags.
  */
-export function traceRequest(tools: ToolDef[], o: { toolChoice: "none" | "auto"; thought: "text" | "arg" }): Record<string, unknown> {
+export function traceRequest(tools: ToolDef[], o: { toolChoice: "none" | "auto"; thought: "text" | "arg" | "required" }): Record<string, unknown> {
   if (o.thought === "arg") {
     return {
       tools: tools.map((t) => ({ ...t, function: { ...t.function, strict: true, parameters: { ...t.function.parameters, additionalProperties: false } } })),
       tool_choice: "required", parallel_tool_calls: false,
     };
   }
-  return { tools, tool_choice: o.toolChoice, parallel_tool_calls: false, response_format: traceResponseFormat(tools) };
+  return { tools, tool_choice: o.toolChoice, parallel_tool_calls: false, response_format: traceResponseFormat(tools, o.thought === "required") };
 }
+
+/** TRACE_THOUGHT=required: why a reply whose call came without a thought is not used (the turn is lost, as for any unreadable reply) */
+export const TRACE_NO_THOUGHT = "it had no thought before the call";
 
 // --- the reply
 

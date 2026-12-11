@@ -85,7 +85,7 @@ export function summaryProblems(r: LlmResult, annualReasoningOff = false): strin
 }
 
 /** TRACE_FORMAT=1: the checks on one trace decision (a thought and one valid tool call, no reasoning); [] = fine */
-export function traceProblems(r: LlmResult, c: Pick<Config, "llmReplyMaxTokens">, tools: ToolDef[]): string[] {
+export function traceProblems(r: LlmResult, c: Pick<Config, "llmReplyMaxTokens"> & Partial<Pick<Config, "traceThought">>, tools: ToolDef[]): string[] {
   const out: string[] = [];
   const p = parseTraceReply(r.text, r.toolCalls);
   if (!p.ok) out.push(`the reply is not a tool call (${p.reason}): ${JSON.stringify(r.text.slice(0, 160))}`);
@@ -93,6 +93,7 @@ export function traceProblems(r: LlmResult, c: Pick<Config, "llmReplyMaxTokens">
     const a = traceAction(p.call, tools.map((t) => t.function.name));
     if ("error" in a) out.push(`the reply's call is not valid (${a.error}): ${JSON.stringify(r.text.slice(0, 160))}`);
     if (p.extra) out.push(`the reply holds ${p.extra + 1} calls, not one`);
+    if (c.traceThought === "required" && !p.call.thought) out.push(`TRACE_THOUGHT=required but the reply has no thought before its call: ${JSON.stringify(r.text.slice(0, 160))}`);
   }
   if ((r.reasoningText ?? "").trim() || (r.reasoningTokens ?? 0) > 0) out.push(`thinking is off but reasoning came back (${r.reasoningTokens ?? 0} tokens): ${JSON.stringify((r.reasoningText ?? "").slice(0, 120))}`);
   if (r.finishReason !== "stop" && r.finishReason !== "tool_calls") out.push(`finish reason ${r.finishReason}, not stop`);

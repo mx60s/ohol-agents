@@ -41,7 +41,7 @@ import { search, searchSection, searchSummary, type SearchResult } from "../game
 import { cleanText } from "../safety.ts";
 import type { TurnAgent, TurnLink, TurnStatus } from "../turnclock.ts";
 import { sameBirth } from "../lives.ts";
-import { TRACE_CALL_REMINDER, fitWindow, requestChars, TokenGauge, callText, commitTurn, cutWindow, emptyTrace, parseTraceReply, readTrace, traceAction, traceMessages, traceNativeMessages, traceNativeRequest, traceRequest, traceTools, TRACE_SYSTEM, TRACE_SYSTEM_THOUGHT_ARG, yearsText, type ToolDef, type TraceCall, type TraceSaved } from "./trace.ts";
+import { TRACE_CALL_REMINDER, TRACE_NO_THOUGHT, fitWindow, requestChars, TokenGauge, callText, commitTurn, cutWindow, emptyTrace, parseTraceReply, readTrace, traceAction, traceMessages, traceNativeMessages, traceNativeRequest, traceRequest, traceTools, TRACE_SYSTEM, TRACE_SYSTEM_THOUGHT_ARG, yearsText, type ToolDef, type TraceCall, type TraceSaved } from "./trace.ts";
 import { alertText, babyHungry, babyLines, shownName, compass, kinTarget, childRef, namedText, kindsInView, shortRef, chooseThing, identityText, lookText, meanwhileText, nameMatch, nearbyNames, newInView, NOTICE, notePlaces, noticesDue, keptMarked, speechLetters, placeWhere, recallAll, recallTopic, refusal, rememberedPlace, resultText, snapText, statusLine, tellNotices, thingsAround, thingWhere, viewKeys, type Notice, type RecallCtx, type ResultCtx, type ViewCtx } from "./traceview.ts";
 import { speechLooksScrambled } from "./observe.ts";
 import { blocksShown as yearBlocksShown } from "./memory.ts";
@@ -418,7 +418,7 @@ export function thinkRequestOptions(cfg: Pick<Config, "llmReasoningStyle" | "thi
  * failure: the grammar is never dropped for a retry.
  */
 export function traceCallOptions(cfg: Partial<Pick<Config, "llmReplyMaxTokens" | "llmReasoningStyle" | "traceToolChoice" | "traceThought">>, tools: ToolDef[]): ChatOptions {
-  const req = traceRequest(tools, { toolChoice: cfg.traceToolChoice === "auto" ? "auto" : "none", thought: cfg.traceThought === "arg" ? "arg" : "text" });
+  const req = traceRequest(tools, { toolChoice: cfg.traceToolChoice === "auto" ? "auto" : "none", thought: cfg.traceThought === "arg" ? "arg" : cfg.traceThought === "required" ? "required" : "text" });
   return { maxTokens: cfg.llmReplyMaxTokens ?? 400, json: false, noFallback: true, extra: { ...(cfg.llmReasoningStyle === "vllm" ? { chat_template_kwargs: { enable_thinking: false } } : {}), ...req } };
 }
 
@@ -440,7 +440,7 @@ export function traceProbeRequest(cfg: Partial<Pick<Config, "llmReplyMaxTokens" 
   const names = tools.map((t) => t.function.name);
   return { messages, opts, valid: (r) => {
     const p = parseTraceReply(r.text, r.toolCalls);
-    return p.ok && "action" in traceAction(p.call, names);
+    return p.ok && "action" in traceAction(p.call, names) && (cfg.traceThought !== "required" || !!p.call.thought);
   } };
 }
 
@@ -1998,6 +1998,10 @@ export class Agent implements TurnAgent<TurnPlan> {
         // the second ask failed: the first reply stands, and the turn is lost as before
       }
     }
+    // TRACE_THOUGHT=required: the grammar makes a call without a thought impossible on our server. A reply that has none
+    // all the same (a server that ignored the grammar) is not used and does not join the conversation: a turn kept
+    // without its thought is what the following turns copy
+    if (parsed.ok && this.cfg.traceThought === "required" && !parsed.call.thought) parsed = { ok: false, reason: TRACE_NO_THOUGHT };
     const acted = parsed.ok ? traceAction(parsed.call, tools.map((x) => x.function.name)) : null;
     // the messages as sent are in the replay fields (llmLogFields); `observation` is the new world message alone, and
     // `reply` the raw reply, as on the page, so readers of either format find them in the same place

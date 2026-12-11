@@ -310,7 +310,7 @@ The flower rule. look shows each stranger's flower, and the tools say "by name o
 | `TRACE_OTHERS_ACTIONS` | 0 | 0 | "Meanwhile" also says what each other person in view just did, one clause each |
 | `TRACE_TOOL_CHOICE` | none | none | `none`: the call comes back as text and is read here; `auto`: the server's hermes parser returns `tool_calls` |
 | `TRACE_TOOL_RESPONSE` | 1 | 1 | results are sent inside `<tool_response>` tags; 0 = as plain user messages |
-| `TRACE_THOUGHT` | text | text | `text`: the thought is plain text before the call; `arg`: a `thought` argument on every tool |
+| `TRACE_THOUGHT` | text | required | `text`: the thought is plain text before the call, and optional; `required`: the same, but the grammar requires it before every call; `arg`: a `thought` argument on every tool |
 | `MEMORY_MAX_ENTRIES` | 25 | 100 | the ceiling behind "no stated limit" |
 
 All of them are in the resume check: a run recorded with one value is not resumed with another.
@@ -579,6 +579,18 @@ applies from the first token.
 - `tool_choice: "auto"` (`TRACE_TOOL_CHOICE=auto`): the same grammar, and the hermes parser splits the reply into
   `content` and `tool_calls`. It needs the two server flags, which `serving/scripts/bringup.sh` adds with
   `TOOL_CALLS=1` (branch `trace-serving` of the serving repository). The parser reads both shapes.
+- `TRACE_THOUGHT=required` (the pilot's value): the first element of the grammar is
+  `[^<\n \t][^<\n]{0,299}\n` in place of `([^<\n]{1,300}\n)?`. Every reply is then one line of thought of 1 to 300
+  characters, then the call. The line cannot begin with a space or a tab, so it cannot be blank (the optional form
+  took a line of spaces, which was read back as no thought and kept as a bare call). Why: in the pilot on a
+  fine-tuned model (`pilot-trace-sft-r1`) a life that began without a thought never wrote one again, on plain Qwen
+  too, and the lives without thoughts were the ones that fell into saying one sentence every turn. If a call comes
+  back without a thought all the same (a server that ignored the grammar), the reply is not used and does not join
+  the conversation: the turn is lost like any unreadable reply, and her next message says
+  `Nothing happened: your reply had no thought. Write one short thought, then call one tool.` The recovery probe and
+  the launch's mode probe count such a reply as a failure. The system prompt is unchanged and still says "You may
+  write one short thought before the call." Not with `TRACE_WIRE=native`, which sends no grammar: the settings check
+  refuses the pair.
 - If a server will not take the structural tag, `TRACE_THOUGHT=arg` falls back to the server's own guarantee:
   `tool_choice: "required"`, `parallel_tool_calls: false`, `strict: true` on every tool and a `thought` string as the
   first argument of every tool, because no free text can come before a forced call. This needs the server flags.

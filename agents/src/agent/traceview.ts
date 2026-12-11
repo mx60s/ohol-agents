@@ -1003,6 +1003,7 @@ export function resultText(label: string, raw: string, c: ResultCtx = {}): strin
     const inner = resultText("eat", raw, { ...c, action: { type: "eat" } });
     return `${pre}You were starving, so your body went for food at once. ${inner}`;
   }
+  if (label === "(unreadable reply)" && /^wasted turn: it had no thought before the call/.test(raw)) return "Nothing happened: your reply had no thought. Write one short thought, then call one tool.";
   if (label === "(unreadable reply)") return `Nothing happened: your reply could not be used (${raw.replace(/^wasted turn: /, "")}). Call one tool.`;
   if (label === "(no valid action)") return refusal(raw);
   if (label.startsWith('remember')) {

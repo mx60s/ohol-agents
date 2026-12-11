@@ -605,7 +605,9 @@ export const config = {
    * needed) | auto (the server's hermes parser returns tool_calls; needs --enable-auto-tool-choice --tool-call-parser
    * hermes). TRACE_TOOL_RESPONSE=0: results are sent as plain user messages instead of inside <tool_response> tags.
    * TRACE_THOUGHT: text (default; a short thought as plain text before the call) | arg (a "thought" argument on every
-   * tool, with tool_choice "required": the fallback if free text before a guaranteed call does not work on a server)
+   * tool, with tool_choice "required": the fallback if free text before a guaranteed call does not work on a server) |
+   * required (as text, but the grammar requires the line of thought before every call; a reply without one is not used.
+   * Not with TRACE_WIRE=native, which sends no grammar)
    */
   traceFormat: env.TRACE_FORMAT === "1",
   traceTurnsMax: Math.max(2, Math.floor(num("TRACE_TURNS_MAX", 75))),
@@ -827,7 +829,8 @@ export type Config = typeof config;
     if (env.PERSON_NAMES !== "1") problems.push("TRACE_FORMAT=1 requires PERSON_NAMES=1");
     if (config.traceTurnsKeep >= config.traceTurnsMax) problems.push("TRACE_TURNS_KEEP must be less than TRACE_TURNS_MAX");
     if (!["none", "auto"].includes(config.traceToolChoice)) problems.push("TRACE_TOOL_CHOICE must be none or auto");
-    if (!["text", "arg"].includes(config.traceThought)) problems.push("TRACE_THOUGHT must be text or arg");
+    if (!["text", "arg", "required"].includes(config.traceThought)) problems.push("TRACE_THOUGHT must be text, arg or required");
+    if (config.traceThought === "required" && config.traceWire === "native") problems.push("TRACE_THOUGHT=required needs TRACE_WIRE=qwen (the native wire sends no grammar)");
     if (!["qwen", "native"].includes(config.traceWire)) problems.push("TRACE_WIRE must be qwen or native");
     if (!["auto", "required"].includes(config.traceNativeToolChoice)) problems.push("TRACE_NATIVE_TOOL_CHOICE must be auto or required");
   }
