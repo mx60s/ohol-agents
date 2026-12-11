@@ -41,7 +41,7 @@ import { search, searchSection, searchSummary, type SearchResult } from "../game
 import { cleanText } from "../safety.ts";
 import type { TurnAgent, TurnLink, TurnStatus } from "../turnclock.ts";
 import { sameBirth } from "../lives.ts";
-import { TRACE_CALL_REMINDER, TRACE_NO_THOUGHT, THINK_AFTER_THINK, saidAgain, sayKey, thoughtJustNow, fitWindow, requestChars, TokenGauge, callText, commitTurn, cutWindow, emptyTrace, parseTraceReply, readTrace, traceAction, traceMessages, traceNativeMessages, traceNativeRequest, traceRequest, traceTools, TRACE_SYSTEM, TRACE_SYSTEM_THOUGHT_ARG, yearsText, type ToolDef, type TraceCall, type TraceSaved } from "./trace.ts";
+import { TRACE_CALL_REMINDER, TRACE_NO_THOUGHT, TRACE_NOT_NAMED, THINK_AFTER_THINK, saidAgain, sayKey, thoughtJustNow, fitWindow, requestChars, TokenGauge, callText, commitTurn, cutWindow, emptyTrace, parseTraceReply, readTrace, traceAction, traceMessages, traceNativeMessages, traceNativeRequest, traceRequest, traceTools, TRACE_SYSTEM, TRACE_SYSTEM_THOUGHT_ARG, yearsText, type ToolDef, type TraceCall, type TraceSaved } from "./trace.ts";
 import { alertText, babyHungry, babyLines, shownName, compass, kinTarget, childRef, namedText, kindsInView, shortRef, chooseThing, identityText, lookText, meanwhileText, nameMatch, nearbyNames, newInView, NOTICE, notePlaces, noticesDue, keptMarked, speechLetters, placeWhere, recallAll, recallTopic, refusal, rememberedPlace, resultText, snapText, statusLine, tellNotices, thingsAround, thingWhere, viewKeys, type Notice, type RecallCtx, type ResultCtx, type ViewCtx } from "./traceview.ts";
 import { speechLooksScrambled } from "./observe.ts";
 import { blocksShown as yearBlocksShown } from "./memory.ts";
@@ -2538,6 +2538,11 @@ export class Agent implements TurnAgent<TurnPlan> {
       const native = this.traceNative;
       this.traceNative = undefined;
       this.record(stepLabel(desc, i, n), result, true, native);
+      // TRACE_FORMAT: a founder without a first name spoke and still has none: how to choose one, each time
+      if (this.traceNotNamed) {
+        this.traceNotNamed = false;
+        if (this.cfg.traceFormat && this.trace && action.type === "say") this.trace.results.push(TRACE_NOT_NAMED);
+      }
       // TRACE_FORMAT: a use that does nothing on its target: where to look up what does, at most once every 5 rounds
       if (this.cfg.traceFormat && this.trace && action.type === "use" && /\bdo(es)? nothing on /.test(result) && (this.recallPointerRound == null || this.round() - this.recallPointerRound >= RECALL_POINTER_EVERY)) {
         const about = this.traceStep0Target;
@@ -3153,14 +3158,32 @@ export class Agent implements TurnAgent<TurnPlan> {
     const exBefore = exileSnapshot(this.world!.exiledBy);
     const orderSeq = this.world!.orderIssued?.seq ?? 0;
     const heardBefore = new Set(this.world!.heard);
+    // TRACE_FORMAT: a founder who has yet to choose her first name (her family name is assigned)
+    const pendingFounder = () => !!this.cfg.traceFormat && !!me && me.ancestors.length === 0 && this.world!.founderSurnames.has(me.id) && !(me.name ?? this.world!.names.get(me.id));
+    const unnamedBefore = pendingFounder();
+    this.traceNotNamed = false;
     const said = this.speak(text);
     if (turns && /^said "/.test(said)) this.lastSayGameS = turns.gameTime?.() ?? turns.now() / (1000 * this.clock.timeScale);
     const words = me ? /^said "([^"]*)"/.exec(said)?.[1] ?? null : null;
     let kind = words ? phraseKind(words) : null;
     // "I AM ..." / "I'M ..." names only someone without a name yet (an Eve naming herself); otherwise it is just talk
     if (kind === "self-naming" && (me?.name ?? this.world!.names.get(me?.id ?? -1))) kind = null;
-    if (!me || !words || !kind) return said;
-    return said + (await this.phraseOutcome(kind, words, me.id, { leaderBefore, exBefore, orderSeq, heardBefore }));
+    const own = this.saidOwn;
+    this.saidOwn = null;
+    let out = said;
+    if (me && words && kind) out += await this.phraseOutcome(kind, words, me.id, { leaderBefore, exBefore, orderSeq, heardBefore });
+    if (me && words && unnamedBefore) {
+      // the naming form was sent: the game's answer (her name) decides. Without RESULT_HINTS nothing has waited for it yet
+      if (kind && !this.cfg.resultHints && pendingFounder()) await this.body!.waitForReply(FOLLOW_WAIT_MS, () => !pendingFounder(), 50);
+      const name = me.name ?? this.world?.names.get(me.id) ?? null;
+      // an unnamed founder spoke and still has no first name: she is told so (runSteps adds the line)
+      if (!name) this.traceNotNamed = true;
+      // her own longer line named her: said plainly, since her words were not the naming form
+      else if (own) out += `; this named you ${firstNameKey(name) ?? name}`;
+    }
+    // the exact form went to the game in her line's place: the result shows her words as she said them
+    if (own && out.startsWith(`said "${own.sent}"`)) out = `said "${own.words}" (sent to the game as "${own.sent}", the form that names a founder)${out.slice(`said "${own.sent}"`.length)}`;
+    return out;
   }
 
   /**
@@ -3277,6 +3300,10 @@ export class Agent implements TurnAgent<TurnPlan> {
   private pendingPhrase: { kind: PhraseKind; words: string; myId: number; name: string | null; world: World; before: PhraseBefore } | null = null;
   /** the naming note of the latest line spoken (speak), e.g. "nobody was named: ..." */
   private lastSpeakNote = "";
+  /** TRACE_FORMAT: the line just spoken went to the game as the exact naming form `sent`; `words` are her own, as said */
+  private saidOwn: { sent: string; words: string } | null = null;
+  /** TRACE_FORMAT: a founder without a first name spoke and still has none: her next message says how to choose one */
+  private traceNotNamed = false;
   /** this reply's top-level "say" was spoken (a say-only reply records "spoke", not "did nothing") */
   private spokeThisTurn = false;
 
@@ -3284,6 +3311,8 @@ export class Agent implements TurnAgent<TurnPlan> {
   private speak(text: string): string {
     const r = reviewSpeech(text, this.namingContext());
     if (!r.ok) return r.reason;
+    // her own words as the game would have shown them (upper case, no numbers), for the result
+    this.saidOwn = r.founderForm ? { sent: r.say, words: text.toUpperCase().replace(/[^\x20\x21\x24-\x2A\x2C-\x7E]/g, " ").replace(/[0-9]/g, "").replace(/\s+/g, " ").trim() } : null;
     const said = this.body!.say(r.say);
     const w = this.world!, me = w.self!;
     const miss = namingMissNote(r.say, me.held.id < 0, w.posOf(me),
@@ -3313,6 +3342,7 @@ export class Agent implements TurnAgent<TurnPlan> {
       assignedSurname: w.founderSurnames.get(me.id),
       takenSurnames: unnamedEve && !w.founderSurnames.has(me.id) ? this.takenSurnames() : [],
       familyFirstNames: unnamedBaby ? this.familyFirstNames() : new Set(),
+      founderNameAnywhere: !!this.cfg.traceFormat,
     };
   }
 

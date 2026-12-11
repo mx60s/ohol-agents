@@ -267,6 +267,9 @@ export function thoughtJustNow(t: TraceSaved, current: boolean): boolean {
   return false;
 }
 
+/** told to a founder with no first name each time she speaks and still has none afterwards */
+export const TRACE_NOT_NAMED = 'That did not name you. Say "I AM" and one word.';
+
 /** the result of a think called straight after a thinking turn (it is refused; no turns are spent) */
 export const THINK_AFTER_THINK = "you have just thought; act on what you concluded before you think again";
 

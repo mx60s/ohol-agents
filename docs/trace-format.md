@@ -451,6 +451,31 @@ pick-up (`agents/src/agent/babycare.ts`); else a food cry heard from it ("F", "F
 - The look says "crying with hunger" for a hungry baby.
 - Naming: "You said "YOU ARE ELIRA". You named your baby ELIRA. She is on the ground 1 tile east, not in your arms."
 
+### A founder's first name
+
+A founder starts with a family name the game gave her and no first name, and is told `Choose your first name by saying
+"I AM" and one word.` The game (our patch `server/patches/zzz-founder-names.patch`, `mtsSpokenFounderFirst`) names her
+only when her whole line is `I AM` and one word of up to 16 letters: `I AM AOI` names, `Hello, I am Alina.` and
+`I AM AOI.` do not. In the pilot on a fine-tuned model two of six founders never said the exact line, were answered
+only `You said "HELLO, I AM ALINA.".`, and went on offering their names for the rest of the run. Two things now:
+
+- While she has no first name, a line that holds `I AM <one word>` or `MY NAME IS <one word>` anywhere names her: the
+  harness sends the exact line `I AM <word>` to the game in the place of her line, so the others hear `I AM ALINA`,
+  and her result shows her words as she said them and what they did: `You said "HELLO, I AM ALINA.". This named you
+  ALINA.` The word must end the line or be followed by punctuation, by her family name, or by OF or FROM, so `I am
+  going to the pond` names nobody; a word that says how she is (`I am cold.`, `I am here.`; the list is `NOT_A_NAME`
+  in `agents/src/agent/naming.ts`), a numeral and her own family name are not taken as a name. A line that is already
+  the exact form goes out unchanged and reads as before (`You said "I AM AOI".`). The life log's result keeps both:
+  `said "HELLO, I AM ALINA." (sent to the game as "I AM ALINA", the form that names a founder); this named you ALINA`.
+- Each time she speaks and still has no first name afterwards, one line follows the result:
+  `That did not name you. Say "I AM" and one word.` After the exact form the harness waits for the game's answer
+  first (up to 1.5 game seconds, as for the other phrases).
+
+Both apply only in the trace format, and only to a founder whose family name was assigned
+(`OHOL_SETTING_mtsAssignFounderSurnames=1`, the pilot's setting). A mother's unnamed baby and `YOU ARE` are left as
+they were: that naming runs through a different path (who she holds, who is in reach), which already answers a miss
+with "Nobody was named: ...".
+
 ### The same words again
 
 A say whose words are those of her previous say, with case, spacing and the punctuation at its end ignored, reads
