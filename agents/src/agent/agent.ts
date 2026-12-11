@@ -396,6 +396,22 @@ export function summaryCallOptions(cfg: Parameters<typeof capOptions>[0] & Parti
   return { ...(cap ? { ...cap, maxTokens: summaryMaxTokens(cfg.llmDecisionMaxTokens, cfg.llmReasoningMaxTokens, reply) } : {}), json: false };
 }
 
+/**
+ * The model of a call beside the ordinary decision (LLM_SIDE_MODEL, THINK_MODEL): null = the life's own model (its
+ * route, or LLM_MODEL). The thinking call: THINK_MODEL when it names a model, else LLM_SIDE_MODEL; the year lines, year
+ * blocks and notes summary: LLM_SIDE_MODEL.
+ */
+export function sideModel(cfg: Partial<Pick<Config, "thinkModel" | "llmSideModel">>, call: "think" | "summary"): string | null {
+  if (call === "think" && cfg.thinkModel && cfg.thinkModel !== "route") return cfg.thinkModel;
+  return cfg.llmSideModel || null;
+}
+
+/** the chat options that send a call to `model` (sideModel) on the life's own pod; {} for null with no route */
+export function sideModelOptions(model: string | null, route: LifeRoute | null): Pick<ChatOptions, "route" | "model"> {
+  if (route) return { route: model ? { model, baseUrl: route.baseUrl, pod: route.pod ?? null } : route };
+  return model ? { model } : {};
+}
+
 /** Life summaries run in the background with their own deadline and attempt timeout. */
 export const SUMMARY_DEADLINE_MS = 120_000;
 
@@ -702,6 +718,9 @@ export class Agent implements TurnAgent<TurnPlan> {
         const ms = Math.max(this.cfg.llmCallDeadlineMs ?? 0, SUMMARY_DEADLINE_MS);
         // its own health accounting (llm.ts SummaryHealth): a slow or failed summary never counts toward the outage clock
         // or the decisions' shared backoff
+        // LLM_SIDE_MODEL: the year lines and blocks go to that model on the life's pod, not to the life's own
+        const side = sideModel(this.cfg, "summary");
+        if (side) return this.lifeLlm(null, Date.now() + ms).chat(messages, { ...summaryCallOptions(this.cfg, years), attemptTimeoutMs: ms, accounting: "summary", ...sideModelOptions(side, route) });
         return this.lifeLlm(route, Date.now() + ms).chat(messages, { ...summaryCallOptions(this.cfg, years), attemptTimeoutMs: ms, accounting: "summary" });
       },
       onDone: (r) =>
@@ -2892,8 +2911,9 @@ export class Agent implements TurnAgent<TurnPlan> {
       job.repeatCycle = true;
       this.hooks.thinkGate?.nudge("cycleFollowed");
     }
-    const model = this.cfg.thinkModel;
-    const routeOpt = route ? { route: model === "route" ? route : { model, baseUrl: route.baseUrl, pod: route.pod ?? null } } : model !== "route" ? { model } : {};
+    // THINK_MODEL names a model, or LLM_SIDE_MODEL does: the thinking call goes to it on the life's pod
+    const model = sideModel(this.cfg, "think");
+    const routeOpt = sideModelOptions(model, route);
     // one streamed request, no cut; a timed-out attempt is never re-sent (the attempt timeout is the deadline), a 5xx or
     // network error is retried within the deadline; a 400 is a failure (noFallback: the budget is never stripped);
     // isolated: never touches the shared provider health
@@ -2915,7 +2935,8 @@ export class Agent implements TurnAgent<TurnPlan> {
       })
       .then((r) => void (job.result = r), (e) => {
         job.error = e;
-        this.noteLostRoute(e, route);
+        // (a named side model is not the life's adapter: its 404 is no lost registration)
+        if (!model) this.noteLostRoute(e, route);
       })
       .finally(() => void (job.done = true));
     this.thinkJob = job;

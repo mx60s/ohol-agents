@@ -19,7 +19,7 @@
 
 import { readFileSync } from "node:fs";
 import { Llm, type ChatMessage, type LlmResult } from "../agent/llm.ts";
-import { decisionCall, summaryCallOptions, thinkRequestOptions, traceCallOptions } from "../agent/agent.ts";
+import { decisionCall, sideModel, sideModelOptions, summaryCallOptions, thinkRequestOptions, traceCallOptions } from "../agent/agent.ts";
 import { callText, parseTraceReply, traceAction, traceTools, TRACE_SYSTEM, TRACE_SYSTEM_THOUGHT_ARG, type ToolDef } from "../agent/trace.ts";
 import { identityText, lookText, statusLine } from "../agent/traceview.ts";
 import { PeopleView } from "../agent/people.ts";
@@ -242,7 +242,7 @@ async function main() {
           const ask = `You are thinking. Your body stands still.\n\nYou have saved nothing yet.\n\nYou have no goal.\n\n${tp.opening}\n\n${thinkSuffix(t)}`;
           const think: ChatMessage[] = [...tp.first, { role: "assistant", content: callText({ thought: "I need a plan.", name: "think", args: {} }, cfg.traceThought === "arg") }, { role: "user", content: cfg.traceToolResponse === false ? ask : `<tool_response>\n${ask}\n</tool_response>` }];
           const o = thinkRequestOptions(cfg);
-          await run("thinking turn", (llm, deadline) => llm.chat(think, { ...o, extra: { ...o.extra, tools: tp.tools, tool_choice: "none" }, deadline }), (r) => thinkingProblems(r, cfg));
+          await run("thinking turn", (llm, deadline) => llm.chat(think, { ...o, extra: { ...o.extra, tools: tp.tools, tool_choice: "none" }, deadline, ...sideModelOptions(sideModel(cfg, "think"), null) }), (r) => thinkingProblems(r, cfg));
         }
       } else await run("ordinary decision", (llm, deadline) => decisionCall({ chat: (m, o = {}) => llm.chat(m, { ...o, deadline }) }, messages, { ...cfg, llmModel: model }, { uncapped: new Set(), strikes: new Map() }), (r) => ordinaryProblems(r, cfg));
       if (t && !tp) {
@@ -251,12 +251,12 @@ async function main() {
           { role: "system", content: systemPromptFor(cfg, null, { thinking: true }) },
           { role: "user", content: observation + thinkSuffix(t) },
         ];
-        await run("thinking turn", (llm, deadline) => llm.chat(think, { ...thinkRequestOptions(cfg), deadline }), (r) => thinkingProblems(r, cfg));
+        await run("thinking turn", (llm, deadline) => llm.chat(think, { ...thinkRequestOptions(cfg), deadline, ...sideModelOptions(sideModel(cfg, "think"), null) }), (r) => thinkingProblems(r, cfg));
       }
       if (summaries) {
         const years = !!cfg.memoryYears && !cfg.memorySummary;
         const sum: ChatMessage[] = [{ role: "system", content: YEAR_LINE_SYSTEM }, { role: "user", content: yearLineInput(20, 21, SAMPLE_YEAR) }];
-        await run("life summary", (llm, deadline) => llm.chat(sum, { ...summaryCallOptions(cfg, years), deadline }), (r) => summaryProblems(r, years && cfg.memoryYearThinking === false));
+        await run("life summary", (llm, deadline) => llm.chat(sum, { ...summaryCallOptions(cfg, years), deadline, ...sideModelOptions(sideModel(cfg, "summary"), null) }), (r) => summaryProblems(r, years && cfg.memoryYearThinking === false));
       }
     } finally {
       await release?.();

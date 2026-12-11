@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { GameData } from "../game/gameData.ts";
-import { traceCallOptions, traceProbeRequest } from "./agent.ts";
+import { sideModel, sideModelOptions, traceCallOptions, traceProbeRequest } from "./agent.ts";
 import { emptyTrace, saidAgain, sayKey, thoughtJustNow, traceRequest, traceResponseFormat, traceTools, TRACE_NO_THOUGHT } from "./trace.ts";
 import { resultText } from "./traceview.ts";
 import { founderNameIn, normalizeSpeech, reviewSpeech } from "./naming.ts";
@@ -253,4 +253,37 @@ test("the exact form is unchanged; a founder who is named, and anyone born into 
   await L.until(() => L.calls.length >= 2, 30_000);
   assert.match(body(L, 1), /^You said "HELLO, I AM LENA\."\.\n/);
   assert.doesNotMatch(body(L, 1), /did not name/);
+});
+
+// --- 5. which model writes the side calls
+
+test("LLM_SIDE_MODEL: the year lines and the thinking call go to that model on the life's pod; unset, to the life's own as before", async () => {
+  // which model: THINK_MODEL when it names one, else LLM_SIDE_MODEL; the year lines follow LLM_SIDE_MODEL alone
+  assert.deepEqual([sideModel({ thinkModel: "route", llmSideModel: "" }, "think"), sideModel({ thinkModel: "route", llmSideModel: "" }, "summary")], [null, null]);
+  assert.deepEqual([sideModel({ thinkModel: "route", llmSideModel: "base" }, "think"), sideModel({ thinkModel: "route", llmSideModel: "base" }, "summary")], ["base", "base"]);
+  assert.deepEqual([sideModel({ thinkModel: "other", llmSideModel: "base" }, "think"), sideModel({ thinkModel: "other", llmSideModel: "" }, "summary")], ["other", null]);
+  // how it goes out: the name alone without a route; with one, the same pod and no adapter tag
+  const route = { model: "trace-p150", baseUrl: "http://pod1/v1", pod: "pilot1", kind: "control" as const };
+  assert.deepEqual(sideModelOptions("base", null), { model: "base" });
+  assert.deepEqual(sideModelOptions("base", route), { route: { model: "base", baseUrl: "http://pod1/v1", pod: "pilot1" } });
+  assert.deepEqual(sideModelOptions(null, route), { route });
+  assert.deepEqual(sideModelOptions(null, null), {});
+  // in play, on a life with a route (as in the pilot: every life is routed to LLM_MODEL on its pod)
+  const play = async (over: Record<string, unknown>) => {
+    const R = lena([call("think"), call("wait", { turns: 1 })], over, { thinks: ['{"thought":"Water first","goal":"Find the pond."}'] });
+    const seen: { kind: string; opts: any }[] = [];
+    const chat = R.A.llm.chat;
+    R.A.llm.chat = (m: unknown, o: any = {}) => (seen.push({ kind: o.accounting === "summary" ? "summary" : o.isolated ? "think" : "decision", opts: o }), chat(m, o));
+    R.A.route = { lifeId: "t:1", route: () => route, wait: async () => route, held() {}, problem: () => null };
+    await R.until(() => R.calls.length >= 2, 30_000);
+    await R.A.mem.o.call([{ role: "user", content: "a year" }]);
+    const of = (kind: string) => seen.find((s) => s.kind === kind)!.opts;
+    return { decision: of("decision").route, think: of("think").route, summary: of("summary").route };
+  };
+  const side = await play({ llmSideModel: "base" });
+  assert.deepEqual(side.decision, route, "the ordinary decision stays on the life's model");
+  assert.deepEqual(side.think, { model: "base", baseUrl: "http://pod1/v1", pod: "pilot1" });
+  assert.deepEqual(side.summary, { model: "base", baseUrl: "http://pod1/v1", pod: "pilot1" });
+  const own = await play({});
+  assert.deepEqual([own.decision, own.think, own.summary], [route, route, route]);
 });

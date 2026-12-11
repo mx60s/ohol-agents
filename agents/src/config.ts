@@ -657,6 +657,14 @@ export const config = {
   thinkMaxConcurrent: Math.max(0, Math.floor(num("THINK_MAX_CONCURRENT", 0))),
   thinkDeadlineMs: Math.max(1, num("THINK_DEADLINE_S", 120)) * 1000,
   thinkModel: (env.THINK_MODEL ?? "").trim() || "route",
+  /**
+   * LLM_SIDE_MODEL (empty by default: unchanged): the model name, on the life's own pod, for the calls beside the
+   * ordinary decision: the year lines and year blocks (and the notes summary of the older memory mode), and the thinking
+   * turn's call when THINK_MODEL is "route". For a run whose LLM_MODEL is a fine-tuned adapter that was trained on
+   * ordinary decisions only: LLM_SIDE_MODEL=base sends these calls, whose prompts it never saw, to the base model on the
+   * same server. A THINK_MODEL other than "route" still decides the thinking call.
+   */
+  llmSideModel: (env.LLM_SIDE_MODEL ?? "").trim(),
   thinkRememberMax: Math.max(0, Math.floor(num("THINK_REMEMBER_MAX", 2))),
   /** THINK_HINT=1: when thinking is possible this turn, one line before "What do you do next?" says so (off by default) */
   thinkHint: env.THINK_HINT === "1",

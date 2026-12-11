@@ -312,6 +312,7 @@ The flower rule. look shows each stranger's flower, and the tools say "by name o
 | `TRACE_TOOL_RESPONSE` | 1 | 1 | results are sent inside `<tool_response>` tags; 0 = as plain user messages |
 | `TRACE_THOUGHT` | text | required | `text`: the thought is plain text before the call, and optional; `required`: the same, but the grammar requires it before every call; `arg`: a `thought` argument on every tool |
 | `MEMORY_MAX_ENTRIES` | 25 | 100 | the ceiling behind "no stated limit" |
+| `LLM_SIDE_MODEL` | empty | empty | a model name on the life's own pod for the year lines, the year blocks and the thinking call (see "Which model answers which call"); empty = the life's own model |
 
 All of them are in the resume check: a run recorded with one value is not resumed with another.
 
@@ -648,6 +649,29 @@ handles `tool` messages. A 400 from the server is a failure, never a retry witho
 The request must be tried once against the pod before a pilot. With `TRACE_FORMAT=1` the launch's mode probe
 (`agents/src/tools/mode-probe.ts`) does it: a trace decision on an opening message, one with history, and the thinking
 turn, each checked for one valid call, no reasoning and a normal finish.
+
+### Which model answers which call
+
+An agent makes four kinds of model call. Only the first is the conversation of this document.
+
+| call | `llm.jsonl` | prompt | model |
+| --- | --- | --- | --- |
+| the ordinary decision | no `kind` | the conversation, thinking off, the grammar | the life's own (`LLM_MODEL`, or its route in a study arm) |
+| the thinking turn's call | `kind: "think"` | the conversation plus one message, thinking on, a JSON object asked for | `THINK_MODEL` if it names a model; else `LLM_SIDE_MODEL` if set; else the life's own |
+| a year line (once a game year) | `kind: "yearline"` | its own system prompt and the year's transcript, plain text | `LLM_SIDE_MODEL` if set; else the life's own |
+| a year block (each time a year line lands) | `kind: "yearblock"` | its own system prompt and the block's year lines, plain text | `LLM_SIDE_MODEL` if set; else the life's own |
+
+The stream's director, story and field notes and the monitor call other models on another account and nothing they
+write reaches an agent; the narrator is off in the pilot.
+
+In the pilot on a fine-tuned model (`pilot-trace-sft-r1`, `LLM_MODEL=trace-p150`, `THINK_MODEL=route`) all four went
+to the adapter: 1,178 decisions, 26 thinking calls, 47 year lines and 30 year blocks. The adapter was trained on
+ordinary decisions only. One thinking call's reasoning spoke of "the user" playing a game, and the year lines it wrote
+are what an agent reads as her earlier years. `LLM_SIDE_MODEL=base` sends the thinking call, the year lines and the
+year blocks to the model named `base` on the same pod (the life's route with only the model name changed; without a
+route, the name alone), and leaves the ordinary decision where it was. The default is empty, which changes nothing.
+The setting is in the resume check, and the launch's mode probe sends its thinking turn and its life summary to that
+model, so a pod that does not serve the name fails the launch. A model named there must be served by every pod.
 
 ### A model with tool calling of its own (`TRACE_WIRE=native`)
 
