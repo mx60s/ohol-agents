@@ -20,7 +20,7 @@
 import { readFileSync } from "node:fs";
 import { Llm, type ChatMessage, type LlmResult } from "../agent/llm.ts";
 import { decisionCall, sideModel, sideModelOptions, summaryCallOptions, thinkRequestOptions, traceCallOptions } from "../agent/agent.ts";
-import { callText, parseTraceReply, traceAction, traceTools, TRACE_SYSTEM, TRACE_SYSTEM_THOUGHT_ARG, type ToolDef } from "../agent/trace.ts";
+import { callText, parseTraceReply, traceAction, traceSystem, traceTools, type ToolDef } from "../agent/trace.ts";
 import { identityText, lookText, statusLine } from "../agent/traceview.ts";
 import { PeopleView } from "../agent/people.ts";
 import { parseReply, checkActions, parseExclusiveReply, checkExclusiveAction } from "../agent/reply.ts";
@@ -121,7 +121,7 @@ export function traceProbe(cfg: Config): { tools: ToolDef[]; system: string; fir
   const t = thinkPromptOptions(cfg);
   const thoughtArg = cfg.traceThought === "arg";
   const tools = traceTools({ age: 21, thinkTurns: t ? t.turns : null, thoughtArg });
-  const system = thoughtArg ? TRACE_SYSTEM_THOUGHT_ARG : TRACE_SYSTEM;
+  const system = traceSystem(cfg.traceThought);
   const opening = `${identityText(c)}\n${lookText(c)}\n\n${statusLine(c)}`;
   const result = "You picked up the Stone.\n\nHands: Stone. Food: 9 of 20. Heat: comfortable.";
   const first: ChatMessage[] = [{ role: "system", content: system }, { role: "user", content: opening }];

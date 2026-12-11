@@ -24,6 +24,17 @@ Over many years, you'll begin to forget things. If something can be useful for y
 /** TRACE_THOUGHT=arg: the system prompt's sentence about the thought, when the thought is an argument of every tool */
 export const TRACE_SYSTEM_THOUGHT_ARG = TRACE_SYSTEM.replace("You may write one short thought before the call.", 'You may give one short thought in the call\'s "thought".');
 
+/**
+ * TRACE_THOUGHT=required: the system prompt without the sentence that makes the thought optional (the grammar requires
+ * the thought, so "You may" would be untrue). The sentences around it are unchanged, one space between them.
+ */
+export const TRACE_SYSTEM_THOUGHT_REQUIRED = TRACE_SYSTEM.replace(" You may write one short thought before the call.", "");
+
+/** the system prompt for a TRACE_THOUGHT value: text (the default) = TRACE_SYSTEM, unchanged */
+export function traceSystem(thought: string | undefined): string {
+  return thought === "arg" ? TRACE_SYSTEM_THOUGHT_ARG : thought === "required" ? TRACE_SYSTEM_THOUGHT_REQUIRED : TRACE_SYSTEM;
+}
+
 export interface ToolDef {
   type: "function";
   function: { name: string; description: string; parameters: { type: "object"; properties: Record<string, Record<string, unknown>>; required?: string[] } };
@@ -267,7 +278,7 @@ export function thoughtJustNow(t: TraceSaved, current: boolean): boolean {
   return false;
 }
 
-/** told to a founder with no first name each time she speaks and still has none afterwards */
+/** told to a founder with no first name when a line of hers began with I AM and she still has none afterwards */
 export const TRACE_NOT_NAMED = 'That did not name you. Say "I AM" and one word.';
 
 /** the result of a think called straight after a thinking turn (it is refused; no turns are spent) */

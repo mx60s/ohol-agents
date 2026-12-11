@@ -459,26 +459,23 @@ pick-up (`agents/src/agent/babycare.ts`); else a food cry heard from it ("F", "F
 
 A founder starts with a family name the game gave her and no first name, and is told `Choose your first name by saying
 "I AM" and one word.` The game (our patch `server/patches/zzz-founder-names.patch`, `mtsSpokenFounderFirst`) names her
-only when her whole line is `I AM` and one word of up to 16 letters: `I AM AOI` names, `Hello, I am Alina.` and
-`I AM AOI.` do not. In the pilot on a fine-tuned model two of six founders never said the exact line, were answered
-only `You said "HELLO, I AM ALINA.".`, and went on offering their names for the rest of the run. Two things now:
+only when her whole line is `I AM` and one word of up to 16 letters, with nothing after it. Case and spacing are made
+exact when a line is sent (`Body.say` sends upper case with single spaces), so `i am  aoi` names her. Punctuation at
+the end is not: `I AM AOI.` reaches the game with its full stop and names nobody. Two things, in the trace format and
+only for a founder whose family name was assigned (`OHOL_SETTING_mtsAssignFounderSurnames=1`, the pilot's setting):
 
-- While she has no first name, a line that holds `I AM <one word>` or `MY NAME IS <one word>` anywhere names her: the
-  harness sends the exact line `I AM <word>` to the game in the place of her line, so the others hear `I AM ALINA`,
-  and her result shows her words as she said them and what they did: `You said "HELLO, I AM ALINA.". This named you
-  ALINA.` The word must end the line or be followed by punctuation, by her family name, or by OF or FROM, so `I am
-  going to the pond` names nobody; a word that says how she is (`I am cold.`, `I am here.`; the list is `NOT_A_NAME`
-  in `agents/src/agent/naming.ts`), a numeral and her own family name are not taken as a name. A line that is already
-  the exact form goes out unchanged and reads as before (`You said "I AM AOI".`). The life log's result keeps both:
-  `said "HELLO, I AM ALINA." (sent to the game as "I AM ALINA", the form that names a founder); this named you ALINA`.
-- Each time she speaks and still has no first name afterwards, one line follows the result:
-  `That did not name you. Say "I AM" and one word.` After the exact form the harness waits for the game's answer
-  first (up to 1.5 game seconds, as for the other phrases).
+- A line that is the naming form but for punctuation at its end (`I am Aoi.`, `I AM AOI!`) is sent to the game as
+  `I AM AOI`, so it names her. Her result shows her words as she said them, as for the exact form:
+  `You said "I AM AOI.".` The life log's result keeps both: `said "I AM AOI." (sent to the game as "I AM AOI", the form
+  that names a founder)`. Nothing else is read as naming: `Hello, I am Alina.` or `My name is Sabine, daughter of the
+  Kretzschmer` is a greeting, goes to the game as she said it, and names nobody.
+- When her line begins with `I AM` and she still has no first name afterwards (a bare `I AM`, or `I AM ALINA OF THE
+  LAGRO`), one line follows the result: `That did not name you. Say "I AM" and one word.` After a line the game could
+  take for naming the harness waits for its answer first (up to 1.5 game seconds, as for the other phrases). Other
+  speech by a founder without a first name gets no such line.
 
-Both apply only in the trace format, and only to a founder whose family name was assigned
-(`OHOL_SETTING_mtsAssignFounderSurnames=1`, the pilot's setting). A mother's unnamed baby and `YOU ARE` are left as
-they were: that naming runs through a different path (who she holds, who is in reach), which already answers a miss
-with "Nobody was named: ...".
+A mother's unnamed baby and `YOU ARE` are left as they were: that naming runs through a different path (who she
+holds, who is in reach), which already answers a miss with "Nobody was named: ...".
 
 ### The same words again
 
@@ -642,9 +639,14 @@ applies from the first token.
   back without a thought all the same (a server that ignored the grammar), the reply is not used and does not join
   the conversation: the turn is lost like any unreadable reply, and her next message says
   `Nothing happened: your reply had no thought. Write one short thought, then call one tool.` The recovery probe and
-  the launch's mode probe count such a reply as a failure. The system prompt is unchanged and still says "You may
-  write one short thought before the call." Not with `TRACE_WIRE=native`, which sends no grammar: the settings check
-  refuses the pair.
+  the launch's mode probe count such a reply as a failure. With this value the system prompt leaves out one sentence,
+  "You may write one short thought before the call.", because the thought is no longer optional; its third paragraph
+  then begins "Each turn you take one action by calling one tool. After each action you are told what it did ...".
+  Nothing else in the prompt differs, and with `text` it is the prompt of section 1, unchanged
+  (`TRACE_SYSTEM_THOUGHT_REQUIRED` and `traceSystem` in `trace.ts`). The thinking call, the recovery probe and the mode
+  probe send the same prompt as the decisions. `TRACE_THOUGHT` is in the resume check, so a run cannot be resumed
+  under the other prompt; each `llm.jsonl` line names the prompt it was sent with by its sha, as before. Not with
+  `TRACE_WIRE=native`, which sends no grammar: the settings check refuses the pair.
 - If a server will not take the structural tag, `TRACE_THOUGHT=arg` falls back to the server's own guarantee:
   `tool_choice: "required"`, `parallel_tool_calls: false`, `strict: true` on every tool and a `thought` string as the
   first argument of every tool, because no free text can come before a forced call. This needs the server flags.

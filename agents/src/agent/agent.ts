@@ -41,7 +41,7 @@ import { search, searchSection, searchSummary, type SearchResult } from "../game
 import { cleanText } from "../safety.ts";
 import type { TurnAgent, TurnLink, TurnStatus } from "../turnclock.ts";
 import { sameBirth } from "../lives.ts";
-import { TRACE_CALL_REMINDER, TRACE_NO_THOUGHT, TRACE_NOT_NAMED, THINK_AFTER_THINK, saidAgain, sayKey, thoughtJustNow, fitWindow, requestChars, TokenGauge, callText, commitTurn, cutWindow, emptyTrace, parseTraceReply, readTrace, traceAction, traceMessages, traceNativeMessages, traceNativeRequest, traceRequest, traceTools, TRACE_SYSTEM, TRACE_SYSTEM_THOUGHT_ARG, yearsText, type ToolDef, type TraceCall, type TraceSaved } from "./trace.ts";
+import { TRACE_CALL_REMINDER, TRACE_NO_THOUGHT, TRACE_NOT_NAMED, THINK_AFTER_THINK, saidAgain, sayKey, thoughtJustNow, fitWindow, requestChars, TokenGauge, callText, commitTurn, cutWindow, emptyTrace, parseTraceReply, readTrace, traceAction, traceMessages, traceNativeMessages, traceNativeRequest, traceRequest, traceTools, TRACE_SYSTEM, traceSystem, yearsText, type ToolDef, type TraceCall, type TraceSaved } from "./trace.ts";
 import { alertText, babyHungry, babyLines, shownName, compass, kinTarget, childRef, namedText, kindsInView, shortRef, chooseThing, identityText, lookText, meanwhileText, nameMatch, nearbyNames, newInView, NOTICE, notePlaces, noticesDue, keptMarked, speechLetters, placeWhere, recallAll, recallTopic, refusal, rememberedPlace, resultText, snapText, statusLine, tellNotices, thingsAround, thingWhere, viewKeys, type Notice, type RecallCtx, type ResultCtx, type ViewCtx } from "./traceview.ts";
 import { speechLooksScrambled } from "./observe.ts";
 import { blocksShown as yearBlocksShown } from "./memory.ts";
@@ -451,7 +451,7 @@ export function traceProbeRequest(cfg: Partial<Pick<Config, "llmReplyMaxTokens" 
   const adult = traceTools({ age: 23, thinkTurns: think, thoughtArg: cfg.traceThought === "arg" });
   const tools = [...adult, ...traceTools({ age: 1, thinkTurns: think, thoughtArg: cfg.traceThought === "arg" }).filter((t) => !adult.some((a) => a.function.name === t.function.name))];
   const messages: ChatMessage[] = sample?.length && sample[0].content.startsWith(TRACE_SYSTEM.slice(0, 40)) ? sample : [
-    { role: "system", content: TRACE_SYSTEM },
+    { role: "system", content: traceSystem(cfg.traceThought) },
     { role: "user", content: "You are a woman, 20.\nYou are at (0, 0) on grassland.\nPeople: nobody in view.\nClose by: Wild Gooseberry Bush 2 north.\nWater: none in view.\n\nHands: empty. Food: 6 of 20. Heat: comfortable." },
   ];
   const opts: ChatOptions = cfg.traceWire === "native" ? { maxTokens: cfg.llmReplyMaxTokens ?? 400, json: false, noFallback: true, extra: traceNativeRequest(tools) } : traceCallOptions(cfg, tools);
@@ -1931,7 +1931,7 @@ export class Agent implements TurnAgent<TurnPlan> {
     const thoughtArg = this.cfg.traceThought === "arg";
     const t = this.thinkOn ? thinkPromptOptions(this.cfg) : null;
     const tools = traceTools({ age: world.currentAge(world.self!), thinkTurns: t ? t.turns : null, thoughtArg });
-    return { tools, system: thoughtArg ? TRACE_SYSTEM_THOUGHT_ARG : TRACE_SYSTEM, wire: { toolResponse: this.cfg.traceToolResponse !== false, thoughtArg } };
+    return { tools, system: traceSystem(this.cfg.traceThought), wire: { toolResponse: this.cfg.traceToolResponse !== false, thoughtArg } };
   }
 
   /**
@@ -2565,7 +2565,7 @@ export class Agent implements TurnAgent<TurnPlan> {
       const native = this.traceNative;
       this.traceNative = undefined;
       this.record(stepLabel(desc, i, n), result, true, native);
-      // TRACE_FORMAT: a founder without a first name spoke and still has none: how to choose one, each time
+      // TRACE_FORMAT: a founder without a first name said a line that began with I AM and still has none: how to choose one
       if (this.traceNotNamed) {
         this.traceNotNamed = false;
         if (this.cfg.traceFormat && this.trace && action.type === "say") this.trace.results.push(TRACE_NOT_NAMED);
@@ -3204,14 +3204,12 @@ export class Agent implements TurnAgent<TurnPlan> {
     this.saidOwn = null;
     let out = said;
     if (me && words && kind) out += await this.phraseOutcome(kind, words, me.id, { leaderBefore, exBefore, orderSeq, heardBefore });
-    if (me && words && unnamedBefore) {
-      // the naming form was sent: the game's answer (her name) decides. Without RESULT_HINTS nothing has waited for it yet
+    // a founder without a first name whose line began with I AM: the naming form, or a try at it. Ordinary speech is not
+    if (me && words && unnamedBefore && /^I AM(?![A-Z'])/.test(own?.words ?? words)) {
+      // the game's answer (her name) decides. Without RESULT_HINTS nothing has waited for it yet
       if (kind && !this.cfg.resultHints && pendingFounder()) await this.body!.waitForReply(FOLLOW_WAIT_MS, () => !pendingFounder(), 50);
-      const name = me.name ?? this.world?.names.get(me.id) ?? null;
-      // an unnamed founder spoke and still has no first name: she is told so (runSteps adds the line)
-      if (!name) this.traceNotNamed = true;
-      // her own longer line named her: said plainly, since her words were not the naming form
-      else if (own) out += `; this named you ${firstNameKey(name) ?? name}`;
+      // still no first name: she is told so (runSteps adds the line)
+      if (!(me.name ?? this.world?.names.get(me.id))) this.traceNotNamed = true;
     }
     // the exact form went to the game in her line's place: the result shows her words as she said them
     if (own && out.startsWith(`said "${own.sent}"`)) out = `said "${own.words}" (sent to the game as "${own.sent}", the form that names a founder)${out.slice(`said "${own.sent}"`.length)}`;
@@ -3334,7 +3332,7 @@ export class Agent implements TurnAgent<TurnPlan> {
   private lastSpeakNote = "";
   /** TRACE_FORMAT: the line just spoken went to the game as the exact naming form `sent`; `words` are her own, as said */
   private saidOwn: { sent: string; words: string } | null = null;
-  /** TRACE_FORMAT: a founder without a first name spoke and still has none: her next message says how to choose one */
+  /** TRACE_FORMAT: a founder without a first name said a line that began with I AM and still has none: her next message says how to choose one */
   private traceNotNamed = false;
   /** this reply's top-level "say" was spoken (a say-only reply records "spoke", not "did nothing") */
   private spokeThisTurn = false;
@@ -3374,7 +3372,7 @@ export class Agent implements TurnAgent<TurnPlan> {
       assignedSurname: w.founderSurnames.get(me.id),
       takenSurnames: unnamedEve && !w.founderSurnames.has(me.id) ? this.takenSurnames() : [],
       familyFirstNames: unnamedBaby ? this.familyFirstNames() : new Set(),
-      founderNameAnywhere: !!this.cfg.traceFormat,
+      founderFormTolerant: !!this.cfg.traceFormat,
     };
   }
 

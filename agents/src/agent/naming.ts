@@ -134,37 +134,14 @@ export interface NamingContext {
   /** first names (with numerals, "AURORA II") used by anyone in this character's family */
   familyFirstNames: ReadonlySet<string>;
   /**
-   * TRACE_FORMAT: a founder with an assigned surname and no first name yet who says "I AM <one word>" or "MY NAME IS
-   * <one word>" somewhere in a longer line is named by it: the exact form goes to the game in her line's place
+   * TRACE_FORMAT: a founder with an assigned surname and no first name yet whose line is the naming form but for
+   * punctuation at its end ("I am Aoi.", "I AM AOI!") is named by it: the exact form goes to the game
    */
-  founderNameAnywhere?: boolean;
-}
-
-/** words after "I AM" that say how she is, not who: never taken as a name from a longer line */
-const NOT_A_NAME = new Set(("A AN THE NOT NO SO VERY TOO ALSO JUST STILL NOW HERE THERE BACK YOUR YOU MY NEW FIRST CALLED NAMED GOING COMING LOOKING TRYING WAITING LEAVING STAYING " +
-  "COLD HOT WARM FREEZING HUNGRY STARVING THIRSTY FULL TIRED LOST ALONE READY FINE OK OKAY GOOD WELL SORRY SURE DONE HAPPY SAD GLAD AFRAID SCARED YOUNG OLD SICK HURT WOUNDED DYING " +
-  "PREGNANT BUSY CLOSE NEAR FAR AWAKE NOBODY UNNAMED NAMELESS MOTHER WOMAN FOUNDER").split(" "));
-
-/**
- * The first name in a line that holds "I AM <one word>" or "MY NAME IS <one word>" anywhere (`said` as normalizeSpeech
- * gives it), or null. The word must end the line or be followed by punctuation, by her family name, or by OF or FROM
- * ("HELLO, I AM ALINA.", "MY NAME IS SABINE, DAUGHTER OF THE KRETZSCHMER", "I AM ALINA LAGRO"); so "I AM GOING TO THE
- * POND" names nobody, and neither does a word that says how she is ("I AM COLD."), a numeral, or her family name.
- */
-export function founderNameIn(said: string, surname?: string): string | null {
-  if (said.startsWith(":")) return null; // reading written words aloud
-  const fam = (surname ?? "").toUpperCase();
-  for (const m of said.matchAll(/(?<![A-Z'])(?:I AM|MY NAME IS) ([A-Z]{1,16})(?![A-Z'])/g)) {
-    const word = m[1];
-    const rest = said.slice(m.index! + m[0].length);
-    const follows = rest === "" || /^\s*[,.!?;:]/.test(rest) || /^ (?:OF|FROM)\b/.test(rest) || (!!fam && new RegExp(`^ ${fam}(?![A-Z'])`).test(rest));
-    if (follows && !NOT_A_NAME.has(word) && !isNumeral(word) && word !== fam) return word;
-  }
-  return null;
+  founderFormTolerant?: boolean;
 }
 
 export type SpeechReview =
-  /** send `say`; `note` explains a change for the action result; `founderForm`: `say` is the exact naming form, sent in the place of her own longer line */
+  /** send `say`; `note` explains a change for the action result; `founderForm`: `say` is the exact naming form, sent in the place of her line, which had punctuation at its end */
   | { ok: true; say: string; note?: string; founderForm?: true }
   /** don't send; `reason` is the action result */
   | { ok: false; reason: string };
@@ -180,11 +157,10 @@ export function reviewSpeech(text: string, ctx: NamingContext): SpeechReview {
   const said = normalizeSpeech(text);
   if (ctx.unnamedEve && ctx.assignedSurname) {
     // the game names an assigned founder only on the exact line "I AM <one word>" (server zzz-founder-names.patch,
-    // mtsSpokenFounderFirst): a longer line that holds her name is sent as that line
-    if (ctx.founderNameAnywhere && !/^I AM [A-Z]{1,16}$/.test(said)) {
-      const first = founderNameIn(said, ctx.assignedSurname);
-      if (first) return { ok: true, say: `I AM ${first}`, founderForm: true };
-    }
+    // mtsSpokenFounderFirst: letters only, nothing after the word). Case and spacing are already made exact when the
+    // line is sent (Body.say); punctuation at the end is not, so "I AM AOI." would name nobody: it is sent without it
+    const form = ctx.founderFormTolerant ? /^I AM ([A-Z]{1,16})[\s.,!?;:]+$/.exec(said) : null;
+    if (form) return { ok: true, say: `I AM ${form[1]}`, founderForm: true };
     if (said.startsWith("I AM ") && !/^I AM [A-Z]{1,16}$/.test(said)) {
       return { ok: true, say: text, note: `your surname is ${ctx.assignedSurname}; to choose your first name, say I AM followed by one word of up to 16 letters` };
     }

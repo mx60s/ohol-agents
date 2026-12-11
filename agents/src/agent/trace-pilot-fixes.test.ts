@@ -7,12 +7,12 @@ import assert from "node:assert/strict";
 import { GameData } from "../game/gameData.ts";
 import { sideModel, sideModelOptions, traceCallOptions, traceProbeRequest, TRACE_NUDGE_MIN_TURNS } from "./agent.ts";
 import { controlReason } from "./router.ts";
-import { emptyTrace, saidAgain, sayKey, thoughtJustNow, traceRequest, traceResponseFormat, traceTools, TRACE_NO_THOUGHT } from "./trace.ts";
+import { emptyTrace, saidAgain, sayKey, thoughtJustNow, traceRequest, traceResponseFormat, traceSystem, traceTools, TRACE_NO_THOUGHT, TRACE_SYSTEM, TRACE_SYSTEM_THOUGHT_REQUIRED } from "./trace.ts";
 import { resultText } from "./traceview.ts";
-import { founderNameIn, normalizeSpeech, reviewSpeech } from "./naming.ts";
-import { traceProblems } from "../tools/mode-probe.ts";
+import { reviewSpeech } from "./naming.ts";
+import { traceProbe, traceProblems } from "../tools/mode-probe.ts";
 import type { LlmResult } from "./llm.ts";
-import { call, traceRig, type TraceRig } from "./trace-rig.ts";
+import { call, traceCfg, traceRig, type TraceRig } from "./trace-rig.ts";
 
 const gd = new GameData();
 const FLOWERS: Record<number, string> = { 1: "purple lily", 2: "orange iris", 3: "blue milkweed", 4: "white poppy", 5: "pink iris" };
@@ -61,6 +61,35 @@ test("TRACE_THOUGHT=required: the grammar requires one line of thought that is n
   const o = traceCallOptions({ llmReplyMaxTokens: 400, llmReasoningStyle: "vllm", traceToolChoice: "none", traceThought: "required" }, tools);
   assert.equal((o.extra as any).response_format.format.elements[0].pattern, pattern);
   assert.equal((traceCallOptions({ traceThought: "text" }, tools).extra as any).response_format.format.elements[0].pattern, "([^<\\n]{1,300}\\n)?");
+});
+
+test("TRACE_THOUGHT=required: the system prompt leaves out 'You may write one short thought before the call.'; with text it is unchanged", async () => {
+  const required = `You are a person in a world. Everyone else is an independent mind like you. How you spend your life is up to you.
+
+You hold one thing at a time. The world goes on far past what you can see; walking there reveals it. Everything else about this world is yours to discover.
+
+Each turn you take one action by calling one tool. After each action you are told what it did and anything else that happened around you, including anything new that has come into view, then what is in your hands, your food and the heat.
+
+Call look to see everything around you again. look and recall each take your turn.
+
+Over many years, you'll begin to forget things. If something can be useful for years to come, save it with remember. Call recall to bring to mind all of your memories.`;
+  assert.equal(TRACE_SYSTEM_THOUGHT_REQUIRED, required);
+  assert.equal(traceSystem("required"), required);
+  assert.equal(TRACE_SYSTEM.replace(" You may write one short thought before the call.", ""), required, "the one sentence, and nothing else, is gone");
+  assert.deepEqual([traceSystem("text"), traceSystem(undefined)], [TRACE_SYSTEM, TRACE_SYSTEM]);
+  assert.match(traceSystem("arg"), /You may give one short thought in the call's "thought"\./);
+  // what the agent, the recovery probe and the launch's mode probe send
+  const R = lena([call("look", {}, "I will look around."), call("wait", { turns: 1 }, "Now I wait."), call("think", {}, "I need a plan."), call("wait", { turns: 1 }, "Done.")], { traceThought: "required" });
+  await R.until(() => R.calls.length >= 4, 60_000);
+  assert.ok(R.calls.every((c) => c.messages[0].content === required));
+  assert.equal(R.thinkCalls[0].messages[0].content, required, "the thinking call has the same system prompt");
+  assert.equal(traceProbeRequest({ traceThought: "required" }).messages[0].content, required);
+  assert.equal(traceProbeRequest({ traceThought: "text" }).messages[0].content, TRACE_SYSTEM);
+  assert.equal(traceProbe({ ...traceCfg, traceThought: "required" } as never).system, required);
+  assert.equal(traceProbe({ ...traceCfg, traceThought: "text" } as never).system, TRACE_SYSTEM);
+  const T = lena([call("look"), call("wait", { turns: 1 })]);
+  await T.until(() => T.calls.length >= 2, 30_000);
+  assert.equal(T.calls[0].messages[0].content, TRACE_SYSTEM);
 });
 
 test("TRACE_THOUGHT=required: a call that comes without a thought all the same is not used and stays out of the conversation", async () => {
@@ -131,7 +160,7 @@ test("the same line said N times in a row raises the repeat nudge; a different l
   assert.equal(R.lines.find((l) => /same thing/.test(l.observation ?? ""))!.repeatNudge, true);
   // a new line ends the run
   assert.match(body(R, 5), /^You said "GOOD MORNING\."\.\n/);
-  assert.equal(R.A.repeatRun, null);
+  assert.notEqual(R.A.repeatRun?.key, "say:I AM NARRA, FIRST OF THE SIRGO", "the run of that line is over");
   // different lines never count
   const T = lena(["One.", "Two.", "Three.", "Four.", "Five."].map((text) => call("say", { text })).concat(call("wait", { turns: 1 })), { thinkNudgeOnRepeat: 3, thinkNudgeRepeatWording: "b", thinkNudgeRepeatGap: 15 });
   await T.until(() => T.calls.length >= 6, 30_000);
@@ -186,22 +215,17 @@ test("thoughtJustNow: a refused think is not a thought; a run of thinks that hol
 
 // --- 4. naming that did not register
 
-test("founderNameIn: 'I AM <one word>' or 'MY NAME IS <one word>' anywhere in a line; not a word that says how she is", () => {
-  const name = (s: string, fam = "LAGRO") => founderNameIn(normalizeSpeech(s), fam);
-  assert.equal(name("Hello, I am Alina."), "ALINA");
-  assert.equal(name("My name is Sabine, daughter of the Kretzschmer"), "SABINE");
-  assert.equal(name("I AM NARRA, FIRST OF THE SIRGO."), "NARRA");
-  assert.equal(name("I am Aoi."), "AOI");
-  assert.equal(name("I am Alina Lagro"), "ALINA");
-  assert.equal(name("Good day. I am Alina of the Lagro"), "ALINA");
-  assert.equal(name("I am cold. My name is Aria!"), "ARIA");
-  for (const no of ["I AM", "Hello", "I am going to the pond", "I am cold.", "I am here, Alina.", "I am not sure", "I am the first of the Lagro", "Miriam Alina", "I am Lagro", "I am II.", "Where is Aria?", "I am Alina and you are Aoi"]) assert.equal(name(no), null, no);
-  // the review: only for an unnamed founder with an assigned surname, only where the setting is on (the trace format)
-  const ctx = { unnamedEve: true, assignedSurname: "LAGRO", unnamedBaby: null, takenSurnames: [], familyFirstNames: new Set<string>() };
-  assert.deepEqual(reviewSpeech("Hello, I am Alina.", { ...ctx, founderNameAnywhere: true }), { ok: true, say: "I AM ALINA", founderForm: true });
-  assert.deepEqual(reviewSpeech("I AM ALINA", { ...ctx, founderNameAnywhere: true }), { ok: true, say: "I AM ALINA" }, "the exact form goes out as it is");
-  assert.deepEqual(reviewSpeech("Hello, I am Alina.", ctx), { ok: true, say: "Hello, I am Alina." }, "the page format is unchanged");
-  assert.deepEqual(reviewSpeech("Hello, I am Alina.", { ...ctx, unnamedEve: false, founderNameAnywhere: true }), { ok: true, say: "Hello, I am Alina." }, "she has a name already");
+test("the naming form with punctuation at its end is sent in the exact form; a line that merely holds her name is ordinary speech", () => {
+  const ctx = { unnamedEve: true, assignedSurname: "LAGRO", unnamedBaby: null, takenSurnames: [], familyFirstNames: new Set<string>(), founderFormTolerant: true };
+  for (const line of ["I am Aoi.", "I AM AOI!", "  i am aoi .  ", "I am Aoi?!"]) assert.deepEqual(reviewSpeech(line, ctx), { ok: true, say: "I AM AOI", founderForm: true }, line);
+  // the exact form (case and spacing are the sender's work, Body.say) goes out as it is
+  for (const line of ["I AM AOI", "i am  aoi"]) assert.deepEqual(reviewSpeech(line, ctx), { ok: true, say: line }, line);
+  // a greeting, or her name inside a longer line, is not the naming form: her words go out as she said them
+  for (const line of ["Hello, I am Alina.", "My name is Sabine, daughter of the Kretzschmer", "My name is Aria.", "Hello there.", "I AM"]) assert.deepEqual(reviewSpeech(line, ctx), { ok: true, say: line }, line);
+  assert.equal((reviewSpeech("I AM NARRA, FIRST OF THE SIRGO.", ctx) as { say: string }).say, "I AM NARRA, FIRST OF THE SIRGO.");
+  // only for an unnamed founder with an assigned surname, only where the setting is on (the trace format)
+  assert.equal((reviewSpeech("I am Aoi.", { ...ctx, founderFormTolerant: false }) as { say: string }).say, "I am Aoi.", "the page format: sent as said, with its note as before");
+  assert.deepEqual(reviewSpeech("I am Aoi.", { ...ctx, unnamedEve: false }), { ok: true, say: "I am Aoi." });
 });
 
 /** a founder (14) with an assigned family name and no first name, beside another founder; the fake game names her on the exact form, as the server does */
@@ -224,35 +248,39 @@ function founder(decisions: Parameters<typeof traceRig>[0]["decisions"], over: R
   return R;
 }
 
-test("an unnamed founder who speaks without naming herself is told so each time; her name inside a longer line names her, and her words are shown as she said them", async () => {
-  const R = founder([call("say", { text: "I AM" }), call("say", { text: "Hello there." }), call("look"), call("say", { text: "Hello, I am Alina." }), call("say", { text: "Hello again." }), call("wait", { turns: 1 })]);
-  await R.until(() => R.calls.length >= 6, 60_000);
+test("an unnamed founder: ordinary speech gets no line about naming; a line that begins with I AM and does not name her does; the form with a full stop names her", async () => {
+  const R = founder([call("say", { text: "Hello, I am Alina." }), call("say", { text: "I AM" }), call("say", { text: "I am Alina of the Lagro" }), call("look"), call("say", { text: "I am Alina." }), call("say", { text: "I am here." }), call("wait", { turns: 1 })]);
+  await R.until(() => R.calls.length >= 7, 60_000);
   assert.match(body(R, 0), /\nYou are the first of the Lagro family\. Choose your first name by saying "I AM" and one word\. You will remember this\.\n/);
-  assert.match(body(R, 1), /^You said "I AM"\.\nThat did not name you\. Say "I AM" and one word\.\n/);
-  assert.match(body(R, 2), /^You said "HELLO THERE\."\.\nThat did not name you\. Say "I AM" and one word\.\n/);
-  assert.doesNotMatch(body(R, 3), /did not name you/, "only after she speaks");
-  // the exact form went to the game; the result has her own words, and says what they did
+  // a greeting: sent as she said it, names nobody, and nothing is said about naming
+  assert.ok(R.game.sent.includes("SAY 0 0 HELLO, I AM ALINA."));
+  assert.match(body(R, 1), /^You said "HELLO, I AM ALINA\."\.\n\nHands/);
+  // a line that begins with I AM and does not name her
+  assert.match(body(R, 2), /^You said "I AM"\.\nThat did not name you\. Say "I AM" and one word\.\n/);
+  assert.match(body(R, 3), /^You said "I AM ALINA OF THE LAGRO"\.\nThat did not name you\. Say "I AM" and one word\.\n/);
+  assert.doesNotMatch(body(R, 4), /did not name you/, "only after such a line");
+  // the form with a full stop: the exact form went to the game, her result has her words, and nothing more
   assert.ok(R.game.sent.includes("SAY 0 0 I AM ALINA"));
-  assert.ok(!R.game.sent.some((c) => /HELLO, I AM ALINA/.test(c)));
-  assert.match(body(R, 4), /^You said "HELLO, I AM ALINA\."\. This named you ALINA\.\n/);
+  assert.ok(!R.game.sent.includes("SAY 0 0 I AM ALINA."));
+  assert.match(body(R, 5), /^You said "I AM ALINA\."\.\n\nHands/);
   assert.equal(R.game.world.names.get(1), "ALINA LAGRO");
-  // named: nothing more is said about naming
-  assert.match(body(R, 5), /^You said "HELLO AGAIN\."\.\n/);
-  assert.doesNotMatch(body(R, 5), /did not name you/);
+  // named: a later line that begins with I AM is ordinary speech
+  assert.match(body(R, 6), /^You said "I AM HERE\."\.\n\nHands/);
+  assert.ok(R.calls.every((_, i) => !/This named you/.test(body(R, i))));
   // the life log keeps what was sent
-  assert.ok(R.events.some((e) => e.kind === "action" && /said "HELLO, I AM ALINA\." \(sent to the game as "I AM ALINA", the form that names a founder\); this named you ALINA/.test(e.text)));
+  assert.ok(R.events.some((e) => e.kind === "action" && /said "I AM ALINA\." \(sent to the game as "I AM ALINA", the form that names a founder\)/.test(e.text)));
 });
 
 test("the exact form is unchanged; a founder who is named, and anyone born into a family, never reads the line", async () => {
   const R = founder([call("say", { text: "I AM AOI" }), call("say", { text: "I AM AOI, DAUGHTER OF THE YOSHI." }), call("wait", { turns: 1 })]);
   await R.until(() => R.calls.length >= 3, 60_000);
-  assert.match(body(R, 1), /^You said "I AM AOI"\.\n/);
-  assert.doesNotMatch(body(R, 1), /named you|did not name/);
-  assert.ok(R.game.sent.includes("SAY 0 0 I AM AOI, DAUGHTER OF THE YOSHI."), "once she has a name her words go out as they are");
+  assert.match(body(R, 1), /^You said "I AM AOI"\.\n\nHands/);
+  assert.ok(R.game.sent.includes("SAY 0 0 I AM AOI, DAUGHTER OF THE YOSHI."));
   assert.doesNotMatch(body(R, 2), /named you|did not name/);
-  const L = lena([call("say", { text: "Hello, I am Lena." }), call("wait", { turns: 1 })]);
+  const L = lena([call("say", { text: "I am Lena." }), call("wait", { turns: 1 })]);
   await L.until(() => L.calls.length >= 2, 30_000);
-  assert.match(body(L, 1), /^You said "HELLO, I AM LENA\."\.\n/);
+  assert.match(body(L, 1), /^You said "I AM LENA\."\.\n/);
+  assert.ok(L.game.sent.includes("SAY 0 0 I AM LENA."), "not a founder without a name: nothing is changed");
   assert.doesNotMatch(body(L, 1), /did not name/);
 });
 
