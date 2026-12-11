@@ -253,7 +253,8 @@ test("a line cut by her age shows what was said and the limit each time, and the
   await R.until(() => R.calls.length >= 4, 30_000);
   // the limit every time; "You will remember this." with the first cut only (the limit is the same at the second)
   assert.match(body(R, 1), /^You said: "ELARA, WOULD YOU LIKE TO COLLECT MORE CLAY OR EXPLORE THE F[A-Z ]*"\. You can say about \d+ letters at a time at your age\. You will remember this\.\n/);
-  assert.match(body(R, 2), /^You said: "ELARA, WOULD YOU LIKE TO COLLECT MORE CLAY OR EXPLORE THE F[A-Z ]*"\. You can say about \d+ letters at a time at your age\.\n/);
+  // (the same words as her previous say: "again")
+  assert.match(body(R, 2), /^You said: "ELARA, WOULD YOU LIKE TO COLLECT MORE CLAY OR EXPLORE THE F[A-Z ]*" again\. You can say about \d+ letters at a time at your age\.\n/);
   assert.doesNotMatch(body(R, 1) + body(R, 2), /cut short|for now/);
   assert.equal(body(R, 3).split("you can say about").length - 1, 1, "one line in what she has learned");
 });
