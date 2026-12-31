@@ -25,7 +25,9 @@ export function resolveDataMode(search: string, envUrl: string | undefined): Dat
 const search = typeof window !== "undefined" ? window.location.search : "";
 const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
 
-export const dataMode: DataMode = resolveDataMode(search, env?.VITE_API_URL);
+// A spectator stream can use a read-only service independently of the dashboard.
+const source = typeof document === "undefined" ? undefined : document.body?.dataset.source;
+export const dataMode: DataMode = resolveDataMode(search, source ?? env?.VITE_API_URL);
 
 /** Query params that select the data source; carried over on every internal link. */
 const CARRY = ["fixture", "api"] as const;

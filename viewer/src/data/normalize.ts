@@ -96,6 +96,9 @@ function normRun(v: unknown): RunInfo {
   const ds = isObj(r.dailySpend) ? r.dailySpend : null;
   return {
     id: str(r.id, "unknown"),
+    label: strOrNull(r.label) ?? undefined,
+    activeMs: numOrNull(r.activeMs) ?? undefined,
+    round: numOrNull(r.round) ?? undefined,
     startedAt: num(r.startedAt),
     model: str(r.model, "unknown model"),
     memoryMode: r.memoryMode === "persistent" ? "persistent" : "per-life",

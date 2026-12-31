@@ -31,6 +31,9 @@ export interface RunInfo {
   id: string;
   /** RUN_LABEL: a short label for this run, shown on the stream and site; "" = none. Missing from older services */
   label?: string;
+  /** Elapsed play across sessions, excluding time offline. */
+  activeMs?: number;
+  round?: number;
   startedAt: number; // ms epoch
   model: string;
   memoryMode: "per-life" | "persistent";
