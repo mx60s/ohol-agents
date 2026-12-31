@@ -119,6 +119,11 @@ export function chatLines(events: readonly RunEvent[], o: ChatOptions): ChatLine
   return out.reverse();
 }
 
+/** Keep the local chat in reading order, with the newest line at the bottom. */
+export function panelLines(lines: readonly ChatLine[]): ChatLine[] {
+  return lines.slice(-4);
+}
+
 // ================================================================== name labels
 
 /** "Ember Thorndale" -> "Ember"; "Aurora II Dawn" -> "Aurora II"; "Unnamed Valley" and one-word names stay whole */

@@ -6,20 +6,21 @@ import type { Flower } from "../api-types.ts";
 import { gestureLabel } from "./conversation.ts";
 import { useState, useRef, useLayoutEffect, type CSSProperties } from "react";
 import { FlowerIcon } from "../shared/index.ts";
-import { shortName, type ChatLine } from "./crowd.ts";
+import { shortName, panelLines, type ChatLine } from "./crowd.ts";
 
-export function ChatBox({ lines, colorOf, flowerOf, focusPlayerId, docked }: { lines: ChatLine[]; colorOf: (playerId: number) => string | null; flowerOf: (playerId: number) => Flower | null; focusPlayerId: number | null; docked?: boolean }) {
+export function ChatBox({ lines, colorOf, flowerOf, focusPlayerId, docked, panel }: { lines: ChatLine[]; colorOf: (playerId: number) => string | null; flowerOf: (playerId: number) => Flower | null; focusPlayerId: number | null; docked?: boolean; panel?: boolean }) {
   const [expanded,setExpanded] = useState(false);
   const list = useRef<HTMLOListElement>(null);
   useLayoutEffect(() => {
-    if (expanded && list.current) list.current.scrollTop=list.current.scrollHeight;
-  },[expanded]);
-  if (!lines.length) return null;
+    if ((expanded || panel) && list.current) list.current.scrollTop = list.current.scrollHeight;
+  }, [expanded, panel, panel ? lines[lines.length - 1]?.key : null]);
+  if (!lines.length && !panel) return null;
   const n = lines.length;
-  const visible = expanded ? lines : lines.slice(-2);
+  const visible = panel ? panelLines(lines) : expanded ? lines : lines.slice(-2);
   return (
-    <div className={`cam-chat${expanded ? " is-expanded" : ""}${docked ? " is-docked" : ""}`} aria-label="what people nearby said">
-      {n > 2 && <button className="earlier" type="button" aria-expanded={expanded} onClick={() => setExpanded(v=>!v)}>
+    <div className={`cam-chat${expanded ? " is-expanded" : ""}${docked ? " is-docked" : ""}${panel ? " is-panel" : ""}`} aria-label="what people nearby said">
+      {panel && !n && <p className="quiet">No recent conversation nearby.</p>}
+      {!panel && n > 2 && <button className="earlier" type="button" aria-expanded={expanded} onClick={() => setExpanded(v=>!v)}>
         {expanded ? "Latest" : `+${n-2} earlier`}
       </button>}
       <ol ref={list} aria-live="polite" aria-relevant="additions">

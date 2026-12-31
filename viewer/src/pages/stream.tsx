@@ -4,7 +4,7 @@ import { hairColorForTraits } from "../ohol/appearance.ts";
 // 1920x1080 stream overlay (stream.html; <body class="stream">). Follows the director's focus.
 // Every piece of user/model text renders as React text (escaped), clamped by CSS.
 import { TRAITS_SHOWN } from "../shared/personality.ts";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AgentView, Invention, LifeRecord, MapCellTuple, PlayerView, RunEvent } from "../api-types.ts";
 import { getClient, useInventions, useLives, useMap, useMinimap, useNow, useObjectNames, useWorldState } from "../data/index.ts";
 import { ageStage, statusDetail, cueLabel, cueOfSay, deathReasonText, displayName, FlowerIcon, formatAge, formatRelative, LOST_IN_THOUGHT, lostInThought, ObjectIcon, PersonPortrait, PersonalityTag, personalityByLineage, withFamilyNames } from "../shared/index.ts";
@@ -238,7 +238,7 @@ function Stream() {
   }, [w.events, inView, chatFocus, players, bubbleSecond]);
   // people who spoke in the last half minute: their labels win the camera's collision pass
   const speakers = useMemo(() => new Set(chat.filter((l) => serverNow - l.t < 30_000).map((l) => l.playerId)), [chat, bubbleSecond]); // eslint-disable-line react-hooks/exhaustive-deps
-  const chatBox = <ChatBox key={chatFocus} lines={chat} colorOf={hairOf} flowerOf={flowerOf} focusPlayerId={chatFocus} docked={phone} />;
+  const chatBox = <ChatBox key={chatFocus} lines={chat} colorOf={hairOf} flowerOf={flowerOf} focusPlayerId={chatFocus} docked={phone && !broadcast} panel={broadcast} />;
 
   const offline = !isStatic && w.connection === "offline";
   // model provider down: a quiet banner (never the raw error); goes away by itself on recovery
@@ -309,12 +309,12 @@ function Stream() {
                 {LOST_IN_THOUGHT}
               </div>
             )}
-            {!phone && chatBox}
+            {!broadcast && !phone && chatBox}
             {!phone && miniMap}
             {offline && <div className="reconnect">reconnecting…</div>}
           </WorldCamera>
         </section>
-        {phone && chat.length > 0 && <section className="chatbox">{chatBox}</section>}
+        {!broadcast && phone && chat.length > 0 && <section className="chatbox">{chatBox}</section>}
         <Following
           agent={agent}
           life={life}
@@ -344,7 +344,7 @@ function Stream() {
             </div>
           </section>
         )}
-        <News events={w.events} agents={state?.agents ?? []} players={players} byId={lives.byId} runId={state?.run.id ?? null} now={serverNow} />
+        <News events={w.events} agents={state?.agents ?? []} players={players} byId={lives.byId} runId={state?.run.id ?? null} now={serverNow} chat={broadcast ? chatBox : null} />
         <Inventions lives={lives.lives} byId={lives.byId} names={names} now={serverNow} />
       </div>
     </div>
@@ -648,7 +648,7 @@ function Following(p: FollowingProps) {
 
 // ------------------------------------------------------------------ world news + ticker
 
-function News({ events, agents, players, byId, runId, now }: { events: RunEvent[]; agents: AgentView[]; players: PlayerView[]; byId: Record<string, LifeRecord>; runId: string | null; now: number }) {
+function News({ events, agents, players, byId, runId, now, chat }: { chat: ReactNode; events: RunEvent[]; agents: AgentView[]; players: PlayerView[]; byId: Record<string, LifeRecord>; runId: string | null; now: number }) {
   // keep the newest narrations on screen until newer ones arrive: at one line every few minutes they would
   // otherwise scroll out of the page's recent-events window (busy worlds) and the box would go blank
   const narrKeep = useRef<{ runId: string | null; list: RunEvent[] }>({ runId: null, list: [] });
@@ -657,9 +657,6 @@ function News({ events, agents, players, byId, runId, now }: { events: RunEvent[
   const merged = [...fresh, ...narrKeep.current.list].filter((e, i, arr) => arr.findIndex((x) => x.seq === e.seq) === i).sort((x, y) => y.t - x.t).slice(0, 2);
   narrKeep.current.list = merged;
   const spectator = runId === "pilot-v38-89-west";
-  // Real public statements only. No narrator or fabricated event text.
-  const narr = spectator ? events.filter(e => e.kind === "say" && e.text.trim() && !cueOfSay(e.text))
-    .slice(-2).reverse().map(e => ({ ...e, text: displayName(e.name) + "  “" + e.text + "”" })) : merged;
   const items = useMemo(() => {
     const agentNames: Record<string, string | null> = {};
     for (const a of agents) agentNames[a.agentId] = a.name;
@@ -676,17 +673,19 @@ function News({ events, agents, players, byId, runId, now }: { events: RunEvent[
     <section className="newsbox">
       <div className="panel">
         <div className="panel-head is-navy">
-          <span className="ttl">📻 {spectator ? "Around the camps" : "World News"}</span>
+          <span className="ttl">{spectator ? "💬 Chat" : "📻 World News"}</span>
         </div>
-        <ul className="feed">
-          {narr.length === 0 && <li className="now"><time /> <span>{spectator ? "No recent conversation." : "No news yet."}</span></li>}
-          {narr.map((e, i) => (
-            <li key={e.seq} className={i === 0 ? "now" : "old"}>
-              <time>{shortAgo(e.t, now) === "now" ? "now" : `${shortAgo(e.t, now)} ago`}</time>
-              <span className="ugc">{e.text}</span>
-            </li>
-          ))}
-        </ul>
+        {spectator ? chat : (
+          <ul className="feed">
+            {merged.length === 0 && <li className="now"><time /> <span>No news yet.</span></li>}
+            {merged.map((e, i) => (
+              <li key={e.seq} className={i === 0 ? "now" : "old"}>
+                <time>{shortAgo(e.t, now) === "now" ? "now" : `${shortAgo(e.t, now)} ago`}</time>
+                <span className="ugc">{e.text}</span>
+              </li>
+            ))}
+          </ul>
+        )}
         <Ticker key={runId} items={items} spectator={spectator} />
       </div>
     </section>

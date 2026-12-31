@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { gestureLabel, speakerMarks, gesture } from "../src/stream/conversation.ts";
-import { chatLines } from "../src/stream/crowd.ts";
+import { chatLines, panelLines } from "../src/stream/crowd.ts";
 import { recentMilestones } from "../src/stream/logic.ts";
 import { appearanceFor } from "../src/ohol/appearance.ts";
 import { west89Family } from "../src/stream/family.ts";
@@ -34,4 +34,18 @@ test("Renderer uses the same colour as map for all three families",()=>{
     const lineageId="pilot-v38-89-west:"+id;
     assert.equal(appearanceFor({lineageId,female:true,displayId:19,traits:{},traitDims:[]}).hairColor,west89Family(lineageId).color);
   }
+});
+
+test("The chat panel keeps four local messages, in order, including the followed speaker", () => {
+  const lines = [
+    {...msg,seq:1,text:"Older line"}, {...msg,seq:2,text:"I have charcoal."},
+    {...msg,seq:3,playerId:5,text:"Off camera"}, {...wave,seq:4},
+    {...msg,seq:5,playerId:8,text:"Followed speaker"}, {...msg,seq:6},
+  ];
+  const chat = chatLines(lines,{now:5000,inView:new Set([2]),who:()=>a,focusPlayerId:8});
+  assert.deepEqual(panelLines(chat).map(l=>l.key),["2","4","5","6"]);
+  assert.equal(panelLines(chat)[3].text.length,200);
+  assert.equal(panelLines(chat)[1].emote,"WAVE");
+  assert.deepEqual(panelLines([]),[]);
+  assert.equal(chat.length,5);
 });

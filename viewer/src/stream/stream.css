@@ -431,9 +431,16 @@ body.stream { background: var(--grain), var(--parchment); }
 .west89 .from-camp .speech { display: block; -webkit-line-clamp: unset; white-space: normal; line-height: 1.22;
   overflow: visible; text-overflow: clip; overflow-wrap: anywhere; font-size: 18px; }
 .west89 .from-camp .to { white-space: normal; }
-.west89 .feed { overflow-y: auto; scrollbar-width: thin; padding-bottom: 8px; }
-.west89 .feed li { flex: none; }
-.west89 .feed li span { display:block; -webkit-line-clamp: unset; overflow: visible; overflow-wrap: anywhere; }
+/* West 89 keeps the camera clear. The same local chat now sits above the ticker. */
+.cam-chat.is-panel {
+  position: static; width: auto; max-height: none; min-height: 0; flex: 1;
+  padding: 9px 16px; border: 0; border-radius: 0; box-shadow: none;
+  background: #302b24; justify-content: center;
+}
+.cam-chat.is-panel ol { gap: 5px; }
+.cam-chat.is-panel li { line-height: 22px; }
+.cam-chat.is-panel .quiet { margin: 0; color: #f1e7cd; }
+.cam-chat.is-panel .fam { color: #d8cbbb; }
 .west89 .crawl .lab { white-space: nowrap; }
 .west89 .crawl:hover .track.run, .west89 .crawl:focus-within .track.run { animation-play-state: paused; }
 @media (prefers-reduced-motion: reduce) {
@@ -441,6 +448,9 @@ body.stream { background: var(--grain), var(--parchment); }
   .west89 .cam-emote { animation: none; }
 }
 @media (max-width: 820px), (orientation: landscape) and (max-height: 500px) {
+  .west89 .top, .west89 .cam, .west89 .newsbox { order: -1; }
+  .cam-chat.is-panel { flex: none; padding: 10px 12px; }
+  .cam-chat.is-panel li { font-size: 15px; line-height: 1.32; }
   .west89 .top { flex-wrap: wrap; }
   .stream-model { margin-left: 0; font-size: 15px; }
   .west89 .top .burst-live { font-size: 11px; }
