@@ -551,7 +551,7 @@ function WorldCameraImpl(props: CameraProps) {
       if (!size) return;
       // the chat box, minimap and HUD pills are in the way: labels go around them (or hide)
       const wrapEl = wrapRef.current;
-      wrapEl?.querySelectorAll<HTMLElement>(".cam-chat, .minimap, .camhud").forEach((o, j) => {
+      wrapEl?.querySelectorAll<HTMLElement>(".cam-chat, .minimap, .camhud, .runlabel").forEach((o, j) => {
         if (o.offsetParent === wrapEl && o.offsetWidth) items.push({ key: `avoid${j}`, x: o.offsetLeft, y: o.offsetTop, w: o.offsetWidth, h: o.offsetHeight, prio: -1, dir: 1, steps: 0 });
       });
       const spots = placeBoxes(items, size.W, size.H);
@@ -620,8 +620,11 @@ function WorldCameraImpl(props: CameraProps) {
     if (!f) continue;
     const mine = b.playerId === focusId;
     if (b.emote) {
+      // Avoid stacking two badges against the top of a phone camera.
+      const alsoTalking = props.compactVoices && plan.pips.includes(b.playerId);
       labels.push(
         <div key={`e${b.key}`} data-pid={f.carriedBy ?? f.id} data-kind="emote" className="cam-emote" data-prio={mine ? 2 : 2.6} title={gestureLabel(b.emote)}>
+          {alsoTalking && <span className="talking-dots" aria-label="Speaking" style={{backgroundColor:colorOf?.(b.playerId) ?? undefined}}>•••</span>}
           {(b.emote === "HOMESICK" || b.emote === "HOME") && <HomeIcon tear={b.emote === "HOMESICK"} />}
           <span className="tx">{gestureLabel(b.emote)}</span>
         </div>,
@@ -646,6 +649,7 @@ function WorldCameraImpl(props: CameraProps) {
     );
   }
   for (const pid of plan.pips) {
+    if (props.compactVoices && plan.full.some(b => b.playerId === pid)) continue;
     const f = figures.get(pid);
     if (!f) continue;
     const color = colorOf?.(f.id) ?? null;

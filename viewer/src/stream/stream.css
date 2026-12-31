@@ -462,3 +462,4 @@ body.stream { background: var(--grain), var(--parchment); }
   .cam-chat .earlier { padding: 5px 10px; }
   .west89 .crawl .lab { font-size: 14px; padding: 0 10px; }
 }
+.west89 .talking-dots { font: 900 .95em/1 var(--font-body); letter-spacing: .05em; padding: 0 .26em .07em; border-radius: 1em; color: var(--ink); }
