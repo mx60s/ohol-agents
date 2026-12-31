@@ -55,3 +55,16 @@ test("The scrolling catalog uses actual base IDs with unique paths and items", a
     }
   }
 });
+
+test("Future tech is a stable category, independent of which items were made", async () => {
+  const { catalog, categories } = await import("../src/site/techCatalog.ts");
+  const section = catalog.find(s => s.slug === "future-tech");
+  assert.equal(section.title, "Future tech");
+  assert.equal(categories[0], section);
+  assert.deepEqual(new Set(categories), new Set(catalog));
+  const all = section.paths.flatMap(p => p.steps.map(([id]) => id));
+  for (const id of [5000, 4986, 4977, 4974, 4969, 5002, 4961, 4959, 2703, 2671]) assert.ok(all.includes(id));
+  assert.equal(all.length, new Set(all).size);
+  const firsts = inventionIndex([{t:1, objectId:5000, item:"Launch Pad"}]);
+  assert.deepEqual(all.filter(id => firsts.has(id)),[5000]);
+});

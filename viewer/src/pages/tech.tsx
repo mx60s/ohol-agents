@@ -1,10 +1,10 @@
 import { type CSSProperties, useEffect, useMemo, useRef, useState } from "react";
 import type { Invention } from "../api-types.ts";
-import { pageHref, useInventions } from "../data/index.ts";
+import { pageHref, queryParam, useInventions } from "../data/index.ts";
 import { displayName, ObjectIcon } from "../shared/index.ts";
 import { ColonyLayout } from "../site/ColonyLayout.tsx";
 import { matchesQuery, pageSlice } from "../site/logic.ts";
-import { catalog, illustrations, type Path } from "../site/techCatalog.ts";
+import { catalog, categories, illustrations, type Path } from "../site/techCatalog.ts";
 import { inventionIndex } from "../site/tech.ts";
 import { Note, Pager, Seg } from "../site/ui.tsx";
 import { useSite, type SiteData } from "../site/useSite.ts";
@@ -84,12 +84,13 @@ function Row({path, firsts, site}: {path: Path; firsts: Map<number, Invention>; 
 
 function Tree({ records, site }: Props) {
   const firsts = useMemo(() => inventionIndex(records), [records]);
-  const [group, setGroup] = useState("");
+  const [group, setGroup] = useState(() => catalog.find(s => s.slug === queryParam("category"))?.group ?? "");
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<"all" | "done" | "future">("all");
   const top = useRef<HTMLDivElement>(null);
   function choose(g: string) {
     setGroup(g);
+    history.replaceState(null, "", pageHref("tech", {category: catalog.find(s => s.group === g)?.slug}));
     if (top.current && top.current.getBoundingClientRect().top < 0) top.current.scrollIntoView();
   }
   const sections = catalog.filter(s => !group || group === s.group).map(s => {
@@ -98,7 +99,7 @@ function Tree({ records, site }: Props) {
       steps: p.steps.filter(([id, label]) => {
         const found = firsts.get(id);
         if (status === "done" && !found || status === "future" && found) return false;
-        return !query || matchesQuery(query, s.title, p.name, label, found?.item ?? "", found ? maker(found,site).name : "");
+        return !query || matchesQuery(query, s.title, p.name, p.keywords, label, found?.item ?? "", found ? maker(found,site).name : "");
       }),
     })).filter(p => p.steps.length);
     return {...s,paths};
@@ -110,18 +111,18 @@ function Tree({ records, site }: Props) {
           value={query} onChange={e => setQuery(e.target.value)} />
         <select className="craft-mobile" value={group} aria-label="Technology category" onChange={e => choose(e.target.value)}>
           <option value="">All categories</option>
-          {catalog.map(s => <option key={s.group} value={s.group}>{s.title}</option>)}
+          {categories.map(s => <option key={s.group} value={s.group}>{s.title}</option>)}
         </select>
-        <Seg label="Progress" options={[{key:"all",label:"All"}, {key:"done",label:"✓ Made"}, {key:"future",label:"Unrecorded"}]} value={status} onChange={setStatus} />
+        <Seg label="Progress" options={[{key:"all",label:"All"}, {key:"done",label:"✓ Made"}, {key:"future",label:"Unrecorded",title:"No first craft for this item appears in the available West 89 log."}]} value={status} onChange={setStatus} />
       </div>
       <div className="craft-columns">
         <nav className="panel craft-sections" aria-label="Technology categories">
           <button type="button" aria-pressed={!group} onClick={() => choose("")}>All categories</button>
-          {catalog.map(s => {
+          {categories.map(s => {
             const ids = new Set(s.paths.flatMap(p => p.steps.map(([id]) => id)));
             const made = [...ids].filter(id => firsts.has(id)).length;
             return (
-              <button type="button" key={s.group} aria-pressed={group === s.group} onClick={() => choose(s.group)}>
+              <button type="button" key={s.group} data-category={s.slug} aria-pressed={group === s.group} onClick={() => choose(s.group)}>
                 {s.title}<small>{made}/{ids.size}</small>
               </button>
             );
@@ -134,7 +135,7 @@ function Tree({ records, site }: Props) {
             </Panel>
           ))}
           {!sections.length && <Note>No matching crafts. <button type="button" className="btn is-ghost sm"
-            onClick={() => {setQuery(""); setGroup(""); setStatus("all");}}>Clear filters</button></Note>}
+            onClick={() => {setQuery(""); choose(""); setStatus("all");}}>Clear filters</button></Note>}
         </div>
       </div>
     </div>

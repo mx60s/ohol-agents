@@ -170,13 +170,6 @@ export const future: Path[] = [
     ],
   },
   {
-    name: "Spaceflight", group: "Transport",
-    steps: [
-      [2677, "Landing strip"], [5000, "Launch pad"], [4986, "Rocket tower"], [4979, "Rocket body"],
-      [4974, "First engine"], [4958, "Wired rocket"], [4961, "Countdown"], [4959, "Launch"],
-    ],
-  },
-  {
     name: "Signal bells", group: "Communication",
     steps: [
       [685, "Pick head"], [686, "Gold flakes"], [689, "Gold ingot"], [810, "Two ingots"],
@@ -209,6 +202,62 @@ export const future: Path[] = [
     steps: [
       [2641, "Vacuum triode"], [2642, "Microphone"], [2653, "AM transmitter"], [2660, "Powered radio"],
       [2640, "Vacuum diode"], [2645, "Loudspeaker"], [2669, "AM receiver"],
+    ],
+  },
+  {
+    name: "Spaceflight · launch site", group: "Future tech", keywords: "rockets spaceflight",
+    steps: [
+      [2677, "Landing strip"], [5000, "Launch pad"], [4639, "Steel beam"],
+      [4987, "Two beams"], [4988, "Three beams"], [4986, "Rocket tower"],
+    ],
+  },
+  {
+    name: "Rocket body", group: "Future tech", keywords: "rockets spaceflight",
+    steps: [
+      [4985, "Stage one"], [4984, "Stage two"], [4983, "Stage three"], [4982, "Stage four"],
+      [4981, "Stage five"], [4980, "Stage six"], [4979, "Finless rocket"],
+    ],
+  },
+  {
+    name: "Rocket fins & engines", group: "Future tech", keywords: "rockets spaceflight",
+    steps: [
+      [4977, "Rocket fin"], [4978, "First fin"], [4976, "Engine tube"], [4991, "Rocket fuel"],
+      [4992, "Partially fueled engine"], [4993, "Fueled engine"], [4974, "First engine"],
+    ],
+  },
+  {
+    name: "Rocket windows & lights", group: "Future tech", keywords: "rockets spaceflight",
+    steps: [
+      [4968, "Windowless rocket"], [4969, "Rocket window"], [4967, "Plain rocket"],
+      [4973, "Red light"], [4972, "Green light"], [4964, "Unpainted rocket"],
+    ],
+  },
+  {
+    name: "Rocket launch", group: "Future tech", keywords: "rockets spaceflight",
+    steps: [
+      [4965, "Partially wired rocket"], [4958, "Unpowered rocket"], [5002, "Orbital alignment coordinates"],
+      [4961, "Countdown"], [4959, "Rocket launch"],
+    ],
+  },
+  {
+    name: "Aircraft & runways", group: "Future tech", keywords: "airplanes aviation",
+    steps: [
+      [2696, "Wing pair"], [2697, "Propeller"], [2699, "Airplane kit"], [2704, "Plane on runway"],
+      [2705, "Kerosene"], [2703, "Running plane on runway"], [2698, "Running airplane"],
+    ],
+  },
+  {
+    name: "Long-range radio", group: "Future tech",
+    steps: [
+      [2538, "Medium antenna"], [2611, "Medium-frequency transmitter"], [2622, "Medium-frequency receiver"],
+      [2539, "Long antenna"], [2612, "Low-frequency transmitter"], [2623, "Low-frequency receiver"],
+    ],
+  },
+  {
+    name: "AM broadcasting", group: "Future tech", keywords: "AM radio",
+    steps: [
+      [2639, "Triode leads"], [2646, "Two vacuum triodes"], [2659, "Medium-frequency transmitter"],
+      [2670, "Medium-frequency receiver"], [2656, "Low-frequency transmitter"], [2671, "Low-frequency receiver"],
     ],
   },
 ];
