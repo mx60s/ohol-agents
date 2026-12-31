@@ -12,7 +12,8 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { LifeRecord, MapCellTuple, PlayerView } from "../api-types.ts";
 import { appearanceFor, drawGround, drawObject, drawPerson, getOholAssets, loadOholAssets, objectBounds, onOholSpriteLoaded, personBounds } from "../ohol/index.ts";
 import type { Appearance } from "../ohol/index.ts";
-import { cueLabel, displayName } from "../shared/format.ts";
+import { gestureLabel } from "./conversation.ts";
+import { displayName } from "../shared/format.ts";
 import { PersonalityTag } from "../shared/PersonalityTag.tsx";
 import { cameraStep, fanOut, focusTransition, occluderAlpha, parseHeld, retarget, sampleMotion, type Cam, type Motion, type ScreenBox, type SpeechBubble } from "./logic.ts";
 import { crowdMode, labelPriority, placeBoxes, planSpeech, shortName, type PlaceItem } from "./crowd.ts";
@@ -47,6 +48,7 @@ export interface CameraProps {
   focusDead: boolean;
   /** latest line per speaker, already filtered to the last few seconds (newest first) */
   bubbles: Bubble[];
+  compactVoices?: boolean;
   /** people who spoke recently (their labels win the collision pass) */
   speakers?: ReadonlySet<number>;
   /** a person's name colour (their hair colour), shared with the chat box */
@@ -601,6 +603,7 @@ function WorldCameraImpl(props: CameraProps) {
         className={`cam-label ugc${isFocus ? " is-focus" : " is-minor"}${speaking ? " is-speaking" : ""}${persona ? " has-persona" : ""}`}
         style={color ? ({ "--who": color } as React.CSSProperties) : undefined}
       >
+        {props.compactVoices && color && <span className="sw" aria-hidden="true" />}
         <span className="nm">{short ? shortName(f.name) : f.name}</span>
         <span className="ag">{isFocus || short ? ` ${Math.floor(f.age)}` : ` · ${Math.floor(f.age)}`}</span>
         {persona && <PersonalityTag personality={persona} palette={props.personalities} short className="cam-persona" />}
@@ -608,16 +611,19 @@ function WorldCameraImpl(props: CameraProps) {
     );
   }
   // crowded: the followed person's line and the newest other line in full, a "…" pip for the rest
-  const plan = planSpeech(props.bubbles, crowd, focusId, inView);
+  const plan = props.compactVoices ? {
+    full: props.bubbles.filter(b => b.emote),
+    pips: props.bubbles.filter(b => !b.emote).map(b => b.playerId),
+  } : planSpeech(props.bubbles, crowd, focusId, inView);
   for (const b of plan.full) {
     const f = figures.get(b.playerId);
     if (!f) continue;
     const mine = b.playerId === focusId;
     if (b.emote) {
       labels.push(
-        <div key={`e${b.key}`} data-pid={f.carriedBy ?? f.id} data-kind="emote" className="cam-emote" data-prio={mine ? 2 : 2.6} title={cueLabel(b.emote)}>
+        <div key={`e${b.key}`} data-pid={f.carriedBy ?? f.id} data-kind="emote" className="cam-emote" data-prio={mine ? 2 : 2.6} title={gestureLabel(b.emote)}>
           {(b.emote === "HOMESICK" || b.emote === "HOME") && <HomeIcon tear={b.emote === "HOMESICK"} />}
-          <span className="tx">{cueLabel(b.emote)}</span>
+          <span className="tx">{gestureLabel(b.emote)}</span>
         </div>,
       );
       continue;
@@ -644,7 +650,7 @@ function WorldCameraImpl(props: CameraProps) {
     if (!f) continue;
     const color = colorOf?.(f.id) ?? null;
     labels.push(
-      <div key={`p${pid}`} data-pid={f.carriedBy ?? f.id} data-kind="pip" data-prio={3} data-opt="1" className="cam-pip" style={color ? ({ "--who": color } as React.CSSProperties) : undefined} aria-hidden="true">
+      <div key={`p${pid}-${props.bubbles.find(b => b.playerId===pid && !b.emote)?.key}`} data-pid={f.carriedBy ?? f.id} data-kind="pip" data-prio={props.compactVoices ? 1.8 : 3} data-opt={props.compactVoices ? "0" : "1"} className={props.compactVoices ? "cam-pip is-voice" : "cam-pip"} style={color ? ({ "--who": color } as React.CSSProperties) : undefined} aria-hidden="true">
         <i />
         <i />
         <i />

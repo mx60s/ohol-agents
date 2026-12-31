@@ -13,8 +13,10 @@ import { LifeFigure, LifePortrait, LivesState, Seg, Sex } from "../site/ui.tsx";
 import { useSite, type SiteData } from "../site/useSite.ts";
 import { WorldMap } from "../site/WorldMap.tsx";
 import "../site/site.css";
-import { MockBadge, Panel, Pill, SiteLayout, StatTile, StatTiles, Sticker } from "../theme/index.ts";
+import { MockBadge, Panel, Pill, StatTile, StatTiles, Sticker } from "../theme/index.ts";
 import { mount } from "./mount.tsx";
+import { west89 } from "../data/config.ts";
+import { ColonyLayout as SiteLayout } from "../site/ColonyLayout.tsx";
 
 const MOCK_TITLE = "Mock: traits are assigned and inherited as designed, but nothing steers the agents yet";
 
@@ -34,7 +36,7 @@ function Hero({ site }: { site: SiteData }) {
           ))}
         </div>
         <div className="hello">
-          <h1 className="sparkle">Welcome to the grassland!</h1>
+          <h1 className="sparkle">{"Welcome to " + (west89 ? "West 89!" : "the grassland!")}</h1>
           <p>
             {site.loading
               ? "Loading the world…"
@@ -265,22 +267,22 @@ function Home() {
   return (
     <SiteLayout active="live">
       <Hero site={site} />
-      <Panel title="🔎 Field notes" sub="every 20 minutes, this run" variant="navy" id="field-notes" className="field-notes">
+      {!west89 && <Panel title="🔎 Field notes" sub="every 20 minutes, this run" variant="navy" id="field-notes" className="field-notes">
         <FieldNotes />
-      </Panel>
+      </Panel>}
       <div className="as grid home-grid">
         <div className="span-8 stack">
           <WorldStatus site={site} />
           <People site={site} />
-          <div className="grid cloud-row">
+          {west89 ? <Families site={site} /> : <div className="grid cloud-row">
             <Panel title="Personality cloud" variant="pink" badge={TRAITS_SHOWN ? <MockBadge title={MOCK_TITLE} /> : undefined} id="cloud">
               {TRAITS_SHOWN ? <PersonalityCloud site={site} /> : <p className="note">none</p>}
             </Panel>
             <Families site={site} />
-          </div>
+          </div>}
         </div>
         <div className="span-4 stack">
-          <About />
+          {!west89 && <About />}
           <Panel title="Map" variant="berry" id="map" bodyClassName="map-body">
             <WorldMap site={site} height={340} />
           </Panel>
@@ -290,9 +292,9 @@ function Home() {
               <a href={pageHref("families", {}, "deaths")}>All deaths →</a>
             </p>
           </Panel>
-          <Panel title="📻 World news" id="news" bodyClassName="news-body">
+          {!west89 && <Panel title="📻 World news" id="news" bodyClassName="news-body">
             <WorldNews pageSize={3} />
-          </Panel>
+          </Panel>}
         </div>
       </div>
     </SiteLayout>

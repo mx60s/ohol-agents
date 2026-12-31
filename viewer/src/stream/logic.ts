@@ -552,3 +552,27 @@ export function backHome(events: readonly RunEvent[], who: { agentId?: string | 
   }
   return false;
 }
+
+// Keep concrete achievements and life events ahead of routine tasks. A
+// statement that somebody intends to do something isn't an achievement.
+export function recentMilestones(events: readonly RunEvent[], ctx: TickerContext, now: number): TickerItem[] {
+  const milestones: TickerItem[] = [];
+  const seen = new Set<string>();
+  let crafts = 0;
+  for (let i=events.length-1; i>=0 && milestones.length<7; --i) {
+    const e = events[i];
+    if (now-e.t>180000 || e.t>now) continue;
+    if (e.kind!=="birth" && e.kind!=="death" && e.kind!=="action") continue;
+    const item = tickerItem(e,ctx);
+    if (!item) continue;
+    if (item.kind==="craft") {
+      const product = e.text.match(CRAFT_RE)?.[2].trim();
+      if (!product || !/\b(kiln|forge|iron|steel|bellows|fired|charcoal|oven|wall|door|roof|well|fire|wet planted|sprouting|harvested|carrots?|beans?|corn|shot|snared|bread|pie|omelette|cooked|roasted|arrow|bow and arrow|snare|clay bowl|boots|coat|tunic)\b/i.test(product)) continue;
+      const recipe=product.toLowerCase();
+      if (crafts>=4 || seen.has(recipe)) continue;
+      crafts++; seen.add(recipe);
+    }
+    milestones.push(item);
+  }
+  return milestones;
+}

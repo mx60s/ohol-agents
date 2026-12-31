@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { BIOME_FILL, UNKNOWN_FILL } from "../site/logic.ts";
-import { CHUNK, fitBounds, moveMap, padBounds, project,
-  type Bounds, type Dot, type ExploredTerrain, type Fit, type MapPose, type ScreenPoint, type TerrainChunk } from "./minimap.ts";
+import { west89Families } from "./family.ts";
+import { CHUNK, familyGroups, fitBounds, moveMap, padBounds, project,
+  type Bounds, type FamilyDot, type ExploredTerrain, type Fit, type MapPose, type ScreenPoint, type TerrainChunk } from "./minimap.ts";
 import "./explored.css";
+import "./family.css";
 
 const textures = new WeakMap<TerrainChunk, HTMLCanvasElement>();
 const colors = Array.from({ length: 8 }, (_, i) => parseInt((BIOME_FILL[i] ?? UNKNOWN_FILL).slice(1), 16));
@@ -49,11 +51,62 @@ export function paintTerrain(g: CanvasRenderingContext2D, atlas: ExploredTerrain
   }
 }
 
+/** Dark edging and a narrow paper halo hold up against snow, jungle and
+ * uncharted ground. A shared marker shows slices in proportion to family
+ * membership. Zoom separates people who occupy different tiles. */
+export function paintFamilyDots(g: CanvasRenderingContext2D, dots: FamilyDot[], fit: Fit,
+                                width: number, height: number, inset: boolean) {
+  const ink = "#1f1a14", paper = "#fffdf7";
+  const tau = 2 * Math.PI;
+  for (const { px, py, radius, focus, members } of familyGroups(dots, fit, width, height, inset)) {
+    if (focus) {
+      const r = radius + (inset ? 3 : 4);
+      g.lineWidth = inset ? 3.5 : 4.5;
+      g.strokeStyle = ink;
+      g.strokeRect(px - r, py - r, 2 * r, 2 * r);
+      g.lineWidth = inset ? 1.8 : 2.5;
+      g.strokeStyle = "#f4d77e";
+      g.strokeRect(px - r, py - r, 2 * r, 2 * r);
+    }
+    g.beginPath();
+    g.arc(px, py, radius, 0, tau);
+    g.fillStyle = paper;
+    g.fill();
+    g.strokeStyle = paper;
+    g.lineWidth = inset ? 3.3 : 4;
+    g.stroke();
+
+    let start = -Math.PI / 2;
+    for (const family of [...west89Families, null]) {
+      const n = members.filter(d => d.family === family).length;
+      if (!n) continue;
+      const end = start + tau * n / members.length;
+      g.beginPath();
+      if (n !== members.length) g.moveTo(px, py);
+      g.arc(px, py, radius, start, end);
+      g.fillStyle = family?.color ?? "#b7ad9f";
+      g.fill();
+      start = end;
+    }
+    g.beginPath();
+    g.arc(px, py, radius, 0, tau);
+    g.strokeStyle = ink;
+    g.lineWidth = inset ? 1.3 : 1.6;
+    g.stroke();
+    if (!inset && members.length > 1) {
+      g.font = "bold 12px sans-serif";
+      g.textAlign = "center";
+      g.textBaseline = "middle";
+      g.fillStyle = ink;
+      g.fillText(String(members.length), px, py + .5);
+    }
+  }
+}
+
 interface Props {
   terrain: ExploredTerrain;
   bounds: Bounds;
-  dots: Dot[];
-  hairOf?: (id: number) => string | null;
+  dots: FamilyDot[];
   camera: ScreenPoint | null;
   cameraBox: Bounds | null;
   onClose: () => void;
@@ -66,7 +119,7 @@ function gesture(points: Map<number, ScreenPoint>) {
            length: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)) };
 }
 
-export function ExploredMap({ terrain, bounds, dots, hairOf, camera, cameraBox, onClose }: Props) {
+export function ExploredMap({ terrain, bounds, dots, camera, cameraBox, onClose }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const surface = useRef<HTMLCanvasElement>(null);
   const [size, setSize] = useState({ width: 1, height: 1, res: 1 });
@@ -145,26 +198,8 @@ export function ExploredMap({ terrain, bounds, dots, hairOf, camera, cameraBox, 
       g.lineWidth = 1.5;
       g.strokeRect(a.px, a.py, b.px - a.px, b.py - a.py);
     }
-    for (const d of dots) {
-      const { px, py } = project(fit, d.x, d.y);
-      const pid = d.key.startsWith("p") ? Number(d.key.slice(1)) : null;
-      if (d.focus) {
-        g.strokeStyle = "#1f1a14";
-        g.lineWidth = 5;
-        g.strokeRect(px - 8, py - 8, 16, 16);
-        g.strokeStyle = "#f4d77e";
-        g.lineWidth = 2.5;
-        g.strokeRect(px - 8, py - 8, 16, 16);
-      }
-      g.fillStyle = (pid != null && hairOf?.(pid)) || "#1f1a14";
-      g.strokeStyle = "#fffdf7";
-      g.lineWidth = 1.5;
-      g.beginPath();
-      g.arc(px, py, 4, 0, 2 * Math.PI);
-      g.fill();
-      g.stroke();
-    }
-  }, [terrain, dots, hairOf, cameraBox, pose.x, pose.y, pose.scale, w, h, res]);
+    paintFamilyDots(g, dots, fit, w, h, false);
+  }, [terrain, dots, cameraBox, pose.x, pose.y, pose.scale, w, h, res]);
 
   const zoom = (ratio: number) => adjust(center, center, ratio);
   const locate = () => camera && setManual({ x: camera.x, y: camera.y, scale: Math.max(10, minimum) });
@@ -189,6 +224,12 @@ export function ExploredMap({ terrain, bounds, dots, hairOf, camera, cameraBox, 
       <header>
         <div><h2 id="explored-title">Explored terrain</h2>
           <span>{terrain.count.toLocaleString("en-US")} tiles · {dots.length} alive</span></div>
+        <ul className="west89-families" aria-label="Living people by family">
+          {west89Families.map(f => {
+            const count = dots.filter(d => d.family === f).length;
+            return <li key={f.name}><i aria-hidden="true" style={{ backgroundColor: f.color }} />{f.name} <b>{count}</b></li>;
+          })}
+        </ul>
         <button type="button" onClick={onClose}>Close</button>
       </header>
       <canvas ref={surface} width={Math.round(w * res)} height={Math.round(h * res)}

@@ -7,8 +7,8 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { AgentView, MapCellTuple, PlayerView } from "../api-types.ts";
 import { BIOME_FILL, UNKNOWN_FILL } from "../site/logic.ts";
-import { ExploredMap, paintTerrain } from "./ExploredMap.tsx";
-import { ExploredTerrain, biomeGrid, cameraRect, clampToBox, fitBounds, mapSignature, minimapDots, padBounds, project, worldBounds, type Bounds, type Fit, type TerrainRun } from "./minimap.ts";
+import { ExploredMap, paintFamilyDots, paintTerrain } from "./ExploredMap.tsx";
+import { ExploredTerrain, familyDots, biomeGrid, cameraRect, clampToBox, fitBounds, mapSignature, minimapDots, padBounds, project, worldBounds, type Bounds, type Fit, type TerrainRun } from "./minimap.ts";
 
 /** inset size in stage px (the stage is 1920x1080, scaled to fit) */
 export const MINIMAP_W = 220;
@@ -111,6 +111,8 @@ function MiniMapImpl(p: MiniMapProps) {
   }, [hasBase]);
 
   const dots = useMemo(() => minimapDots(p.players, p.agents, p.focusPlayerId), [p.players, p.agents, p.focusPlayerId]);
+  const families = useMemo(() => p.worldKey === "pilot-v38-89-west" ? familyDots(dots, p.players, p.agents) : null,
+                          [p.worldKey, dots, p.players, p.agents]);
   const camX = p.camera?.x ?? null;
   const camY = p.camera?.y ?? null;
 
@@ -139,6 +141,10 @@ function MiniMapImpl(p: MiniMapProps) {
       g.fillRect(cx - w / 2, cy - h / 2, w, h);
       g.strokeRect(Math.round(cx - w / 2) + 0.5, Math.round(cy - h / 2) + 0.5, Math.round(w), Math.round(h));
     }
+    if (families) {
+      paintFamilyDots(g, families, f, MINIMAP_W, MINIMAP_H, true);
+      return;
+    }
     // characters
     for (const d of dots) {
       const q = clampToBox(project(f, d.x, d.y), MINIMAP_W, MINIMAP_H, d.focus ? 8 : 4);
@@ -160,10 +166,10 @@ function MiniMapImpl(p: MiniMapProps) {
       g.strokeStyle = PAPER;
       g.stroke();
     }
-  }, [base, dots, camX, camY, view, p.cellPx, p.focusDrop, p.hairOf]);
+  }, [base, dots, families, camX, camY, view, p.cellPx, p.focusDrop, p.hairOf]);
 
   if (!base) return null;
-  if (terrain && terrain.count && b) {
+  if (terrain && terrain.count && b && families) {
     const rect = camX != null && camY != null && view
       ? cameraRect(camX, camY, view.w, view.h, p.cellPx, p.focusDrop) : null;
     return <>
@@ -174,7 +180,7 @@ function MiniMapImpl(p: MiniMapProps) {
           <path d="M3 8V3h5m4 0h5v5M3 12v5h5m4 0h5v-5" />
         </svg>
       </button>
-      {expanded && <ExploredMap terrain={terrain} bounds={b} dots={dots} hairOf={p.hairOf}
+      {expanded && <ExploredMap terrain={terrain} bounds={b} dots={families}
                         camera={p.camera} cameraBox={rect} onClose={() => setExpanded(false)} />}
     </>;
   }

@@ -1,3 +1,5 @@
+import { west89Family } from "../stream/family.ts";
+import { speakerMarks } from "../stream/conversation.ts";
 import { hairColorForTraits } from "../ohol/appearance.ts";
 // 1920x1080 stream overlay (stream.html; <body class="stream">). Follows the director's focus.
 // Every piece of user/model text renders as React text (escaped), clamped by CSS.
@@ -8,7 +10,7 @@ import { getClient, useInventions, useLives, useMap, useMinimap, useNow, useObje
 import { ageStage, cueLabel, cueOfSay, deathReasonText, displayName, FlowerIcon, formatAge, formatRelative, LOST_IN_THOUGHT, lostInThought, ObjectIcon, PersonPortrait, PersonalityTag, personalityByLineage, withFamilyNames } from "../shared/index.ts";
 import { flowersForLives } from "../ohol/flower.ts";
 import { Sticker, Wordmark } from "../theme/index.ts";
-import { backHome, biomeName, cutawayShot, headlineNumbers, latestNarrations, objectIdsByName, recentOf, runTimeParts, selectTicker, shortAgo, speechBubbles, describeAction, traitTags, warmthLabel, type TickerItem } from "../stream/logic.ts";
+import { backHome, biomeName, cutawayShot, headlineNumbers, latestNarrations, objectIdsByName, recentOf, runTimeParts, recentMilestones, selectTicker, shortAgo, speechBubbles, describeAction, traitTags, warmthLabel, type TickerItem } from "../stream/logic.ts";
 import { CELL, FOCUS_DROP, WorldCamera } from "../stream/WorldCamera.tsx";
 import { MiniMap } from "../stream/MiniMap.tsx";
 import { ChatBox } from "../stream/ChatBox.tsx";
@@ -102,7 +104,9 @@ function Stream() {
     const byPlayer = new Map<number, string>();
     for (const q of players) {
       const l = q.lifeId ? lives.byId[q.lifeId] : undefined;
-      if (l?.traits) byPlayer.set(q.id, hairColorForTraits(l.traits, dimsForHair));
+      const family = west89Family(q.lineageId ?? l?.lineageId);
+      if (family) byPlayer.set(q.id, family.color);
+      else if (l?.traits) byPlayer.set(q.id, hairColorForTraits(l.traits, dimsForHair));
     }
     return (pid: number) => byPlayer.get(pid) ?? null;
   }, [players, lives.byId, dimsForHair]);
@@ -164,7 +168,7 @@ function Stream() {
   // speech bubbles: newest line per speaker in the last few seconds ("+HOMESICK+" is an emote)
   const bubbleSecond = Math.floor(serverNow / 1000);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const bubbles = useMemo(() => speechBubbles(w.events, serverNow), [w.events, bubbleSecond]);
+  const bubbles = useMemo(() => broadcast ? speakerMarks(w.events, serverNow) : speechBubbles(w.events, serverNow), [w.events, bubbleSecond, broadcast]);
 
   // who is on screen (reported by the camera), for the chat box
   const [inView, setInView] = useState<ReadonlySet<number>>(() => new Set());
@@ -234,7 +238,7 @@ function Stream() {
   }, [w.events, inView, chatFocus, players, bubbleSecond]);
   // people who spoke in the last half minute: their labels win the camera's collision pass
   const speakers = useMemo(() => new Set(chat.filter((l) => serverNow - l.t < 30_000).map((l) => l.playerId)), [chat, bubbleSecond]); // eslint-disable-line react-hooks/exhaustive-deps
-  const chatBox = <ChatBox lines={chat} colorOf={hairOf} flowerOf={flowerOf} focusPlayerId={chatFocus} docked={phone} />;
+  const chatBox = <ChatBox key={chatFocus} lines={chat} colorOf={hairOf} flowerOf={flowerOf} focusPlayerId={chatFocus} docked={phone} />;
 
   const offline = !isStatic && w.connection === "offline";
   // model provider down: a quiet banner (never the raw error); goes away by itself on recovery
@@ -263,7 +267,7 @@ function Stream() {
 
   return (
     <div className="stage-fit" style={phone ? undefined : { transform: `scale(${scale})` }}>
-      <div className="frame">
+      <div className={broadcast ? "frame west89" : "frame"}>
         <Headline state={state} lives={lives.lives} now={serverNow} offline={offline} />
         <section className="cam" aria-label="camera" ref={camRef}>
           <WorldCamera
@@ -278,6 +282,7 @@ function Stream() {
             focusDead={focusDead}
             spot={spot}
             bubbles={bubbles}
+            compactVoices={broadcast}
             speakers={speakers}
             colorOf={hairOf}
             personalityOf={personalities ? personaOf : undefined}
@@ -359,6 +364,10 @@ function Headline({ state, lives, now, offline }: { offline: boolean; state: Ret
       <Sticker variant="live" size={76} className="burst-live">
         {badge}
       </Sticker>
+      {state?.run.id === "pilot-v38-89-west" && <nav className="colony-links" aria-label="Colony">
+        <a href="./index.html?west=89">Stats</a>
+        <a href="./families.html?west=89">Family trees</a>
+      </nav>}
       <div className="stats">
         <div className="chip alive">
           <div className="n">
@@ -368,7 +377,7 @@ function Headline({ state, lives, now, offline }: { offline: boolean; state: Ret
         </div>
         <div className="chip">
           <div className="n">{v(s?.births)}</div>
-          <div className="k">Births</div>
+          <div className="k">{state?.run.id === "pilot-v38-89-west" ? "Lives" : "Births"}</div>
         </div>
         <div className="chip dead">
           <div className="n">{v(s?.deaths)}</div>
@@ -489,7 +498,8 @@ function Following(p: FollowingProps) {
   const tags = traitTags(life?.traits ?? agent?.traits ?? null, p.dims);
   const since = life?.bornAt ?? 0;
   const thoughtEv = recentOf(p.events, agent?.agentId, "thought", since, 1)[0];
-  const said = recentOf(p.events, agent?.agentId, "say", since, 3);
+  const said = p.camera && player ? p.events.filter(e => e.kind === "say" && e.playerId===player.id && e.t>=since).slice(-3).reverse()
+    : recentOf(p.events, agent?.agentId, "say", since, 3);
   // their latest hands-on action (not walking, speaking or babies), in plain words
   const doing = (() => {
     for (const e of recentOf(p.events, agent?.agentId, "action", since, 12)) {
@@ -620,7 +630,7 @@ function Following(p: FollowingProps) {
           {said.length === 0 ? (
             <p className="muted quiet">No recent speech.</p>
           ) : (
-            <ul className={p.camera ? "said from-camp" : "said"}>
+            <ul key={player?.id} className={p.camera ? "said from-camp" : "said"}>
               {said.map((e) => {
                 const heard = Array.isArray((e.data as { heardBy?: unknown } | undefined)?.heardBy) ? ((e.data as { heardBy: unknown[] }).heardBy.filter((x) => typeof x === "string") as string[]) : [];
                 return (
@@ -661,9 +671,10 @@ function News({ events, agents, players, byId, runId, now }: { events: RunEvent[
     for (const p of players) if (p.name) pn.set(p.id, p.name);
     const known = new Set<string>();
     for (const n of pn.values()) if (n) known.add(n.trim().split(/\s+/)[0].toUpperCase());
-    return selectTicker(events, { agentNames, playerName: (id) => pn.get(id) ?? null, knownFirstNames: known });
+    const ctx = { agentNames, playerName: (id: number) => pn.get(id) ?? null, knownFirstNames: known };
+    return spectator ? recentMilestones(events,ctx,now) : selectTicker(events,ctx);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [events, runId, byId]);
+  }, [events, runId, byId, spectator, now]);
   return (
     <section className="newsbox">
       <div className="panel">
@@ -680,14 +691,14 @@ function News({ events, agents, players, byId, runId, now }: { events: RunEvent[
             </li>
           ))}
         </ul>
-        <Ticker items={items} />
+        <Ticker key={runId} items={items} spectator={spectator} />
       </div>
     </section>
   );
 }
 
 /** Marquee: new items are swapped in at the end of a loop, so the crawl never jumps. */
-function Ticker({ items }: { items: TickerItem[] }) {
+function Ticker({ items, spectator }: { items: TickerItem[]; spectator: boolean }) {
   const still = useReducedMotion();
   const [shown, setShown] = useState(items);
   const pending = useRef(items);
@@ -719,10 +730,10 @@ function Ticker({ items }: { items: TickerItem[] }) {
     ));
   return (
     <div className="crawl">
-      <div className="lab">ALSO</div>
+      <div className="lab">{spectator ? "Recent events" : "ALSO"}</div>
       <div className="txt" ref={boxRef}>
         {shown.length === 0 ? (
-          <span className="tk tk-quiet">Quiet out there, for now</span>
+          <span className="tk tk-quiet">{spectator ? "No recent milestones." : "Quiet out there, for now"}</span>
         ) : (
           <div className={`track${dur ? " run" : ""}`} style={dur ? { animationDuration: `${dur}s` } : undefined} onAnimationIteration={onLoop}>
             <div className="tk-seg" ref={runRef}>

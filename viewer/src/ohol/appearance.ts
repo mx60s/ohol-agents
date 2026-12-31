@@ -1,3 +1,4 @@
+import { west89Family } from "../stream/family.ts";
 // Appearance rules for agents drawn with the real OHOL art.
 //
 //   (a) Personality -> hair colour         hairColorForTraits()  (one isolated, swappable function)
@@ -346,7 +347,7 @@ export function appearanceFor(input: AppearanceInput): Appearance {
     bodyId: familyBodyId(input.displayId, input.female, input.lineageId),
     hairDonorId: input.female ? look.femaleHairDonor : look.maleHairDonor,
     faceDonorId: look.faceDonor,
-    hairColor: hairColorForTraits(input.traits, input.traitDims),
+    hairColor: west89Family(String(input.lineageId))?.color ?? hairColorForTraits(input.traits, input.traitDims),
     lookSlot: look.slot,
     flower:
       input.flower || input.lifeId

@@ -5,7 +5,8 @@
 // [x-0.5, x+0.5] x [y-0.5, y+0.5]. Minimap coordinates: px from the inset's
 // top-left, y down.
 
-import type { MapCellTuple } from "../api-types.ts";
+import type { AgentView, MapCellTuple, PlayerView } from "../api-types.ts";
+import { west89Family, type West89Family } from "./family.ts";
 
 export interface Bounds {
   x0: number;
@@ -320,4 +321,66 @@ export function moveMap(pose: MapPose, from: ScreenPoint, to: ScreenPoint, ratio
   const x = pose.x + (from.x - width / 2) / pose.scale - (to.x - width / 2) / scale;
   const y = pose.y - (from.y - height / 2) / pose.scale + (to.y - height / 2) / scale;
   return { x: Math.min(bounds.x1, Math.max(bounds.x0, x)), y: Math.min(bounds.y1, Math.max(bounds.y0, y)), scale };
+}
+
+export interface FamilyDot extends Dot {
+  family: West89Family | null;
+}
+
+/** Use the same de-duplicated living population for the legend and the dots.
+ * Some agent locations arrive before the player list includes their life. */
+export function familyDots(dots: Dot[], players: PlayerView[], agents: AgentView[]): FamilyDot[] {
+  const ids = new Map<string, string>();
+  for (const a of agents) {
+    if (a.status !== "alive" || !a.lineageId) continue;
+    ids.set("a" + a.agentId, a.lineageId);
+    if (a.playerId != null) ids.set("p" + a.playerId, a.lineageId);
+  }
+  for (const p of players) if (p.lineageId) ids.set("p" + p.id, p.lineageId);
+  return dots.map(d => ({ ...d, family: west89Family(ids.get(d.key)) }));
+}
+
+export interface FamilyGroup {
+  px: number;
+  py: number;
+  radius: number;
+  focus: boolean;
+  members: FamilyDot[];
+}
+
+/** At world scale, multiple people and even multiple families can land on
+ * one pixel. Accumulate them in screen space. Never move a marker to an
+ * invented location. The camera target wins ties and remains at its tile. */
+export function familyGroups(dots: FamilyDot[], fit: Fit, width: number, height: number, inset: boolean): FamilyGroup[] {
+  const groups: FamilyGroup[] = [];
+  const order = [...dots].sort((a, b) => Number(b.focus) - Number(a.focus) || a.key.localeCompare(b.key));
+  for (const d of order) {
+    const position = project(fit, d.x, d.y);
+    if (!inset && (position.px < 0 || position.py < 0 || position.px > width || position.py > height)) continue;
+    const p = inset ? clampToBox(position, width, height, d.focus ? 10 : 6) : position;
+    groups.push({ px: p.px, py: p.py, focus: d.focus, members: [d], radius: inset ? 3.2 : 5 });
+  }
+  // At most 24 players. Always merge the nearest collision first. A group
+  // grows to fit the count, so retest its neighbours after each merge.
+  while (groups.length > 1) {
+    let best = Infinity, first = -1, second = -1;
+    for (let i = 0; i < groups.length; i++) {
+      for (let j = i + 1; j < groups.length; j++) {
+        const a = groups[i], b = groups[j];
+        const dist = (a.px - b.px) ** 2 + (a.py - b.py) ** 2;
+        const apart = a.radius + b.radius + (a.focus ? 5 : 2);
+        if (dist < best && dist < apart * apart) {
+          best = dist;
+          first = i;
+          second = j;
+        }
+      }
+    }
+    if (first < 0) break;
+    const group = groups[first];
+    group.members.push(...groups[second].members);
+    group.radius = inset ? 4.7 : group.members.length < 10 ? 9 : 11;
+    groups.splice(second, 1);
+  }
+  return groups;
 }

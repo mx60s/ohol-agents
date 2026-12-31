@@ -11,8 +11,10 @@ import { buildForest, meanTraits, sortBy, traitLabel, TRAIT_LIMIT } from "../sit
 import { LivesState, Note, PersonalityLegend } from "../site/ui.tsx";
 import { useSite, type SiteData } from "../site/useSite.ts";
 import "../site/site.css";
-import { MockBadge, Panel, Pill, SiteLayout, StatTile, StatTiles } from "../theme/index.ts";
+import { MockBadge, Panel, Pill, StatTile, StatTiles } from "../theme/index.ts";
 import { mount } from "./mount.tsx";
+import { west89 } from "../data/config.ts";
+import { ColonyLayout as SiteLayout } from "../site/ColonyLayout.tsx";
 
 const MOCK_TITLE = "Mock: traits are assigned and inherited as designed, but nothing steers the agents yet";
 
@@ -58,10 +60,10 @@ function FamilyDetail({ fam, site }: { fam: LineageRecord; site: SiteData }) {
             <StatTile value={members.length || fam.totalLives} label="Lives" />
             <StatTile value={fam.maxGeneration} label="Generations" />
             <StatTile tone={living ? "good" : undefined} value={living} label="Living now" />
-            <StatTile value={fam.extinctAt != null ? formatClock(fam.extinctAt) : formatRelative(fam.foundedAt, now).replace(" ago", "")} label={fam.extinctAt != null ? "Died out" : "Age of family"} />
+            <StatTile value={fam.extinctAt != null ? formatClock(fam.extinctAt) : formatRelative(fam.foundedAt, now).replace(" ago", "")} label={fam.extinctAt != null ? "Died out" : west89 ? "Time since founding" : "Age of family"} />
           </StatTiles>
         </section>
-        <Panel title="Mean traits" variant="pink" badge={<MockBadge title={MOCK_TITLE} />}>
+        {!west89 && <Panel title="Mean traits" variant="pink" badge={<MockBadge title={MOCK_TITLE} />}>
           {site.dims.map((d) => {
             const v = means[d];
             return (
@@ -75,7 +77,7 @@ function FamilyDetail({ fam, site }: { fam: LineageRecord; site: SiteData }) {
               </div>
             );
           })}
-        </Panel>
+        </Panel>}
       </div>
       <div className="span-8">
         <Panel title="Family tree" variant="green">
@@ -156,8 +158,8 @@ function FamiliesPage() {
             {current && <FamilyDetail key={current.lineageId} fam={current} site={site} />}
           </>
         )}
-        <Panel title="Leadership" sub="who follows whom right now" variant="navy" id="leadership" style={{ marginTop: 20 }}>
-          <Leadership />
+        <Panel title="Leadership" sub={west89 ? undefined : "who follows whom right now"} variant="navy" id="leadership" style={{ marginTop: 20 }}>
+          {west89 ? <Note>West 89 records family relationships. The public feed does not include who follows whom.</Note> : <Leadership />}
         </Panel>
         <Panel title="Deaths" variant="dark" id="deaths" style={{ marginTop: 20 }}>
           <DeathsTable site={site} />

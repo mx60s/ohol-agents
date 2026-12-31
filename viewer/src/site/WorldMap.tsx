@@ -9,13 +9,17 @@ import { appearanceFor, drawGround, drawObject, drawPerson, getOholAssets, loadO
 import { displayName, firstNameOf } from "../shared/index.ts";
 import type { SiteData } from "./useSite.ts";
 
+import { paintTerrain } from "../stream/ExploredMap.tsx";
+import { ExploredTerrain } from "../stream/minimap.ts";
+import { west89Family } from "../stream/family.ts";
+import { west89 } from "../data/config.ts";
 import { BIOME_FILL, UNKNOWN_FILL } from "./logic.ts";
 
 export { BIOME_FILL };
 
 /** px per tile above which we draw textures and sprites */
 const ART_ZOOM = 18;
-const MIN_ZOOM = 1.5;
+const MIN_ZOOM = west89 ? 0.02 : 1.5;
 const MAX_ZOOM = 96;
 
 interface View {
@@ -52,13 +56,17 @@ export function WorldMap({ site, height = 360, focusLifeId }: { site: SiteData; 
   const players = w.state?.players;
   const runId = w.state?.run?.id ?? null;
 
+  const stretches = runId === "pilot-v38-89-west" && overview?.runId === runId ? overview.rows : undefined;
+  const terrain = useMemo(() => stretches ? new ExploredTerrain([], stretches) : null, [stretches]);
+
   // Everything explored stays drawn: detailed cells are added up across polls (they come only from what
   // agents currently see), and the server's explored overview (/api/minimap: every tile any agent ever saw,
   // in blocks, biome only) fills in the rest, so walked-over land never vanishes.
   const seen = useRef<{ runId: string | null; m: Map<string, MapCellTuple> }>({ runId: null, m: new Map() });
   const index = useMemo(() => {
     if (seen.current.runId !== runId) seen.current = { runId, m: new Map() };
-    const m = seen.current.m;
+    // Recent objects can disappear. Only the terrain is historical.
+    const m = terrain ? new Map<string, MapCellTuple>() : seen.current.m;
     for (const c of cells ?? []) m.set(key(c[0], c[1]), c);
     const block = overview && overview.block > 0 ? overview.block : 0;
     if (block) {
@@ -78,8 +86,8 @@ export function WorldMap({ site, height = 360, focusLifeId }: { site: SiteData; 
       if (c[1] < y0) y0 = c[1];
       if (c[1] > y1) y1 = c[1];
     }
-    return { m: new Map(m), bbox: m.size ? { x0, x1, y0, y1 } : null };
-  }, [cells, overview, runId]);
+    return { m: new Map(m), bbox: terrain?.bounds ?? (m.size ? { x0, x1, y0, y1 } : null) };
+  }, [cells, overview, runId, terrain]);
 
   useEffect(() => {
     if (artReady) return;
@@ -138,9 +146,16 @@ export function WorldMap({ site, height = 360, focusLifeId }: { site: SiteData; 
     const vy0 = Math.floor(v.cy - H / 2 / z) - 1, vy1 = Math.ceil(v.cy + H / 2 / z) + 1;
     const art = artReady && z >= ART_ZOOM && getOholAssets() != null;
 
+    if (terrain) {
+      g.save();
+      paintTerrain(g, terrain, {scale:z, wx0:v.cx-W/(2*z), wy1:v.cy+H/(2*z)}, dpr);
+      g.restore();
+    }
+
     // visible cells
     const vis: MapCellTuple[] = [];
-    if ((vx1 - vx0) * (vy1 - vy0) < index.m.size) {
+    if (terrain && z<4) { /* already drawn, no objects at this scale */ }
+    else if ((vx1 - vx0) * (vy1 - vy0) < index.m.size) {
       for (let y = vy1; y >= vy0; y--) for (let x = vx0; x <= vx1; x++) {
         const c = index.m.get(key(x, y));
         if (c) vis.push(c);
@@ -201,12 +216,13 @@ export function WorldMap({ site, height = 360, focusLifeId }: { site: SiteData; 
         const r = Math.max(4, Math.min(7, z * 0.9));
         g.beginPath();
         g.arc(sx, sy, r, 0, Math.PI * 2);
-        g.fillStyle = p.lifeId ? "#fffdf7" : "#c9b88f";
+        const family = west89Family(p.lineageId ?? life?.lineageId);
+        g.fillStyle = family?.color ?? (p.lifeId ? "#fffdf7" : "#c9b88f");
         g.fill();
         g.lineWidth = 2;
         g.strokeStyle = "#1f1a14";
         g.stroke();
-        if (p.lifeId && life?.status === "alive") {
+        if (!family && p.lifeId && life?.status === "alive") {
           g.beginPath();
           g.arc(sx, sy, r * 0.42, 0, Math.PI * 2);
           g.fillStyle = "#1f1a14";
@@ -245,7 +261,7 @@ export function WorldMap({ site, height = 360, focusLifeId }: { site: SiteData; 
       g.fillText(nm, mk.sx, ty);
     }
     markers.current = ms;
-  }, [size, view, index, artReady, players, site.byId, site.dims, site.order, focusLifeId]);
+  }, [size, view, index, terrain, artReady, players, site.byId, site.dims, site.order, focusLifeId]);
 
   useEffect(() => {
     draw();
