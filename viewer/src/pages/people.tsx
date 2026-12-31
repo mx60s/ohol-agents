@@ -105,6 +105,7 @@ function PeoplePage() {
                   <thead>
                     <tr>
                       {th("name", "Name")}
+                      {west89 && <th scope="col">Memories</th>}
                       {th("age", "Age", "num")}
                       {th("gen", "Gen", "num")}
                       {th("family", "Family")}
@@ -123,6 +124,9 @@ function PeoplePage() {
                             <span className="ugc clip">{displayName(l.name)}</span>
                           </a>
                         </td>
+                        {west89 && (
+                          <td><a href={pageHref("agent", { life: l.lifeId }, "memories")} aria-label={`Read memories for ${displayName(l.name)}`}>Read</a></td>
+                        )}
                         <td className="num mono">{formatAge(site.ageOf(l), { unit: false })}</td>
                         <td className="num mono">{l.generation}</td>
                         <td className="fam-cell">

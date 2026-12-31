@@ -1,0 +1,22 @@
+/* Seven status tiles fill two rows on desktop and collapse to pairs on mobile. */
+@media (min-width: 761px) {
+  .west89-status .tiles { grid-template-columns: repeat(12, minmax(0, 1fr)); }
+  .west89-status .tiles .stat { grid-column: span 3; }
+  .west89-status .tiles .stat:nth-last-child(-n+3) { grid-column: span 4; }
+}
+@media (max-width: 760px) {
+  .west89-status .tiles .stat:last-child { grid-column: span 2; }
+}
+
+.fam-detail .tree-tools { flex-wrap: wrap; align-items: center; }
+.fam-detail .branches-key { font-size: 12px; font-weight: 600; color: var(--ink-2); }
+.living-family { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); }
+.living-family li { display: flex; align-items: center; gap: 6px; padding: 8px 12px; border-top: 1.5px dashed var(--parchment-edge); min-width: 0; }
+.living-family a { display: flex; flex: 1; min-width: 0; gap: 10px; align-items: center; color: var(--ink); font-weight: 800; font-size: 14px; text-decoration: none; }
+.living-family a:hover { text-decoration: underline; }
+.living-family button { flex: none; }
+.living-family .ugc { overflow-wrap: anywhere; }
+.living-family small { display: block; font-size: 12px; font-weight: 600; color: var(--ink-2); }
+.fam-detail .fnode[data-status="alive"] .portrait-frame { box-shadow: 0 0 0 2px var(--paper-white), 0 0 0 4px var(--alive); }
+.fam-detail .fnode[data-status="alive"] em { color: var(--alive); }
+.fam-detail .fbody:focus { outline: 2px solid var(--ink); outline-offset: 4px; border-radius: 6px; background: var(--butter); }

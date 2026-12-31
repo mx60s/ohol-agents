@@ -14,6 +14,7 @@ export default defineConfig({
         agent: "agent.html", // one life: ?life=<lifeId>
         people: "people.html", // every life, searchable
         families: "families.html", // lineages, family trees, deaths
+        tech: "tech.html",
         about: "about.html",
         agents: "agents.html", // how agents work: prompt, observation, actions
         study: "study.html",

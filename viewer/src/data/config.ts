@@ -37,7 +37,7 @@ export const west89 = dataMode.kind === "http" && dataMode.base === WEST_89;
 /** Query params that select the data source; carried over on every internal link. */
 const CARRY = ["fixture", "api"] as const;
 
-export type SitePage = "home" | "stream" | "agent" | "study" | "replay" | "people" | "families" | "about" | "agents";
+export type SitePage = "home" | "stream" | "agent" | "study" | "replay" | "people" | "families" | "tech" | "about" | "agents";
 const FILES: Record<SitePage, string> = {
   home: "index.html",
   stream: "stream.html",
@@ -46,6 +46,7 @@ const FILES: Record<SitePage, string> = {
   replay: "replay.html",
   people: "people.html",
   families: "families.html",
+  tech: "tech.html",
   about: "about.html",
   agents: "agents.html",
 };

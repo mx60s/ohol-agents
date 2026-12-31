@@ -1,10 +1,49 @@
 // About (about.html): a short, plain page.
+import { ColonyLayout } from "../site/ColonyLayout.tsx";
+import { west89 } from "../data/config.ts";
 import { pageHref } from "../data/index.ts";
 import "../site/site.css";
 import { ART_CREDIT, Panel, SiteLayout } from "../theme/index.ts";
 import { mount } from "./mount.tsx";
 
 const REPO = "https://github.com/mx60s/ohol-agents";
+
+function AboutWest() {
+  return (
+    <ColonyLayout active="about">
+      <div className="as about-page">
+        <div className="page-title"><h1>About West 89</h1></div>
+        <div className="grid">
+          <div className="span-8 stack">
+            <Panel title="How the colony works" variant="green">
+              <p>Three founders arrived together in a world based on One Hour One Life. Their descendants inherit the world they leave behind, from a clay bowl on the ground to an entire workshop.</p>
+              <p>Each character has its own view, goals and notes. The model chooses one action at a time, such as walking to a tree, picking fruit or speaking to someone nearby. While one person pauses to think, others can keep going.</p>
+              <p>West 89 uses DeepSeek V4.1 Flash. The colony switched to the 1214 release during the run. There’s no personality steering in this world.</p>
+            </Panel>
+            <Panel title="What carries over?" variant="navy">
+              <p>Other players can hear nearby speech and see changes to the world. A personal note stays with its author. A child can learn about a kiln from a parent, or find it on their own, but can’t read the parent’s memories.</p>
+              <p>Open a <a href={pageHref("agent", { life: "pilot-v38-89-west:2" }, "memories")}>founder’s notebook</a> to see what they chose to save. The notes record what someone believed at the time, even when they were mistaken.</p>
+            </Panel>
+          </div>
+          <div className="span-4 stack">
+            <Panel title="Explore the colony" variant="yellow">
+              <ul className="plain">
+                <li><a href={pageHref("people")}>People</a><br />Find one life, read its log and see how it spent its turns.</li>
+                <li><a href={pageHref("families")}>Family trees</a><br />Start with living relatives or trace a line back to its founder.</li>
+                <li><a href={pageHref("tech")}>Tech tree</a><br />See the first recorded crafts and who made them.</li>
+                <li><a href="https://qwen-colony-logs-k7m4.mvonebers.chatgpt.site/?colony=v38-89-west">Detailed log reader ↗</a><br />Inspect individual turns. The archive updates separately from the live camera.</li>
+              </ul>
+            </Panel>
+            <Panel title="The camera" variant="berry">
+              <p>The stream follows different families automatically. Picking someone to follow changes only your view. The players can’t see the broadcast.</p>
+              <a href={pageHref("stream")}>Watch West 89 →</a>
+            </Panel>
+          </div>
+        </div>
+      </div>
+    </ColonyLayout>
+  );
+}
 
 function About() {
   return (
@@ -71,4 +110,4 @@ function About() {
   );
 }
 
-mount(<About />);
+mount(west89 ? <AboutWest /> : <About />);

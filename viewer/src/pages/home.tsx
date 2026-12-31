@@ -13,6 +13,7 @@ import { LifeFigure, LifePortrait, LivesState, Seg, Sex } from "../site/ui.tsx";
 import { useSite, type SiteData } from "../site/useSite.ts";
 import { WorldMap } from "../site/WorldMap.tsx";
 import "../site/site.css";
+import "../site/west89-people.css";
 import { MockBadge, Panel, Pill, StatTile, StatTiles, Sticker } from "../theme/index.ts";
 import { mount } from "./mount.tsx";
 import { west89 } from "../data/config.ts";
@@ -71,7 +72,7 @@ function WorldStatus({ site }: { site: SiteData }) {
     const L = site.lives;
     const alive = L.filter((l) => l.status === "alive");
     const dead = L.filter((l) => l.status === "dead");
-    const babies = L.filter((l) => (l.ageAtBirth ?? 0) < 1);
+    const babies = west89 ? [] : L.filter((l) => (l.ageAtBirth ?? 0) < 1);
     const grownUp = babies.filter((l) => (site.ageOf(l) ?? 0) >= 14).length;
     const medAge = median(dead.map((l) => l.ageAtDeath ?? NaN));
     const oldest = alive.reduce((m, l) => Math.max(m, site.ageOf(l) ?? 0), 0);
@@ -93,14 +94,14 @@ function WorldStatus({ site }: { site: SiteData }) {
   const none = site.lives.length === 0 && (site.loading || site.failed);
   const n = (v: number) => (none ? "–" : v);
   return (
-    <Panel title="World status" bare>
+    <Panel title="World status" className={west89 ? "west89-status" : undefined} bare>
       <StatTiles cols={4}>
         <StatTile tone="good" value={n(s.alive)} label="Alive now" />
         <StatTile value={n(s.lives)} label="Lives so far" />
         <StatTile tone="bad" value={n(s.deaths)} label="Deaths" />
         <StatTile value={s.gen || "–"} label="Deepest generation" />
         <StatTile value={n(s.famLiving)} suffix={none ? undefined : `/ ${s.famAll}`} label="Families alive" />
-        <StatTile value={n(s.grownUp)} suffix={none ? undefined : `/ ${s.babies}`} label="Babies who grew up" />
+        {!west89 && <StatTile value={n(s.grownUp)} suffix={none ? undefined : `/ ${s.babies}`} label="Babies who grew up" />}
         <StatTile value={s.medAge == null ? "–" : s.medAge.toFixed(1)} suffix={s.medAge == null ? undefined : "y"} label="Median age at death" />
         <StatTile value={d(s.oldest == null ? null : Math.floor(s.oldest))} suffix={s.oldest == null ? undefined : "y"} label="Oldest alive" />
       </StatTiles>
@@ -185,7 +186,7 @@ function People({ site }: { site: SiteData }) {
           options={[
             { key: "family", label: "By family" },
             { key: "age", label: "By age" },
-            { key: "hungry", label: "Hungriest" },
+            ...(west89 ? [] : [{ key: "hungry" as const, label: "Hungriest" }]),
           ]}
         />
       </div>

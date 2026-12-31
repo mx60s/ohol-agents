@@ -304,6 +304,22 @@ export function treeDepth(n: TreeNode<Pick<LifeRecord, "lifeId" | "motherLifeId"
   return 1 + n.children.reduce((m, c) => Math.max(m, treeDepth(c)), 0);
 }
 
+/** The living and their mothers and grandmothers. A cutoff by generation would
+ * drop older survivors and split families with children born far apart. */
+export function livingBranches<L extends Pick<LifeRecord, "lifeId" | "motherLifeId" | "bornAt" | "status">>(members: readonly L[]): TreeNode<L>[] {
+  const byId = new Map(members.map((l) => [l.lifeId, l]));
+  const include = new Set<L>();
+  for (const l of members) {
+    if (l.status !== "alive") continue;
+    let cur: L | undefined = l;
+    for (let i = 0; i <= 2 && cur; i++) {
+      include.add(cur);
+      cur = cur.motherLifeId ? byId.get(cur.motherLifeId) : undefined;
+    }
+  }
+  return buildForest([...include]);
+}
+
 /** Mother, siblings (same mother, birth order, including the life itself) and children of a life. */
 export function familyOf<L extends Pick<LifeRecord, "lifeId" | "motherLifeId" | "bornAt" | "lineageId">>(
   life: L,

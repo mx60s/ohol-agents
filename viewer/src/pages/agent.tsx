@@ -5,6 +5,7 @@ import type { LifeRecord, RunEvent } from "../api-types.ts";
 import { pageHref, queryParam, useLife, useLifeLog, useNow, useWorldState, type LifeLogState } from "../data/index.ts";
 import { cueLabel, cueOfSay, deathReasonText, displayName, firstNameOf, formatAge, formatClock, formatCount, formatDuration, formatTrait, PersonalityTag, personalityText } from "../shared/index.ts";
 import { DEATH_ICON } from "../site/Deaths.tsx";
+import { LifeHistory } from "../site/LifeHistory.tsx";
 import { FamilyTree, TreeScroll } from "../site/FamilyTree.tsx";
 import {
   activityShares,
@@ -364,7 +365,7 @@ function Timeline({ life, site, log }: { life: LifeRecord; site: SiteData; log: 
   };
   return (
     <Panel title={west89 ? "Recent public events" : "Timeline"} variant="yellow" id="timeline">
-      {west89 && <Note>The camera keeps a short window of public events. Older activity and private thoughts are unavailable here.</Note>}
+      {west89 && <Note>This is a short live feed. Some events may also appear in the archive.</Note>}
       <div className="tl-tools">
         <Seg<TlKind>
           label="Show"
@@ -481,6 +482,9 @@ function AgentPage() {
             <a href={pageHref("people")}>People</a> › <a href={pageHref("families", { family: life.lineageId })} className="ugc">{site.famName(life.lineageId)} family</a> ›{" "}
             <span className="ugc">{firstName(life.name)}</span>
           </span>
+          {west89 && <span className="crumbs">
+            <a href="#activity">Time use</a> · <a href="#log">Life log</a> · <a href={pageHref("agent", { life: life.lifeId }, "memories")}>Saved notes</a>
+          </span>}
           <span className="sib-nav">
             {nav.prev && (
               <a className="btn is-ghost ugc" href={pageHref("agent", { life: nav.prev.lifeId })} title="Older sibling">
@@ -504,7 +508,9 @@ function AgentPage() {
           <div className="span-8 stack">
             {!west89 && <Personality life={life} site={site} />}
             {!west89 && <LifeInNumbers life={life} now={now} />}
-            <Timeline life={life} site={site} log={log} />
+            {west89
+              ? <LifeHistory key={life.lifeId} life={life} recent={<Timeline life={life} site={site} log={log} />} />
+              : <Timeline life={life} site={site} log={log} />}
           </div>
         </div>
       </div>

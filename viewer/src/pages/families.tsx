@@ -2,15 +2,16 @@
 // then who leads whom right now (#leadership); then every death (#deaths).
 import { useEffect, useMemo, useState } from "react";
 import type { LifeRecord, LineageRecord } from "../api-types.ts";
-import { queryParam, useNow } from "../data/index.ts";
-import { formatClock, formatRelative, formatTrait, PersonalityTag, PersonPortrait } from "../shared/index.ts";
+import { pageHref, queryParam, useNow } from "../data/index.ts";
+import { displayName, formatAge, formatClock, formatRelative, formatTrait, PersonalityTag, PersonPortrait } from "../shared/index.ts";
 import { DeathsTable } from "../site/Deaths.tsx";
 import { Leadership } from "../site/Leadership.tsx";
 import { FamilyTree, TreeScroll, useFolds } from "../site/FamilyTree.tsx";
-import { buildForest, meanTraits, sortBy, traitLabel, TRAIT_LIMIT } from "../site/logic.ts";
-import { LivesState, Note, PersonalityLegend } from "../site/ui.tsx";
+import { buildForest, livingBranches, meanTraits, sortBy, traitLabel, TRAIT_LIMIT } from "../site/logic.ts";
+import { LifePortrait, LivesState, Note, PersonalityLegend, Seg } from "../site/ui.tsx";
 import { useSite, type SiteData } from "../site/useSite.ts";
 import "../site/site.css";
+import "../site/west89-people.css";
 import { MockBadge, Panel, Pill, StatTile, StatTiles } from "../theme/index.ts";
 import { mount } from "./mount.tsx";
 import { west89 } from "../data/config.ts";
@@ -42,7 +43,17 @@ function FamilyDetail({ fam, site }: { fam: LineageRecord; site: SiteData }) {
   const forest = useMemo(() => buildForest(members), [members]);
   const folds = useFolds(forest, fam.lineageId, 40);
   const means = Object.keys(fam.meanTraits).length ? fam.meanTraits : meanTraits(members, site.dims);
-  const living = members.filter((l) => l.status === "alive").length;
+  const alive = useMemo(() => members.filter((l) => l.status === "alive").sort((a, b) => a.bornAt - b.bornAt), [members]);
+  const living = alive.length;
+  const branches = useMemo(() => west89 ? livingBranches(members) : [], [members]);
+  const [view, setView] = useState<"living" | "full">("living");
+  const [locate, setLocate] = useState<{ lifeId: string } | null>(null);
+  const recent = branches.length > 0 && view === "living";
+  const showLineage = (lifeId: string) => {
+    setView("full");
+    folds.expandAll();
+    setLocate({ lifeId });
+  };
   const name = site.famName(fam.lineageId);
   const pos = (v: number) => ((Math.max(-TRAIT_LIMIT, Math.min(TRAIT_LIMIT, v)) + TRAIT_LIMIT) / (2 * TRAIT_LIMIT)) * 100;
   return (
@@ -63,6 +74,23 @@ function FamilyDetail({ fam, site }: { fam: LineageRecord; site: SiteData }) {
             <StatTile value={fam.extinctAt != null ? formatClock(fam.extinctAt) : formatRelative(fam.foundedAt, now).replace(" ago", "")} label={fam.extinctAt != null ? "Died out" : west89 ? "Time since founding" : "Age of family"} />
           </StatTiles>
         </section>
+        {west89 && living > 0 && (
+          <Panel title="Living family members" variant="mint" bare>
+            <ul className="living-family">
+              {alive.map((l) => (
+                <li key={l.lifeId}>
+                  <a href={pageHref("agent", { life: l.lifeId })}>
+                    <LifePortrait life={l} site={site} round size={32} />
+                    <span className="ugc">{displayName(l.name)}<small>{formatAge(site.ageOf(l))} · gen {l.generation}</small></span>
+                  </a>
+                  <button type="button" className="btn is-ghost sm" onClick={() => showLineage(l.lifeId)} aria-label={`Find ${displayName(l.name)} in the full tree`}>
+                    In tree
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </Panel>
+        )}
         {!west89 && <Panel title="Mean traits" variant="pink" badge={<MockBadge title={MOCK_TITLE} />}>
           {site.dims.map((d) => {
             const v = means[d];
@@ -82,15 +110,33 @@ function FamilyDetail({ fam, site }: { fam: LineageRecord; site: SiteData }) {
       <div className="span-8">
         <Panel title="Family tree" variant="green">
           <div className="tree-tools">
-            <button type="button" className="btn is-ghost sm" onClick={folds.expandAll}>
-              Expand all
-            </button>
-            <button type="button" className="btn is-ghost sm" onClick={folds.collapseAll}>
-              Fold
-            </button>
+            {branches.length > 0 && (
+              <Seg<"living" | "full">
+                label="Generations"
+                options={[{ key: "living", label: "Living branches" }, { key: "full", label: "Full tree" }]}
+                value={view}
+                onChange={(next) => { setLocate(null); setView(next); }}
+              />
+            )}
+            {recent ? (
+              <span className="branches-key">Living members and their mothers and grandmothers</span>
+            ) : (
+              <>
+                <button type="button" className="btn is-ghost sm" onClick={folds.expandAll}>
+                  Expand all
+                </button>
+                <button type="button" className="btn is-ghost sm" onClick={() => { setLocate(null); folds.collapseAll(); }}>
+                  Fold
+                </button>
+              </>
+            )}
           </div>
-          {members.length ? (
-            <TreeScroll className="big" resetKey={`${fam.lineageId}:${folds.folded.size === 0 ? "open" : "folded"}`}>
+          {recent ? (
+            <TreeScroll key="living" className="big living-branches" resetKey={fam.lineageId}>
+              <FamilyTree roots={branches} site={site} portrait={46} />
+            </TreeScroll>
+          ) : members.length ? (
+            <TreeScroll key="full" className="big" resetKey={`${fam.lineageId}:${folds.folded.size === 0 ? "open" : "folded"}`} locate={locate}>
               <FamilyTree roots={forest} site={site} folded={folds.folded} onToggle={folds.toggle} portrait={46} />
             </TreeScroll>
           ) : (
@@ -126,7 +172,7 @@ function FamiliesPage() {
         <div className="page-title">
           <h1>Families</h1>
           <nav className="page-jump" aria-label="On this page">
-            <a href="#leadership">Leadership</a>
+            {!west89 && <a href="#leadership">Leadership</a>}
             <a href="#deaths">Deaths</a>
           </nav>
         </div>
@@ -158,9 +204,9 @@ function FamiliesPage() {
             {current && <FamilyDetail key={current.lineageId} fam={current} site={site} />}
           </>
         )}
-        <Panel title="Leadership" sub={west89 ? undefined : "who follows whom right now"} variant="navy" id="leadership" style={{ marginTop: 20 }}>
-          {west89 ? <Note>West 89 records family relationships. The public feed does not include who follows whom.</Note> : <Leadership />}
-        </Panel>
+        {!west89 && <Panel title="Leadership" sub="who follows whom right now" variant="navy" id="leadership" style={{ marginTop: 20 }}>
+          <Leadership />
+        </Panel>}
         <Panel title="Deaths" variant="dark" id="deaths" style={{ marginTop: 20 }}>
           <DeathsTable site={site} />
         </Panel>

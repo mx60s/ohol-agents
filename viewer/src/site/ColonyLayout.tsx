@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { pageHref, west89 } from "../data/config.ts";
 import { useWorldState } from "../data/index.ts";
 import { formatDuration, statusDetail } from "../shared/index.ts";
-import { Footer, NAV_ITEMS, SiteLayout, Wordmark } from "../theme/index.ts";
+import { Footer, SiteLayout, Wordmark } from "../theme/index.ts";
 
 function WestStatus() {
   const w = useWorldState();
@@ -29,20 +29,28 @@ function WestStatus() {
   );
 }
 
-type Props = { active: "people" | "families" | "live"; children: ReactNode };
+const links = [
+  ["live", "home", "Overview"],
+  ["people", "people", "People"],
+  ["families", "families", "Families"],
+  ["tech", "tech", "Tech tree"],
+  ["about", "about", "About"],
+] as const;
+
+type Props = { active: (typeof links)[number][0]; children: ReactNode };
 
 export function ColonyLayout({ active, children }: Props) {
-  if (!west89) return <SiteLayout active={active}>{children}</SiteLayout>;
+  if (!west89) return <SiteLayout active={active === "tech" ? "live" : active}>{children}</SiteLayout>;
   return (
     <>
       <header className="site-top">
         <div className="in">
           <a className="wordmark-link" href={pageHref("home")}><Wordmark /></a>
           <nav className="navbar" aria-label="West 89">
-            {NAV_ITEMS.filter(n => ["home", "people", "families"].includes(n.page)).map(n => (
-              <a key={n.key} className={active === n.key ? "on" : undefined}
-                aria-current={active === n.key ? "page" : undefined} href={pageHref(n.page)}>
-                {n.page === "home" ? "Overview" : n.label}
+            {links.map(([key, page, label]) => (
+              <a key={key} className={active === key ? "on" : undefined}
+                aria-current={active === key ? "page" : undefined} href={pageHref(page)}>
+                {label}
               </a>
             ))}
           </nav>

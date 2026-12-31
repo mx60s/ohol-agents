@@ -52,7 +52,7 @@ export function FamilyTree({ roots, site, me, folded, onToggle, portrait = 46, f
     );
     return (
       <li key={l.lifeId}>
-        <div className={`fnode${dead ? " dead" : ""}${l.lifeId === me ? " me" : ""}`}>
+        <div className={`fnode${dead ? " dead" : ""}${l.lifeId === me ? " me" : ""}`} data-life={l.lifeId} data-status={l.status}>
           {l.lifeId === me ? (
             <span className="fbody" title={displayName(l.name)}>
               {inner}
@@ -114,17 +114,29 @@ export function useFolds(roots: Node[], resetKey: string, budget = 40): { folded
 }
 
 /** Scroll box for a tree that starts centred on the root (wide trees overflow both ways). */
-export function TreeScroll({ children, className, resetKey }: { children: ReactNode; className?: string; resetKey: string }) {
+export function TreeScroll({ children, className, resetKey, locate }: { children: ReactNode; className?: string; resetKey: string; locate?: { lifeId: string } | null }) {
   const ref = useRef<HTMLDivElement>(null);
+  const lastJump = useRef<typeof locate>(null);
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
     // wait a frame so the layout (and the lazy portrait boxes) exist
     const id = requestAnimationFrame(() => {
+      if (locate) {
+        // Opening another branch mustn't drag the reader back to a previous selection.
+        if (lastJump.current === locate) return;
+        lastJump.current = locate;
+        const link = el.querySelector<HTMLAnchorElement>(`[data-life="${CSS.escape(locate.lifeId)}"] a.fbody`);
+        if (link) {
+          link.focus({ preventScroll: true });
+          link.scrollIntoView({ block: "center", inline: "center" });
+          return;
+        }
+      }
       el.scrollLeft = Math.max(0, (el.scrollWidth - el.clientWidth) / 2);
     });
     return () => cancelAnimationFrame(id);
-  }, [resetKey]);
+  }, [resetKey, locate]);
   return (
     <div ref={ref} className={`tree-scroll ${className ?? ""}`}>
       {children}

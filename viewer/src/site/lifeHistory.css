@@ -1,0 +1,66 @@
+.life-history, .life-time { min-width: 0; }
+.life-history #memories { scroll-margin-top: 12px; }
+.life-time .panel-head .ttl { line-height: 1.15; }
+.life-toolbar, .life-coverage, .life-when, .life-pager {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
+  color: var(--ink-2); font-size: 13px; font-variant-numeric: tabular-nums;
+}
+.life-toolbar, .life-coverage { justify-content: space-between; }
+.life-toolbar .seg2 button, .life-tabs button { padding-block: 6px; }
+.life-bar {
+  display: flex; height: 22px; margin: 14px 0 8px; border: 2px solid var(--ink);
+  border-radius: 8px; overflow: hidden;
+}
+.life-bar span { box-shadow: inset 0 4px #ffffff2b, inset 0 -3px #0001; }
+.life-parts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 245px), 1fr)); gap: 2px 15px; }
+.life-parts button {
+  display: flex; align-items: center; gap: 8px; padding: 7px 6px; border-radius: 6px;
+  background: transparent; text-align: left; cursor: pointer;
+  color: var(--ink); border: 1px solid transparent; font: inherit; font-size: 13px;
+}
+.life-parts button:hover, .life-parts button[aria-pressed="true"] { background: var(--paper-white); border-color: var(--parchment-edge); }
+.life-parts strong { margin-left: auto; font-variant-numeric: tabular-nums; }
+.life-swatch { width: 12px; height: 12px; border: 1px solid #0006; border-radius: 3px; flex: none; }
+.life-history .life-new, .life-time details { color: var(--ink-2); font-size: 13px; line-height: 1.5; }
+.life-time details { border-top: var(--hair-line); margin-top: 8px; }
+.life-history .life-new { margin: -5px 0 7px; }
+.life-history summary, .life-time summary { padding: 8px 0; font-weight: 700; cursor: pointer; color: var(--navy-2); }
+.life-coverage { margin-bottom: 12px; }
+.life-history .life-hint { margin: 12px 0 4px; line-height: 1.5; color: var(--ink-2); font-size: 13px; }
+.life-tabs { border-radius: 14px; }
+.life-history .life-tools { margin: 12px 0 10px; }
+.life-tools .search { flex: 1; min-width: min(100%,155px); max-width: none; }
+.life-history .life-tools select, .life-history .life-tools .search { height: 36px; }
+.life-history .life-pager { justify-content: space-between; gap: 4px; padding-block: 8px; }
+.life-pager button, .life-pager select, .life-filter {
+  border: 1px solid var(--parchment-edge); background: var(--paper-white);
+  color: var(--ink); font: inherit; font-size: 13px; font-weight: 600; border-radius: 6px;
+  cursor: pointer; padding: 7px; max-width: 100%;
+}
+.life-filter { display: block; margin-top: 10px; background: #fce7a0; }
+.life-pager button:disabled { color: var(--ink-3); opacity: .6; cursor: default; }
+.life-pager select { flex: 1; min-width: 65px; max-width: 205px; }
+.life-items { list-style: none; padding: 0; margin: 0; }
+.life-items li { padding: 15px 0; border-top: var(--hair-line); font-size: 14px; line-height: 1.5; }
+.life-items li p { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.life-items .life-note { margin: 8px 0; padding: 12px; border: var(--hair-line); border-left: 4px solid #856427; border-radius: 6px; background: #fff9df; }
+.life-when { color: var(--ink-3); font-size: 12px; }
+.life-when b { color: var(--ink); }
+.life-when a { margin-left: auto; font-weight: 700; }
+.life-failed { font-weight: 700; color: #943824; }
+.life-command { color: var(--navy-1); font-weight: 700; }
+.life-written { font-family: var(--font-news); font-size: 17px; }
+.life-intent { color: var(--ink-2); }
+.life-intent::before { content: "Intent  "; font-weight: 700; }
+.life-result { color: var(--ink-2); font-size: 13px; padding-left: 9px; border-left: 3px solid var(--parchment-edge); }
+@media (max-width: 590px) {
+  .life-history .life-tabs { display: grid; grid-template-columns: 1fr 1fr; border-radius: 10px; }
+  .life-tabs button { white-space: normal; padding: 8px 4px; }
+  .life-tabs button:nth-child(even) { border-right: 0; }
+  .life-tabs button:nth-child(-n+2) { border-bottom: 1px solid var(--ink); }
+  .life-history .life-tools .search { flex-basis: 100%; width: 100%; }
+  .life-history .life-tools .search, .life-history .life-tools select { font-size: 16px; }
+  .life-pager button, .life-pager select { font-size: 12px; padding: 8px 4px; }
+  .life-when { gap: 4px 8px; }
+  .life-items .life-note { padding: 10px; }
+}
