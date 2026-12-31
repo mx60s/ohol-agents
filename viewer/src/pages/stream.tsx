@@ -207,7 +207,7 @@ function Stream() {
     </div>
   ) : nobody ? (
     <div className="between">
-      <div className="k">{broadcast ? "West 89" : "Between generations"}</div>
+      {!broadcast && <div className="k">Between generations</div>}
       <h2>{broadcast ? (state?.stats.alive === 0 ? "The colony has ended" : "Waiting for the camera") : "Everyone is resting for now"}</h2>
       {!broadcast && <p>The world waits for its next Eve. The berries grow back anyway.</p>}
       {lastDeath && (
@@ -245,7 +245,7 @@ function Stream() {
   const thinking = !offline && lostInThought(state?.run, serverNow);
   // RUN_LABEL: always shown, top left of the camera
   const runLabel = broadcast && state && state.run.round
-    ? ["West 89", "Round " + state.run.round.toLocaleString("en-US"), statusDetail(state.run.pauseReason) || state.run.haltReason].filter(Boolean).join(" · ")
+    ? ["Round " + state.run.round.toLocaleString("en-US"), statusDetail(state.run.pauseReason) || state.run.haltReason].filter(Boolean).join(" · ")
     : broadcast ? statusDetail(state?.run.label) : state?.run.label?.trim() ?? "";
 
   // the camera's minimap inset; on phones it gets its own panel below the followed person

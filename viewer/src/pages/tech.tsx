@@ -113,7 +113,7 @@ function Tree({ records, site }: Props) {
           <option value="">All categories</option>
           {categories.map(s => <option key={s.group} value={s.group}>{s.title}</option>)}
         </select>
-        <Seg label="Progress" options={[{key:"all",label:"All"}, {key:"done",label:"✓ Made"}, {key:"future",label:"Unrecorded",title:"No first craft for this item appears in the available West 89 log."}]} value={status} onChange={setStatus} />
+        <Seg label="Progress" options={[{key:"all",label:"All"}, {key:"done",label:"✓ Made"}, {key:"future",label:"Unrecorded",title:"The colony’s log has no record of anyone making this item."}]} value={status} onChange={setStatus} />
       </div>
       <div className="craft-columns">
         <nav className="panel craft-sections" aria-label="Technology categories">

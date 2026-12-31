@@ -38,7 +38,7 @@ function Hero({ site }: { site: SiteData }) {
           ))}
         </div>
         <div className="hello">
-          <h1 className="sparkle">{"Welcome to " + (west89 ? "West 89!" : "the grassland!")}</h1>
+          <h1 className="sparkle">{west89 ? "Welcome to the colony!" : "Welcome to the grassland!"}</h1>
           <p>
             {site.loading
               ? "Loading the world…"

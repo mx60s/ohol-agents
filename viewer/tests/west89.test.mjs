@@ -50,11 +50,14 @@ test("West 89 public records support deep maternal trees without study data", ()
   assert.deepEqual(lineages[0].meanTraits,{});
 });
 
-test("West 89 shows routine pauses only in the badge and keeps other status details", () => {
-  const round = "West 89 · DeepSeek Flash 1214 · Round 60,447";
+test("Public status drops the internal colony name and routine pauses but retains warnings", () => {
+  const round = "DeepSeek Flash 1214 · Round 60,447";
+  const raw = "West 89 · " + round;
+  assert.equal(statusDetail("West 89"), "");
+  assert.equal(statusDetail(raw), round);
   assert.equal(statusDetail("Between sessions"), "");
-  assert.equal(statusDetail(round + " · Between sessions"), round);
-  assert.equal(statusDetail(round + " · Feed delayed"), round + " · Feed delayed");
+  assert.equal(statusDetail(raw + " · Between sessions"), round);
+  assert.equal(statusDetail(raw + " · Feed delayed"), round + " · Feed delayed");
   assert.equal(statusDetail("Colony ended"), "Colony ended");
   assert.equal(statusDetail(null), "");
 });

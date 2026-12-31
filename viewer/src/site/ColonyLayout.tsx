@@ -21,7 +21,6 @@ function WestStatus() {
           <span className={status === "LIVE" ? "live-dot" : "live-dot off"} />
           <b>{status}</b>
         </span>
-        <span>West 89</span>
         {run?.round != null && <span>Round <b>{run.round.toLocaleString("en-US")}</b></span>}
         {run?.activeMs != null && <span>Play time <b>{formatDuration(run.activeMs)}</b></span>}
         {reason && <span>{reason}</span>}
@@ -48,7 +47,7 @@ export function ColonyLayout({ active, children }: Props) {
       <header className="site-top west-head">
         <div className="in">
           <a className="wordmark-link" href={pageHref("home")}><Wordmark /></a>
-          <nav className="navbar" aria-label="West 89">
+          <nav className="navbar" aria-label="Main navigation">
             {links.map(([key, page, label]) => (
               <a key={key} className={active === key ? "on" : undefined}
                 aria-current={active === key ? "page" : undefined} href={pageHref(page)}>

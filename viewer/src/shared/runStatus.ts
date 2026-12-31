@@ -64,7 +64,7 @@ export function thinkingLabel(s: ThinkingState, ago: (ms: number) => string, now
   }
 }
 
-/** The PAUSE badge already covers a routine session break. Keep specific warnings. */
+/** Omit the internal colony label and routine pauses already covered by the badge. */
 export function statusDetail(text: string | null | undefined): string {
-  return (text ?? "").trim().replace(/(?:^| *· *)Between sessions$/i, "");
+  return (text ?? "").trim().replace(/^West 89(?: *· *|$)/i, "").replace(/(?:^| *· *)Between sessions$/i, "");
 }

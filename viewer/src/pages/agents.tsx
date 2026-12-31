@@ -621,5 +621,5 @@ function AgentsPage() {
   );
 }
 
-if (west89) document.title = "Artificial Selection · West 89 prompts";
+if (west89) document.title = "Artificial Selection · Prompts";
 mount(west89 ? <WestPrompts /> : <AgentsPage />);
