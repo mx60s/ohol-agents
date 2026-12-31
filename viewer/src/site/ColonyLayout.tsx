@@ -3,12 +3,13 @@
 import type { ReactNode } from "react";
 import { pageHref, west89 } from "../data/config.ts";
 import { useWorldState } from "../data/index.ts";
-import { formatDuration } from "../shared/index.ts";
+import { formatDuration, statusDetail } from "../shared/index.ts";
 import { Footer, NAV_ITEMS, SiteLayout, Wordmark } from "../theme/index.ts";
 
 function WestStatus() {
   const w = useWorldState();
   const run = w.state?.run;
+  const reason = statusDetail(run?.pauseReason);
   const status = w.connection === "offline" ? "OFFLINE" : !run ? "CONNECTING"
     : run.status === "paused" ? "PAUSE" : run.status === "halted" ? "ENDED"
     : run.status === "running" ? "LIVE" : "IDLE";
@@ -22,7 +23,7 @@ function WestStatus() {
         <span>West 89</span>
         {run?.round != null && <span>Round <b>{run.round.toLocaleString("en-US")}</b></span>}
         {run?.activeMs != null && <span>Play time <b>{formatDuration(run.activeMs)}</b></span>}
-        {run?.pauseReason && <span>{run.pauseReason}</span>}
+        {reason && <span>{reason}</span>}
       </div>
     </div>
   );

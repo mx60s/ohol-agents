@@ -7,7 +7,7 @@ import { TRAITS_SHOWN } from "../shared/personality.ts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { AgentView, Invention, LifeRecord, MapCellTuple, PlayerView, RunEvent } from "../api-types.ts";
 import { getClient, useInventions, useLives, useMap, useMinimap, useNow, useObjectNames, useWorldState } from "../data/index.ts";
-import { ageStage, cueLabel, cueOfSay, deathReasonText, displayName, FlowerIcon, formatAge, formatRelative, LOST_IN_THOUGHT, lostInThought, ObjectIcon, PersonPortrait, PersonalityTag, personalityByLineage, withFamilyNames } from "../shared/index.ts";
+import { ageStage, statusDetail, cueLabel, cueOfSay, deathReasonText, displayName, FlowerIcon, formatAge, formatRelative, LOST_IN_THOUGHT, lostInThought, ObjectIcon, PersonPortrait, PersonalityTag, personalityByLineage, withFamilyNames } from "../shared/index.ts";
 import { flowersForLives } from "../ohol/flower.ts";
 import { Sticker, Wordmark } from "../theme/index.ts";
 import { backHome, biomeName, cutawayShot, headlineNumbers, latestNarrations, objectIdsByName, recentOf, runTimeParts, familyTicker, selectTicker, shortAgo, speechBubbles, describeAction, traitTags, warmthLabel, type TickerItem } from "../stream/logic.ts";
@@ -245,8 +245,8 @@ function Stream() {
   const thinking = !offline && lostInThought(state?.run, serverNow);
   // RUN_LABEL: always shown, top left of the camera
   const runLabel = broadcast && state && state.run.round
-    ? ["West 89", "Round " + state.run.round.toLocaleString("en-US"), state.run.pauseReason ?? state.run.haltReason].filter(Boolean).join(" · ")
-    : state?.run.label?.trim() ?? "";
+    ? ["West 89", "Round " + state.run.round.toLocaleString("en-US"), statusDetail(state.run.pauseReason) || state.run.haltReason].filter(Boolean).join(" · ")
+    : broadcast ? statusDetail(state?.run.label) : state?.run.label?.trim() ?? "";
 
   // the camera's minimap inset; on phones it gets its own panel below the followed person
   const miniMap = (

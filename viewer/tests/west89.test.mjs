@@ -1,3 +1,4 @@
+import { statusDetail } from "../src/shared/runStatus.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { resolveDataMode } from "../src/data/config.ts";
@@ -47,4 +48,13 @@ test("West 89 public records support deep maternal trees without study data", ()
   assert.equal(treeDepth(roots[0]),84);
   assert.equal(treeSize(roots[0]),84);
   assert.deepEqual(lineages[0].meanTraits,{});
+});
+
+test("West 89 shows routine pauses only in the badge and keeps other status details", () => {
+  const round = "West 89 · DeepSeek Flash 1214 · Round 60,447";
+  assert.equal(statusDetail("Between sessions"), "");
+  assert.equal(statusDetail(round + " · Between sessions"), round);
+  assert.equal(statusDetail(round + " · Feed delayed"), round + " · Feed delayed");
+  assert.equal(statusDetail("Colony ended"), "Colony ended");
+  assert.equal(statusDetail(null), "");
 });

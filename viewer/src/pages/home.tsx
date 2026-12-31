@@ -3,7 +3,7 @@ import { TRAITS_SHOWN } from "../shared/personality.ts";
 import { useMemo, useState } from "react";
 import type { LifeRecord } from "../api-types.ts";
 import { pageHref } from "../data/index.ts";
-import { deathReasonText, displayName, formatAge, PersonalityTag } from "../shared/index.ts";
+import { deathReasonText, displayName, formatAge, PersonalityTag, statusDetail } from "../shared/index.ts";
 import { PersonalityCloud } from "../site/Cloud.tsx";
 import { RecentDeaths } from "../site/Deaths.tsx";
 import { FieldNotes } from "../site/FieldNotes.tsx";
@@ -21,6 +21,7 @@ import { ColonyLayout as SiteLayout } from "../site/ColonyLayout.tsx";
 const MOCK_TITLE = "Mock: traits are assigned and inherited as designed, but nothing steers the agents yet";
 
 function Hero({ site }: { site: SiteData }) {
+  const runLabel = west89 ? statusDetail(site.runLabel) : site.runLabel;
   const living = site.lives.filter((l) => l.status === "alive");
   const fams = new Set(living.map((l) => l.lineageId)).size;
   const maxGen = site.lives.reduce((m, l) => Math.max(m, l.generation), 0);
@@ -45,10 +46,10 @@ function Hero({ site }: { site: SiteData }) {
                 : living.length
                   ? `${living.length} alive in ${fams} ${fams === 1 ? "family" : "families"}, ${site.lives.length} lives so far.`
                   : `Nobody is alive right now. ${site.lives.length} lives so far.`}
-            {site.runLabel && (
+            {runLabel && (
               <>
                 {" "}
-                <span className="pill ugc">{site.runLabel}</span>
+                <span className="pill ugc">{runLabel}</span>
               </>
             )}
           </p>
