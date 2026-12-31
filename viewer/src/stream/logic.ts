@@ -2,7 +2,8 @@
 // interpolation, camera smoothing, crowd fan-out, held-object lookup, ticker
 // selection. Tested in tests/stream.test.mjs.
 
-import type { Cutaway, MapCellTuple, PlayerView, RunEvent, Traits } from "../api-types.ts";
+import { west89Family } from "./family.ts";
+import type { LifeRecord, Cutaway, MapCellTuple, PlayerView, RunEvent, Traits } from "../api-types.ts";
 import { NAME_NUMERAL, cleanText, cueOfSay, deathReasonText, displayName, truncate } from "../shared/format.ts";
 
 // ================================================================== trait tags
@@ -264,7 +265,7 @@ export function shortAgo(t: number | null | undefined, now: number): string {
 export interface TickerItem {
   key: string;
   text: string;
-  kind: "birth" | "death" | "naming" | "craft";
+  kind: "birth" | "death" | "naming" | "craft" | "update";
 }
 
 const NAMING_RE = /^\s*(YOU ARE|I AM|YOUR NAME IS|MY NAME IS)\s+([A-Z][A-Z'-]*(?:\s+[A-Z][A-Z'-]*)?)\s*[.!]?\s*$/i;
@@ -575,4 +576,71 @@ export function recentMilestones(events: readonly RunEvent[], ctx: TickerContext
     milestones.push(item);
   }
   return milestones;
+}
+
+/** Give every family one slot before any family gets another. A player ID
+ * lasts one life. Agent seats get reused and do not identify families. */
+export function familyTicker(events: readonly RunEvent[], ctx: TickerContext, now: number,
+  players: readonly PlayerView[], lives: readonly LifeRecord[]): TickerItem[] {
+  const familyOf = new Map<number,string>();
+  const living = new Map<string,number>();
+  const groups = new Map<string,RunEvent[]>();
+  for (const p of [...lives, ...players]) {
+    if (!p.lineageId || !west89Family(p.lineageId)) continue;
+    const id = "playerId" in p ? p.playerId : p.id;
+    familyOf.set(id,p.lineageId);
+  }
+  for (const p of players) {
+    const family = familyOf.get(p.id);
+    if (family) living.set(family, (living.get(family) ?? 0) + 1);
+  }
+  for (const e of events) {
+    if (e.t > now || e.t < now-180_000) continue;
+    const mother = (e.data as {motherId?:number} | undefined)?.motherId;
+    const family = (e.playerId != null && familyOf.get(e.playerId)) ||
+      (e.kind === "birth" && mother != null && familyOf.get(mother));
+    if (!family) continue;
+    if (!groups.has(family)) groups.set(family, []);
+    groups.get(family)!.push(e);
+  }
+  const batches: { time:number; lines:TickerItem[] }[] = [];
+  for (const family of new Set([...living.keys(), ...groups.keys()])) {
+    const rows = groups.get(family) ?? [];
+    // Loading a kiln matters more than repeatedly stacking or unstacking fuel.
+    const worthy = rows.filter(e => !(e.kind === "action" &&
+      /(?:basket of charcoal|charcoal pile) -> (?:[a-z]+ charcoal pile|charcoal)(?:;|$)/i.test(e.text)));
+    const lines = recentMilestones(worthy,ctx,now).slice(0,3);
+    const bySeq = new Map(rows.map(e=>[String(e.seq),e]));
+    for (const item of lines) {
+      const e = bySeq.get(item.key)!;
+      if (e.kind !== "action") continue;
+      const change = e.text.match(CRAFT_RE);
+      const name = who(e,ctx);
+      if (change?.[1] === "Burning Tinder" && change[2] === "Fire") item.text = name+" lit a fire";
+      if (change?.[1] === "Adobe Kiln" && change[2] === "Wood-filled Adobe Kiln") item.text = name+" loaded the kiln with kindling";
+      if (change?.[1] === "Fire" && change[2] === "Large Fast Fire") item.text = name+" built up the fire";
+      if (change?.[1] === "Adobe Kiln with Charcoal" && change[2] === "Adobe Kiln" &&
+          e.text.includes("holding Basket -> Basket of Charcoal")) item.text = name+" collected a basket of charcoal from the kiln";
+      if (change?.[1] === "Sealed Adobe Kiln" && change[2] === "Adobe Kiln with Charcoal") item.text = name+" opened the charcoal kiln";
+    }
+    if (!lines.length) {
+      // Include ordinary confirmed work or a meal during a lull. Never turn
+      // a plan, a failed attempt or an unconfirmed command into a success.
+      for (let i=worthy.length-1; i>=0; i--) {
+        const e=worthy[i];
+        if (e.kind!=="action") continue;
+        const meal=/^eat -> ate ([^;]+); food \d+ -> \d+\/\d+$/.exec(e.text);
+        const item: TickerItem | null = meal
+          ? { key:String(e.seq),kind:"update",text:who(e,ctx)+" ate "+cleanText(meal[1]).toLowerCase() }
+          : tickerItem(e,ctx);
+        if (item) { lines.push(item); break; }
+      }
+    }
+    if (!lines.length && living.has(family)) {
+      lines.push({ key:"living-"+family,kind:"update",text:west89Family(family)!.name+" · "+living.get(family)+" alive" });
+    }
+    if (lines.length) batches.push({ time:bySeq.get(lines[0].key)?.t ?? 0, lines });
+  }
+  batches.sort((a,b)=>b.time-a.time);
+  return [0,1,2].flatMap(i=>batches.flatMap(b=>b.lines.slice(i,i+1))).slice(0,7);
 }

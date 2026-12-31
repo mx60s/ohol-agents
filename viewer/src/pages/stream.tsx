@@ -10,7 +10,7 @@ import { getClient, useInventions, useLives, useMap, useMinimap, useNow, useObje
 import { ageStage, cueLabel, cueOfSay, deathReasonText, displayName, FlowerIcon, formatAge, formatRelative, LOST_IN_THOUGHT, lostInThought, ObjectIcon, PersonPortrait, PersonalityTag, personalityByLineage, withFamilyNames } from "../shared/index.ts";
 import { flowersForLives } from "../ohol/flower.ts";
 import { Sticker, Wordmark } from "../theme/index.ts";
-import { backHome, biomeName, cutawayShot, headlineNumbers, latestNarrations, objectIdsByName, recentOf, runTimeParts, recentMilestones, selectTicker, shortAgo, speechBubbles, describeAction, traitTags, warmthLabel, type TickerItem } from "../stream/logic.ts";
+import { backHome, biomeName, cutawayShot, headlineNumbers, latestNarrations, objectIdsByName, recentOf, runTimeParts, familyTicker, selectTicker, shortAgo, speechBubbles, describeAction, traitTags, warmthLabel, type TickerItem } from "../stream/logic.ts";
 import { CELL, FOCUS_DROP, WorldCamera } from "../stream/WorldCamera.tsx";
 import { MiniMap } from "../stream/MiniMap.tsx";
 import { ChatBox } from "../stream/ChatBox.tsx";
@@ -357,17 +357,14 @@ function Headline({ state, lives, now, offline }: { offline: boolean; state: Ret
   const s = useMemo(() => (state ? headlineNumbers(state.stats, lives, state.run.id) : null), [state, lives]);
   const v = (n: number | undefined) => (n == null ? "–" : n);
   const [big, small] = runTimeParts(state?.run.activeMs ?? (state ? now - state.run.startedAt : 0));
-  const badge = offline ? "OFF" : !state ? "…" : state.run.status === "running" ? "LIVE!" : state.run.status === "paused" ? "HOLD" : state.run.status === "halted" ? "END" : "IDLE";
+  const badge = offline ? "OFF" : !state ? "…" : state.run.status === "running" ? "LIVE!" : state.run.status === "paused" ? "PAUSE" : state.run.status === "halted" ? "END" : "IDLE";
   return (
     <header className="top">
       <Wordmark />
       <Sticker variant="live" size={76} className="burst-live">
         {badge}
       </Sticker>
-      {state?.run.id === "pilot-v38-89-west" && <nav className="colony-links" aria-label="Colony">
-        <a href="./index.html?west=89">Stats</a>
-        <a href="./families.html?west=89">Family trees</a>
-      </nav>}
+      {state?.run.id === "pilot-v38-89-west" && <span className="stream-model">DeepSeek V4.1 Flash 1214</span>}
       <div className="stats">
         <div className="chip alive">
           <div className="n">
@@ -552,7 +549,7 @@ function Following(p: FollowingProps) {
               <dd className="ugc">{kidsText}</dd>
             </dl>
             {p.camera && <dl className="facts">
-              {food != null && <><dt>Food</dt><dd>{food} {food === 1 ? "point" : "points"}</dd></>}
+              {food != null && <><dt>Food</dt><dd>{food}/{cap ?? "?"}</dd></>}
               <dt>Holding</dt><dd className="ugc" title={agent?.held ?? ""}>{agent?.held ?? "Empty hands"}</dd>
             </dl>}
             {!p.camera && <div className="meters">
@@ -672,15 +669,14 @@ function News({ events, agents, players, byId, runId, now }: { events: RunEvent[
     const known = new Set<string>();
     for (const n of pn.values()) if (n) known.add(n.trim().split(/\s+/)[0].toUpperCase());
     const ctx = { agentNames, playerName: (id: number) => pn.get(id) ?? null, knownFirstNames: known };
-    return spectator ? recentMilestones(events,ctx,now) : selectTicker(events,ctx);
+    return spectator ? familyTicker(events, ctx, now, players, Object.values(byId)) : selectTicker(events, ctx);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [events, runId, byId, spectator, now]);
+  }, [events, runId, byId, spectator, now, players, agents]);
   return (
     <section className="newsbox">
       <div className="panel">
         <div className="panel-head is-navy">
           <span className="ttl">📻 {spectator ? "Around the camps" : "World News"}</span>
-          {spectator && <span className="sub">DeepSeek V4.1 Flash 1214</span>}
         </div>
         <ul className="feed">
           {narr.length === 0 && <li className="now"><time /> <span>{spectator ? "No recent conversation." : "No news yet."}</span></li>}

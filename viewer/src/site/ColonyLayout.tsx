@@ -10,7 +10,7 @@ function WestStatus() {
   const w = useWorldState();
   const run = w.state?.run;
   const status = w.connection === "offline" ? "OFFLINE" : !run ? "CONNECTING"
-    : run.status === "paused" ? "HOLD" : run.status === "halted" ? "ENDED"
+    : run.status === "paused" ? "PAUSE" : run.status === "halted" ? "ENDED"
     : run.status === "running" ? "LIVE" : "IDLE";
   return (
     <div className="runbar">

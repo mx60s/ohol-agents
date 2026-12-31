@@ -587,7 +587,6 @@ function WorldCameraImpl(props: CameraProps) {
     const stack = f.carriedBy != null ? 1 : 0;
     const speaking = !!props.speakers?.has(f.id);
     const focusBaby = !!focusLife && f.motherLifeId === focusLife && f.age < 8;
-    const color = colorOf?.(f.id) ?? null;
     // personality tags live on the Now following card and the site, not under names on the camera
     const persona: string | null = null;
     // crowded: first names only (the followed person keeps their full name), and a label with no room hides
@@ -601,11 +600,8 @@ function WorldCameraImpl(props: CameraProps) {
         data-prio={labelPriority({ focus: isFocus, speaking, focusBaby })}
         data-opt={isFocus || !crowd ? "0" : "1"}
         className={`cam-label ugc${isFocus ? " is-focus" : " is-minor"}${speaking ? " is-speaking" : ""}${persona ? " has-persona" : ""}`}
-        style={color ? ({ "--who": color } as React.CSSProperties) : undefined}
       >
-        {props.compactVoices && color && <span className="sw" aria-hidden="true" />}
         <span className="nm">{short ? shortName(f.name) : f.name}</span>
-        <span className="ag">{isFocus || short ? ` ${Math.floor(f.age)}` : ` · ${Math.floor(f.age)}`}</span>
         {persona && <PersonalityTag personality={persona} palette={props.personalities} short className="cam-persona" />}
       </div>,
     );
