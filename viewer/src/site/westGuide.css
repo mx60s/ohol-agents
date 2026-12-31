@@ -42,3 +42,8 @@
   .guide-rules dd { padding-top: 0; border: 0; }
   .guide-message { font-size: 13px; padding: 12px; }
 }
+
+.guide-flowers { display: flex; gap: 8px; margin-top: 6px; }
+@media (max-width: 620px) {
+  .guide-flowers { display: inline-flex; vertical-align: middle; margin: 0 0 0 10px; }
+}
