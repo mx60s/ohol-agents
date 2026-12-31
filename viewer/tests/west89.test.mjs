@@ -58,3 +58,36 @@ test("West 89 shows routine pauses only in the badge and keeps other status deta
   assert.equal(statusDetail("Colony ended"), "Colony ended");
   assert.equal(statusDetail(null), "");
 });
+
+test("West menu links use the deployment id, including family and prompt tabs", async () => {
+  const previous = globalThis.window;
+  const oldVersion = globalThis.__WEST_SITE_VERSION__;
+  try {
+    globalThis.window = { location: {search:"?west=89&v=old"} };
+    globalThis.__WEST_SITE_VERSION__ = "b22303d6e5";
+    const {pageHref} = await import("../src/data/config.ts?west-version");
+    for (const page of ["home","people","families","tech","agents","about","stream","agent"]) {
+      assert.match(pageHref(page), /\.html\?west=89&v=b22303d6e5$/);
+    }
+    assert.equal(pageHref("families",{family:"test"},"deaths"),"families.html?west=89&v=b22303d6e5&family=test#deaths");
+    globalThis.window.location.search="?fixture=edge";
+    const legacy = await import("../src/data/config.ts?version-fixture");
+    assert.equal(legacy.pageHref("agents"), "agents.html?fixture=edge");
+  } finally {
+    if (previous === undefined) delete globalThis.window;
+    else globalThis.window = previous;
+    if (oldVersion === undefined) delete globalThis.__WEST_SITE_VERSION__;
+    else globalThis.__WEST_SITE_VERSION__ = oldVersion;
+  }
+});
+
+test("The published prompt is confined to one system and one observation", async () => {
+  const {readFileSync} = await import("node:fs");
+  const turn = JSON.parse(readFileSync(new URL("../src/site/west89-prompts.json", import.meta.url),"utf8"));
+  assert.deepEqual(Object.keys(turn).sort(), ["age","history","round","system","t","user"]);
+  assert.equal(turn.round,15709);
+  assert.ok(turn.system.startsWith("You are a person in a world."));
+  assert.equal(turn.system.split("\n").filter(line => line.startsWith('{"name":')).map(line => JSON.parse(line).name).length,15);
+  assert.ok(turn.user.includes("You are now 18."));
+  assert.ok(turn.user.includes("Hands:"));
+});

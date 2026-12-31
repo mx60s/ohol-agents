@@ -1,0 +1,44 @@
+.west-guide .guide-lede {
+  max-width: 85ch;
+  margin-bottom: 20px;
+  line-height: 1.55;
+  font-size: 16px;
+}
+.west-guide .page-title, .guide-prompt-meta {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 8px 16px;
+}
+.guide-prompt-meta, .west-guide .guide-context { font-size: 13px; color: var(--ink-2); }
+.west-guide .guide-context { margin: 12px 0 0; }
+.guide-prompt-meta { margin-bottom: 12px; }
+.guide-message {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 14px/1.55 var(--font-mono);
+  color: var(--ink);
+  margin: 0;
+  padding: 14px;
+  background: var(--paper-white);
+  border: var(--hair-line);
+  border-radius: 9px;
+  user-select: text;
+}
+.guide-tools summary { padding-top: 12px; cursor: pointer; font-weight: 700; color: var(--navy-1); }
+.guide-tools[open] summary { padding-bottom: 12px; }
+.guide-rules { display: grid; grid-template-columns: 112px minmax(0,1fr); margin: 0; }
+.guide-rules dt, .guide-rules dd { margin: 0; padding-block: 12px; border-top: var(--hair-line); }
+.guide-rules dt { font-weight: 800; color: var(--navy-1); }
+.guide-rules :nth-child(-n+2) { border: 0; padding-top: 0; }
+.guide-rules :nth-last-child(-n+2) { padding-bottom: 0; }
+.guide-credits { margin: 0 0 14px; border-bottom: var(--hair-line); }
+.guide-credits dt { font-size: 12px; color: var(--ink-3); font-weight: 700; text-transform: uppercase; letter-spacing: .045em; }
+.guide-credits dd { margin: 0 0 12px; font-weight: 600; }
+@media (min-width: 981px) {
+  .guide-example > div:first-child { position: sticky; top: 12px; }
+}
+@media (max-width: 620px) {
+  .guide-rules { display: block; }
+  .guide-rules dt { padding-bottom: 3px; }
+  .guide-rules dd { padding-top: 0; border: 0; }
+  .guide-message { font-size: 13px; padding: 12px; }
+}

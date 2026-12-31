@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import type { LifeRecord } from "../api-types.ts";
+import { west89 } from "../data/config.ts";
 import { pageHref, useNow } from "../data/index.ts";
 import { deathReasonText, displayName, formatAge, formatClock, formatRelative } from "../shared/index.ts";
 import { matchesQuery, pageSlice, sortBy, type SortDir } from "./logic.ts";
@@ -116,7 +117,7 @@ export function DeathsTable({ site, pageSize = 25 }: { site: SiteData; pageSize?
             </option>
           ))}
         </select>
-        <span className="mono count">{rows.length} shown</span>
+        {!west89 && <span className="mono count">{rows.length} shown</span>}
       </div>
       <div className="table-wrap">
         <table className="data sortable-table">

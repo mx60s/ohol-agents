@@ -4,6 +4,8 @@
 // GET /api/agent-spec, which renders it from the agents service's own code. All model
 // and game text renders as React text (escaped), never as HTML.
 import type { ReactNode } from "react";
+import { west89 } from "../data/config.ts";
+import { WestPrompts } from "../site/WestPrompts.tsx";
 import type { AgentSpecIntervention, AgentSpecResponse, InterventionCategory } from "../api-types.ts";
 import { pageHref, useAgentSpec } from "../data/index.ts";
 import { formatClock } from "../shared/index.ts";
@@ -619,4 +621,5 @@ function AgentsPage() {
   );
 }
 
-mount(<AgentsPage />);
+if (west89) document.title = "Artificial Selection · West 89 prompts";
+mount(west89 ? <WestPrompts /> : <AgentsPage />);

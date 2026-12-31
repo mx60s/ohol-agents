@@ -1,6 +1,7 @@
 // West 89 has a public spectator feed. Keep the study dashboard and staff
 // tools on their existing data source, out of the colony's navigation.
 import type { ReactNode } from "react";
+import "./westNav.css";
 import { pageHref, west89 } from "../data/config.ts";
 import { useWorldState } from "../data/index.ts";
 import { formatDuration, statusDetail } from "../shared/index.ts";
@@ -34,6 +35,7 @@ const links = [
   ["people", "people", "People"],
   ["families", "families", "Families"],
   ["tech", "tech", "Tech tree"],
+  ["agents", "agents", "Prompts"],
   ["about", "about", "About"],
 ] as const;
 
@@ -43,7 +45,7 @@ export function ColonyLayout({ active, children }: Props) {
   if (!west89) return <SiteLayout active={active === "tech" ? "live" : active}>{children}</SiteLayout>;
   return (
     <>
-      <header className="site-top">
+      <header className="site-top west-head">
         <div className="in">
           <a className="wordmark-link" href={pageHref("home")}><Wordmark /></a>
           <nav className="navbar" aria-label="West 89">

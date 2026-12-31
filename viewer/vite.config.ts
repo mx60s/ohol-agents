@@ -1,10 +1,16 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
+// Give West links a fresh URL for each Pages deployment. GitHub caches HTML
+// files separately for 10 minutes even when their fingerprinted scripts change.
+declare const process: { env: { GITHUB_SHA?: string } };
+const siteVersion = process.env.GITHUB_SHA?.slice(0, 10) ?? "local";
+
 // Relative base so the build works from any subpath (e.g. GitHub Pages at /ohol-agents/).
 // Multi-page build: every HTML entry below ships in one static dist/.
 export default defineConfig({
   base: "./",
+  define: { __WEST_SITE_VERSION__: JSON.stringify(siteVersion) },
   plugins: [react()],
   build: {
     rollupOptions: {

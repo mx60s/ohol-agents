@@ -38,3 +38,20 @@ test("Dry beans in a bowl cannot register as planted or harvested green beans", 
   assert.ok(beans.steps.some(s => s.id === 4788));
   assert.equal(beans.steps.filter(s => index.has(s.id)).length, 0);
 });
+
+test("The scrolling catalog uses actual base IDs with unique paths and items", async () => {
+  const {catalog} = await import("../src/site/techCatalog.ts");
+  const gd = new GameData();
+  const paths = catalog.flatMap(s => s.paths);
+  assert.ok(paths.length >= 100);
+  assert.equal(new Set(paths.map(p=>p.name)).size, paths.length);
+  for(const p of paths) {
+    assert.ok(p.name && p.group && p.steps.length);
+    assert.equal(new Set(p.steps.map(([id])=>id)).size, p.steps.length, p.name);
+    for(const [id,label] of p.steps) {
+      assert.ok(label && gd.get(id), p.name + " / " + label);
+      assert.equal(gd.get(id).food,0,label);
+      assert.equal(gd.base(id),id,label);
+    }
+  }
+});

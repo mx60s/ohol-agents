@@ -1,10 +1,11 @@
-import { useMemo, useState } from "react";
+import { type CSSProperties, useEffect, useMemo, useRef, useState } from "react";
 import type { Invention } from "../api-types.ts";
 import { pageHref, useInventions } from "../data/index.ts";
 import { displayName, ObjectIcon } from "../shared/index.ts";
 import { ColonyLayout } from "../site/ColonyLayout.tsx";
 import { matchesQuery, pageSlice } from "../site/logic.ts";
-import { branches, inventionIndex } from "../site/tech.ts";
+import { catalog, illustrations, type Path } from "../site/techCatalog.ts";
+import { inventionIndex } from "../site/tech.ts";
 import { Note, Pager, Seg } from "../site/ui.tsx";
 import { useSite, type SiteData } from "../site/useSite.ts";
 import { Panel } from "../theme/index.ts";
@@ -34,75 +35,109 @@ function Credit({ record, site }: { record: Invention; site: SiteData }) {
 
 type Props = { records: Invention[]; site: SiteData };
 
+function Row({path, firsts, site}: {path: Path; firsts: Map<number, Invention>; site: SiteData}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(false);
+  const [selection, select] = useState<number>();
+  // Hundreds of objects can use thousands of sprites. Draw just the rows near the viewport.
+  useEffect(() => {
+    if (!ref.current || typeof IntersectionObserver === "undefined") { setVisible(true); return; }
+    const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting), {rootMargin:"600px 0px"});
+    observer.observe(ref.current);
+    return () => observer.disconnect();
+  }, []);
+  const selected = path.steps.find(([id]) => id === selection);
+  const record = selected && firsts.get(selected[0]);
+  const width = path.steps.length;
+  return (
+    <div className="craft-row" ref={ref}>
+      <h3>{path.name}</h3>
+      <ul className="craft-items" style={{"--cols":width, "--small":width === 4 ? 2 : 3} as CSSProperties}>
+        {path.steps.map(([id,label]) => {
+          const made = firsts.get(id);
+          const makerInfo = made && maker(made, site);
+          const art = <span className="craft-icon" aria-hidden>{visible && <ObjectIcon objectId={illustrations.get(id) ?? id} size={48} />}</span>;
+          return (
+            <li key={id}>
+              {made ? (
+                <button type="button" className="craft-item known" aria-pressed={selection === id}
+                  title={"First recorded maker · " + makerInfo?.name}
+                  onClick={() => select(selection === id ? undefined : id)}>
+                  {art}<span>{label}</span>
+                  <small>✓ {makerInfo?.gen != null ? "Gen " + makerInfo.gen : "Made"}</small>
+                </button>
+              ) : (
+                <div className="craft-item future" title="No first craft recorded">
+                  {art}<span>{label}</span>
+                </div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      {record && <div className="craft-first">
+        <b>{record.item}</b> <Credit record={record} site={site} />
+      </div>}
+    </div>
+  );
+}
+
 function Tree({ records, site }: Props) {
   const firsts = useMemo(() => inventionIndex(records), [records]);
-  const [branch, setBranch] = useState(branches[0]);
-  const [selected, setSelected] = useState<number>();
-  const current = branch.steps.find(s => s.id === selected)
-    ?? [...branch.steps].reverse().find(s => firsts.has(s.id)) ?? branch.steps[0];
-  const credit = firsts.get(current.id);
-  const related = current.relatedFirst && firsts.get(current.relatedFirst);
-  function choose(name: string) {
-    setBranch(branches.find(b => b.name === name) ?? branches[0]);
-    setSelected(undefined);
+  const [group, setGroup] = useState("");
+  const [query, setQuery] = useState("");
+  const [status, setStatus] = useState<"all" | "done" | "future">("all");
+  const top = useRef<HTMLDivElement>(null);
+  function choose(g: string) {
+    setGroup(g);
+    if (top.current && top.current.getBoundingClientRect().top < 0) top.current.scrollIntoView();
   }
-
+  const sections = catalog.filter(s => !group || group === s.group).map(s => {
+    const paths = s.paths.map(p => ({
+      ...p,
+      steps: p.steps.filter(([id, label]) => {
+        const found = firsts.get(id);
+        if (status === "done" && !found || status === "future" && found) return false;
+        return !query || matchesQuery(query, s.title, p.name, label, found?.item ?? "", found ? maker(found,site).name : "");
+      }),
+    })).filter(p => p.steps.length);
+    return {...s,paths};
+  }).filter(s => s.paths.length);
   return (
-    <Panel title="Crafting paths" variant="green" bare>
-      <div className="tech-tree">
-        <div className="tech-paths" role="group" aria-label="Crafting paths">
-          {branches.map(b => (
-            <button key={b.name} type="button" aria-pressed={b === branch} onClick={() => choose(b.name)}>
-              {b.name}
-              <span className="tech-dots" aria-hidden="true">
-                {b.steps.map(s => <i key={s.id} className={firsts.has(s.id) ? "made" : ""} />)}
-              </span>
-            </button>
+    <div className="craft-browser" ref={top}>
+      <div className="tools craft-tools">
+        <input className="search" type="search" aria-label="Search tech tree" placeholder="Search crafts or makers"
+          value={query} onChange={e => setQuery(e.target.value)} />
+        <select className="craft-mobile" value={group} aria-label="Technology category" onChange={e => choose(e.target.value)}>
+          <option value="">All categories</option>
+          {catalog.map(s => <option key={s.group} value={s.group}>{s.title}</option>)}
+        </select>
+        <Seg label="Progress" options={[{key:"all",label:"All"}, {key:"done",label:"✓ Made"}, {key:"future",label:"Unrecorded"}]} value={status} onChange={setStatus} />
+      </div>
+      <div className="craft-columns">
+        <nav className="panel craft-sections" aria-label="Technology categories">
+          <button type="button" aria-pressed={!group} onClick={() => choose("")}>All categories</button>
+          {catalog.map(s => {
+            const ids = new Set(s.paths.flatMap(p => p.steps.map(([id]) => id)));
+            const made = [...ids].filter(id => firsts.has(id)).length;
+            return (
+              <button type="button" key={s.group} aria-pressed={group === s.group} onClick={() => choose(s.group)}>
+                {s.title}<small>{made}/{ids.size}</small>
+              </button>
+            );
+          })}
+        </nav>
+        <div className="stack craft-shelf">
+          {sections.map((s,i) => (
+            <Panel key={s.group} title={s.title} variant={i % 2 === 0 ? "green" : "navy"} bare>
+              {s.paths.map(p => <Row key={p.name} path={p} firsts={firsts} site={site} />)}
+            </Panel>
           ))}
-        </div>
-        <div className="tech-explore">
-          <div className="tools tech-mobile">
-            <select aria-label="Crafting path" value={branch.name} onChange={e => choose(e.target.value)}>
-              {branches.map(b => <option key={b.name}>{b.name}</option>)}
-            </select>
-          </div>
-          <h2>{branch.name}</h2>
-          <p className="tech-lede news">{branch.note}</p>
-          <div className={branch.parallel ? "tech-steps" : "tech-steps linked"} role="group" aria-label="Select a milestone">
-            {branch.steps.map(s => {
-              const record = firsts.get(s.id);
-              const gen = record && maker(record, site).gen;
-              return (
-                <button type="button" key={s.id} aria-pressed={current === s}
-                  className={record ? "made" : ""} onClick={() => setSelected(s.id)}>
-                  <span className="tech-art" aria-hidden="true"><ObjectIcon objectId={s.cropIcon ?? s.id} size={58} /></span>
-                  <span>{s.label}</span>
-                  <small>{record ? (gen == null ? "✓ Made" : "✓ Gen " + gen) : "No record"}</small>
-                </button>
-              );
-            })}
-          </div>
-          <div className="tech-detail" aria-live="polite">
-            <strong>{credit?.item ?? current.label}</strong>
-            {credit ? <Credit record={credit} site={site} /> : <span className="muted sm">No first craft in this log</span>}
-            <p>{current.recipe}</p>
-            {related && <div className="tech-also">
-              <span className="muted">Related first</span>
-              <b>{related.item}</b>
-              <Credit record={related} site={site} />
-            </div>}
-          </div>
-          <div className="tech-related">
-            <span className="caps">Related paths</span>
-            {branch.related.map(name => <button key={name} type="button" onClick={() => choose(name)}>{name}</button>)}
-          </div>
+          {!sections.length && <Note>No matching crafts. <button type="button" className="btn is-ghost sm"
+            onClick={() => {setQuery(""); setGroup(""); setStatus("all");}}>Clear filters</button></Note>}
         </div>
       </div>
-      <div className="tech-key">
-        Select a milestone to see its recipe. Lines connect related crafts and can skip intermediate steps.
-        A check marks an item someone made. The generation belongs to its first recorded maker.
-      </div>
-    </Panel>
+    </div>
   );
 }
 
@@ -114,13 +149,12 @@ function Archive({ records, site }: Props) {
   if (order === "earliest") results.reverse();
   const pg = pageSlice(results, page, PAGE_SIZE);
   return (
-    <Panel id="discoveries" title="First craft log" sub={records.length + " items"}>
+    <Panel id="discoveries" title="First craft log">
       <div className="tools">
         <input className="search" type="search" aria-label="Search items or makers" placeholder="Search items or makers"
           value={query} onChange={e => { setQuery(e.target.value); setPage(0); }} />
         <Seg label="Sort by time" options={[{ key: "recent", label: "Newest" }, { key: "earliest", label: "Oldest" }]}
           value={order} onChange={o => { setOrder(o); setPage(0); }} />
-        <span className="mono count">{results.length} found</span>
       </div>
       {pg.rows.length === 0 && <Note>No matching inventions.</Note>}
       <ol className="tech-records">
@@ -148,7 +182,6 @@ function TechPage() {
       <div className="as tech">
         <div className="page-title">
           <h1>Tech tree</h1>
-          {inventions.length > 0 && <a href="#discoveries">Browse {inventions.length} first crafts ↓</a>}
         </div>
         {error && <Note tone="error">{inventions.length ? "Showing the last available records." : "The invention log is unavailable. Retrying…"}</Note>}
         {inventions.length === 0
@@ -157,8 +190,6 @@ function TechPage() {
               {inventions.length === LIMIT && <Note>Only the latest {LIMIT} inventions are available. Earlier milestones may be missing.</Note>}
               <Tree records={inventions} site={site} />
               <Archive records={inventions} site={site} />
-              <p className="sm muted">The log records each eligible game object once, including intermediate stages and stacks.
-                It excludes sightings, hand-gathered materials, edible items and natural growth. Dates use your local time.</p>
             </div>}
       </div>
     </ColonyLayout>

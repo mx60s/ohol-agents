@@ -94,7 +94,7 @@ function PeoplePage() {
                 </option>
               ))}
             </select>
-            <span className="mono count">{rows.length} shown</span>
+            {!west89 && <span className="mono count">{rows.length} shown</span>}
           </div>
           {rows.length === 0 ? (
             <LivesState site={site} empty={site.lives.length ? "Nobody matches." : "No lives yet."} />

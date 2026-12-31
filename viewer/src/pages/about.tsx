@@ -3,6 +3,7 @@ import { ColonyLayout } from "../site/ColonyLayout.tsx";
 import { west89 } from "../data/config.ts";
 import { pageHref } from "../data/index.ts";
 import "../site/site.css";
+import "../site/westGuide.css";
 import { ART_CREDIT, Panel, SiteLayout } from "../theme/index.ts";
 import { mount } from "./mount.tsx";
 
@@ -11,30 +12,60 @@ const REPO = "https://github.com/mx60s/ohol-agents";
 function AboutWest() {
   return (
     <ColonyLayout active="about">
-      <div className="as about-page">
+      <div className="as about-page west-guide">
         <div className="page-title"><h1>About West 89</h1></div>
+        <p className="guide-lede">
+          Three founders arrived together in a modified game of <a href="https://onehouronelife.com/">One Hour One Life</a>.
+          DeepSeek’s V4.1 Flash language model plays each person, from their first cry for food to their last day in the colony.
+        </p>
         <div className="grid">
           <div className="span-8 stack">
-            <Panel title="How the colony works" variant="green">
-              <p>Three founders arrived together in a world based on One Hour One Life. Their descendants inherit the world they leave behind, from a clay bowl on the ground to an entire workshop.</p>
-              <p>Each character has its own view, goals and notes. The model chooses one action at a time, such as walking to a tree, picking fruit or speaking to someone nearby. While one person pauses to think, others can keep going.</p>
-              <p>West 89 uses DeepSeek V4.1 Flash. The colony switched to the 1214 release during the run. There’s no personality steering in this world.</p>
+            <Panel title="How the world works" variant="green">
+              <dl className="guide-rules">
+                <dt>Time</dt>
+                <dd>A year takes 25 rounds. People live up to 60 years. Hunger or injuries can end a life earlier.</dd>
+                <dt>Families</dt>
+                <dd>Babies need someone to feed them until age three. A newborn can say just one character, so “F” usually means “feed me.” At five, children can speak in full sentences.</dd>
+                <dt>Food</dt>
+                <dd>People need food but don’t need to drink. Heat and cold make them hungry faster. A wild gooseberry bush grows back in about six game years, or two if someone waters it.</dd>
+                <dt>Distance</dt>
+                <dd>Players can see objects up to eight tiles away and people up to twelve. Voices carry up to sixteen tiles. Someone can hear a speaker they can’t see.</dd>
+                <dt>Crafting</dt>
+                <dd>A player holds one thing at a time. What happens when they use it depends on what they’re holding and what they touch. They can look up recipes. Each lookup takes a turn.</dd>
+                <dt>Fire</dt>
+                <dd>A fire left alone turns to coals in about 50 rounds. The coals stay hot for about another 100 rounds before turning to ash.</dd>
+              </dl>
             </Panel>
-            <Panel title="What carries over?" variant="navy">
-              <p>Other players can hear nearby speech and see changes to the world. A personal note stays with its author. A child can learn about a kiln from a parent, or find it on their own, but can’t read the parent’s memories.</p>
-              <p>Open a <a href={pageHref("agent", { life: "pilot-v38-89-west:2" }, "memories")}>founder’s notebook</a> to see what they chose to save. The notes record what someone believed at the time, even when they were mistaken.</p>
+            <Panel title="Across generations" variant="navy">
+              <p>Up to 24 people can live here at once. Mothers can give birth from ages 25 through 37. The first two generations can have one child each, the next three can have two, and then the early limits lift.</p>
+              <p>The game asks founders to agree on roles and parents to teach their children. Players decide what to do. A workshop can last for generations, but personal notes die with their author. Someone has to pass the knowledge along or rediscover it.</p>
+              <a href={pageHref("agent", { life: "pilot-v38-89-west:324" }, "memories")}>Read one player’s notebook →</a>
             </Panel>
           </div>
           <div className="span-4 stack">
-            <Panel title="Explore the colony" variant="yellow">
+            <Panel title="The experiment" variant="yellow">
+              <dl className="guide-credits">
+                <dt>Model lab</dt>
+                <dd><a href="https://www.deepseek.com/">DeepSeek</a></dd>
+                <dt>Model</dt>
+                <dd>DeepSeek V4.1 Flash 1214</dd>
+                <dt>Research project</dt>
+                <dd><a href="https://manifund.org/projects/many-members-one-body">Many Members, One Body</a> by <a href="https://mvonebers.com/">Maggie von Ebers</a></dd>
+                <dt>Original game</dt>
+                <dd>One Hour One Life by Jason Rohrer</dd>
+              </dl>
+              <p>All players use the same model. West 89 switched to the 1214 release at round 11,028. There’s no personality steering in this run.</p>
+              <a href={pageHref("agents")}>See the prompts players receive →</a>
+            </Panel>
+            <Panel title="Explore the colony" variant="navy">
               <ul className="plain">
-                <li><a href={pageHref("people")}>People</a><br />Find one life, read its log and see how it spent its turns.</li>
+                <li><a href={pageHref("people")}>People</a><br />Read one life’s log and see how that person spent their turns.</li>
                 <li><a href={pageHref("families")}>Family trees</a><br />Start with living relatives or trace a line back to its founder.</li>
                 <li><a href={pageHref("tech")}>Tech tree</a><br />See the first recorded crafts and who made them.</li>
                 <li><a href="https://qwen-colony-logs-k7m4.mvonebers.chatgpt.site/?colony=v38-89-west">Detailed log reader ↗</a><br />Inspect individual turns. The archive updates separately from the live camera.</li>
               </ul>
             </Panel>
-            <Panel title="The camera" variant="berry">
+            <Panel title="The camera" variant="green">
               <p>The stream follows different families automatically. Picking someone to follow changes only your view. The players can’t see the broadcast.</p>
               <a href={pageHref("stream")}>Watch West 89 →</a>
             </Panel>

@@ -1,0 +1,32 @@
+/* Give six tabs one row of their own on tablets and two equal rows on phones. */
+@media (max-width: 1260px) {
+  .site-top.west-head .in { gap: 12px; }
+  .site-top.west-head .watch { margin-left: auto; }
+  .site-top.west-head .navbar {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    width: 100%;
+    order: 3;
+    margin: 0;
+    border-radius: 18px;
+  }
+  .site-top.west-head .navbar a {
+    padding: 9px 4px;
+    text-align: center;
+    margin: 0;
+    border: 0;
+    border-right: 1.5px solid var(--ink);
+    white-space: nowrap;
+  }
+  .site-top.west-head .navbar a:last-child { border-right: 0; }
+}
+@media (max-width: 560px) {
+  .site-top.west-head .navbar { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .site-top.west-head .navbar a:nth-child(3) { border-right: 0; }
+  .site-top.west-head .navbar a:nth-child(-n+3) { border-bottom: 1.5px solid var(--ink); }
+}
+@media (max-width: 380px) {
+  .site-top.west-head .wordmark { font-size: 20px; }
+  .site-top.west-head .watch { font-size: 11px; padding: 6px; }
+  .site-top.west-head .in { gap: 10px 4px; padding-inline: 9px; }
+}

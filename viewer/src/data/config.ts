@@ -10,6 +10,7 @@
 //
 // "replay" / "mock" values (dashboard-only modes) are ignored here and fall back to localhost.
 
+declare const __WEST_SITE_VERSION__: string;
 const WEST_89 = "https://mmcr-paper--ohol-west89-spectator-view.us-east.modal.run";
 
 export type DataMode = { kind: "http"; base: string } | { kind: "fixture"; name: string };
@@ -63,7 +64,10 @@ export function pageHref(page: SitePage, params: Record<string, string | number 
     const v = cur.get(k);
     if (v) out.set(k, v);
   }
-  if (west89 && !out.has("api")) out.set("west", "89");
+  if (west89) {
+    if (!out.has("api")) out.set("west", "89");
+    if (typeof __WEST_SITE_VERSION__ !== "undefined") out.set("v", __WEST_SITE_VERSION__);
+  }
   for (const [k, v] of Object.entries(params)) if (v != null && v !== "") out.set(k, String(v));
   const qs = out.toString();
   return `${FILES[page]}${qs ? `?${qs}` : ""}${hash ? `#${hash}` : ""}`;
