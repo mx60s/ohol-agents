@@ -369,6 +369,20 @@ export function normMap(v: unknown): MapResponse {
 export function normMinimap(v: unknown): MinimapResponse {
   const r = isObj(v) ? v : {};
   const block = typeof r.block === "number" && r.block >= 1 && r.block <= 64 ? Math.floor(r.block) : 1;
+  if (r.runId === "pilot-v38-89-west" && Array.isArray(r.rows)) {
+    let count = 0, previousY = -Infinity, end = -Infinity;
+    for (const row of r.rows) {
+      if (!Array.isArray(row) || row.length !== 4 || !row.every(Number.isSafeInteger)) throw new Error("Invalid map row");
+      const [x, y, biome, n] = row;
+      if (Math.abs(x) > 1e7 || Math.abs(y) > 1e7 || n < 1 || biome < 0 || biome > 255 ||
+          y < previousY || (y === previousY && x < end) || (count += n) > 2_000_000)
+        throw new Error("Invalid map coverage");
+      previousY = y;
+      end = x + n;
+    }
+    if (count !== r.count || block !== 1) throw new Error("Incomplete map");
+    return {block, runId:r.runId, count, rows:r.rows, cells:[]};
+  }
   return { block, cells: normMap({ cells: r.cells }).cells, ...(typeof r.runId === "string" ? { runId: r.runId } : {}) };
 }
 

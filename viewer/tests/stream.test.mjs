@@ -28,7 +28,7 @@ import {
   traitTags,
   warmthLabel,
 } from "../src/stream/logic.ts";
-import { MAX_CELLS_READ, MIN_SPAN, biomeGrid, cameraRect, clampToBox, fitBounds, mapSignature, minimapDots, padBounds, project, worldBounds } from "../src/stream/minimap.ts";
+import { CHUNK, ExploredTerrain, MAX_CELLS_READ, MIN_SPAN, moveMap, biomeGrid, cameraRect, clampToBox, fitBounds, mapSignature, minimapDots, padBounds, project, worldBounds } from "../src/stream/minimap.ts";
 
 const DIMS = ["openness", "conscientiousness", "extraversion", "agreeableness", "neuroticism"];
 let seq = 0;
@@ -443,4 +443,82 @@ test("the card shows the green 'Back home' badge, the emote keeps its house icon
   assert.match(css, /\.side \.condition\.back-home \{ background: var\(--grad-leaf/);
   const cam = fs.readFileSync(path.join(dir, "../src/stream/WorldCamera.tsx"), "utf8");
   assert.match(cam, /b\.emote === "HOME"\) && <HomeIcon tear=\{b\.emote === "HOMESICK"\}/);
+});
+
+function terrainPixel(level, x, y) {
+  const tx = Math.floor(x / level.block);
+  const ty = Math.floor(y / level.block);
+  const c = level.chunks.find(c => tx >= c.x && tx < c.x + CHUNK && ty >= c.y && ty < c.y + CHUNK);
+  return c ? c.pixels[(ty - c.y) * CHUNK + tx - c.x] : 0;
+}
+
+test("full terrain includes isolated tiles past the old stride threshold and does not rescan input", () => {
+  const data = Array.from({ length: 200001 }, (_, i) => [i % 500, (i / 500) | 0, i % 7, 0, 0]);
+  // Both extremes sit at indices skipped by a two-tile stride.
+  data[1] = [-791, -983, -1, 0, 0];
+  data[199999] = [979, 815, 3, 0, 0];
+  let reads = 0;
+  const atlas = new ExploredTerrain(new Proxy(data, {
+    get(target, key, receiver) {
+      if (typeof key === "string" && /^\d+$/.test(key)) reads++;
+      return Reflect.get(target, key, receiver);
+    },
+  }));
+  assert.equal(atlas.count, 200001);
+  assert.deepEqual(atlas.bounds, { x0: -791.5, x1: 979.5, y0: -983.5, y1: 815.5 });
+  for (const scale of [0.01, .18, .5, .99, 1, 2, 32, .99, .18]) {
+    const level = atlas.level(scale);
+    assert.ok(level.block * scale >= 1);
+    assert.equal(terrainPixel(level, -791, -983), 8, "unknown terrain is still explored");
+    assert.equal(terrainPixel(level, 979, 815), 4);
+    assert.equal(terrainPixel(level, -791, 815), 0, "no invented connection between trails");
+    assert.equal(level.chunks, atlas.level(scale).chunks);
+  }
+  assert.equal(reads, data.length);
+});
+
+test("full terrain uses every square, corrects previously seen biomes and keeps north up across chunk boundaries", () => {
+  const rows = [];
+  for (let y = -35; y <= 35; y++)
+    for (let x = -35; x <= 35; x++) rows.push([x,y,(x + 2 * y + 112) % 7,0,0]);
+  const terrain = new ExploredTerrain(rows);
+  const exact = terrain.level(1);
+  for (const [x,y,biome] of rows) assert.equal(terrainPixel(exact,x,y),biome+1);
+  const updated = new ExploredTerrain([...rows, [0,0,6,0,0]]);
+  assert.equal(updated.count, rows.length);
+  assert.equal(terrainPixel(updated.level(2),0,0), 7);
+  assert.equal(terrainPixel(exact,0,0), 1);
+  const empty = new ExploredTerrain([]);
+  assert.equal(empty.count, 0);
+  assert.equal(empty.bounds, null);
+});
+
+test("enlarged map stays anchored to the cursor while zooming, supports a moving pinch, and respects limits", () => {
+  const bounds = { x0:-100, y0:-100, x1:100, y1:100 };
+  const from = { x:110, y:30 }, to = { x:130, y:50 };
+  const start = { x:0, y:0, scale:1 };
+  const change = (p, q, r) => moveMap(start, p, q, r, 200, 100, bounds, .5);
+  assert.deepEqual(change(from,from,2), { x:5, y:10, scale:2 });
+  assert.deepEqual(change(from,to,2), { x:-5, y:20, scale:2 });
+  assert.deepEqual(change(from,to,1), { x:-20, y:20, scale:1 });
+  assert.equal(change(from,to,0).scale, .5);
+  assert.equal(change(from,to,1000).scale, 64);
+  assert.equal(change(from,{x:-1000,y:0},1).x,100);
+});
+
+test("full terrain decodes run rows directly across negative and positive chunk edges, before fallback cells", () => {
+  const rows = Array.from({length: 600}, (_, i) => [-350, i-300, i % 7, 700]);
+  rows.push([-1, -1, -1, 3]);
+  const terrain = new ExploredTerrain([[800,800,1,0,0]], rows);
+  assert.equal(terrain.count, 420000);
+  assert.deepEqual(terrain.bounds, {x0:-350.5,y0:-300.5,x1:349.5,y1:299.5});
+  const level = terrain.level(1);
+  for (const x of [-350,-64,-33,-32,-1,0,1,31,32,349]) {
+    assert.equal(terrainPixel(level, x, -300), 1);
+    assert.equal(terrainPixel(level, x, 299), 599 % 7 + 1);
+    assert.equal(terrainPixel(level, x, -1), Math.abs(x) <= 1 ? 8 : 299 % 7 + 1);
+  }
+  assert.equal(terrainPixel(level, 350, 299), 0);
+  assert.equal(terrainPixel(level, -351, -300), 0);
+  assert.equal(terrainPixel(level, 800, 800), 0);
 });

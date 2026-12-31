@@ -214,3 +214,110 @@ export function minimapDots(
 function strideFor(n: number): number {
   return n > MAX_CELLS_READ ? Math.ceil(n / MAX_CELLS_READ) : 1;
 }
+
+// An authoritative exploration atlas is different from the older sampled map.
+// Index every observed tile once. Zoomed-out levels combine four neighbours at
+// a time and retain every occupied block, even a single tile on a distant trail.
+export const CHUNK = 32;
+export interface TerrainChunk {
+  x: number;
+  y: number;
+  /** Row zero is south. Zero is unseen, 1..8 are biome IDs plus one. */
+  pixels: Uint8Array;
+}
+
+function chunkFor(index: Map<string, TerrainChunk>, x: number, y: number) {
+  const left = Math.floor(x / CHUNK) * CHUNK;
+  const bottom = Math.floor(y / CHUNK) * CHUNK;
+  const key = left + "," + bottom;
+  let chunk = index.get(key);
+  if (!chunk) {
+    chunk = { x: left, y: bottom, pixels: new Uint8Array(CHUNK * CHUNK) };
+    index.set(key, chunk);
+  }
+  return chunk;
+}
+
+// Ignore unseen cells. A tie goes to the first present biome.
+function representative(a: number, b: number, c: number, d: number) {
+  if (a && (a === b || a === c || a === d)) return a;
+  if (b && (b === c || b === d)) return b;
+  if (c && c === d) return c;
+  return a || b || c || d;
+}
+
+function coarser(children: TerrainChunk[]) {
+  const next = new Map<string, TerrainChunk>();
+  for (const { x, y, pixels } of children) {
+    const parent = chunkFor(next, x / 2, y / 2);
+    const start = (y / 2 - parent.y) * CHUNK + (x / 2 - parent.x);
+    for (let j = 0; j < CHUNK; j += 2) {
+      for (let i = 0; i < CHUNK; i += 2) {
+        const p = j * CHUNK + i;
+        parent.pixels[start + (j / 2) * CHUNK + i / 2] =
+          representative(pixels[p], pixels[p + 1], pixels[p + CHUNK], pixels[p + CHUNK + 1]);
+      }
+    }
+  }
+  return [...next.values()];
+}
+
+/** [first column, row, biome, number of consecutive columns] */
+export type TerrainRun = [number, number, number, number];
+
+export class ExploredTerrain {
+  readonly bounds: Bounds | null;
+  readonly count: number;
+  private levels: TerrainChunk[][];
+
+  constructor(cells: readonly MapCellTuple[], rows?: readonly TerrainRun[]) {
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, count = 0;
+    const index = new Map<string, TerrainChunk>();
+    let chunk: TerrainChunk | undefined;
+    const add = (x: number, y: number, biome: number, length: number) => {
+      const end = x + length;
+      if (!Number.isSafeInteger(x) || !Number.isSafeInteger(y) || !Number.isSafeInteger(end) || length < 1) return;
+      x0 = Math.min(x0, x); x1 = Math.max(x1, end - 1);
+      y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+      const code = Number.isInteger(biome) && biome >= 0 && biome < 7 ? biome + 1 : 8;
+      // Split a horizontal run only at chunk boundaries. No intermediate array
+      // of individual tiles, even while loading the full historical map.
+      while (x < end) {
+        if (!chunk || x < chunk.x || x >= chunk.x + CHUNK || y < chunk.y || y >= chunk.y + CHUNK)
+          chunk = chunkFor(index, x, y);
+        const stop = Math.min(end, chunk.x + CHUNK);
+        let offset = (y - chunk.y) * CHUNK + (x - chunk.x);
+        for (; x < stop; x++, offset++) {
+          if (!chunk.pixels[offset]) count++;
+          chunk.pixels[offset] = code;
+        }
+      }
+    };
+    if (rows) {
+      for (const [x, y, biome, length] of rows) add(x, y, biome, length);
+    } else {
+      for (const [x, y, biome] of cells) add(x, y, biome, 1);
+    }
+    this.bounds = count ? { x0: x0 - .5, y0: y0 - .5, x1: x1 + .5, y1: y1 + .5 } : null;
+    this.count = count;
+    this.levels = [[...index.values()]];
+  }
+
+  level(devicePixelsPerTile: number) {
+    const depth = Math.max(0, Math.ceil(-Math.log2(Math.max(1e-9, devicePixelsPerTile))));
+    while (this.levels.length <= depth) this.levels.push(coarser(this.levels[this.levels.length - 1]));
+    return { chunks: this.levels[depth], block: 2 ** depth };
+  }
+}
+
+export interface MapPose { x: number; y: number; scale: number }
+export interface ScreenPoint { x: number; y: number }
+
+/** Keep the same world tile under a moving cursor or the centre of a pinch. */
+export function moveMap(pose: MapPose, from: ScreenPoint, to: ScreenPoint, ratio: number,
+                        width: number, height: number, bounds: Bounds, minimum: number): MapPose {
+  const scale = Math.min(Math.max(64, minimum), Math.max(minimum, pose.scale * ratio));
+  const x = pose.x + (from.x - width / 2) / pose.scale - (to.x - width / 2) / scale;
+  const y = pose.y - (from.y - height / 2) / pose.scale + (to.y - height / 2) / scale;
+  return { x: Math.min(bounds.x1, Math.max(bounds.x0, x)), y: Math.min(bounds.y1, Math.max(bounds.y0, y)), scale };
+}

@@ -130,12 +130,27 @@ export class HttpClient implements ApiClient {
    * An unchanged body returns the previous object, so nothing downstream re-parses,
    * re-indexes or redraws it.
    */
-  async minimap() {
-    try {
-      return normMinimap(await this.get("/api/minimap"));
-    } catch {
-      return { block: 1, cells: (await this.map()).cells };
+  private lastOverview: { text: string; map: MinimapResponse } | null = null;
+  async minimap(): Promise<MinimapResponse> {
+    // Keep the complete world across transient failures. An older server may
+    // have no minimap endpoint, in which case it can supply a local map.
+    const raw = await this.get("/api/minimap?format=rows", true, true);
+    if (raw === null) {
+      if (this.lastOverview?.map.runId === "pilot-v38-89-west") return this.lastOverview.map;
+      const { runId, cells } = await this.map();
+      return { block: 1, runId, cells };
     }
+    const text = raw as string;
+    if (this.lastOverview?.text === text) return this.lastOverview.map;
+    const value = normMinimap(JSON.parse(text));
+    if (value.runId === "pilot-v38-89-west") {
+      const size = value.count ?? value.cells.length;
+      if (value.block !== 1 || !size) throw new ApiError("Missing explored terrain", null);
+      const prev = this.lastOverview?.map;
+      if (prev?.runId === value.runId && (prev.count ?? prev.cells.length) > size) return prev;
+    }
+    this.lastOverview = { text, map: value };
+    return value;
   }
 
   async map() {

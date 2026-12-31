@@ -7,7 +7,8 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { AgentView, MapCellTuple, PlayerView } from "../api-types.ts";
 import { BIOME_FILL, UNKNOWN_FILL } from "../site/logic.ts";
-import { biomeGrid, cameraRect, clampToBox, fitBounds, mapSignature, minimapDots, padBounds, project, worldBounds, type Bounds, type Fit } from "./minimap.ts";
+import { ExploredMap, paintTerrain } from "./ExploredMap.tsx";
+import { ExploredTerrain, biomeGrid, cameraRect, clampToBox, fitBounds, mapSignature, minimapDots, padBounds, project, worldBounds, type Bounds, type Fit, type TerrainRun } from "./minimap.ts";
 
 /** inset size in stage px (the stage is 1920x1080, scaled to fit) */
 export const MINIMAP_W = 220;
@@ -24,7 +25,7 @@ export interface MiniMapProps {
   agents: AgentView[];
   focusPlayerId: number | null;
   /** the whole explored world, coarse (/api/minimap); null: draw from `cells` */
-  overview?: { block: number; cells: MapCellTuple[] } | null;
+  overview?: { block: number; cells: MapCellTuple[]; rows?: TerrainRun[] } | null;
   /** player id -> the colour drawn on the camera for that person's hair; dots use it (else ink) */
   hairOf?: (playerId: number) => string | null;
   /** the camera's stage, when the inset is not inside it (phone layout); default: our grandparent */
@@ -42,13 +43,21 @@ function MiniMapImpl(p: MiniMapProps) {
   const ref = useRef<HTMLCanvasElement>(null);
   const [view, setView] = useState<{ w: number; h: number } | null>(null);
 
+  const [expanded, setExpanded] = useState(false);
+  const full = p.worldKey === "pilot-v38-89-west" && p.overview?.block === 1 ? p.overview : null;
+  const rows = full?.rows;
+  const tiles = rows ? null : full?.cells;
+  // The complete atlas is authoritative, including corrections to previously
+  // reported biomes. An unchanged poll reuses its cells object in the client.
+  const terrain = useMemo(() => rows || tiles ? new ExploredTerrain(tiles ?? [], rows) : null, [rows, tiles]);
+
   // The whole explored world (overview) when the service has it, else the nearby map. The bounds
   // only grow within one world: the inset never zooms in or jumps when someone travels or dies;
   // it zooms out a little when someone reaches new land, and starts over in a regenerated world.
   // everything this page has seen in this world stays drawn: overview polls are added up, never replaced
   const seenCells = useRef<{ key: string | null; m: Map<string, MapCellTuple> }>({ key: null, m: new Map() });
   if (seenCells.current.key !== (p.worldKey ?? null)) seenCells.current = { key: p.worldKey ?? null, m: new Map() };
-  const fresh = p.overview && p.overview.cells.length ? p.overview.cells : p.cells;
+  const fresh = terrain ? [] : p.overview && p.overview.cells.length ? p.overview.cells : p.cells;
   let added = false;
   for (const c of fresh) {
     if (!(c[2] >= 0)) continue;
@@ -66,7 +75,7 @@ function MiniMapImpl(p: MiniMapProps) {
   const grown = useRef<{ key: string | null; b: Bounds | null }>({ key: null, b: null });
   if (grown.current.key !== (p.worldKey ?? null)) grown.current = { key: p.worldKey ?? null, b: null };
   // everyone on the map stays inside, even past the explored cells
-  let seen = worldBounds(source, p.players);
+  let seen = terrain?.bounds ?? worldBounds(source, p.players);
   for (const q of p.players) {
     if (!seen || !Number.isFinite(q.x) || !Number.isFinite(q.y)) continue;
     seen = { x0: Math.min(seen.x0, q.x - 0.5), y0: Math.min(seen.y0, q.y - 0.5), x1: Math.max(seen.x1, q.x + 0.5), y1: Math.max(seen.y1, q.y + 0.5) };
@@ -83,10 +92,11 @@ function MiniMapImpl(p: MiniMapProps) {
     canvas.width = MINIMAP_W * RES;
     canvas.height = MINIMAP_H * RES;
     const g = canvas.getContext("2d");
-    if (g) drawBiomes(g, source, bounds, fit, minBlock);
+    if (g && terrain) paintTerrain(g, terrain, fit, RES);
+    else if (g) drawBiomes(g, source, bounds, fit, minBlock);
     return { canvas, fit };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sig, boundsKey, minBlock]);
+  }, [p.worldKey, terrain, sig, boundsKey, minBlock]);
 
   const hasBase = base != null;
   // the camera panel's size (our parent), for the visible-area rectangle
@@ -153,6 +163,21 @@ function MiniMapImpl(p: MiniMapProps) {
   }, [base, dots, camX, camY, view, p.cellPx, p.focusDrop, p.hairOf]);
 
   if (!base) return null;
+  if (terrain && terrain.count && b) {
+    const rect = camX != null && camY != null && view
+      ? cameraRect(camX, camY, view.w, view.h, p.cellPx, p.focusDrop) : null;
+    return <>
+      <button type="button" className="minimap explored-trigger" aria-haspopup="dialog"
+              aria-label="Enlarge explored terrain" title="Enlarge explored terrain" onClick={() => setExpanded(true)}>
+        <canvas ref={ref} width={MINIMAP_W * RES} height={MINIMAP_H * RES} style={{ width: MINIMAP_W, height: MINIMAP_H }} />
+        <svg width="19" height="19" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+          <path d="M3 8V3h5m4 0h5v5M3 12v5h5m4 0h5v-5" />
+        </svg>
+      </button>
+      {expanded && <ExploredMap terrain={terrain} bounds={b} dots={dots} hairOf={p.hairOf}
+                        camera={p.camera} cameraBox={rect} onClose={() => setExpanded(false)} />}
+    </>;
+  }
   return (
     <div className="minimap" aria-hidden="true">
       <canvas ref={ref} width={MINIMAP_W * RES} height={MINIMAP_H * RES} style={{ width: MINIMAP_W, height: MINIMAP_H }} />

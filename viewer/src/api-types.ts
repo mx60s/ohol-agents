@@ -332,6 +332,9 @@ export type MapCellTuple = [number, number, number, number, number];
  * the stream's inset can show the whole explored world.
  */
 export interface MinimapResponse {
+  /** Lossless terrain spans [leftmost x, y, biome, consecutive tiles]. */
+  rows?: [number,number,number,number][];
+  count?: number;
   block: number;
   cells: MapCellTuple[];
   /** the run these cells belong to (a page drops cells from another run, e.g. around a regen) */
