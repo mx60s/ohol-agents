@@ -42,8 +42,10 @@ export interface CameraProps {
   traitDims: string[];
   /** lineages kept visually apart (every lineage of this run, oldest first) */
   lineageIds: string[];
-  /** focused character's player id (null: nobody) */
+  /** on-camera character, which may be the target of a cutaway */
   focusPlayerId: number | null;
+  /** main subject to return to after a cutaway */
+  subjectPlayerId: number | null;
   /** the focused character just died: draw the last known figure fading out */
   focusDead: boolean;
   /** latest line per speaker, already filtered to the last few seconds (newest first) */
@@ -261,13 +263,11 @@ function WorldCameraImpl(props: CameraProps) {
 
   // ---- death hold: remember the focused figure, fade it out when they die
   useEffect(() => {
-    if (!props.focusDead) {
-      ghost.current = null;
-      return;
-    }
-    if (!ghost.current && lastFocusFig.current) ghost.current = { ...lastFocusFig.current, t0: performance.now() };
+    const last = lastFocusFig.current;
+    ghost.current = props.focusDead && last && last.fig.id === props.subjectPlayerId
+      ? { ...last, t0: performance.now() } : null;
     dirty.current = true;
-  }, [props.focusDead]);
+  }, [props.focusDead, props.subjectPlayerId]);
 
   // ---- render loop
   useEffect(() => {
@@ -321,6 +321,12 @@ function WorldCameraImpl(props: CameraProps) {
       }
       // carried babies ride with their holder
       for (const f of figs.values()) if (f.carriedBy != null && pos.has(f.carriedBy)) pos.set(f.id, pos.get(f.carriedBy)!);
+
+      // Remember the main subject, never the cutaway character or a baby's carrier.
+      const subject = P.subjectPlayerId;
+      if (!P.focusDead && subject != null && figs.has(subject) && pos.has(subject)) {
+        lastFocusFig.current = { fig: figs.get(subject)!, ...pos.get(subject)! };
+      }
 
       let target: Cam | null = null;
       const fid = P.focusPlayerId;
@@ -462,13 +468,6 @@ function WorldCameraImpl(props: CameraProps) {
       });
       ctx.globalAlpha = 1;
       ctx.filter = "none";
-
-      // remember the focused figure (for the death fade)
-      if (fid != null && !P.focusDead && figs.get(fid) && pos.get(fid)) {
-        const f = figs.get(fid)!;
-        const holder = f.carriedBy != null ? figs.get(f.carriedBy) : null;
-        lastFocusFig.current = { fig: holder ?? f, ...(pos.get(holder?.id ?? fid) ?? pos.get(fid)!) };
-      }
 
       // label/bubble anchors in screen px
       screen.clear();

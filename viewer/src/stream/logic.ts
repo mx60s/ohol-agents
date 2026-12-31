@@ -3,7 +3,7 @@
 // selection. Tested in tests/stream.test.mjs.
 
 import { west89Family } from "./family.ts";
-import type { LifeRecord, Cutaway, MapCellTuple, PlayerView, RunEvent, Traits } from "../api-types.ts";
+import type { AgentView, Focus, LifeRecord, Cutaway, MapCellTuple, PlayerView, RunEvent, Traits } from "../api-types.ts";
 import { NAME_NUMERAL, cleanText, cueOfSay, deathReasonText, displayName, truncate } from "../shared/format.ts";
 
 // ================================================================== trait tags
@@ -118,6 +118,32 @@ export function focusTransition(from: Cam | null, to: Cam, panMaxTiles = 12): "s
   return d <= 0.01 ? "snap" : d <= panMaxTiles ? "pan" : "fade";
 }
 
+/** The camera can keep a life on screen briefly after its slot has been reassigned. */
+export function cameraSubject(focus: Pick<Focus, "agentId" | "lifeId" | "since"> | null, agents: readonly AgentView[],
+  players: readonly PlayerView[], byId: Record<string, LifeRecord>, events: readonly RunEvent[]) {
+  const agent = agents.find(a => a.agentId === focus?.agentId && (!focus.lifeId || a.lifeId === focus.lifeId)) ?? null;
+  const lifeId = focus?.lifeId ?? agent?.lifeId;
+  const life = lifeId ? byId[lifeId] : undefined;
+  const pid = life?.playerId ?? agent?.playerId;
+  const player = players.find(p => lifeId && p.lifeId ? p.lifeId === lifeId : p.id === pid);
+  const focusPlayerId = player?.id ?? pid ?? null;
+  let deathEv: RunEvent | null = null;
+  if (focus?.agentId && life) {
+    for (let i = events.length - 1; i >= 0; i--) {
+      const e = events[i];
+      if (e.t < life.bornAt) break;
+      if (e.kind !== "death") continue;
+      const dead = e.playerId ?? e.data?.playerId;
+      if (dead != null ? dead === life.playerId : e.agentId === focus.agentId && e.t >= focus.since - 15_000) {
+        deathEv = e;
+        break;
+      }
+    }
+  }
+  const focusDead = !!focus?.agentId && (!!deathEv || life?.status === "dead" || (!player && agent?.status === "dead"));
+  return { agent, life, player, focusPlayerId, deathEv, focusDead };
+}
+
 // ================================================================== cutaways
 
 /** an animal on a tile this far (or less) from its last known one is the same animal */
@@ -158,7 +184,10 @@ export function cutawayShot(c: Cutaway | null | undefined, now: number, players:
   const label = c.label;
   const t = c.target;
   if (t.type === "person") {
-    const p = players.find((q) => (t.lifeId && q.lifeId === t.lifeId) || (t.playerId != null && q.id === t.playerId));
+    // Reject conflicting identifiers, especially if a slot already has its next player.
+    const p = players.find(q => (t.lifeId || t.playerId != null) &&
+      (!t.lifeId || q.lifeId === t.lifeId) && (t.playerId == null || q.id === t.playerId) &&
+      (q.agentId == null || q.agentId === t.id));
     return p ? { key, label, playerId: p.id, spot: null } : null;
   }
   if (t.type === "animal") return { key, label, playerId: null, spot: trackAnimal(cells, names, t) ?? { x: t.x, y: t.y } };
@@ -197,7 +226,7 @@ export type Held = { kind: "baby"; playerId: number | null; name: string | null 
 export function parseHeld(held: string | null | undefined): Held | null {
   const s = (held ?? "").trim();
   if (!s || /^(nothing|none|empty)$/i.test(s)) return null;
-  const m = /^baby\b\s*(?:#\s*(\d+)|(.*))$/i.exec(s);
+  const m = /^baby\b:?\s*(?:#\s*(\d+)|(.*))$/i.exec(s);
   if (m) return { kind: "baby", playerId: m[1] ? Number(m[1]) : null, name: m[2]?.trim() || null };
   return { kind: "object", name: s };
 }

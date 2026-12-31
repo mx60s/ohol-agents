@@ -9,6 +9,7 @@ import {
   MAX_WALK_MS,
   SNAP_TILES,
   biomeName,
+  cameraSubject,
   cameraStep,
   cutawayShot,
   fanOut,
@@ -113,6 +114,7 @@ test("held strings", () => {
   assert.equal(parseHeld("nothing"), null);
   assert.deepEqual(parseHeld("baby #9"), { kind: "baby", playerId: 9, name: null });
   assert.deepEqual(parseHeld("baby MAYA DAWOD"), { kind: "baby", playerId: null, name: "MAYA DAWOD" });
+  assert.deepEqual(parseHeld("baby: MAYA DAWOD"), { kind: "baby", playerId: null, name: "MAYA DAWOD" });
   assert.deepEqual(parseHeld("Sharp Stone"), { kind: "object", name: "Sharp Stone" });
   const ids = objectIdsByName({ 34: "Sharp Stone", 9: "Sharp Stone", 30: "Wild Gooseberry Bush" });
   assert.equal(ids.get("sharp stone"), 9);
@@ -356,6 +358,39 @@ test("minimap: dots for players plus agents not among them; the focus last", () 
   assert.equal(d.find((x) => x.key === "p2").agent, false);
   assert.deepEqual(minimapDots([], [], null), []);
   assert.ok(minimapDots(players, agents, null).every((x) => !x.focus));
+});
+
+test("the director can hold on a death while the same slot plays a new life", () => {
+  const focus = { agentId: "a03", lifeId: "r:7", since: 100 };
+  const next = { agentId: "a03", lifeId: "r:8", playerId: 8, status: "alive" };
+  const player = { id: 8, agentId: "a03", lifeId: "r:8" };
+  const lives = {
+    "r:7": { lifeId: "r:7", playerId: 7, bornAt: 1, status: "dead" },
+    "r:8": { lifeId: "r:8", playerId: 8, bornAt: 205, status: "alive" },
+  };
+  const death = ev("death", { agentId: "a03", playerId: 7, t: 206 });
+  const hold = cameraSubject(focus, [next], [player], lives, [death]);
+  assert.equal(hold.agent, null);
+  assert.equal(hold.player, undefined);
+  assert.equal(hold.focusPlayerId, 7);
+  assert.equal(hold.focusDead, true);
+  assert.equal(hold.deathEv, death);
+  const resumed = cameraSubject({ ...focus, lifeId: "r:8" }, [next], [player], lives, [death]);
+  assert.equal(resumed.agent, next);
+  assert.equal(resumed.player, player);
+  assert.equal(resumed.focusDead, false);
+  assert.equal(resumed.deathEv, null);
+});
+
+test("a person cutaway cannot follow a conflicting life, player or slot", () => {
+  const target = { type: "person", id: "a02", lifeId: "r:7", playerId: 7 };
+  const shot = (overrides) => cutawayShot({ since: 100, until: 1000, target: { ...target, ...overrides } },
+    500, [{ id: 7, lifeId: "r:7", agentId: "a02" }], [], {});
+  assert.equal(shot({}).playerId, 7);
+  assert.equal(shot({ lifeId: "r:6" }), null);
+  assert.equal(shot({ playerId: 6 }), null);
+  assert.equal(shot({ id: "a09" }), null);
+  assert.equal(shot({ lifeId: null, playerId: null }), null);
 });
 
 test("cutawayShot: person, animal (followed on the map), tile; none when over or absent", () => {

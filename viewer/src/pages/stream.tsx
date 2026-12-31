@@ -10,7 +10,7 @@ import { getClient, useInventions, useLives, useMap, useMinimap, useNow, useObje
 import { ageStage, statusDetail, cueLabel, cueOfSay, deathReasonText, displayName, FlowerIcon, formatAge, formatRelative, LOST_IN_THOUGHT, lostInThought, ObjectIcon, PersonPortrait, PersonalityTag, personalityByLineage, withFamilyNames } from "../shared/index.ts";
 import { flowersForLives } from "../ohol/flower.ts";
 import { Sticker, Wordmark } from "../theme/index.ts";
-import { backHome, biomeName, cutawayShot, headlineNumbers, latestNarrations, objectIdsByName, recentOf, runTimeParts, familyTicker, selectTicker, shortAgo, speechBubbles, describeAction, traitTags, warmthLabel, type TickerItem } from "../stream/logic.ts";
+import { backHome, biomeName, cameraSubject, cutawayShot, headlineNumbers, latestNarrations, objectIdsByName, recentOf, runTimeParts, familyTicker, selectTicker, shortAgo, speechBubbles, describeAction, traitTags, warmthLabel, type TickerItem } from "../stream/logic.ts";
 import { CELL, FOCUS_DROP, WorldCamera } from "../stream/WorldCamera.tsx";
 import { MiniMap } from "../stream/MiniMap.tsx";
 import { ChatBox } from "../stream/ChatBox.tsx";
@@ -94,10 +94,11 @@ function Stream() {
     if (state && pin && !pinned) setPin("");
   }, [pin, pinned, state]);
   const focus = pinned ? { agentId: pinned.agentId, lifeId: pinned.lifeId, since: 0, cutaway: null } : state?.focus ?? null;
-  const agent: AgentView | null = state?.agents.find((a) => a.agentId === focus?.agentId) ?? null;
-  const lifeId = focus?.lifeId ?? agent?.lifeId ?? null;
-  const life: LifeRecord | undefined = lifeId ? lives.byId[lifeId] : undefined;
   const players = state?.players ?? EMPTY_PLAYERS;
+  const { agent, life, player, focusPlayerId, deathEv, focusDead } = useMemo(
+    () => cameraSubject(focus, state?.agents ?? EMPTY_AGENTS, players, lives.byId, w.events),
+    [focus, state?.agents, players, lives.byId, w.events],
+  );
   // each person's hair colour, as the camera draws it, for their minimap dot
   const dimsForHair = lives.traitDims.length ? lives.traitDims : (state?.traitDims ?? []);
   const hairOf = useMemo(() => {
@@ -137,20 +138,6 @@ function Stream() {
     }
     return (pid: number) => byPlayer.get(pid) ?? null;
   }, [players, lives.byId, personaOfLineage]);
-  const player = players.find((p) => lifeId && p.lifeId === lifeId) ?? (agent?.playerId != null ? players.find((p) => p.id === agent.playerId) : undefined);
-  const focusPlayerId = player?.id ?? life?.playerId ?? agent?.playerId ?? null;
-
-  // the focused character died (the director holds on them for a few seconds)
-  const deathEv = useMemo(() => {
-    if (!focus?.agentId || !life) return null;
-    for (let i = w.events.length - 1; i >= 0; i--) {
-      const e = w.events[i];
-      if (e.t < life.bornAt) break;
-      if (e.kind === "death" && (e.playerId === life.playerId || (e.agentId === focus.agentId && e.t >= (focus.since ?? 0) - 15_000))) return e;
-    }
-    return null;
-  }, [w.events, life, focus?.agentId, focus?.since]);
-  const focusDead = !!focus?.agentId && (!!deathEv || life?.status === "dead" || (!!state && !player && agent?.status === "dead"));
   const nobody = !focus?.agentId;
 
   const runLineages = useMemo(() => {
@@ -219,12 +206,14 @@ function Stream() {
     </div>
   ) : undefined;
 
-  const fx = agent?.x ?? life?.birthX ?? null;
-  const fy = agent?.y ?? life?.birthY ?? null;
+  const fx = agent?.x ?? (focusDead ? null : life?.birthX) ?? null;
+  const fy = agent?.y ?? (focusDead ? null : life?.birthY) ?? null;
   const fallback = useMemo(() => (fx != null && fy != null ? { x: fx, y: fy } : null), [fx, fy]);
 
   // a short cutaway (focus.cutaway): the camera shows its target; the side panel stays on the main subject
-  const shot = nobody || focusDead ? null : cutawayShot(focus?.cutaway, serverNow, players, map.data?.cells ?? EMPTY_CELLS, names);
+  const cut = focus?.cutaway;
+  const shot = nobody || focusDead || (cut?.returnTo && cut.returnTo !== focus?.agentId)
+    ? null : cutawayShot(cut, serverNow, players, map.data?.cells ?? EMPTY_CELLS, names);
   const camPlayerId = nobody ? null : (shot?.playerId ?? focusPlayerId);
   const spot = shot?.spot ? { key: shot.key, x: shot.spot.x, y: shot.spot.y } : null;
 
@@ -279,6 +268,7 @@ function Stream() {
             traitDims={lives.traitDims.length ? lives.traitDims : (state?.traitDims ?? [])}
             lineageIds={lineageIds}
             focusPlayerId={camPlayerId}
+            subjectPlayerId={focusPlayerId}
             focusDead={focusDead}
             spot={spot}
             bubbles={bubbles}
@@ -425,7 +415,7 @@ interface FollowingProps {
 
 function Following(p: FollowingProps) {
   const { agent, life, player, dead, nobody, byId, players } = p;
-  if (p.tuning) {
+  if (p.tuning || (!nobody && !agent && !life)) {
     return (
       <aside className="side">
         <div className="panel">
@@ -439,7 +429,7 @@ function Following(p: FollowingProps) {
       </aside>
     );
   }
-  if (nobody || (!agent && !life)) {
+  if (nobody) {
     return (
       <aside className="side">
         <div className="panel">
@@ -587,7 +577,7 @@ function Following(p: FollowingProps) {
         {p.camera && <div className="sec camera-picker">
           <label className="label" htmlFor="camera-life">Camera</label>
           <select id="camera-life" value={p.camera.pin} onChange={e => p.camera?.setPin(e.target.value)}>
-            <option value="">Auto · rotate families</option>
+            <option value="">Auto · Jev director</option>
             {p.agents.filter(a => a.lifeId && a.status === "alive")
               .sort((a,b) => (a.lineageId ?? "").localeCompare(b.lineageId ?? "") || (b.age ?? 0) - (a.age ?? 0))
               .map(a => <option key={a.lifeId} value={a.lifeId!}>{displayName(a.name, "Unnamed")} · age {Math.floor(a.age ?? 0)}</option>)}
